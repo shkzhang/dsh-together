@@ -1,0 +1,78 @@
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { FederatedStateStore, parseFederatedState } from '../src/state.ts'
+import { testSession } from './harness.ts'
+
+const roots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+})
+
+async function workspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-federated-state-'))
+  roots.push(root)
+  return root
+}
+
+describe('FederatedStateStore', () => {
+  it('creates defaults in memory and persists serialized selection and binding updates', async () => {
+    const cwd = await workspace()
+    const session = testSession(cwd, 'state-updates')
+    const store = new FederatedStateStore('.federated', 'dsh', 'default')
+
+    await expect(store.read(session)).resolves.toMatchObject({
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: 'state-updates',
+      selected: { harness: 'dsh', mode: 'default' },
+      bindings: {},
+    })
+
+    const select = store.select(session, 'codex', 'plan')
+    const bind = store.bind(session, 'codex', {
+      nativeSessionId: 'thread-1',
+      cursor: 7,
+      model: 'gpt-test',
+      updatedAt: '2026-09-10T00:00:00.000Z',
+    })
+    await Promise.all([select, bind])
+
+    const persisted = parseFederatedState(
+      JSON.parse(await readFile(store.pathFor(cwd, session.id), 'utf8')) as unknown,
+      String(session.id),
+    )
+    expect(persisted.selected).toEqual({
+      harness: 'codex',
+      mode: 'plan',
+      previousHarness: 'codex',
+    })
+    expect(persisted.bindings.codex).toMatchObject({
+      nativeSessionId: 'thread-1',
+      cursor: 7,
+      model: 'gpt-test',
+    })
+    if (process.platform !== 'win32') {
+      expect((await stat(store.pathFor(cwd, session.id))).mode & 0o777).toBe(0o600)
+    }
+  })
+
+  it('rejects state from another Session and malformed bindings', () => {
+    expect(() => parseFederatedState({
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: 'other',
+      selected: { harness: 'dsh', mode: 'default' },
+      bindings: {},
+      updatedAt: 'time',
+    }, 'expected')).toThrow(/another DSH session/u)
+
+    expect(() => parseFederatedState({
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: 'expected',
+      selected: { harness: 'codex', mode: 'default' },
+      bindings: { codex: { nativeSessionId: '', cursor: -1, updatedAt: 'time' } },
+      updatedAt: 'time',
+    }, 'expected')).toThrow(/invalid Codex binding/u)
+  })
+})

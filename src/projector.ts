@@ -1,0 +1,241 @@
+import {
+  AssistantStreamAccumulator,
+  ToolCallId,
+  createAssistantMessage,
+  createToolResultMessage,
+  type AssistantStreamRecord,
+  type ContentBlock,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
+import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import type {
+  ExternalHarnessId,
+  HarnessAssistantEvent,
+  HarnessEvent,
+  HarnessToolCompletedEvent,
+  HarnessToolStartedEvent,
+} from './contracts.ts'
+
+interface ToolTrace {
+  readonly callId: ToolCallId
+  readonly name: string
+  readonly arguments: string
+  readonly callSeq: SessionSeq
+}
+
+function json(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? 'null'
+  } catch {
+    return JSON.stringify({ unrenderable: String(value) })
+  }
+}
+
+/** Compact a provider-complete message into DSH's durable stream representation. */
+export function streamForContent(
+  content: readonly ContentBlock[],
+  reason: 'stop' | 'tool-calls',
+  usage?: HarnessAssistantEvent['usage'],
+): AssistantStreamRecord[] {
+  const stream = new AssistantStreamAccumulator()
+  let index = 0
+  const push = (chunk: StreamChunk): void => {
+    stream.push({ time: Date.now(), chunk })
+  }
+  for (const block of content) {
+    push({ type: 'block-start', index, blockType: block.type })
+    switch (block.type) {
+      case 'text':
+        push({ type: 'text-delta', index, text: block.text })
+        break
+      case 'reasoning':
+        push({ type: 'reasoning-delta', index, text: block.text })
+        break
+      case 'tool-call':
+        push({
+          type: 'tool-call-delta',
+          index,
+          id: block.id,
+          name: block.name,
+          argumentsDelta: block.arguments,
+        })
+        break
+      default:
+        break
+    }
+    push({ type: 'block-end', index, block })
+    index += 1
+  }
+  if (usage !== undefined) push({ type: 'usage', usage })
+  push({ type: 'finish', reason: { kind: reason } })
+  return [...stream.snapshot()] as AssistantStreamRecord[]
+}
+
+/** Project ordered native events into standard DSH chat and tool events. */
+export class DshTurnProjector {
+  private step: number
+  private open = false
+  private began = false
+  private visibleResponse = false
+  private readonly representedCalls = new Set<string>()
+  private readonly tools = new Map<string, ToolTrace>()
+
+  constructor(
+    private readonly session: Session,
+    private readonly turn: number,
+    firstStep: number,
+    private readonly harness: ExternalHarnessId,
+    private readonly fallbackModel: string,
+  ) {
+    this.step = firstStep
+  }
+
+  /** Open the first synthetic step and append the already accepted user batch. */
+  begin(messages: readonly UserMessage[]): void {
+    if (this.began) throw new Error('federated-harness: projector already began')
+    this.began = true
+    this.openStep()
+    for (const message of messages) {
+      this.session.append('user/message', message, { surfaceOp: 'append' })
+    }
+  }
+
+  /** Apply one provider event synchronously in native order. */
+  accept(event: HarnessEvent): void {
+    switch (event.type) {
+      case 'assistant':
+        this.assistant(event)
+        return
+      case 'tool-started':
+        this.toolStarted(event)
+        return
+      case 'tool-completed':
+        this.toolCompleted(event)
+        return
+      case 'status':
+        return
+    }
+  }
+
+  /** Close the last complete step after a successful provider turn. */
+  finish(): void {
+    if (this.tools.size > 0) {
+      throw new Error('federated-harness: provider completed with unfinished native tools')
+    }
+    if (!this.visibleResponse) {
+      throw new Error('federated-harness: provider completed without an assistant response')
+    }
+    this.closeStep()
+  }
+
+  /** Balance pending tool calls and step markers before propagating a provider failure. */
+  fail(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    for (const [nativeId, tool] of this.tools) {
+      this.appendToolResult(tool, {
+        type: 'tool-completed',
+        id: nativeId,
+        output: `External Harness interrupted before the tool settled: ${message}`,
+        isError: true,
+      })
+    }
+    this.tools.clear()
+    this.closeStep()
+  }
+
+  /** Return the DSH call id used by approval requests for a native item. */
+  callIdFor(nativeId: string): ToolCallId {
+    return ToolCallId(`${this.harness}:${nativeId}`)
+  }
+
+  private openStep(): void {
+    if (this.open) return
+    this.session.append('step/start', { turn: this.turn, step: this.step })
+    this.open = true
+  }
+
+  private closeStep(): void {
+    if (!this.open) return
+    this.session.append('step/end', { turn: this.turn, step: this.step })
+    this.open = false
+    this.step += 1
+  }
+
+  private assistant(event: HarnessAssistantEvent): void {
+    if (event.content.length === 0) return
+    this.openStep()
+    if (event.content.some(block => block.type === 'text' && block.text.trim() !== '')) {
+      this.visibleResponse = true
+    }
+    for (const block of event.content) {
+      if (block.type === 'tool-call') this.representedCalls.add(String(block.id))
+    }
+    const hasTools = event.content.some(block => block.type === 'tool-call')
+    this.session.append('assistant/message', {
+      turn: this.turn,
+      step: this.step,
+      message: createAssistantMessage({
+        content: [...event.content],
+        source: {
+          provider: `federated/${this.harness}`,
+          model: event.model ?? this.fallbackModel,
+          replayState: {
+            schema: 'dsh.federated.replay.v1',
+            harness: this.harness,
+            nativeMessageId: event.id,
+            phase: event.phase,
+          },
+        },
+      }),
+      stream: streamForContent(event.content, hasTools ? 'tool-calls' : 'stop', event.usage),
+      ...(event.usage === undefined ? {} : { usage: event.usage }),
+    }, { surfaceOp: 'append' })
+  }
+
+  private toolStarted(event: HarnessToolStartedEvent): void {
+    if (this.tools.has(event.id)) return
+    this.openStep()
+    const callId = this.callIdFor(event.id)
+    const argumentsText = json(event.arguments)
+    if (!this.representedCalls.has(String(callId))) {
+      this.assistant({
+        type: 'assistant',
+        id: `synthetic-tool-${event.id}`,
+        phase: 'unknown',
+        content: [{ type: 'tool-call', id: callId, name: event.name, arguments: argumentsText }],
+      })
+    }
+    const call = this.session.append('tool/call', {
+      turn: this.turn,
+      step: this.step,
+      callId,
+      name: event.name,
+      arguments: argumentsText,
+    })
+    this.tools.set(event.id, { callId, name: event.name, arguments: argumentsText, callSeq: call.seq })
+  }
+
+  private toolCompleted(event: HarnessToolCompletedEvent): void {
+    let tool = this.tools.get(event.id)
+    if (tool === undefined) {
+      this.toolStarted({ type: 'tool-started', id: event.id, name: `${this.harness}.unknown`, arguments: {} })
+      tool = this.tools.get(event.id)
+    }
+    if (tool === undefined) throw new Error('federated-harness: failed to synthesize a native tool call')
+    this.appendToolResult(tool, event)
+    this.tools.delete(event.id)
+    if (this.tools.size === 0) this.closeStep()
+  }
+
+  private appendToolResult(tool: ToolTrace, event: HarnessToolCompletedEvent): void {
+    const content = [{ type: 'text' as const, text: event.output }]
+    this.session.append('tool/result', {
+      turn: this.turn,
+      step: this.step,
+      message: createToolResultMessage({ callId: tool.callId, content, isError: event.isError }),
+      ...(event.isError ? { error: { name: 'ExternalHarnessToolError', code: 'EXTERNAL_TOOL_FAILED' } } : {}),
+      ...(event.meta === undefined ? {} : { meta: event.meta as JsonValue }),
+    }, { surfaceOp: 'append', sourceEventSeqs: [tool.callSeq] })
+  }
+}

@@ -1,0 +1,5 @@
+# Host bridge. The enabled row also makes the package discoverable to DSH's
+# plugin inventory while every user-facing event reuses the standard chat UI.
+- insert:
+    - id: federated-harness
+      name: dsh-federated-harness

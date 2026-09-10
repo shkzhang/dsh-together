@@ -1,0 +1,207 @@
+---
+description: "安装一个 DSH Session 路由器，使工作可通过原生 Codex 或 Claude Code 会话继续，同时让 DSH 保持共享记录与客户端显示中心。"
+kind: "package-bundle"
+---
+
+# dsh-federated-harness
+
+[English](README.md) | 中文
+
+## 概述
+
+当一个 DeepSeek Harness Session 需要在 DSH、Codex 与 Claude Code 之间切换，且不能把所有产品压平为第三方模型 API 时，安装 `dsh-federated-harness`。`/harness` 命令为下一轮选择 Harness，以及 `default` 或 `plan` 模式。Codex 与 Claude Code 保留原生会话、设置、工具、MCP 集成、审批和提问能力，同时把 assistant 与工具活动转为标准 DSH Session 事件。连接到 DSH 的客户端因此共享同一条持久聊天时间线与交互 UI。
+
+## 目录
+
+- [使用此 Bundle](#use-this-bundle)
+- [理解实现](#understand-the-implementation)
+- [进一步探索](#further-exploration)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
+
+-----
+
+<a id="use-this-bundle"></a>
+## 使用此 Bundle
+
+请在提供普通 Session、agent-loop、commands、subprocess 以及所需交互和客户端服务的 DSH Profile 中使用此 Bundle。加载 Bundle 只注册路由器；仅在选择外部轮次时启动 Codex 或 Claude Code。
+
+### 安装
+
+把本地 checkout 安装进 Profile，检查组合后的行，再启动 Profile：
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-federated-harness
+dsh --profile web --dump-config
+dsh --profile web
+```
+
+使用 `dsh plugin --profile web remove dsh-federated-harness` 移除它。包锁定 `@openai/codex@0.153.4` 与 `@anthropic-ai/claude-agent-sdk@0.3.263`；官方包会选择匹配的原生平台载荷。
+
+### 选择 Harness 和模式
+
+在 DSH composer 中运行以下命令之一。所选项应用于该 Session 下一次被接受的轮次，并通过工作区 sidecar 在 Host 重启后继续保留。
+
+```text
+/harness
+/harness codex default
+/harness claude plan
+/harness dsh default
+```
+
+`/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
+
+### 配置 Bundle 行
+
+Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行并提供部署设置：
+
+```yaml
+- id: federated-harness
+  name: dsh-federated-harness
+  config:
+    defaultHarness: dsh
+    defaultMode: default
+    handoffRoot: .dsh/handoffs
+    maxHistoryMessages: 200
+    codex:
+      enabled: true
+      sandbox: workspace-write
+      approvalPolicy: on-request
+      disposeGraceMs: 3000
+    claude:
+      enabled: true
+      permissionMode: default
+      disposeGraceMs: 3000
+```
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `defaultHarness` | `dsh` | Session 初始路由：`dsh`、`codex` 或 `claude` |
+| `defaultMode` | `default` | 初始协作模式：`default` 或 `plan` |
+| `handoffRoot` | `.dsh/handoffs` | 交接文件和状态文件所属的绝对路径或工作区相对路径 |
+| `maxHistoryMessages` | `200` | 一个交接文件中最多复制的既有 DSH 模型历史消息数 |
+| `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
+| `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
+| `codex.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
+| `codex.sandbox` | `workspace-write` | 原生 `read-only`、`workspace-write` 或 `danger-full-access` sandbox |
+| `codex.approvalPolicy` | `on-request` | 原生 `untrusted`、`on-request` 或 `never` 审批策略 |
+| `claude.enabled` | `true` | subprocess 服务可用时注册 Claude Code |
+| `claude.model` | 原生设置 | 可选的非空原生模型覆盖值 |
+| `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
+| `claude.permissionMode` | `default` | 联邦 plan 模式以外使用的原生 permission mode |
+| `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
+
+外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills、hooks 和 MCP 配置继续由产品负责；此 Bundle 不会复制或改写它们。
+
+### DSH 客户端会收到什么
+
+对于外部轮次，路由器会把被接受的用户消息、合成的 DSH step 边界、提供方完成的 assistant 消息、工具调用和工具结果直接追加到根 DSH Session。每次追加都经过普通 Session 发布路径，因此现有 Web 与移动客户端会收到标准 Chat 和工具卡。受支持的审批与提问回调使用现有 DSH 交互服务。
+
+### 文件与恢复
+
+默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v1.json` 与 `.dsh/handoffs/<session-id>/state.v1.json`。交接文件包含有界 DSH 历史、完整当前输入、路由元数据、原生绑定、能力元数据与工作区权威规则。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
+
+如果提供方在原生工具启动后失败，projector 会为每个未完成工具写入错误结果并关闭合成 step，然后再传播失败。外部轮次完成但没有可见 assistant 文本时会被拒绝。由于原生工具可能在取消或失败前修改文件，工作区与 Git 状态继续作为权威；此 Bundle 不会回滚这些更改。
+
+-----
+
+<a id="understand-the-implementation"></a>
+## 理解实现
+
+<details>
+<summary>实现细节</summary>
+
+### 联邦 Session 归属
+
+DSH Session 是共享的持久聊天记录与客户端同步来源。Codex 和 Claude Code 保留彼此独立的原生 Session 标识，因为各产品的上下文、设置、工具和恢复行为继续由产品自身负责。工作区与 Git 状态是文件权威。两个 sidecar 文档连接这些责任方，同时不改变已发布的 DSH Session JSONL 格式。
+
+```text
+DSH root Session
+├── DSH turns and standard Session events
+├── Codex native thread binding
+└── Claude Code native session binding
+```
+
+### 轮次路由
+
+下游 listener 接受或改写输入后，路由器参与 `agent/pre-step`。DSH 路由会原样返回该决定。外部路由会写入交接文件、运行一个原生轮次、投影有序提供方事件、持久化返回的原生绑定，并返回空的 enter 决定，使 DSH 模型不会再次执行同一请求。普通 agent loop 仍负责 `turn/start` 与 `turn/end`。
+
+### 产品适配器
+
+Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。
+
+Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。
+
+### 投影与进程生命周期
+
+Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>` 或 `claude:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## 进一步探索
+
+- [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md)——归属、事件投影、替代方案与扩展路径。
+- [源码入口](src/index.ts)——配置 schema 与提供方组合。
+- [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
+- [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
+
+-----
+
+<a id="model-experience"></a>
+## 模型体验
+
+### 外部 Harness 请求
+
+#### 模型看到什么
+
+Codex 或 Claude Code 会收到一个简短续接提示词，其中指向 `dsh.handoff.v1.json`。产品从该文档读取有界 DSH 历史与完整当前输入，再在保留的原生 Session 和当前工作区中继续。受支持时，所选模式还会使用产品原生选项。
+
+#### Token 影响
+
+外部产品为其原生上下文及交接内容承担 token 成本。被路由的轮次不会再向 DSH 模型发送重复请求。
+
+#### KV Cache 影响
+
+Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，因此原生 cache 复用继续由产品负责。
+
+### 外部轮次后的 DSH 续接
+
+#### 模型看到什么
+
+用户重新选择 DSH 后，下一次 DSH 请求会从同一个根 Session 派生历史，并包含已投影的外部 assistant 消息与工具结果。只属于提供方的 status frame 不会成为模型上下文。
+
+#### Token 影响
+
+已投影的 user、assistant 与 tool-result 消息会像普通 Session 历史一样增加后续 DSH 输入。原生隐藏状态与未投影协议消息不会进入 DSH 请求。
+
+#### KV Cache 影响
+
+外部轮次会在更早的 DSH 前缀后追加历史。能否复用取决于所选 DSH 提供方及其处理新增消息的普通行为。
+
+<a id="known-limitations-and-deferred-work"></a>
+## 已知限制与延期工作
+
+以下限制描述当前受管提供方实现。
+
+- **仅同步从 DSH 发起的轮次**——Bundle 会同步从 DSH 启动的轮次，但不会 tail 或导入在原生客户端中独立创建的轮次。
+- **没有 Codex Desktop owner**——Codex 使用受管 CLI app-server；Desktop computer use 需要未来的 `attached-native-host` 提供方。
+- **以完成 block 为增量单位**——assistant block 或消息及工具生命周期事件会在追加后显示，但 token 级 delta 不会使用 `assistant/live-chunk`。
+- **图片路径不是持久 attachment**——Codex image item 会保留保存路径与元数据，但不会被接纳进 DSH attachment store。
+- **产品工具使用通用卡片**——除非其他客户端插件注册专用 renderer，否则已映射工具使用标准通用卡片。
+- **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
+- **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
+- **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
+
+<a id="dev-note"></a>
+### 开发备注
+
+<details>
+<summary>维护者的工作上下文</summary>
+
+本节是不具权威性的工作上下文。兼容的扩展包括：同步原生客户端记录、连接 Codex Desktop Host、带结算协调的 token delta 发布，以及生成图片的持久接纳。
+
+</details>

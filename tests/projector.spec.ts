@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest'
+import {
+  ToolCallId,
+  createUserMessage,
+  expandAssistantStream,
+} from '@deepseek-ai/dsh-llm'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { DshTurnProjector, streamForContent } from '../src/projector.ts'
+import { testSession } from './harness.ts'
+
+function user(text: string) {
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'user' },
+  })
+}
+
+describe('DshTurnProjector', () => {
+  it('projects native assistant and tool events into paired replayable DSH events', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-complete')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('fix the file')])
+    projector.accept({
+      type: 'assistant',
+      id: 'native-assistant-1',
+      phase: 'commentary',
+      content: [
+        { type: 'reasoning', text: 'Inspect first.' },
+        {
+          type: 'tool-call',
+          id: ToolCallId('codex:call-1'),
+          name: 'codex.file_change',
+          arguments: '{"path":"a.ts"}',
+        },
+      ],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'call-1',
+      name: 'codex.file_change',
+      arguments: { path: 'a.ts' },
+    })
+    projector.accept({
+      type: 'tool-completed',
+      id: 'call-1',
+      output: 'updated a.ts',
+      isError: false,
+      meta: { federatedHarness: { harness: 'codex' } },
+    })
+    projector.accept({
+      type: 'assistant',
+      id: 'native-assistant-2',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Done.' }],
+      model: 'gpt-test',
+      usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const events = session.snapshotEvents()
+    expect(events.map(event => event.type)).toEqual([
+      'turn/start',
+      'step/start',
+      'user/message',
+      'assistant/message',
+      'tool/call',
+      'tool/result',
+      'step/end',
+      'step/start',
+      'assistant/message',
+      'step/end',
+      'turn/end',
+    ])
+    expect(events.filter(event => event.type === 'assistant/message')).toHaveLength(2)
+    const call = events.find(event => event.type === 'tool/call')
+    const result = events.find(event => event.type === 'tool/result')
+    expect(call?.type === 'tool/call' ? call.data.callId : undefined).toBe('codex:call-1')
+    expect(result?.sourceEventSeqs).toEqual([call?.seq])
+    expect(result?.type === 'tool/result' ? result.data.meta : undefined)
+      .toEqual({ federatedHarness: { harness: 'codex' } })
+    expect(session.deriveMessages().map(message => message.role)).toEqual([
+      'user', 'assistant', 'user', 'assistant',
+    ])
+
+    const replay = Session.create(SessionId('projector-replay'), events)
+    expect(replay.deriveMessages()).toEqual(session.deriveMessages())
+  })
+
+  it('synthesizes an unknown tool call before an orphan native result', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-orphan')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'claude:native')
+
+    projector.begin([user('continue')])
+    projector.accept({ type: 'tool-completed', id: 'late', output: 'late output', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'final',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Recovered.' }],
+    })
+    projector.finish()
+
+    const call = session.snapshotEvents().find(event => event.type === 'tool/call')
+    expect(call?.type === 'tool/call' ? call.data : undefined).toMatchObject({
+      callId: 'claude:late',
+      name: 'claude.unknown',
+    })
+  })
+
+  it('settles every open tool with an error when the provider fails', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-failure')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('run it')])
+    projector.accept({ type: 'tool-started', id: 'cmd', name: 'codex.command_execution', arguments: {} })
+    projector.fail(new Error('native process exited'))
+
+    const result = session.snapshotEvents().find(event => event.type === 'tool/result')
+    const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
+    expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
+    expect(block?.type === 'tool-result' ? block.content : undefined)
+      .toEqual([{ type: 'text', text: expect.stringContaining('native process exited') }])
+    expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
+  })
+
+  it('requires a visible assistant answer before successful settlement', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-empty')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'claude:native')
+    projector.begin([user('answer')])
+    projector.accept({
+      type: 'assistant',
+      id: 'reasoning-only',
+      phase: 'unknown',
+      content: [{ type: 'reasoning', text: 'hidden work' }],
+    })
+
+    expect(() => projector.finish()).toThrow('without an assistant response')
+    projector.fail(new Error('invalid native result'))
+  })
+})
+
+describe('streamForContent', () => {
+  it('records complete blocks, usage, and the finish reason', () => {
+    const records = streamForContent(
+      [{ type: 'text', text: 'hello' }],
+      'stop',
+      { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+    )
+
+    expect(expandAssistantStream(records).map(record => record.chunk.type)).toEqual([
+      'block-start', 'text-delta', 'block-end', 'usage', 'finish',
+    ])
+  })
+})

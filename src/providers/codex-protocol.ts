@@ -1,0 +1,599 @@
+import type { Readable, Writable } from 'node:stream'
+import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
+import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
+import type {
+  HarnessBinding,
+  HarnessEvent,
+  HarnessInteractionBridge,
+  HarnessMode,
+} from '../contracts.ts'
+
+type JsonObject = Record<string, unknown>
+
+/** Configuration applied when a Codex thread is created or resumed. */
+export interface CodexProtocolConfig {
+  readonly cwd: string
+  readonly model?: string
+  readonly sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
+  readonly approvalPolicy: 'untrusted' | 'on-request' | 'never'
+  readonly mode: HarnessMode
+  readonly binding?: HarnessBinding
+  readonly interaction: HarnessInteractionBridge
+  readonly signal: AbortSignal
+  readonly emit: (event: HarnessEvent) => void
+}
+
+/** Native identity returned after the app-server turn settles. */
+export interface CodexProtocolResult {
+  readonly nativeSessionId: string
+  readonly cursor: number
+  readonly model?: string
+  readonly transcriptPath?: string
+  readonly status: 'completed' | 'interrupted'
+}
+
+function object(value: unknown, label: string): JsonObject {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`federated-harness: Codex returned invalid ${label}`)
+  }
+  return value as JsonObject
+}
+
+function string(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`federated-harness: Codex returned invalid ${label}`)
+  }
+  return value
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function json(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? 'null'
+  } catch {
+    return String(value)
+  }
+}
+
+function stringifyToolResult(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value === null || value === undefined) return ''
+  return json(value)
+}
+
+function commandTool(item: JsonObject): { name: string; arguments: unknown } {
+  switch (item.type) {
+    case 'commandExecution':
+      return {
+        name: 'codex.command_execution',
+        arguments: { command: item.command, cwd: item.cwd, source: item.source },
+      }
+    case 'fileChange':
+      return { name: 'codex.file_change', arguments: { changes: item.changes } }
+    case 'mcpToolCall':
+      return {
+        name: `mcp__${String(item.server)}__${String(item.tool)}`,
+        arguments: item.arguments,
+      }
+    case 'dynamicToolCall':
+      return {
+        name: item.namespace == null
+          ? `codex.${String(item.tool)}`
+          : `codex.${String(item.namespace)}.${String(item.tool)}`,
+        arguments: item.arguments,
+      }
+    case 'webSearch':
+      return { name: 'codex.web_search', arguments: { query: item.query, action: item.action } }
+    case 'imageView':
+      return { name: 'codex.image_view', arguments: { path: item.path } }
+    case 'imageGeneration':
+      return {
+        name: 'codex.image_generation',
+        arguments: {
+          revisedPrompt: item.revisedPrompt,
+          transparentBackground: item.transparentBackground,
+        },
+      }
+    case 'collabAgentToolCall':
+      return {
+        name: `codex.${String(item.tool)}`,
+        arguments: {
+          prompt: item.prompt,
+          model: item.model,
+          reasoningEffort: item.reasoningEffort,
+          receiverThreadIds: item.receiverThreadIds,
+        },
+      }
+    case 'subAgentActivity':
+      return {
+        name: 'codex.subagent_activity',
+        arguments: {
+          kind: item.kind,
+          agentPath: item.agentPath,
+          agentThreadId: item.agentThreadId,
+        },
+      }
+    default:
+      return { name: `codex.${String(item.type)}`, arguments: item }
+  }
+}
+
+/** Map a Codex tool item to the provider-neutral start event. */
+export function codexToolStarted(item: JsonObject): HarnessEvent | undefined {
+  if (typeof item.id !== 'string') return
+  if (![
+    'commandExecution',
+    'fileChange',
+    'mcpToolCall',
+    'dynamicToolCall',
+    'webSearch',
+    'imageView',
+    'imageGeneration',
+    'collabAgentToolCall',
+    'subAgentActivity',
+  ].includes(String(item.type))) return
+  const mapped = commandTool(item)
+  return {
+    type: 'tool-started',
+    id: item.id,
+    name: mapped.name,
+    arguments: mapped.arguments,
+  }
+}
+
+/** Map a completed Codex tool item to one DSH result card. */
+export function codexToolCompleted(item: JsonObject): HarnessEvent | undefined {
+  if (typeof item.id !== 'string') return
+  let output: string
+  let isError = false
+  let meta: Record<string, unknown> | undefined
+  switch (item.type) {
+    case 'commandExecution':
+      output = optionalString(item.aggregatedOutput) ?? ''
+      isError = item.status === 'failed' || item.status === 'declined'
+      meta = {
+        federatedHarness: {
+          harness: 'codex',
+          exitCode: item.exitCode ?? null,
+          durationMs: item.durationMs ?? null,
+          cwd: item.cwd ?? null,
+        },
+      }
+      break
+    case 'fileChange':
+      output = json(item.changes ?? [])
+      isError = item.status === 'failed' || item.status === 'declined'
+      meta = { federatedHarness: { harness: 'codex', changes: item.changes ?? [] } }
+      break
+    case 'mcpToolCall':
+      output = item.error == null ? stringifyToolResult(item.result) : stringifyToolResult(item.error)
+      isError = item.error != null || item.status === 'failed'
+      break
+    case 'dynamicToolCall':
+      output = stringifyToolResult(item.contentItems)
+      isError = item.success === false || item.status === 'failed'
+      break
+    case 'webSearch':
+      output = stringifyToolResult(item.results ?? item.action ?? item.query)
+      break
+    case 'imageView':
+      output = `Viewed image ${String(item.path)}`
+      meta = { federatedHarness: { harness: 'codex', artifact: { kind: 'image', path: item.path } } }
+      break
+    case 'imageGeneration': {
+      const savedPath = optionalString(item.savedPath)
+      output = savedPath === undefined
+        ? stringifyToolResult(item.failure ?? item.result)
+        : `Generated image: ${savedPath}\n${stringifyToolResult(item.result)}`
+      isError = item.failure != null || item.status === 'failed'
+      meta = {
+        federatedHarness: {
+          harness: 'codex',
+          artifact: savedPath === undefined ? null : { kind: 'image', path: savedPath },
+          revisedPrompt: item.revisedPrompt ?? null,
+        },
+      }
+      break
+    }
+    case 'collabAgentToolCall':
+      output = json({ status: item.status, agentsStates: item.agentsStates })
+      isError = item.status === 'failed' || item.status === 'interrupted'
+      break
+    case 'subAgentActivity':
+      output = json({ kind: item.kind, agentPath: item.agentPath, agentThreadId: item.agentThreadId })
+      break
+    default:
+      return
+  }
+  return {
+    type: 'tool-completed',
+    id: item.id,
+    output,
+    isError,
+    ...(meta === undefined ? {} : { meta }),
+  }
+}
+
+function assistantContent(item: JsonObject, accumulated?: string): readonly ContentBlock[] | undefined {
+  switch (item.type) {
+    case 'agentMessage': {
+      const text = optionalString(item.text) ?? accumulated
+      return text === undefined ? undefined : [{ type: 'text', text }]
+    }
+    case 'reasoning': {
+      const texts = [
+        ...(Array.isArray(item.summary) ? item.summary : []),
+        ...(Array.isArray(item.content) ? item.content : []),
+      ].filter((value): value is string => typeof value === 'string')
+      const text = texts.join('\n') || accumulated
+      return text === undefined ? undefined : [{ type: 'reasoning', text }]
+    }
+    case 'plan': {
+      const text = optionalString(item.text) ?? accumulated
+      return text === undefined ? undefined : [{ type: 'text', text }]
+    }
+    default:
+      return
+  }
+}
+
+function assistantPhase(value: unknown): 'commentary' | 'final' | 'unknown' {
+  if (value === 'commentary') return 'commentary'
+  if (value === 'final_answer') return 'final'
+  return 'unknown'
+}
+
+function usageFromThread(value: unknown): TokenUsage | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
+  const input = value as JsonObject
+  const total = typeof input.last === 'object' && input.last !== null && !Array.isArray(input.last)
+    ? input.last as JsonObject
+    : input
+  const aggregateInputTokens = typeof total.inputTokens === 'number'
+    ? total.inputTokens
+    : typeof total.input_tokens === 'number' ? total.input_tokens : undefined
+  const outputTokens = typeof total.outputTokens === 'number'
+    ? total.outputTokens
+    : typeof total.output_tokens === 'number' ? total.output_tokens : undefined
+  if (!Number.isFinite(aggregateInputTokens) || !Number.isFinite(outputTokens)) return
+  const cacheReadTokens = typeof total.cachedInputTokens === 'number'
+    ? total.cachedInputTokens
+    : typeof total.cached_input_tokens === 'number' ? total.cached_input_tokens : undefined
+  const cacheWriteTokens = typeof total.cacheWriteInputTokens === 'number'
+    ? total.cacheWriteInputTokens
+    : typeof total.cache_write_input_tokens === 'number' ? total.cache_write_input_tokens : undefined
+  const reasoningTokens = typeof total.reasoningOutputTokens === 'number'
+    ? total.reasoningOutputTokens
+    : typeof total.reasoning_output_tokens === 'number' ? total.reasoning_output_tokens : undefined
+  const providerTotal = typeof total.totalTokens === 'number'
+    ? total.totalTokens
+    : typeof total.total_tokens === 'number' ? total.total_tokens : undefined
+  const read = Number.isFinite(cacheReadTokens) ? cacheReadTokens as number : 0
+  const written = Number.isFinite(cacheWriteTokens) ? cacheWriteTokens as number : 0
+  const inputTokens = Math.max(0, (aggregateInputTokens as number) - read - written)
+  return {
+    inputTokens,
+    outputTokens: outputTokens as number,
+    ...(providerTotal === undefined || !Number.isFinite(providerTotal)
+      ? {}
+      : { totalTokens: providerTotal }),
+    ...(read === 0 ? {} : { cacheReadTokens: read }),
+    ...(written === 0 ? {} : { cacheWriteTokens: written }),
+    ...(reasoningTokens === undefined || !Number.isFinite(reasoningTokens)
+      ? {}
+      : { reasoningTokens }),
+  }
+}
+
+/** Stateful Codex app-server client for one resumed or newly created thread. */
+export class CodexAppServerProtocol {
+  private readonly transport: JsonRpcLineTransport
+  private readonly completed = Promise.withResolvers<JsonObject>()
+  private readonly accumulated = new Map<string, string>()
+  private readonly startedTools = new Set<string>()
+  private threadId: string | undefined
+  private turnId: string | undefined
+  private pendingTurnId: string | undefined
+  private model: string | undefined
+  private transcriptPath: string | undefined
+  private cursor = 0
+  private closed = false
+  private latestUsage: TokenUsage | undefined
+
+  constructor(
+    input: Readable,
+    output: Writable,
+    private readonly config: CodexProtocolConfig,
+  ) {
+    this.transport = new JsonRpcLineTransport(input, output)
+    this.transport.onNotification((method, params) => { this.onNotification(method, params) })
+    this.transport.onRequest((method, params) => this.onRequest(method, params))
+  }
+
+  /** Initialize app-server and attach the configured persistent thread. */
+  async initialize(): Promise<void> {
+    this.transport.start()
+    await this.transport.request('initialize', {
+      clientInfo: { name: 'dsh-federated-harness', title: 'DSH Federated Harness', version: '0.1.0' },
+      capabilities: { experimentalApi: false, requestAttestation: false },
+    }, this.config.signal)
+    this.transport.notify('initialized')
+    await this.transport.flush()
+    const binding = this.config.binding
+    const response = binding === undefined
+      ? await this.transport.request('thread/start', {
+          cwd: this.config.cwd,
+          ephemeral: false,
+          approvalPolicy: this.config.approvalPolicy,
+          approvalsReviewer: 'user',
+          sandbox: this.config.sandbox,
+          ...(this.config.model === undefined ? {} : { model: this.config.model }),
+        }, this.config.signal)
+      : await this.transport.request('thread/resume', {
+          threadId: binding.nativeSessionId,
+          cwd: this.config.cwd,
+          excludeTurns: true,
+          approvalPolicy: this.config.approvalPolicy,
+          approvalsReviewer: 'user',
+          sandbox: this.config.sandbox,
+          ...(this.config.model === undefined ? {} : { model: this.config.model }),
+        }, this.config.signal)
+    const thread = object(object(response, 'thread response').thread, 'thread')
+    this.threadId = string(thread.id, 'thread id')
+    this.model = optionalString(thread.model) ?? this.config.model ?? binding?.model
+    this.transcriptPath = optionalString(thread.path) ?? binding?.transcriptPath
+  }
+
+  /** Start one turn and wait for the matching terminal notification. */
+  async run(prompt: string): Promise<CodexProtocolResult> {
+    const threadId = this.threadId
+    if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
+    const collaborationMode = this.config.mode === 'plan' && this.model !== undefined
+      ? {
+          collaborationMode: {
+            mode: 'plan',
+            settings: { model: this.model, developer_instructions: null },
+          },
+        }
+      : {}
+    const response = object(await this.transport.request('turn/start', {
+      threadId,
+      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      ...collaborationMode,
+    }, this.config.signal), 'turn/start response')
+    const turn = object(response.turn, 'turn/start turn')
+    this.commitTurnId(string(turn.id, 'turn id'))
+    const terminal = await this.completed.promise
+    const status = terminal.status
+    if (status !== 'completed' && status !== 'interrupted') {
+      throw new Error(`federated-harness: Codex turn ended with status ${String(status)}`)
+    }
+    return {
+      nativeSessionId: threadId,
+      cursor: this.cursor,
+      status,
+      ...(this.model === undefined ? {} : { model: this.model }),
+      ...(this.transcriptPath === undefined ? {} : { transcriptPath: this.transcriptPath }),
+    }
+  }
+
+  /** Best-effort native interruption; local process cleanup remains authoritative. */
+  interrupt(): void {
+    if (this.threadId === undefined || this.turnId === undefined || this.closed) return
+    void this.transport.request('turn/interrupt', {
+      threadId: this.threadId,
+      turnId: this.turnId,
+    }).catch(() => {})
+  }
+
+  /** Detach protocol listeners and reject outstanding requests. */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.transport.close()
+  }
+
+  private nextCursor(): void {
+    this.cursor += 1
+  }
+
+  private validateIds(params: JsonObject): void {
+    if (params.threadId !== this.threadId) {
+      throw new Error('federated-harness: Codex request referenced another thread')
+    }
+    if (params.turnId === null || params.turnId === undefined) return
+    const turnId = string(params.turnId, 'server request turn id')
+    if (this.turnId === undefined) {
+      if (this.pendingTurnId !== undefined && this.pendingTurnId !== turnId) {
+        throw new Error('federated-harness: Codex referenced conflicting turns')
+      }
+      this.pendingTurnId = turnId
+      return
+    }
+    if (turnId !== this.turnId) {
+      throw new Error('federated-harness: Codex request referenced another turn')
+    }
+  }
+
+  private commitTurnId(id: string): void {
+    if (this.pendingTurnId !== undefined && this.pendingTurnId !== id) {
+      throw new Error('federated-harness: Codex turn response disagreed with early notifications')
+    }
+    this.turnId = id
+  }
+
+  private ensureApprovalTool(params: JsonObject, name: string, argumentsValue: unknown): void {
+    const itemId = string(params.itemId, 'approval item id')
+    if (this.startedTools.has(itemId)) return
+    this.startedTools.add(itemId)
+    this.config.emit({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
+  }
+
+  private async approval(params: JsonObject, name: string, argumentsValue: unknown): Promise<boolean> {
+    this.validateIds(params)
+    this.ensureApprovalTool(params, name, argumentsValue)
+    const reason = optionalString(params.reason)
+    return await this.config.interaction.approve({
+      nativeCallId: string(params.itemId, 'approval item id'),
+      toolName: name,
+      ...(reason === undefined ? {} : { reason }),
+      arguments: argumentsValue,
+      signal: this.config.signal,
+    })
+  }
+
+  private async onRequest(method: string, params: JsonObject): Promise<unknown> {
+    this.nextCursor()
+    switch (method) {
+      case 'item/commandExecution/requestApproval': {
+        const allowed = await this.approval(
+          params,
+          'codex.command_execution',
+          { command: params.command, cwd: params.cwd, kind: params.kind },
+        )
+        return { decision: allowed ? 'accept' : 'decline' }
+      }
+      case 'item/fileChange/requestApproval': {
+        const allowed = await this.approval(params, 'codex.file_change', { grantRoot: params.grantRoot })
+        return { decision: allowed ? 'accept' : 'decline' }
+      }
+      case 'item/permissions/requestApproval': {
+        const allowed = await this.approval(params, 'codex.permissions', params.permissions)
+        return { permissions: allowed ? params.permissions ?? {} : {}, scope: 'turn' }
+      }
+      case 'item/tool/requestUserInput': {
+        this.validateIds(params)
+        const answers: Record<string, { answers: string[] }> = {}
+        const questions = Array.isArray(params.questions) ? params.questions : []
+        for (const raw of questions) {
+          const question = object(raw, 'user-input question')
+          const id = string(question.id, 'user-input question id')
+          const options = Array.isArray(question.options)
+            ? question.options.flatMap((option): string[] => {
+                const value = object(option, 'user-input option').label
+                return typeof value === 'string' ? [value] : []
+              })
+            : undefined
+          const header = optionalString(question.header)
+          const answer = await this.config.interaction.ask({
+            id,
+            question: string(question.question, 'user-input question'),
+            ...(header === undefined ? {} : { header }),
+            ...(options === undefined ? {} : { options }),
+            signal: this.config.signal,
+          })
+          answers[id] = { answers: [...answer.selected, ...(answer.custom === undefined ? [] : [answer.custom])] }
+        }
+        return { answers }
+      }
+      case 'mcpServer/elicitation/request':
+        this.validateIds(params)
+        return { action: 'decline', content: null, _meta: null }
+      case 'item/tool/call': {
+        this.validateIds(params)
+        const callId = string(params.callId, 'dynamic tool call id')
+        const name = params.namespace == null
+          ? `codex.${String(params.tool)}`
+          : `codex.${String(params.namespace)}.${String(params.tool)}`
+        if (!this.startedTools.has(callId)) {
+          this.startedTools.add(callId)
+          this.config.emit({ type: 'tool-started', id: callId, name, arguments: params.arguments })
+        }
+        const output = 'This managed Codex adapter cannot execute host-supplied dynamic tools. Use an attached native host provider for desktop capabilities.'
+        this.config.emit({ type: 'tool-completed', id: callId, output, isError: true })
+        return { success: false, contentItems: [{ type: 'inputText', text: output }] }
+      }
+      default:
+        throw new Error(`federated-harness: unsupported Codex server request ${JSON.stringify(method)}`)
+    }
+  }
+
+  private appendDelta(itemId: unknown, delta: unknown): void {
+    if (typeof itemId !== 'string' || typeof delta !== 'string') return
+    this.accumulated.set(itemId, `${this.accumulated.get(itemId) ?? ''}${delta}`)
+  }
+
+  private emitStarted(item: JsonObject): void {
+    const mapped = codexToolStarted(item)
+    if (mapped?.type !== 'tool-started') return
+    if (this.startedTools.has(mapped.id)) return
+    this.startedTools.add(mapped.id)
+    this.config.emit(mapped)
+  }
+
+  private emitCompleted(item: JsonObject): void {
+    const id = typeof item.id === 'string' ? item.id : ''
+    const content = assistantContent(item, this.accumulated.get(id))
+    if (content !== undefined && id !== '') {
+      this.config.emit({
+        type: 'assistant',
+        id,
+        phase: assistantPhase(item.phase),
+        content,
+        ...(this.model === undefined ? {} : { model: this.model }),
+        ...(this.latestUsage === undefined ? {} : { usage: this.latestUsage }),
+      })
+      this.accumulated.delete(id)
+      return
+    }
+    const mapped = codexToolCompleted(item)
+    if (mapped !== undefined) this.config.emit(mapped)
+  }
+
+  private onNotification(method: string, params: JsonObject): void {
+    this.nextCursor()
+    if (params.threadId !== undefined && this.threadId !== undefined && params.threadId !== this.threadId) return
+    switch (method) {
+      case 'turn/started': {
+        const turn = object(params.turn, 'turn/started turn')
+        if (this.turnId === undefined) this.pendingTurnId = string(turn.id, 'turn/started id')
+        return
+      }
+      case 'item/agentMessage/delta':
+      case 'item/plan/delta':
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta':
+        this.appendDelta(params.itemId, params.delta)
+        return
+      case 'item/started':
+        this.emitStarted(object(params.item, 'started item'))
+        return
+      case 'item/completed':
+        this.emitCompleted(object(params.item, 'completed item'))
+        return
+      case 'thread/tokenUsage/updated':
+        this.latestUsage = usageFromThread(params.tokenUsage)
+        return
+      case 'turn/completed': {
+        const turn = object(params.turn, 'turn/completed turn')
+        const id = string(turn.id, 'turn/completed id')
+        if (this.turnId === undefined) this.pendingTurnId = id
+        if (this.turnId !== undefined && id !== this.turnId) return
+        this.completed.resolve(turn)
+        return
+      }
+      case 'warning':
+      case 'guardianWarning':
+      case 'configWarning':
+        {
+          const detail = optionalString(params.message)
+        this.config.emit({
+          type: 'status',
+          status: method,
+          ...(detail === undefined ? {} : { detail }),
+        })
+        return
+        }
+      default:
+        return
+    }
+  }
+}
+
+/** Convert a native id to the same branded call id used by the DSH projector. */
+export function codexCallId(nativeId: string): ToolCallId {
+  return ToolCallId(`codex:${nativeId}`)
+}

@@ -1,0 +1,261 @@
+import { randomUUID } from 'node:crypto'
+import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type {
+  ExternalHarnessId,
+  FederatedSessionState,
+  HarnessBinding,
+  HarnessId,
+  HarnessMode,
+} from './contracts.ts'
+
+/** Default workspace-relative directory for state and handoff documents. */
+export const DEFAULT_HANDOFF_ROOT = '.dsh/handoffs'
+
+/** Convert an opaque Session id to one path component without path traversal. */
+function sessionComponent(id: SessionId): string {
+  return encodeURIComponent(String(id))
+}
+
+/** Resolve the configured handoff root against a Session workspace. */
+export function resolveHandoffDirectory(cwd: string, root: string, id: SessionId): string {
+  const base = isAbsolute(root) ? root : resolve(cwd, root)
+  return join(base, sessionComponent(id))
+}
+
+/** Atomically replace an owner-only JSON file in its destination directory. */
+export async function atomicWriteJson(path: string, value: unknown): Promise<void> {
+  const directory = resolve(path, '..')
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const temporary = join(directory, `.${randomUUID()}.tmp`)
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(temporary, 'wx', 0o600)
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await handle.sync()
+    await handle.close()
+    handle = undefined
+    await rename(temporary, path)
+    if (process.platform !== 'win32') {
+      const directoryHandle = await open(directory, 'r')
+      try {
+        await directoryHandle.sync()
+      } finally {
+        await directoryHandle.close()
+      }
+    }
+  } catch (error: unknown) {
+    await handle?.close().catch(() => {})
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+function isHarness(value: unknown): value is HarnessId {
+  return value === 'dsh' || value === 'codex' || value === 'claude'
+}
+
+function isMode(value: unknown): value is HarnessMode {
+  return value === 'default' || value === 'plan'
+}
+
+function binding(value: unknown): HarnessBinding | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
+  const input = value as Record<string, unknown>
+  if (typeof input.nativeSessionId !== 'string' || input.nativeSessionId.length === 0) return
+  if (!Number.isSafeInteger(input.cursor) || (input.cursor as number) < 0) return
+  if (typeof input.updatedAt !== 'string') return
+  if (input.model !== undefined && typeof input.model !== 'string') return
+  if (input.transcriptPath !== undefined && typeof input.transcriptPath !== 'string') return
+  return {
+    nativeSessionId: input.nativeSessionId,
+    cursor: input.cursor as number,
+    updatedAt: input.updatedAt,
+    ...(input.model === undefined ? {} : { model: input.model }),
+    ...(input.transcriptPath === undefined ? {} : { transcriptPath: input.transcriptPath }),
+  }
+}
+
+/** Validate a sidecar read before it can select an executable Harness. */
+export function parseFederatedState(value: unknown, expectedSessionId: string): FederatedSessionState {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('federated-harness: state file must contain an object')
+  }
+  const input = value as Record<string, unknown>
+  if (input.schema !== 'dsh.federated.state.v1') {
+    throw new Error('federated-harness: unsupported state schema')
+  }
+  if (input.dshSessionId !== expectedSessionId) {
+    throw new Error('federated-harness: state file belongs to another DSH session')
+  }
+  if (typeof input.selected !== 'object' || input.selected === null || Array.isArray(input.selected)) {
+    throw new Error('federated-harness: state selection must be an object')
+  }
+  const selected = input.selected as Record<string, unknown>
+  if (!isHarness(selected.harness) || !isMode(selected.mode)) {
+    throw new Error('federated-harness: state selection has an unknown harness or mode')
+  }
+  if (selected.previousHarness !== undefined && !isHarness(selected.previousHarness)) {
+    throw new Error('federated-harness: state selection has an unknown previous harness')
+  }
+  if (typeof input.bindings !== 'object' || input.bindings === null || Array.isArray(input.bindings)) {
+    throw new Error('federated-harness: state bindings must be an object')
+  }
+  const bindingsInput = input.bindings as Record<string, unknown>
+  const codex = binding(bindingsInput.codex)
+  const claude = binding(bindingsInput.claude)
+  if (bindingsInput.codex !== undefined && codex === undefined) {
+    throw new Error('federated-harness: invalid Codex binding')
+  }
+  if (bindingsInput.claude !== undefined && claude === undefined) {
+    throw new Error('federated-harness: invalid Claude binding')
+  }
+  if (typeof input.updatedAt !== 'string') {
+    throw new Error('federated-harness: state updatedAt must be a string')
+  }
+  return {
+    schema: 'dsh.federated.state.v1',
+    dshSessionId: expectedSessionId,
+    selected: {
+      harness: selected.harness,
+      mode: selected.mode,
+      ...(selected.previousHarness === undefined ? {} : { previousHarness: selected.previousHarness }),
+    },
+    bindings: {
+      ...(codex === undefined ? {} : { codex }),
+      ...(claude === undefined ? {} : { claude }),
+    },
+    updatedAt: input.updatedAt,
+  }
+}
+
+/** Serialized sidecar state with per-session write ordering. */
+export class FederatedStateStore {
+  private readonly cache = new Map<string, FederatedSessionState>()
+  private readonly writes = new Map<string, Promise<void>>()
+
+  constructor(
+    private readonly root: string,
+    private readonly defaultHarness: HarnessId,
+    private readonly defaultMode: HarnessMode,
+  ) {}
+
+  /** Return the path of the resumable state document for a Session. */
+  pathFor(cwd: string, id: SessionId): string {
+    return join(resolveHandoffDirectory(cwd, this.root, id), 'state.v1.json')
+  }
+
+  /** Return the handoff document path consumed by external Harnesses. */
+  handoffPathFor(cwd: string, id: SessionId): string {
+    return join(resolveHandoffDirectory(cwd, this.root, id), 'dsh.handoff.v1.json')
+  }
+
+  private fresh(id: SessionId): FederatedSessionState {
+    const now = new Date().toISOString()
+    return {
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: String(id),
+      selected: { harness: this.defaultHarness, mode: this.defaultMode },
+      bindings: {},
+      updatedAt: now,
+    }
+  }
+
+  /** Read and validate state, or create the configured in-memory default. */
+  async read(session: Session): Promise<FederatedSessionState> {
+    const key = String(session.id)
+    const pending = this.writes.get(key)
+    if (pending !== undefined) await pending
+    const cached = this.cache.get(key)
+    if (cached !== undefined) return cached
+    const cwd = session.header.cwd
+    if (cwd === undefined) {
+      const value = this.fresh(session.id)
+      this.cache.set(key, value)
+      return value
+    }
+    let raw: string
+    try {
+      raw = await readFile(this.pathFor(cwd, session.id), 'utf8')
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      const value = this.fresh(session.id)
+      this.cache.set(key, value)
+      return value
+    }
+    const value = parseFederatedState(JSON.parse(raw), key)
+    this.cache.set(key, value)
+    return value
+  }
+
+  /** Serialize one state transition after every earlier write for the Session. */
+  async update(
+    session: Session,
+    mutate: (current: FederatedSessionState) => FederatedSessionState,
+  ): Promise<FederatedSessionState> {
+    const cwd = session.header.cwd
+    if (cwd === undefined) {
+      throw new Error('federated-harness: external Harness selection requires a Session workspace')
+    }
+    const key = String(session.id)
+    const previous = this.writes.get(key) ?? Promise.resolve()
+    let result!: FederatedSessionState
+    const write = previous.catch(() => {}).then(async () => {
+      const current = this.cache.get(key) ?? await this.readUnqueued(session)
+      result = mutate(current)
+      await atomicWriteJson(this.pathFor(cwd, session.id), result)
+      this.cache.set(key, result)
+    })
+    this.writes.set(key, write)
+    try {
+      await write
+      return result
+    } finally {
+      if (this.writes.get(key) === write) this.writes.delete(key)
+    }
+  }
+
+  private async readUnqueued(session: Session): Promise<FederatedSessionState> {
+    const cached = this.cache.get(String(session.id))
+    if (cached !== undefined) return cached
+    const cwd = session.header.cwd
+    if (cwd === undefined) return this.fresh(session.id)
+    try {
+      const raw = await readFile(this.pathFor(cwd, session.id), 'utf8')
+      return parseFederatedState(JSON.parse(raw), String(session.id))
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.fresh(session.id)
+      throw error
+    }
+  }
+
+  /** Select a Harness and preserve the preceding selection for handoff metadata. */
+  select(session: Session, harness: HarnessId, mode: HarnessMode): Promise<FederatedSessionState> {
+    return this.update(session, current => ({
+      ...current,
+      selected: {
+        harness,
+        mode,
+        previousHarness: current.selected.harness,
+      },
+      updatedAt: new Date().toISOString(),
+    }))
+  }
+
+  /** Commit one provider-issued binding after a completed or interrupted turn. */
+  bind(
+    session: Session,
+    harness: ExternalHarnessId,
+    value: HarnessBinding,
+  ): Promise<FederatedSessionState> {
+    return this.update(session, current => ({
+      ...current,
+      selected: current.selected.harness === harness
+        ? { ...current.selected, previousHarness: harness }
+        : current.selected,
+      bindings: { ...current.bindings, [harness]: value },
+      updatedAt: new Date().toISOString(),
+    }))
+  }
+}

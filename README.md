@@ -1,0 +1,207 @@
+---
+description: "Install a DSH Session router that continues work through native Codex or Claude Code sessions while DSH remains the shared transcript and client display center."
+kind: "package-bundle"
+---
+
+# dsh-federated-harness
+
+English | [中文](README.zh.md)
+
+## Summary
+
+Install `dsh-federated-harness` when one DeepSeek Harness Session must switch between DSH, Codex, and Claude Code without reducing every product to a third-party model API. The `/harness` command selects the Harness and `default` or `plan` mode for the next turn. Codex and Claude Code retain native sessions, settings, tools, MCP integrations, approvals, and questions, while their assistant and tool activity becomes standard DSH Session events. Connected DSH clients therefore share one durable chat timeline and interaction UI.
+
+## Table of Contents
+
+- [Use this Bundle](#use-this-bundle)
+- [Understand the Implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-bundle"></a>
+## Use this Bundle
+
+Use this Bundle in a DSH Profile that provides the normal Session, agent-loop, commands, subprocess, and desired interaction and client services. Loading the Bundle registers the router; Codex or Claude Code starts only when an external turn is selected.
+
+### Install
+
+Install a local checkout into a Profile, inspect the composed row, and start the Profile:
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-federated-harness
+dsh --profile web --dump-config
+dsh --profile web
+```
+
+Remove it with `dsh plugin --profile web remove dsh-federated-harness`. The package pins `@openai/codex@0.153.4` and `@anthropic-ai/claude-agent-sdk@0.3.263`; the official packages select their matching native platform payloads.
+
+### Select a Harness and mode
+
+Run one of these commands from the DSH composer. The selection applies to the next accepted turn in that Session and survives Host restarts through a workspace sidecar.
+
+```text
+/harness
+/harness codex default
+/harness claude plan
+/harness dsh default
+```
+
+`/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
+
+### Configure the Bundle row
+
+The Bundle inserts row `federated-harness`. A later Profile patch can replace that row and supply deployment settings:
+
+```yaml
+- id: federated-harness
+  name: dsh-federated-harness
+  config:
+    defaultHarness: dsh
+    defaultMode: default
+    handoffRoot: .dsh/handoffs
+    maxHistoryMessages: 200
+    codex:
+      enabled: true
+      sandbox: workspace-write
+      approvalPolicy: on-request
+      disposeGraceMs: 3000
+    claude:
+      enabled: true
+      permissionMode: default
+      disposeGraceMs: 3000
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `defaultHarness` | `dsh` | Initial Session route: `dsh`, `codex`, or `claude` |
+| `defaultMode` | `default` | Initial collaboration mode: `default` or `plan` |
+| `handoffRoot` | `.dsh/handoffs` | Absolute or workspace-relative owner of handoff and state files |
+| `maxHistoryMessages` | `200` | Maximum prior DSH model-history messages copied into one handoff |
+| `codex.enabled` | `true` | Register Codex when the subprocess service is available |
+| `codex.model` | native setting | Optional non-empty native model override |
+| `codex.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
+| `codex.sandbox` | `workspace-write` | Native `read-only`, `workspace-write`, or `danger-full-access` sandbox |
+| `codex.approvalPolicy` | `on-request` | Native `untrusted`, `on-request`, or `never` approval policy |
+| `claude.enabled` | `true` | Register Claude Code when the subprocess service is available |
+| `claude.model` | native setting | Optional non-empty native model override |
+| `claude.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
+| `claude.permissionMode` | `default` | Native permission mode outside federated plan mode |
+| `*.disposeGraceMs` | `3000` | Grace between managed process termination tiers |
+
+An external default must have its provider enabled. The Profile must provide `ctx.subprocess` before an external provider becomes selectable. Native authentication, product homes, settings, project instructions, Skills, hooks, and MCP configuration remain product-owned; this Bundle does not copy or rewrite them.
+
+### What DSH clients receive
+
+For an external turn, the router appends the accepted user message, synthetic DSH step boundaries, provider-complete assistant messages, tool calls, and tool results directly to the root DSH Session. Each append uses normal Session publication, so existing Web and mobile clients receive standard Chat and tool cards. Supported approval and question callbacks use the existing DSH interaction services.
+
+### Files and recovery
+
+The default paths are `.dsh/handoffs/<session-id>/dsh.handoff.v1.json` and `.dsh/handoffs/<session-id>/state.v1.json`. The handoff contains bounded DSH history, complete current input, routing metadata, native bindings, capability metadata, and the workspace authority rule. The state file retains the selected Harness, mode, and one native binding per product. Writes are atomic and owner-only on POSIX systems.
+
+If a provider fails after a native tool starts, the projector writes an error result for every unfinished tool and closes the synthetic step before propagating the failure. A completed external turn without visible assistant text is rejected. The workspace and Git state remain authoritative because native tools can change files before cancellation or failure; this Bundle does not roll back those changes.
+
+-----
+
+<a id="understand-the-implementation"></a>
+## Understand the Implementation
+
+<details>
+<summary>Implementation details</summary>
+
+### Federated Session ownership
+
+The DSH Session is the shared durable transcript and client synchronization source. Codex and Claude Code keep separate native Session identities because their contexts, settings, tools, and resume behavior remain product-owned. The workspace and Git state are the file authority. Two sidecar documents connect these owners without changing the released DSH Session JSONL format.
+
+```text
+DSH root Session
+├── DSH turns and standard Session events
+├── Codex native thread binding
+└── Claude Code native session binding
+```
+
+### Turn routing
+
+The router joins `agent/pre-step` after downstream listeners accept or rewrite input. A DSH route returns that decision unchanged. An external route writes the handoff, runs one native turn, projects ordered provider events, persists the returned native binding, and returns an empty enter decision so the DSH model does not execute the same request again. The normal agent loop still owns `turn/start` and `turn/end`.
+
+### Product adapters
+
+Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed.
+
+Claude Code uses the official Agent SDK with `persistSession: true`, resumes the retained native session id, and routes every SDK-spawned CLI process through DSH subprocess ownership. Its mapper handles assistant text, thinking, tool use, tool results, terminal results, usage, permission denials, and selected status messages. `canUseTool` and MCP elicitation use DSH approval and question services.
+
+### Projection and process lifetime
+
+The projector emits standard model-history and tool lifecycle events. Native ids become `codex:<native-id>` or `claude:<native-id>` tool-call ids, and each `tool/result` references its exact `tool/call`. Assistant messages contain compact DSH stream records and provider replay metadata. Teardown closes the product protocol, requests managed termination, waits for the process range to exit, and drains the provider handle.
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## Further Exploration
+
+- [Architecture decision](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md) — ownership, event projection, alternatives, and extension path.
+- [Source entry](src/index.ts) — configuration schema and provider composition.
+- [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
+- [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
+
+-----
+
+<a id="model-experience"></a>
+## Model Experience
+
+### External Harness request
+
+#### What the model sees
+
+Codex or Claude Code receives a short continuation prompt that points to `dsh.handoff.v1.json`. The product reads bounded DSH history and complete current input from that document, then continues inside its retained native Session and the current workspace. The selected mode also uses a native product option where supported.
+
+#### Token effect
+
+The external product pays for its native context plus handoff content. The DSH model does not receive a duplicate request for that routed turn.
+
+#### KV Cache effect
+
+Native cache reuse remains product-owned because the Bundle resumes the product Session instead of rebuilding it as a third-party API conversation.
+
+### DSH continuation after an external turn
+
+#### What the model sees
+
+After the user selects DSH again, the next DSH request derives history from the same root Session and includes projected external assistant messages and tool results. Provider-only status frames do not become model context.
+
+#### Token effect
+
+Projected user, assistant, and tool-result messages add to later DSH input like ordinary Session history. Native hidden state and unprojected protocol messages do not enter the DSH request.
+
+#### KV Cache effect
+
+The external turn appends history after the earlier DSH prefix. Reuse depends on the selected DSH provider and its normal handling of appended messages.
+
+<a id="known-limitations-and-deferred-work"></a>
+## Known Limitations and Deferred Work
+
+These limits describe the current managed-provider implementation.
+
+- **DSH-originated turns only** — the Bundle synchronizes turns started from DSH and does not tail or import turns created independently in native clients.
+- **No Codex Desktop owner** — Codex uses the managed CLI app-server; Desktop computer use requires a future `attached-native-host` provider.
+- **Completed-block incrementality** — assistant blocks or messages and tool lifecycle events appear after append, but token-level deltas do not use `assistant/live-chunk`.
+- **Image paths are not durable attachments** — Codex image items retain saved paths and metadata but are not admitted into the DSH attachment store.
+- **Generic product tool cards** — mapped tools use standard generic cards unless another client plugin registers a specialized renderer.
+- **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
+- **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
+- **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.
+
+<a id="dev-note"></a>
+### Dev Note
+
+<details>
+<summary>Working context for maintainers</summary>
+
+This section is non-authoritative working context. Compatible extensions include native-client transcript synchronization, an attached Codex Desktop host, token-delta publication with settlement reconciliation, and durable admission of generated images.
+
+</details>

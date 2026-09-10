@@ -1,0 +1,137 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import Include from '@deepseek-ai/cordis-plugin-include'
+import Loader from '@deepseek-ai/cordis-plugin-loader'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
+import SubprocessRuntime, {
+  type SubprocessHandle,
+  type SubprocessSpawnSpec,
+  type SubprocessTerminalHandle,
+  type SubprocessTerminalSpawnSpec,
+} from '@deepseek-ai/dsh-subprocess'
+import * as FederatedHarnessPlugin from '../src/index.ts'
+import { testAgent, testSession } from './harness.ts'
+
+let root: string | undefined
+let context: Context | undefined
+
+afterEach(async () => {
+  await context?.fiber.dispose()
+  context = undefined
+  if (root !== undefined) await rm(root, { recursive: true, force: true })
+  root = undefined
+})
+
+class TestSubprocess extends SubprocessRuntime {
+  resolveExecutable(): Promise<string> {
+    return Promise.reject(new Error('not used by the Loader composition test'))
+  }
+
+  spawn(_spec: SubprocessSpawnSpec): SubprocessHandle {
+    throw new Error('not used by the Loader composition test')
+  }
+
+  spawnTerminal(_spec: SubprocessTerminalSpawnSpec): Promise<SubprocessTerminalHandle> {
+    return Promise.reject(new Error('not used by the Loader composition test'))
+  }
+}
+
+const TestSubprocessPlugin = {
+  name: 'test-subprocess',
+  apply(ctx: Context): void {
+    new TestSubprocess(ctx)
+  },
+}
+
+async function boot(pluginConfig: readonly string[]): Promise<Context> {
+  root = await mkdtemp(join(tmpdir(), 'dsh-federated-loader-'))
+  const configPath = join(root, 'cordis.yml')
+  await writeFile(configPath, [
+    "- name: '@deepseek-ai/dsh-commands'",
+    '- name: test-subprocess',
+    '- name: dsh-federated-harness',
+    ...pluginConfig.length === 0 ? [] : ['  config:', ...pluginConfig],
+    '',
+  ].join('\n'))
+
+  const ctx = new Context()
+  context = ctx
+  ctx.baseUrl = pathToFileURL(root).href + '/'
+  await ctx.plugin(Loader)
+  ctx.loader.builtins.include = Include
+  const modules = new Map<string, unknown>([
+    ['@deepseek-ai/dsh-commands', CommandRuntime],
+    ['test-subprocess', TestSubprocessPlugin],
+    ['dsh-federated-harness', FederatedHarnessPlugin],
+  ])
+  ctx.loader.internal = {
+    version: 'v2',
+    async import(specifier: string) {
+      if (!modules.has(specifier)) throw new Error(`unexpected Loader import: ${specifier}`)
+      return modules.get(specifier)
+    },
+  } as unknown as NonNullable<typeof ctx.loader.internal>
+  await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
+  await ctx.loader.await()
+  return ctx
+}
+
+describe('real Loader composition', () => {
+  it('loads both providers and exposes the Session-scoped /harness command', async () => {
+    const ctx = await boot([
+      '    defaultHarness: dsh',
+      '    defaultMode: default',
+      '    handoffRoot: .federated',
+      '    codex:',
+      '      enabled: true',
+      '    claude:',
+      '      enabled: true',
+    ])
+
+    const unloaded = [...ctx.loader.entries()]
+      .filter(entry => entry.fiber === undefined && !entry.disabled)
+      .map(entry => entry.options.name)
+    expect(unloaded).toEqual([])
+    expect(ctx.federatedHarness.list().map(provider => provider.id)).toEqual(['codex', 'claude'])
+
+    const session = testSession(root!, 'loader-command')
+    const agent = testAgent(ctx, session)
+    const execution = await ctx.commands.execute(
+      agent,
+      '/harness codex plan',
+      [],
+      new AbortController().signal,
+    )
+    expect(execution?.result).toMatchObject({
+      kind: 'success',
+      text: expect.stringContaining('Current Harness: codex'),
+    })
+    expect(execution?.result.text).toContain('Mode: plan')
+    expect(execution?.result.text).toContain('Codex capabilities:')
+    expect(execution?.result.text).toContain('Claude Code capabilities:')
+  })
+
+  it('fails during Loader activation when an external default is disabled', async () => {
+    await expect(boot([
+      '    defaultHarness: codex',
+      '    codex:',
+      '      enabled: false',
+      '    claude:',
+      '      enabled: false',
+    ])).rejects.toThrow('defaultHarness codex requires codex.enabled')
+  })
+
+  it('fails schema validation for an invalid history bound', async () => {
+    await expect(boot([
+      '    maxHistoryMessages: 0',
+    ])).rejects.toThrow(/maxHistoryMessages/u)
+  })
+
+  it('keeps the function-plugin namespace free of a default export', () => {
+    expect('default' in FederatedHarnessPlugin).toBe(false)
+  })
+})

@@ -1,0 +1,106 @@
+{
+  "name": "dsh-federated-harness",
+  "version": "0.1.0",
+  "description": "Federated Codex and Claude Code sessions inside DeepSeek Harness",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/index.js.map",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "README.i18n.yaml",
+    ".agents/notes/**/*.md",
+    ".agents/notes/**/*.yaml",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "pnpm run build",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check": "pnpm run typecheck && pnpm run test && pnpm run build"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "codex",
+    "claude-code"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2",
+    "@deepseek-ai/dsh-agent": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-commands": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-plan-mode": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-sdk-protocol": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-session": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-subprocess": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-timeout": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-user-approval": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-user-questions": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-util-values": "^0.1.5-alpha.1",
+    "@deepseek-ai/schemastery": "^3.18.2"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-commands": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-plan-mode": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-user-approval": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-user-questions": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.263",
+    "@openai/codex": "0.153.4"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "link:../../vendor/cordis",
+    "@deepseek-ai/cordis-plugin-include": "link:../../vendor/include",
+    "@deepseek-ai/cordis-plugin-loader": "link:../../vendor/loader",
+    "@deepseek-ai/dsh-agent": "link:../../packages/core/agent",
+    "@deepseek-ai/dsh-commands": "link:../../packages/interaction/commands",
+    "@deepseek-ai/dsh-llm": "link:../../packages/llm/llm",
+    "@deepseek-ai/dsh-plan-mode": "link:../../packages/plan/plan-mode",
+    "@deepseek-ai/dsh-sdk-protocol": "link:../../packages/sdk/protocol",
+    "@deepseek-ai/dsh-session": "link:../../packages/core/session",
+    "@deepseek-ai/dsh-subprocess": "link:../../packages/subprocess/subprocess",
+    "@deepseek-ai/dsh-timeout": "link:../../packages/util/timeout",
+    "@deepseek-ai/dsh-user-approval": "link:../../packages/interaction/user-approval",
+    "@deepseek-ai/dsh-user-questions": "link:../../packages/interaction/user-questions",
+    "@deepseek-ai/dsh-util-values": "link:../../packages/util/values",
+    "@deepseek-ai/schemastery": "link:../../vendor/schemastery",
+    "@types/node": "^22.20.0",
+    "esbuild": "0.25.12",
+    "typescript": "^6.0.3",
+    "vite-tsconfig-paths": "^6.1.1",
+    "vitest": "^4.1.8"
+  }
+}
