@@ -68,6 +68,71 @@ function stringifyToolResult(value: unknown): string {
   return json(value)
 }
 
+/** Split one unified diff body into DSH's pre/post text pair. */
+function unifiedDiffText(diff: string): { oldText: string; newText: string } {
+  const oldLines: string[] = []
+  const newLines: string[] = []
+  for (const line of diff.split('\n')) {
+    if (
+      line.startsWith('@@')
+      || line.startsWith('---')
+      || line.startsWith('+++')
+      || line.startsWith('diff ')
+      || line.startsWith('index ')
+      || line.startsWith('new file')
+      || line.startsWith('deleted file')
+    ) continue
+    if (line.startsWith('+')) {
+      newLines.push(line.slice(1))
+      continue
+    }
+    if (line.startsWith('-')) {
+      oldLines.push(line.slice(1))
+      continue
+    }
+    const text = line.startsWith(' ') ? line.slice(1) : line
+    oldLines.push(text)
+    newLines.push(text)
+  }
+  return { oldText: oldLines.join('\n'), newText: newLines.join('\n') }
+}
+
+/** One Codex file change row, converted into the diff card's own hunk shape. */
+function fileChangeHunk(change: unknown): { path: string; oldText: string | null; newText: string } | undefined {
+  if (typeof change !== 'object' || change === null || Array.isArray(change)) return
+  const entry = change as Record<string, unknown>
+  const path = typeof entry.path === 'string' && entry.path !== '' ? entry.path : undefined
+  if (path === undefined) return
+  const kind = typeof entry.kind === 'object' && entry.kind !== null
+    ? (entry.kind as Record<string, unknown>).type
+    : undefined
+  const text = unifiedDiffText(typeof entry.diff === 'string' ? entry.diff : '')
+  return {
+    path,
+    oldText: kind === 'add' ? null : text.oldText,
+    newText: kind === 'delete' ? '' : text.newText,
+  }
+}
+
+/**
+ * Project one Codex `fileChange` item onto DSH's `write`/`edit` card shape.
+ * DSH's diff card keys on those tool names and reads `file_path` plus the
+ * pre/post text, so the aggregates consumed here are per-change diffs.
+ */
+function fileChangeTool(item: JsonObject): { name: string; arguments: unknown } {
+  const changes = Array.isArray(item.changes) ? item.changes : []
+  const first = changes.map(fileChangeHunk).find(hunk => hunk !== undefined)
+  if (first === undefined) {
+    return { name: 'edit', arguments: { file_path: '', old_string: '', new_string: '' } }
+  }
+  return first.oldText === null
+    ? { name: 'write', arguments: { file_path: first.path, content: first.newText } }
+    : {
+        name: 'edit',
+        arguments: { file_path: first.path, old_string: first.oldText, new_string: first.newText },
+      }
+}
+
 function commandTool(item: JsonObject): { name: string; arguments: unknown } {
   switch (item.type) {
     case 'commandExecution':
@@ -85,7 +150,7 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
         },
       }
     case 'fileChange':
-      return { name: 'codex.file_change', arguments: { changes: item.changes } }
+      return fileChangeTool(item)
     case 'mcpToolCall':
       return {
         name: `mcp__${String(item.server)}__${String(item.tool)}`,
@@ -184,11 +249,18 @@ export function codexToolCompleted(item: JsonObject): HarnessEvent | undefined {
         },
       }
       break
-    case 'fileChange':
+    case 'fileChange': {
       output = json(item.changes ?? [])
       isError = item.status === 'failed' || item.status === 'declined'
-      meta = { federatedHarness: { harness: 'codex', changes: item.changes ?? [] } }
+      const diffs = (Array.isArray(item.changes) ? item.changes : [])
+        .map(fileChangeHunk)
+        .filter(hunk => hunk !== undefined)
+      meta = {
+        federatedHarness: { harness: 'codex', changes: item.changes ?? [] },
+        ...(diffs.length === 0 ? {} : { diffs }),
+      }
       break
+    }
     case 'mcpToolCall':
       output = item.error == null ? stringifyToolResult(item.result) : stringifyToolResult(item.error)
       isError = item.error != null || item.status === 'failed'
