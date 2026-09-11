@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
-import type { HarnessEvent } from '../src/contracts.ts'
+import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
 import {
   CodexAppServerProtocol,
   codexToolCompleted,
@@ -225,6 +225,81 @@ describe('CodexAppServerProtocol', () => {
         transcriptPath: '/tmp/codex-session.jsonl',
         status: 'completed',
       })
+    } finally {
+      protocol.close()
+      server.close()
+      clientInput.destroy()
+      clientOutput.destroy()
+    }
+  })
+
+  it('forwards mid-turn input to the active turn and refuses it once the turn settles', async () => {
+    const clientInput = new PassThrough()
+    const clientOutput = new PassThrough()
+    const server = new JsonRpcLineTransport(clientOutput, clientInput)
+    const steered: Array<Record<string, unknown>> = []
+    let releaseTurn: () => void = () => {}
+    // The fake turn stays open until the steering request arrives, so the test
+    // steers a genuinely live turn rather than an already settled one.
+    const turnReleased = new Promise<void>((resolve) => { releaseTurn = resolve })
+
+    server.onRequest(async (method, params) => {
+      switch (method) {
+        case 'initialize':
+          return { userAgent: 'fake-codex' }
+        case 'thread/start':
+          return { thread: { id: 'thread-steer', model: 'gpt-test' } }
+        case 'turn/start': {
+          void turnReleased.then(() => {
+            server.notify('item/completed', {
+              threadId: 'thread-steer',
+              turnId: 'turn-steer',
+              item: { id: 'message-1', type: 'agentMessage', phase: 'final_answer', text: 'Steered.' },
+            })
+            server.notify('turn/completed', {
+              threadId: 'thread-steer',
+              turn: { id: 'turn-steer', status: 'completed' },
+            })
+          })
+          return { turn: { id: 'turn-steer' } }
+        }
+        case 'turn/steer':
+          steered.push(params)
+          releaseTurn()
+          return {}
+        default:
+          throw new Error(`unexpected request ${method}`)
+      }
+    })
+    server.start()
+
+    const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      cwd: '/workspace',
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+      mode: 'default',
+      interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+      signal: new AbortController().signal,
+      emit: () => {},
+    })
+
+    try {
+      await protocol.initialize()
+      let steer: HarnessSteerSink | undefined
+      const running = protocol.run('start the refactor', [], sink => { steer = sink })
+      await vi.waitFor(() => { expect(steer).toBeDefined() })
+      await steer?.({ text: 'also update the docs', images: [] })
+      await expect(running).resolves.toMatchObject({ status: 'completed' })
+
+      expect(steered).toEqual([{
+        threadId: 'thread-steer',
+        expectedTurnId: 'turn-steer',
+        input: [{ type: 'text', text: 'also update the docs', text_elements: [] }],
+      }])
+      // The sink lives only as long as its turn: a later message belongs to
+      // the next DSH step, which the runtime restores from the inbox.
+      await expect(steer?.({ text: 'too late', images: [] })).rejects
+        .toThrow(/no active turn to steer/u)
     } finally {
       protocol.close()
       server.close()

@@ -167,6 +167,27 @@ export interface HarnessInteractionBridge {
   }): Promise<{ readonly selected: readonly string[]; readonly custom?: string }>
 }
 
+/** One mid-turn user message forwarded into a product's active turn. */
+export interface HarnessSteerMessage {
+  readonly text: string
+  /** Images attached to that message, already decoded by the attachment service. */
+  readonly images: readonly HarnessTurnImage[]
+}
+
+/**
+ * Deliver one mid-turn user message into the product's active turn. A rejection
+ * returns the message to the DSH inbox, where the next step consumes it as an
+ * ordinary turn, so no input is lost when the product refuses it.
+ */
+export type HarnessSteerSink = (message: HarnessSteerMessage) => Promise<void>
+
+/**
+ * Registration the runtime hands a provider for one turn. A provider that can
+ * accept input while its turn runs calls it with its own sink once the native
+ * turn exists; a provider that cannot leaves mid-turn input to the next step.
+ */
+export type HarnessSteeringRegistrar = (sink: HarnessSteerSink) => void
+
 /** Inputs for one external turn. */
 export interface HarnessTurnRequest {
   readonly agent: Agent
@@ -191,6 +212,8 @@ export interface HarnessTurnRequest {
   readonly signal: AbortSignal
   readonly interaction: HarnessInteractionBridge
   readonly emit: (event: HarnessEvent) => void
+  /** Steering channel this turn offers; see {@link HarnessSteeringRegistrar}. */
+  readonly steering: HarnessSteeringRegistrar
 }
 
 /** One decoded image handed to an external product's own image input. */

@@ -17,6 +17,7 @@ import type {
   HarnessProvider,
   HarnessProviderInfo,
   HarnessModelInfo,
+  HarnessTurnImage,
   HarnessTurnRequest,
   HarnessTurnResult,
 } from '../contracts.ts'
@@ -45,6 +46,7 @@ export function claudeProviderInfo(models: readonly HarnessModelInfo[], defaultM
     { id: 'approvals', availability: 'bridged', detail: 'canUseTool requests use the DSH approval UI and audit log.' },
     { id: 'mcp-elicitation', availability: 'bridged', detail: 'Form and URL elicitations are presented through DSH user questions.' },
     { id: 'subagents', availability: 'native', detail: 'Claude Task/subagent activity stays inside the native session and its tool lifecycle is projected.' },
+    { id: 'mid-turn-steering', availability: 'native', detail: 'A message sent while a turn runs joins the active Claude Code query.' },
     { id: 'native-dialogs', availability: 'conditional', detail: 'Unknown native dialog kinds remain fail-closed until a typed DSH renderer is registered.' },
   ],
   models,
@@ -69,29 +71,79 @@ function claudeEffort(value: string | undefined): ClaudeEffort | undefined {
 const MODEL_PROBE_TIMEOUT_MS = 30_000
 
 /**
- * Build the SDK prompt for one turn: plain text while the product continues
- * its own session, or a streaming user message when images travel with it.
+ * Build one SDK user message carrying a prompt and any attached images.
+ * @param text - Message text.
+ * @param images - Attached images, already decoded.
+ * @returns The SDK user message for this input.
  */
-function claudePrompt(request: HarnessTurnRequest): string | AsyncIterable<SDKUserMessage> {
-  if (request.images.length === 0) return request.prompt
-  const content = [
-    { type: 'text' as const, text: request.prompt },
-    ...request.images.map(image => ({
-      type: 'image' as const,
-      source: {
-        type: 'base64' as const,
-        media_type: image.mediaType as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp',
-        data: Buffer.from(image.data).toString('base64'),
-      },
-    })),
-  ]
-  return (async function* () {
-    yield {
-      type: 'user' as const,
-      parent_tool_use_id: null,
-      message: { role: 'user' as const, content },
+function claudeUserMessage(text: string, images: readonly HarnessTurnImage[]): SDKUserMessage {
+  return {
+    type: 'user',
+    parent_tool_use_id: null,
+    message: {
+      role: 'user',
+      content: [
+        { type: 'text' as const, text },
+        ...images.map(image => ({
+          type: 'image' as const,
+          source: {
+            type: 'base64' as const,
+            media_type: image.mediaType as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp',
+            data: Buffer.from(image.data).toString('base64'),
+          },
+        })),
+      ],
+    },
+  }
+}
+
+/**
+ * Streaming prompt that stays open while one turn runs, so a message the user
+ * sends mid-turn joins the same Claude Code query instead of waiting for the
+ * next DSH step.
+ */
+export class ClaudeTurnInput implements AsyncIterable<SDKUserMessage> {
+  private readonly queued: SDKUserMessage[] = []
+  private wake: (() => void) | undefined
+  private closed = false
+
+  /**
+   * @param first - The turn's own message, yielded before any steering.
+   */
+  constructor(private readonly first: SDKUserMessage) {}
+
+  /**
+   * Queue one mid-turn user message for the running query.
+   * @param message - Message to hand the product.
+   * @throws {Error} once the query stopped accepting input for this turn.
+   */
+  push(message: SDKUserMessage): void {
+    if (this.closed) {
+      throw new Error('federated-harness: Claude Code stopped accepting input for this turn')
     }
-  })()
+    this.queued.push(message)
+    this.wake?.()
+  }
+
+  /** Stop accepting input; the query finishes after the queued messages. */
+  close(): void {
+    this.closed = true
+    this.wake?.()
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<SDKUserMessage> {
+    yield this.first
+    for (;;) {
+      const next = this.queued.shift()
+      if (next !== undefined) {
+        yield next
+        continue
+      }
+      if (this.closed) return
+      await new Promise<void>(resolve => { this.wake = resolve })
+      this.wake = undefined
+    }
+  }
 }
 
 function parseJsonObject(value: string | undefined): ElicitationContent | undefined {
@@ -261,11 +313,19 @@ export class ClaudeManagedProvider implements HarnessProvider {
     }
 
     let terminal: SDKResultMessage | undefined
+    const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images))
     try {
-      queryHandle = query({ prompt: claudePrompt(request), options })
+      request.steering(async (message) => {
+        input.push(claudeUserMessage(message.text, message.images))
+      })
+      queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
         for (const event of mapper.accept(message)) request.emit(event)
-        if (message.type === 'result') terminal = message
+        if (message.type !== 'result') continue
+        terminal = message
+        // This turn is done: input pushed after the result belongs to the next
+        // DSH step, which is why the sink refuses it from here on.
+        input.close()
       }
       if (terminal === undefined) {
         throw new Error('federated-harness: Claude Code ended without a terminal result')

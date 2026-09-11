@@ -55,12 +55,13 @@ Run one of these commands from the DSH composer. The selection applies to the ne
 
 Use `@native` as the model argument to clear an explicit external override and return to the provider's native default.
 
-The Web client replaces the composer model seat with a federated selector. It shows the active Harness, model, and reasoning effort in one chip and opens a card that drills into the Harness, mode, model, and effort lists. DSH keeps the normal DSH model catalog; Codex and Claude Code list the models their own interface reports. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
+The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, and an inline slider over the effort levels that model advertises, so choosing a Harness is what chooses the models on offer. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
 When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
 
 External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again.
 
 A Session hands off to a product only when the route changed or that product has no native session yet, and only when the Session already holds conversation worth carrying: the first message of a brand-new Session is forwarded like any other. Later turns are forwarded as the user's own message, so the product keeps its own conversation instead of re-reading a handoff document every time. Images attached in the composer travel with the turn: Codex receives inline image input, and Claude Code receives base64 image blocks.
+A message sent while an external turn is still running reaches the product's own same-turn input rather than waiting for the next step: Codex takes it through `turn/steer` on the active turn and Claude Code through the streaming query input. That message leaves the DSH inbox and appears in the transcript where it was sent, and one turn stays one turn. When the product refuses it — the turn settled first, or the turn kind takes no same-turn input — the message returns to the inbox and runs as its own turn, so no input is lost.
 
 `/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
 
@@ -160,9 +161,9 @@ The router joins `agent/pre-step` after downstream listeners accept or rewrite i
 
 ### Product adapters
 
-Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed.
+Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed. A later user message reaches the live turn through `turn/steer`, and an interrupt settles that turn locally after a grace period so stopping never waits on a silent app server.
 
-Claude Code uses the official Agent SDK with `persistSession: true`, resumes the retained native session id, and routes every SDK-spawned CLI process through DSH subprocess ownership. Its mapper handles assistant text, thinking, tool use, tool results, terminal results, usage, permission denials, and selected status messages. `canUseTool` and MCP elicitation use DSH approval and question services.
+Claude Code uses the official Agent SDK with `persistSession: true`, resumes the retained native session id, and routes every SDK-spawned CLI process through DSH subprocess ownership. Its mapper handles assistant text, thinking, tool use, tool results, terminal results, usage, permission denials, and selected status messages. `canUseTool` and MCP elicitation use DSH approval and question services. Its prompt is a streaming input, so a later user message joins the running query and the input closes once the product reports its result.
 
 ### Projection and process lifetime
 
@@ -176,6 +177,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 ## Further Exploration
 
 - [Architecture decision](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md) — ownership, event projection, alternatives, and extension path.
+- [Mid-turn steering decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md) — the per-turn steering seam and its inbox fallback.
 - [Source entry](src/index.ts) — configuration schema and provider composition.
 - [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
 - [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
@@ -220,9 +222,10 @@ These limits describe the current managed-provider implementation.
 
 - **DSH-originated turns only** — the Bundle synchronizes turns started from DSH and does not tail or import turns created independently in native clients.
 - **No Codex Desktop owner** — Codex uses the managed CLI app-server; Desktop computer use requires a future `attached-native-host` provider.
-- **Completed-block incrementality** — assistant blocks or messages and tool lifecycle events appear after append, but token-level deltas do not use `assistant/live-chunk`.
+- **Text streams, reasoning settles late** — native text deltas publish as transient DSH live chunks that the settled assistant message replaces, while reasoning text and tool items appear once the product settles them.
 - **Image paths are not durable attachments** — Codex image items retain saved paths and metadata but are not admitted into the DSH attachment store.
-- **Generic product tool cards** — mapped tools use standard generic cards unless another client plugin registers a specialized renderer.
+- **Mapped tool cards** — native tools map onto DSH's own `bash`, `read`, `edit`, `write`, `grep`, `glob`, `web_search`, and `web_fetch` cards, and Codex file changes render as the diff card; product-only tools fall back to a generic card.
+- **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
 - **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.

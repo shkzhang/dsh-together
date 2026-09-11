@@ -7,6 +7,8 @@ import type {
   HarnessEvent,
   HarnessInteractionBridge,
   HarnessMode,
+  HarnessSteerMessage,
+  HarnessSteeringRegistrar,
   HarnessTurnImage,
 } from '../contracts.ts'
 
@@ -66,6 +68,23 @@ function stringifyToolResult(value: unknown): string {
   if (typeof value === 'string') return value
   if (value === null || value === undefined) return ''
   return json(value)
+}
+
+/**
+ * Build the app-server user input for one prompt or mid-turn message.
+ * @param text - Message text.
+ * @param images - Attached images, already decoded.
+ * @returns App-server input items; the server accepts inline data URLs, so
+ *   attached images need no temporary files on disk.
+ */
+function turnInput(text: string, images: readonly HarnessTurnImage[]): JsonObject[] {
+  return [
+    { type: 'text', text, text_elements: [] },
+    ...images.map(image => ({
+      type: 'image',
+      url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`,
+    })),
+  ]
 }
 
 /** Split one unified diff body into DSH's pre/post text pair. */
@@ -395,6 +414,7 @@ export class CodexAppServerProtocol {
   private transcriptPath: string | undefined
   private cursor = 0
   private closed = false
+  private turnActive = false
   private latestUsage: TokenUsage | undefined
 
   constructor(
@@ -441,8 +461,19 @@ export class CodexAppServerProtocol {
     this.transcriptPath = optionalString(thread.path) ?? binding?.transcriptPath
   }
 
-  /** Start one turn and wait for the matching terminal notification. */
-  async run(prompt: string, images: readonly HarnessTurnImage[] = []): Promise<CodexProtocolResult> {
+  /**
+   * Start one turn and wait for the matching terminal notification.
+   * @param prompt - Turn prompt.
+   * @param images - Attached images, already decoded.
+   * @param steering - Registrar that receives the sink for mid-turn messages
+   *   once the app server has issued the active turn id.
+   * @returns Native identity and terminal status of the turn.
+   */
+  async run(
+    prompt: string,
+    images: readonly HarnessTurnImage[] = [],
+    steering?: HarnessSteeringRegistrar,
+  ): Promise<CodexProtocolResult> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
     const collaborationMode = this.config.mode === 'plan' && this.model !== undefined
@@ -455,21 +486,15 @@ export class CodexAppServerProtocol {
       : {}
     const response = object(await this.transport.request('turn/start', {
       threadId,
-      input: [
-        { type: 'text', text: prompt, text_elements: [] },
-        // The app server accepts inline data URLs for image input, so attached
-        // images need no temporary files on disk.
-        ...images.map(image => ({
-          type: 'image' as const,
-          url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`,
-        })),
-      ],
+      input: turnInput(prompt, images),
       ...collaborationMode,
       ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
     }, this.config.signal), 'turn/start response')
     const turn = object(response.turn, 'turn/start turn')
     this.commitTurnId(string(turn.id, 'turn id'))
-    const terminal = await this.completed.promise
+    this.turnActive = true
+    steering?.(message => this.steer(message))
+    const terminal = await this.completed.promise.finally(() => { this.turnActive = false })
     const status = terminal.status
     if (status !== 'completed' && status !== 'interrupted') {
       throw new Error(`federated-harness: Codex turn ended with status ${String(status)}`)
@@ -481,6 +506,25 @@ export class CodexAppServerProtocol {
       ...(this.model === undefined ? {} : { model: this.model }),
       ...(this.transcriptPath === undefined ? {} : { transcriptPath: this.transcriptPath }),
     }
+  }
+
+  /**
+   * Forward one user message into the active turn.
+   * @param message - Mid-turn text and images.
+   * @throws {Error} when the turn already settled, no turn is active, or the
+   *   app server refuses same-turn input (for example a non-steerable turn).
+   */
+  async steer(message: HarnessSteerMessage): Promise<void> {
+    const threadId = this.threadId
+    const turnId = this.turnId ?? this.pendingTurnId
+    if (this.closed || !this.turnActive || threadId === undefined || turnId === undefined) {
+      throw new Error('federated-harness: Codex has no active turn to steer')
+    }
+    await this.transport.request('turn/steer', {
+      threadId,
+      expectedTurnId: turnId,
+      input: turnInput(message.text, message.images),
+    }, this.config.signal)
   }
 
   /** Best-effort native interruption; local process cleanup remains authoritative. */

@@ -45,6 +45,7 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
     { id: 'web-search', availability: 'native', detail: 'Codex app-server web search items are projected as DSH tools.' },
     { id: 'approvals', availability: 'bridged', detail: 'Codex approval requests use the DSH approval UI and audit log.' },
     { id: 'user-input', availability: 'bridged', detail: 'Codex structured questions use the DSH question UI.' },
+    { id: 'mid-turn-steering', availability: 'native', detail: 'A message sent while a turn runs is forwarded into the active Codex turn.' },
     { id: 'image-generation', availability: 'conditional', detail: 'Native app-server image generation is retained when the selected Codex account exposes it; saved paths are projected into DSH.' },
     { id: 'computer-use', availability: 'unavailable', detail: 'Managed CLI has no Codex Desktop computer-use host; an attached native-host provider is required.' },
   ],
@@ -187,7 +188,7 @@ export class CodexManagedProvider implements HarnessProvider {
       await protocol.initialize().catch((error: unknown) => {
         throw describeStartFailure(error, request.binding)
       })
-      const result = await protocol.run(request.prompt, request.images)
+      const result = await protocol.run(request.prompt, request.images, request.steering)
       return {
         status: result.status,
         binding: {

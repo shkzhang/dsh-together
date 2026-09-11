@@ -55,12 +55,13 @@ dsh --profile web
 
 模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
-Web 客户端会替换 composer 中的模型座位：一个 chip 显示当前 Harness、模型与思考强度，打开的卡片可以逐层选择 Harness、模式、模型和思考强度。DSH 使用正常的 DSH 模型目录；Codex 与 Claude Code 列出各自接口返回的模型。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名，以及覆盖该模型公布的思考强度档位的内联滑块，因此选择 Harness 就等于选择可用的模型集合。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
+用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，或该轮类型不接受同轮输入——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
 
@@ -160,9 +161,9 @@ DSH root Session
 
 ### 产品适配器
 
-Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。
+Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。
 
-Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。
+Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
 ### 投影与进程生命周期
 
@@ -176,6 +177,7 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 ## 进一步探索
 
 - [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md)——归属、事件投影、替代方案与扩展路径。
+- [同轮引导决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md)——每轮的 steering 接缝及其 inbox 回退。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
@@ -220,9 +222,10 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 
 - **仅同步从 DSH 发起的轮次**——Bundle 会同步从 DSH 启动的轮次，但不会 tail 或导入在原生客户端中独立创建的轮次。
 - **没有 Codex Desktop owner**——Codex 使用受管 CLI app-server；Desktop computer use 需要未来的 `attached-native-host` 提供方。
-- **以完成 block 为增量单位**——assistant block 或消息及工具生命周期事件会在追加后显示，但 token 级 delta 不会使用 `assistant/live-chunk`。
+- **正文流式、reasoning 后置**——原生文本 delta 以 DSH 临时 live chunk 发布，产品落定的 assistant 消息会替换它；reasoning 文本与工具项仍只在产品落定后出现。
 - **图片路径不是持久 attachment**——Codex image item 会保留保存路径与元数据，但不会被接纳进 DSH attachment store。
-- **产品工具使用通用卡片**——除非其他客户端插件注册专用 renderer，否则已映射工具使用标准通用卡片。
+- **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片；仅产品自有的工具回退到通用卡片。
+- **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。

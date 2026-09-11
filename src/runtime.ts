@@ -19,6 +19,7 @@ import type {
   HarnessMode,
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessSteerSink,
   HarnessTurnImage,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
@@ -418,6 +419,36 @@ export class FederatedHarnessRuntime extends Service {
         },
       },
     )
+    // A message the user sends while this turn runs arrives as next-step
+    // inbox input. A product that accepts steering takes it inside the same
+    // turn, so the message leaves the inbox and the transcript owns it;
+    // otherwise it stays queued and the next step runs it as its own turn.
+    let steer: HarnessSteerSink | undefined
+    const forwardSteer = (sink: HarnessSteerSink): void => { steer = sink }
+    const watchSteer = this.ctx.on('agent/inbox/inserted', (event) => {
+      if (event.agent !== payload.agent) return
+      const sink = steer
+      if (sink === undefined) return
+      const message = event.message
+      if (!payload.agent.inbox.nextStep.some(pending => pending.id === message.id)) return
+      payload.agent.inbox.remove(message.id)
+      void (async () => {
+        try {
+          const images = await this.collectImages([message], payload.signal)
+          await sink({ text: userMessageText([message]), images })
+          projector.steer(message)
+        } catch (error: unknown) {
+          // A refused or already finished native turn must not swallow input:
+          // the message returns to the inbox and runs as its own turn.
+          payload.agent.inbox.prepend('next-step', message)
+          this.ctx.logger.warn(
+            'federated-harness: %s did not accept mid-turn input: %s',
+            harness,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      })()
+    })
     try {
       projector.begin(decision.messages)
       let prompt: string
@@ -450,6 +481,7 @@ export class FederatedHarnessRuntime extends Service {
         signal: payload.signal,
         interaction: this.interaction(payload.agent, projector),
         emit: event => { projector.accept(event) },
+        steering: forwardSteer,
       })
       projector.finish()
       await this.state.bind(payload.agent.session, harness, result.binding)
@@ -468,6 +500,8 @@ export class FederatedHarnessRuntime extends Service {
         )
       }
       throw error
+    } finally {
+      watchSteer()
     }
   }
 }

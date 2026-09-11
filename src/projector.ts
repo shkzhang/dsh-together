@@ -204,6 +204,17 @@ export class DshTurnProjector {
     }
   }
 
+  /**
+   * Append one user message that the product accepted inside the running turn.
+   * The message is already away from the inbox, so the transcript owns it.
+   * @param message - identified user content the product accepted as steering.
+   */
+  steer(message: UserMessage): void {
+    if (!this.began) throw new Error('federated-harness: projector cannot steer before it began')
+    this.openStep()
+    this.session.append('user/message', message, { surfaceOp: 'append' })
+  }
+
   /** Close the last complete step after a successful provider turn. */
   finish(): void {
     if (this.tools.size > 0) {
