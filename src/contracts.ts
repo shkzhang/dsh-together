@@ -26,6 +26,8 @@ export interface HarnessSelection {
 export interface HarnessBinding {
   readonly nativeSessionId: string
   readonly cursor: number
+  /** Native turn the last DSH turn produced; an edit reverts from here. */
+  readonly turnId?: string
   readonly model?: string
   readonly transcriptPath?: string
   readonly updatedAt: string
@@ -48,6 +50,14 @@ export interface FederatedSessionState {
    * product. A route change sets it; completing one external turn clears it.
    */
   readonly handoffRequired?: boolean
+  /**
+   * Edit queued by `/harness edit`: the next turn of that Harness replaces the
+   * native turn instead of following it.
+   */
+  readonly pendingEdit?: {
+    readonly harness: ExternalHarnessId
+    readonly turnId: string
+  }
   readonly updatedAt: string
 }
 
@@ -198,6 +208,11 @@ export interface HarnessTurnRequest {
   readonly model?: string
   /** Explicit reasoning effort selected in the Harness UI, if any. */
   readonly effort?: string
+  /**
+   * Native turn this request replaces rather than continues. A product that can
+   * drop a turn (Codex `thread/revert`) does so before starting this one.
+   */
+  readonly replacesTurnId?: string
   /**
    * Prompt text for this turn: the handoff prompt when the product has to pick
    * up DSH history, otherwise the user's own message text.

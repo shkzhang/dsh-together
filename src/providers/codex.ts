@@ -202,11 +202,17 @@ export class CodexManagedProvider implements HarnessProvider {
         if (owned === undefined) throw describeStartFailure(error, request.binding)
         return owned
       }
+      // An edited message replaces the turn it rewrote instead of stacking on
+      // top of it, so the product's next request cannot see both.
+      if (request.replacesTurnId !== undefined && request.binding !== undefined) {
+        await protocol.revert(request.binding.nativeSessionId, request.replacesTurnId)
+      }
       const result = await protocol.run(request.prompt, request.images, request.steering)
       return {
         status: result.status,
         binding: {
           nativeSessionId: result.nativeSessionId,
+          turnId: result.turnId,
           cursor: (request.binding?.cursor ?? 0) + result.cursor,
           updatedAt: new Date().toISOString(),
           ...(result.model === undefined ? {} : { model: result.model }),

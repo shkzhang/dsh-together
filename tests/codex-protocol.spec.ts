@@ -147,6 +147,8 @@ describe('CodexAppServerProtocol', () => {
           })
           return { turn: { id: turnId } }
         }
+        case 'thread/revert':
+          return {}
         default:
           throw new Error(`unexpected request ${method}`)
       }
@@ -175,6 +177,10 @@ describe('CodexAppServerProtocol', () => {
       await protocol.initialize()
       const result = await protocol.run('continue from handoff')
       await nativeFlow
+      // An edit rewrites history instead of stacking a second request on it.
+      await protocol.revert('thread-1', 'turn-1')
+      expect(requests.find(request => request.method === 'thread/revert')?.params)
+        .toEqual({ threadId: 'thread-1', beforeTurnId: 'turn-1' })
 
       expect(notifications).toContain('initialized')
       expect(requests.find(request => request.method === 'thread/resume')?.params)
@@ -220,6 +226,7 @@ describe('CodexAppServerProtocol', () => {
       })
       expect(result).toEqual({
         nativeSessionId: 'thread-1',
+        turnId: 'turn-1',
         cursor: 6,
         model: 'gpt-test',
         transcriptPath: '/tmp/codex-session.jsonl',

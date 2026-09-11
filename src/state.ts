@@ -71,11 +71,13 @@ function binding(value: unknown): HarnessBinding | undefined {
   if (!Number.isSafeInteger(input.cursor) || (input.cursor as number) < 0) return
   if (typeof input.updatedAt !== 'string') return
   if (input.model !== undefined && typeof input.model !== 'string') return
+  if (input.turnId !== undefined && typeof input.turnId !== 'string') return
   if (input.transcriptPath !== undefined && typeof input.transcriptPath !== 'string') return
   return {
     nativeSessionId: input.nativeSessionId,
     cursor: input.cursor as number,
     updatedAt: input.updatedAt,
+    ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.transcriptPath === undefined ? {} : { transcriptPath: input.transcriptPath }),
   }
@@ -121,6 +123,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   const bindingsInput = input.bindings as Record<string, unknown>
   const codex = binding(bindingsInput.codex)
   const claude = binding(bindingsInput.claude)
+  const pendingEdit = pendingEditOf(input.pendingEdit)
   if (bindingsInput.codex !== undefined && codex === undefined) {
     throw new Error('federated-harness: invalid Codex binding')
   }
@@ -152,8 +155,18 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     },
     ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
     ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),
+    ...(pendingEdit === undefined ? {} : { pendingEdit }),
     updatedAt: input.updatedAt,
   }
+}
+
+/** Validate one queued edit before the next turn may act on it. */
+function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
+  const input = value as Record<string, unknown>
+  if (!isExternalHarness(input.harness)) return
+  if (typeof input.turnId !== 'string' || input.turnId.length === 0) return
+  return { harness: input.harness, turnId: input.turnId }
 }
 
 /** Serialized sidecar state with per-session write ordering. */
@@ -285,16 +298,22 @@ export class FederatedStateStore {
     session: Session,
     harness: ExternalHarnessId,
     value: HarnessBinding,
+    options: { readonly clearsEdit?: boolean } = {},
   ): Promise<FederatedSessionState> {
-    return this.update(session, current => ({
-      ...current,
-      selected: current.selected.harness === harness
-        ? { ...current.selected, previousHarness: harness }
-        : current.selected,
-      bindings: { ...current.bindings, [harness]: value },
-      lastRunHarness: harness,
-      handoffRequired: false,
-      updatedAt: new Date().toISOString(),
-    }))
+    return this.update(session, (current) => {
+      // A completed turn consumes the queued edit; the sidecar drops the key
+      // entirely so a later read cannot resurrect it.
+      const { pendingEdit: _consumed, ...carried } = current
+      return {
+        ...(options.clearsEdit === true ? carried : current),
+        selected: current.selected.harness === harness
+          ? { ...current.selected, previousHarness: harness }
+          : current.selected,
+        bindings: { ...current.bindings, [harness]: value },
+        lastRunHarness: harness,
+        handoffRequired: false,
+        updatedAt: new Date().toISOString(),
+      }
+    })
   }
 }

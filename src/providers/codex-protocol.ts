@@ -32,6 +32,8 @@ export interface CodexProtocolConfig {
 /** Native identity returned after the app-server turn settles. */
 export interface CodexProtocolResult {
   readonly nativeSessionId: string
+  /** Native turn id this run produced, retained for a later edit. */
+  readonly turnId: string
   readonly cursor: number
   readonly model?: string
   readonly transcriptPath?: string
@@ -531,7 +533,8 @@ export class CodexAppServerProtocol {
       ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
     }, this.config.signal), 'turn/start response')
     const turn = object(response.turn, 'turn/start turn')
-    this.commitTurnId(string(turn.id, 'turn id'))
+    const turnId = string(turn.id, 'turn id')
+    this.commitTurnId(turnId)
     this.turnActive = true
     steering?.(message => this.steer(message))
     const terminal = await this.completed.promise.finally(() => { this.turnActive = false })
@@ -541,6 +544,7 @@ export class CodexAppServerProtocol {
     }
     return {
       nativeSessionId: threadId,
+      turnId,
       cursor: this.cursor,
       status,
       ...(this.model === undefined ? {} : { model: this.model }),
@@ -598,6 +602,17 @@ export class CodexAppServerProtocol {
       })
     }
     return turns
+  }
+
+  /**
+   * Drop every turn from `beforeTurnId` onward, so the next turn replaces the
+   * conversation from there instead of continuing it. File changes stay as they
+   * are: Codex rewrites history, never the workspace.
+   * @param threadId - Resumed thread whose durable history is rewritten.
+   * @param beforeTurnId - Turn excluded from the replacement, with every later turn.
+   */
+  async revert(threadId: string, beforeTurnId: string): Promise<void> {
+    await this.transport.request('thread/revert', { threadId, beforeTurnId }, this.config.signal)
   }
 
   /** Best-effort native interruption; local process cleanup remains authoritative. */

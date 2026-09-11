@@ -6,7 +6,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -57,6 +57,33 @@ function isHarness(value: string): value is HarnessId {
 
 function isMode(value: string): value is HarnessMode {
   return value === 'default' || value === 'plan'
+}
+
+/**
+ * Recognize `/harness edit <text>`.
+ * @param rawInput - Command text after the command name.
+ * @returns The replacement text, or undefined when the input is not an edit.
+ */
+export function parseEditCommand(rawInput: string): string | undefined {
+  const match = /^\s*edit(?:\s+([\s\S]*))?$/u.exec(rawInput)
+  return match === null ? undefined : (match[1] ?? '').trim()
+}
+
+/**
+ * The person's most recent message on the Session's current surface. Injected
+ * context is user-role too, but never editable.
+ * @param session - Session whose surface is read.
+ * @returns That message, or undefined when the Session has none.
+ */
+export function lastUserMessage(session: Agent['session']): UserMessage | undefined {
+  const nodes = [...session.surface.nodes].sort((left, right) => left - right)
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const seq = nodes[index]
+    if (seq === undefined) continue
+    const event = session.eventAt(seq)
+    if (event?.type === 'user/message' && event.data.source.kind === 'user') return event.data
+  }
+  return undefined
 }
 
 /** Join the text blocks of the accepted user messages into one prompt. */
@@ -144,9 +171,11 @@ export class FederatedHarnessRuntime extends Service {
     ctx.inject(['commands'], (commandCtx) => {
       commandCtx.commands.register({
         name: 'harness',
-        description: 'Show or select the Harness and collaboration mode for this Session',
-        input: { hint: '[dsh|codex|claude] [default|plan]' },
+        description: 'Show or select the Harness and mode, or edit the last message and send it again',
+        input: { hint: '[dsh|codex|claude] [default|plan] | edit <text>' },
         handler: async ({ agent, rawInput }) => {
+          const replacement = parseEditCommand(rawInput)
+          if (replacement !== undefined) return await this.editLastTurn(agent, replacement)
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
           try {
@@ -272,6 +301,50 @@ export class FederatedHarnessRuntime extends Service {
     const levels = info?.reasoningEfforts
     if (levels === undefined || levels.length === 0) return effort
     return levels.some(level => level.id === effort) ? effort : info?.defaultReasoningEffort
+  }
+
+  /**
+   * Send the user's last message again with replacement text. The Session log
+   * stays append-only — the edited message is a new turn — and a product that
+   * can rewrite its own history drops the turn being replaced before the next
+   * request, so the model never sees both versions.
+   * @param agent - Agent whose last message is edited.
+   * @param text - Replacement text.
+   * @returns Command outcome shown in the transcript.
+   */
+  private async editLastTurn(agent: Agent, text: string): Promise<{ kind: 'success' | 'error'; text: string }> {
+    if (text.length === 0) {
+      return { kind: 'error', text: 'federated-harness: /harness edit needs the replacement text' }
+    }
+    if (agent.status === 'running') {
+      return { kind: 'error', text: 'federated-harness: stop the running turn before editing its message' }
+    }
+    const previous = lastUserMessage(agent.session)
+    if (previous === undefined) {
+      return { kind: 'error', text: 'federated-harness: this Session has no user message to edit' }
+    }
+    const state = await this.state.read(agent.session)
+    const harness = state.selected.harness
+    const rewrite = harness === 'dsh' ? undefined : state.bindings[harness]?.turnId
+    if (rewrite !== undefined) {
+      await this.state.update(agent.session, current => ({
+        ...current,
+        pendingEdit: { harness: harness as ExternalHarnessId, turnId: rewrite },
+        updatedAt: new Date().toISOString(),
+      }))
+    }
+    agent.followup(createUserMessage({
+      // Attachments ride along; only the text is rewritten.
+      content: [{ type: 'text', text }, ...previous.content.filter(block => block.type !== 'text')],
+      source: { kind: 'user' },
+    }))
+    return {
+      kind: 'success',
+      text: `federated-harness: re-sending the edited message through ${harness}`
+        + (rewrite === undefined
+          ? ' — this turn is appended, not rewritten'
+          : ` — ${harness} rewrites the turn it replaces`),
+    }
   }
 
   private describe(agent: Agent, state: FederatedSessionState): string {
@@ -451,6 +524,10 @@ export class FederatedHarnessRuntime extends Service {
     })
     try {
       projector.begin(decision.messages)
+      // A queued edit makes this turn replace the product's last one.
+      const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
+        ? state.pendingEdit
+        : undefined
       let prompt: string
       if (needsHandoff) {
         const document = createHandoffDocument({
@@ -473,6 +550,7 @@ export class FederatedHarnessRuntime extends Service {
         mode: state.selected.mode,
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
+        ...(pendingEdit === undefined ? {} : { replacesTurnId: pendingEdit.turnId }),
         prompt,
         images,
         currentMessages: decision.messages,
@@ -484,7 +562,9 @@ export class FederatedHarnessRuntime extends Service {
         steering: forwardSteer,
       })
       projector.finish()
-      await this.state.bind(payload.agent.session, harness, result.binding)
+      await this.state.bind(payload.agent.session, harness, result.binding, {
+        clearsEdit: pendingEdit !== undefined,
+      })
       payload.signal.throwIfAborted()
       if (result.status === 'interrupted') {
         throw new Error(`federated-harness: ${provider.info.name} interrupted the turn`)
