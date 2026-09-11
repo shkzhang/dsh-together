@@ -111,6 +111,46 @@ describe('DshTurnProjector', () => {
     })
   })
 
+  it('keeps one narration-plus-tool Step to a single assistant message', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-narration')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('read the file')])
+    // Codex reports narration and the following command as separate items; the
+    // chat surface keeps only the last message of a Step, so both must land in
+    // that Step's single message.
+    projector.accept({
+      type: 'assistant',
+      id: 'narration',
+      phase: 'commentary',
+      content: [{ type: 'text', text: 'Reading the file now.' }],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'cmd-1',
+      name: 'codex.command_execution',
+      arguments: { command: 'sed -n 1,20p hello.txt' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'cmd-1', output: 'Hello 1', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'final',
+      phase: 'final',
+      content: [{ type: 'text', text: 'It says Hello 1.' }],
+    })
+    projector.finish()
+
+    const messages = session.snapshotEvents().filter(event => event.type === 'assistant/message')
+    expect(messages).toHaveLength(2)
+    const blocks = messages[0]?.type === 'assistant/message' ? messages[0].data.message.content : []
+    expect(blocks.map(block => block.type)).toEqual(['text', 'tool-call'])
+    expect(blocks[0]).toMatchObject({ type: 'text', text: 'Reading the file now.' })
+    expect(blocks[1]).toMatchObject({ type: 'tool-call', id: 'codex:cmd-1', name: 'codex.command_execution' })
+    const order = session.snapshotEvents().map(event => event.type)
+    expect(order.indexOf('assistant/message')).toBeLessThan(order.indexOf('tool/call'))
+  })
+
   it('settles every open tool with an error when the provider fails', () => {
     const session = testSession('/tmp/federated-projector', 'projector-failure')
     session.append('turn/start', { turn: 1 })

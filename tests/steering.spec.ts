@@ -170,8 +170,12 @@ describe('mid-turn steering', () => {
       'start the refactor',
       'also update the docs',
     ])
+    // Both native messages landed in the Step that was still open, so the Step
+    // carries them as its own ordered text blocks.
     expect(session.snapshotEvents().flatMap(event =>
-      event.type === 'assistant/message' ? [textOf(event.data.message)] : [])).toEqual([
+      event.type === 'assistant/message'
+        ? event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+        : [])).toEqual([
       'Refactoring the loader.',
       'Docs updated.',
     ])

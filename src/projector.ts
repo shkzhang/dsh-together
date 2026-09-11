@@ -104,6 +104,15 @@ export class DshTurnProjector {
   private open = false
   private began = false
   private visibleResponse = false
+  // One Step publishes one assistant message: DSH's chat surface keeps only
+  // the last message of a Step, so content a product reports as several items
+  // has to merge into that Step's single message before it is appended.
+  private unflushed: ContentBlock[] = []
+  private published = false
+  private stepNativeId: string | undefined
+  private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
+  private stepModel: string | undefined
+  private stepUsage: HarnessAssistantEvent['usage']
   private readonly representedCalls = new Set<string>()
   private readonly tools = new Map<string, ToolTrace>()
   private liveAttempt: LlmAttemptId | undefined
@@ -223,6 +232,7 @@ export class DshTurnProjector {
     if (!this.visibleResponse) {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
+    this.publishStep()
     this.closeLive()
     this.closeStep()
   }
@@ -239,6 +249,9 @@ export class DshTurnProjector {
       })
     }
     this.tools.clear()
+    // A cancelled turn keeps the narrator text it already produced, so the
+    // interrupted Step still explains what the product did before the stop.
+    this.publishStep()
     this.closeLive()
     this.closeStep()
   }
@@ -259,6 +272,12 @@ export class DshTurnProjector {
     this.session.append('step/end', { turn: this.turn, step: this.step })
     this.open = false
     this.step += 1
+    this.unflushed = []
+    this.published = false
+    this.stepNativeId = undefined
+    this.stepPhase = 'unknown'
+    this.stepModel = undefined
+    this.stepUsage = undefined
   }
 
   private assistant(event: HarnessAssistantEvent): void {
@@ -273,8 +292,32 @@ export class DshTurnProjector {
       this.visibleResponse = true
     }
     for (const block of content) {
-      if (block.type === 'tool-call') this.representedCalls.add(String(block.id))
+      if (block.type !== 'tool-call') continue
+      const id = String(block.id)
+      if (this.representedCalls.has(id)) continue
+      this.representedCalls.add(id)
     }
+    this.unflushed.push(...content)
+    this.stepNativeId = event.id
+    this.stepPhase = event.phase
+    if (event.model !== undefined) this.stepModel = event.model
+    if (event.usage !== undefined) this.stepUsage = event.usage
+  }
+
+  /**
+   * Publish the open Step's accumulated content as its assistant message. The
+   * first publish covers the Step; content that arrives afterwards belongs to
+   * a new Step, so the Step's single message is never overwritten.
+   */
+  private publishStep(): void {
+    if (this.unflushed.length === 0) return
+    const content = this.unflushed
+    this.unflushed = []
+    if (this.published) {
+      this.closeStep()
+      this.openStep()
+    }
+    this.published = true
     const hasTools = content.some(block => block.type === 'tool-call')
     this.lastAssistantSeq = this.session.append('assistant/message', {
       turn: this.turn,
@@ -283,17 +326,17 @@ export class DshTurnProjector {
         content: [...content],
         source: {
           provider: `federated/${this.harness}`,
-          model: event.model ?? this.fallbackModel,
+          model: this.stepModel ?? this.fallbackModel,
           replayState: {
             schema: 'dsh.federated.replay.v1',
             harness: this.harness,
-            nativeMessageId: event.id,
-            phase: event.phase,
+            nativeMessageId: this.stepNativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
+            phase: this.stepPhase,
           },
         },
       }),
-      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', event.usage),
-      ...(event.usage === undefined ? {} : { usage: event.usage }),
+      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage),
+      ...(this.stepUsage === undefined ? {} : { usage: this.stepUsage }),
     }, { surfaceOp: 'append' }).seq
   }
 
@@ -303,13 +346,11 @@ export class DshTurnProjector {
     const callId = this.callIdFor(event.id)
     const argumentsText = json(event.arguments)
     if (!this.representedCalls.has(String(callId))) {
-      this.assistant({
-        type: 'assistant',
-        id: `synthetic-tool-${event.id}`,
-        phase: 'unknown',
-        content: [{ type: 'tool-call', id: callId, name: event.name, arguments: argumentsText }],
-      })
+      this.representedCalls.add(String(callId))
+      this.unflushed.push({ type: 'tool-call', id: callId, name: event.name, arguments: argumentsText })
     }
+    this.stepNativeId ??= `synthetic-tool-${event.id}`
+    this.publishStep()
     const call = this.session.append('tool/call', {
       turn: this.turn,
       step: this.step,
@@ -329,7 +370,10 @@ export class DshTurnProjector {
     if (tool === undefined) throw new Error('federated-harness: failed to synthesize a native tool call')
     this.appendToolResult(tool, event)
     this.tools.delete(event.id)
-    if (this.tools.size === 0) this.closeStep()
+    if (this.tools.size === 0) {
+      this.publishStep()
+      this.closeStep()
+    }
   }
 
   private appendToolResult(tool: ToolTrace, event: HarnessToolCompletedEvent): void {
