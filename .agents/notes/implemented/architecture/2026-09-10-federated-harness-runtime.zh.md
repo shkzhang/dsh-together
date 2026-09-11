@@ -18,7 +18,7 @@ Status: implemented
 
 Codex 使用锁定的 `@openai/codex` app-server 协议与持久 `thread/start` 或 `thread/resume`。Claude Code 使用官方 Agent SDK 和持久 session，并把 SDK 启动的每个进程都交给 `ctx.subprocess`。两个提供方都保留原生配置与身份验证。其审批和结构化输入回调会在可用时使用 DSH approval 与 question 服务。
 
-Projector 会分配带提供方前缀的工具 id，把每个结果与准确的调用序号配对，嵌入完整 assistant stream 记录，并拒绝没有可见 assistant 文本的原生成功轮次。提供方失败时，会先为未完成工具写入错误结果并关闭合成 step，再传播失败。Sidecar 写入按 Session 串行执行，通过原子 rename 发布，并在 POSIX 系统上仅允许 owner 访问。
+Projector 会分配带提供方前缀的工具 id，把每个结果与准确的调用序号配对，嵌入完整 assistant stream 记录，并拒绝没有可见 assistant 文本的原生成功轮次。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，而在这条消息之后到达的内容会开启下一个 step；DSH 聊天界面只保留 step 的最后一条消息，这正是那里出现第二条消息就会隐藏第一条的原因。提供方失败时，会先为未完成工具写入错误结果并关闭合成 step，再传播失败。Sidecar 写入按 Session 串行执行，通过原子 rename 发布，并在 POSIX 系统上仅允许 owner 访问。
 
 现有一次性 Codex 与 Claude Code subagent 提供方继续保持独立。它们执行隔离的委派任务并返回最终子任务结果；本插件路由根 Session、持久化原生产品上下文，并把中间 assistant 与工具事件投影进共享时间线。
 

@@ -310,20 +310,41 @@
 }
 
 /* Effort slider: one dot per level the selected model accepts, with the knob
-   drawn over them. Filled dots mark every level at or below the knob. */
+   drawn over them. Filled dots mark every level at or below the knob, and the
+   name beside the track is the level the knob is on. */
 .slider {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+}
+
+.effortName {
+  flex: 0 0 auto;
+  min-width: 28px;
+  max-width: 52px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelRow[data-active='true'] .effortName,
+.effortName[data-dragging='true'] {
+  color: var(--dsw-alias-label-primary);
+}
+
+.track {
   position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   width: 76px;
   height: 22px;
-}
-
-/* An inactive row's slider only reports that model's default level, so it
-   reads as unavailable until that model is selected. */
-.modelRow:not([data-active='true']) .slider {
-  opacity: 0.5;
 }
 
 .ticks {

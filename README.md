@@ -55,7 +55,7 @@ Run one of these commands from the DSH composer. The selection applies to the ne
 
 Use `@native` as the model argument to clear an explicit external override and return to the provider's native default.
 
-The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, and an inline slider over the effort levels that model advertises, so choosing a Harness is what chooses the models on offer. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
+The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, the level its slider currently points at, and an inline slider over the effort levels that model advertises, so choosing a Harness is what chooses the models on offer. One gesture on any row's slider selects that model and that level together, so a model and its reasoning effort never take two trips through the card. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
 When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
 
 External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again.
@@ -167,7 +167,7 @@ Claude Code uses the official Agent SDK with `persistSession: true`, resumes the
 
 ### Projection and process lifetime
 
-The projector emits standard model-history and tool lifecycle events. Native ids become `codex:<native-id>` or `claude:<native-id>` tool-call ids, and each `tool/result` references its exact `tool/call`. Assistant messages contain compact DSH stream records and provider replay metadata. Teardown closes the product protocol, requests managed termination, waits for the process range to exit, and drains the provider handle.
+The projector emits standard model-history and tool lifecycle events. Native ids become `codex:<native-id>` or `claude:<native-id>` tool-call ids, and each `tool/result` references its exact `tool/call`. One Step publishes exactly one assistant message: narration a product reports as its own item merges with the tool calls that follow it in that Step, which is the shape DSH's own loop produces and what its chat surface keeps. Assistant messages contain compact DSH stream records and provider replay metadata. Teardown closes the product protocol, requests managed termination, waits for the process range to exit, and drains the provider handle.
 
 </details>
 

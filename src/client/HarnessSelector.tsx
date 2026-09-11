@@ -97,8 +97,9 @@ function Mark({ svg, className }: { svg: string; className?: string | undefined 
 }
 
 /**
- * One model row's effort slider. Dragging only moves the local thumb; the
- * committed level is submitted when the pointer is released.
+ * One model row's effort slider. Moving the thumb previews the level under it
+ * and releasing commits that level, which also selects the row's model — so a
+ * single gesture picks both.
  */
 function EffortSlider(
   { levels, value, disabled, onCommit }: {
@@ -110,33 +111,48 @@ function EffortSlider(
 ) {
   const selected = Math.max(0, levels.findIndex(level => level.id === value))
   const [index, setIndex] = useState(selected)
-  useEffect(() => { setIndex(selected) }, [selected])
+  const [dragging, setDragging] = useState(false)
+  // A drag owns the thumb until it is released; otherwise the committed level
+  // from the projection decides where it rests.
+  useEffect(() => { if (!dragging) setIndex(selected) }, [selected, dragging])
+  const level = levels[index]
+  const commit = (): void => {
+    if (level !== undefined && level.id !== value) onCommit(level.id)
+  }
   return (
     <span className={css.slider}>
-      <input
-        type="range"
-        className={css.range}
-        min={0}
-        max={Math.max(0, levels.length - 1)}
-        step={1}
-        value={index}
-        disabled={disabled || levels.length < 2}
-        aria-label="reasoning effort"
-        onChange={event => setIndex(Number(event.target.value))}
-        onPointerUp={() => {
-          const level = levels[index]
-          if (level !== undefined && level.id !== value) onCommit(level.id)
-        }}
-        onKeyUp={event => {
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-          const level = levels[index]
-          if (level !== undefined && level.id !== value) onCommit(level.id)
-        }}
-      />
-      <span className={css.ticks} aria-hidden>
-        {levels.map((level, position) => (
-          <span key={level.id} className={css.tick} data-on={position <= index} />
-        ))}
+      <span className={css.effortName} data-dragging={dragging}>
+        {level?.name ?? ''}
+      </span>
+      <span className={css.track}>
+        <input
+          type="range"
+          className={css.range}
+          min={0}
+          max={Math.max(0, levels.length - 1)}
+          step={1}
+          value={index}
+          disabled={disabled || levels.length < 2}
+          aria-label="reasoning effort"
+          aria-valuetext={level?.name}
+          onChange={event => setIndex(Number(event.target.value))}
+          onPointerDown={() => setDragging(true)}
+          onPointerUp={() => {
+            setDragging(false)
+            commit()
+          }}
+          onPointerCancel={() => setDragging(false)}
+          onBlur={() => setDragging(false)}
+          onKeyUp={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            commit()
+          }}
+        />
+        <span className={css.ticks} aria-hidden>
+          {levels.map((candidate, position) => (
+            <span key={candidate.id} className={css.tick} data-on={position <= index} />
+          ))}
+        </span>
       </span>
     </span>
   )
@@ -255,6 +271,14 @@ export function HarnessSelector(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, selected.harness])
 
+  useEffect(() => {
+    if (selected.harness === 'dsh') return
+    // Warm the selected Harness's catalog so the chip shows the product's own
+    // display name before the card is ever opened.
+    void loadCatalog(selected.harness, false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected.harness])
+
   useLayoutEffect(() => {
     if (!open) {
       setMenuPos(null)
@@ -337,7 +361,6 @@ export function HarnessSelector(
             })
           }
           if (!await command(`/harness dsh ${selected.mode}`)) throw new Error(t('error.select'))
-          setOpen(false)
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -348,7 +371,7 @@ export function HarnessSelector(
     }
     void (async () => {
       const suffix = effort === undefined ? '' : ` ${effort}`
-      if (await run(`/harness ${selected.harness} ${selected.mode} ${model.id}${suffix}`)) setOpen(false)
+      await run(`/harness ${selected.harness} ${selected.mode} ${model.id}${suffix}`)
     })()
   }
 
@@ -479,7 +502,7 @@ export function HarnessSelector(
                       <EffortSlider
                         levels={levels}
                         value={active ? currentEffort : model.defaultReasoningEffort}
-                        disabled={busy || !active}
+                        disabled={busy}
                         onCommit={effort => chooseEffort(model, effort)}
                       />
                     )}

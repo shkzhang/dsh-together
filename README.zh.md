@@ -55,7 +55,7 @@ dsh --profile web
 
 模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
-Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名，以及覆盖该模型公布的思考强度档位的内联滑块，因此选择 Harness 就等于选择可用的模型集合。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块，因此选择 Harness 就等于选择可用的模型集合。在任意一行的滑块上做一次手势，即可同时选中该模型与该档强度，模型和思考强度不必分两次操作。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。
@@ -167,7 +167,7 @@ Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复�
 
 ### 投影与进程生命周期
 
-Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>` 或 `claude:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
+Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>` 或 `claude:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，这正是 DSH 自身循环产生的形态，也是其聊天界面保留的形态。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
 
 </details>
 
