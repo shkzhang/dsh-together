@@ -1,9 +1,8 @@
 /**
- * Composer Harness seat: one chip showing the active Harness, model, and
- * reasoning effort, opening a DSH-styled card whose rows drill into the
- * Harness, mode, model, and effort lists. Model rows come from each product's
- * native catalog through the Host Remote namespace; DSH rows keep using the
- * shared model directory.
+ * Composer Harness seat: one chip showing the active Harness mark, model, and
+ * reasoning effort. The card's top row switches Harness by icon and its body
+ * lists that Harness's models, each with an inline effort slider that matches
+ * the effort levels the model itself advertises.
  * @module dsh-federated-harness/client/HarnessSelector
  */
 
@@ -17,7 +16,8 @@ import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selec
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
-import type { HarnessId, HarnessMode, HarnessModelInfo } from '../contracts.ts'
+import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
+import { harnessIcon, modelIcon } from './icons.ts'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -37,10 +37,8 @@ export type HarnessSelectorProps =
   & InjectFace<HarnessSelectorInjected>
   & PropsLocale<'federatedHarness'>
 
-type Pane = 'root' | 'harness' | 'mode' | 'model' | 'effort'
 type ExternalHarness = Exclude<HarnessId, 'dsh'>
 
-/** One Harness catalog as the selector sees it. */
 interface CatalogState {
   readonly status: 'loading' | 'ready' | 'error'
   readonly models: readonly HarnessModelInfo[]
@@ -49,7 +47,6 @@ interface CatalogState {
   readonly error?: string
 }
 
-/** Unplaced portal card: hidden at the origin so offsetWidth/offsetHeight are real. */
 const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
 
 const EFFORT_KEYS: Record<string, string> = {
@@ -79,9 +76,76 @@ function errorText(reason: unknown): string {
 }
 
 /**
+ * Brand mark for one model row. The display name is what the user reads, so it
+ * decides first; the selectable id answers for names no family claims, such as
+ * a bare `sonnet` alias.
+ */
+function rowIcon(model: HarnessModelInfo, harness: HarnessId): string {
+  const mark = modelIcon(model.name, harness)
+  return mark === harnessIcon(harness) ? modelIcon(model.id, harness) : mark
+}
+
+/** Whether two labels are the same words once case and punctuation are ignored. */
+function sameLabel(left: string, right: string): boolean {
+  const fold = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  return fold(left) === fold(right)
+}
+
+/** Inline brand mark; the SVG markup is authored by the icon module. */
+function Mark({ svg, className }: { svg: string; className?: string | undefined }) {
+  return <span className={className} aria-hidden dangerouslySetInnerHTML={{ __html: svg }} />
+}
+
+/**
+ * One model row's effort slider. Dragging only moves the local thumb; the
+ * committed level is submitted when the pointer is released.
+ */
+function EffortSlider(
+  { levels, value, disabled, onCommit }: {
+    readonly levels: readonly HarnessReasoningEffort[]
+    readonly value: string | undefined
+    readonly disabled: boolean
+    readonly onCommit: (effort: string) => void
+  },
+) {
+  const selected = Math.max(0, levels.findIndex(level => level.id === value))
+  const [index, setIndex] = useState(selected)
+  useEffect(() => { setIndex(selected) }, [selected])
+  return (
+    <span className={css.slider}>
+      <input
+        type="range"
+        className={css.range}
+        min={0}
+        max={Math.max(0, levels.length - 1)}
+        step={1}
+        value={index}
+        disabled={disabled || levels.length < 2}
+        aria-label="reasoning effort"
+        onChange={event => setIndex(Number(event.target.value))}
+        onPointerUp={() => {
+          const level = levels[index]
+          if (level !== undefined && level.id !== value) onCommit(level.id)
+        }}
+        onKeyUp={event => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          const level = levels[index]
+          if (level !== undefined && level.id !== value) onCommit(level.id)
+        }}
+      />
+      <span className={css.ticks} aria-hidden>
+        {levels.map((level, position) => (
+          <span key={level.id} className={css.tick} data-on={position <= index} />
+        ))}
+      </span>
+    </span>
+  )
+}
+
+/**
  * Render the composer Harness seat.
  * @param props - runtime session seat, injected directory/command/Remote access, and locale.
- * @returns the trigger chip and, while open, the drilling selection card.
+ * @returns the trigger chip and, while open, the model card.
  */
 export function HarnessSelector(
   { locked, sessionId, useProjection, directory, command, loadModels, t }: HarnessSelectorProps,
@@ -89,7 +153,6 @@ export function HarnessSelector(
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
   const [open, setOpen] = useState(false)
-  const [pane, setPane] = useState<Pane>('root')
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -113,19 +176,40 @@ export function HarnessSelector(
     () => directoryState.groups.flatMap(group => group.models.map(model => ({
       id: model.id,
       name: model.name,
-      description: group.name,
+      // The provider name only tells the rows apart while several providers
+      // contribute models; alone it would repeat on every row.
+      ...(directoryState.groups.length > 1 ? { description: group.name } : {}),
+      ...(model.reasoning === undefined ? {} : {
+        reasoningEfforts: model.reasoning.efforts.map(effort => ({ id: effort.id, name: effort.name })),
+        ...(model.reasoning.defaultEffort === undefined
+          ? {}
+          : { defaultReasoningEffort: model.reasoning.defaultEffort }),
+      }),
     }))),
     [directoryState.groups],
   )
-  const models = selected.harness === 'dsh'
-    ? dshModels
-    : catalog?.models ?? external?.models ?? []
+  const models = selected.harness === 'dsh' ? dshModels : catalog?.models ?? external?.models ?? []
+  // Aliases that resolve to one wire model repeat a display name; those rows
+  // carry their selectable id so the duplicated names stay distinguishable.
+  const repeatedNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const model of models) counts.set(model.name, (counts.get(model.name) ?? 0) + 1)
+    return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name))
+  }, [models])
   const currentModel = selected.harness === 'dsh'
     ? directoryState.current?.model
     : selected.model ?? external?.defaultModel ?? models[0]?.id
   const currentModelInfo = models.find(model => model.id === currentModel)
-  const efforts = currentModelInfo?.reasoningEfforts ?? []
-  const currentEffort = selected.effort ?? currentModelInfo?.defaultReasoningEffort
+  // A selection omits the effort when the user never chose one; the knob then
+  // shows the level the model itself would default to, which is what the Host
+  // applies on the next request.
+  const currentEffort = (selected.harness === 'dsh'
+    ? directoryState.current?.reasoningEffort
+    : selected.effort) ?? currentModelInfo?.defaultReasoningEffort
+  const currentName = currentModelInfo?.name ?? currentModel
+  const currentModelMark = currentModel === undefined
+    ? undefined
+    : rowIcon(currentModelInfo ?? { id: currentModel, name: currentModel }, selected.harness)
 
   const loadCatalog = async (harness: HarnessId, refresh: boolean): Promise<void> => {
     if (harness === 'dsh') {
@@ -167,7 +251,7 @@ export function HarnessSelector(
   useEffect(() => {
     if (!open) return
     void loadCatalog(selected.harness, false)
-    // The catalog refreshes only when the card opens or the route changes.
+    // Catalog loads follow the card opening and the selected Harness only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, selected.harness])
 
@@ -188,7 +272,7 @@ export function HarnessSelector(
       ? above
       : Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - height - 8))
     setMenuPos({ left, top })
-  }, [open, pane, catalogs, selected.harness])
+  }, [open, catalogs, selected.harness])
 
   useEffect(() => {
     if (!open) return
@@ -210,7 +294,7 @@ export function HarnessSelector(
 
   if (sessionId === undefined) return null
 
-  const apply = async (line: string): Promise<boolean> => {
+  const run = async (line: string): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
@@ -225,38 +309,35 @@ export function HarnessSelector(
   }
 
   const chooseHarness = (harness: HarnessId): void => {
-    if (harness === selected.harness) {
-      setPane('model')
-      return
-    }
-    // The card stays open and moves straight to the model list: the projection
-    // update that follows the command re-runs the catalog load for this Harness.
+    if (harness === selected.harness) return
     void (async () => {
-      if (await apply(`/harness ${harness} ${selected.mode}`)) setPane('model')
+      if (await run(`/harness ${harness} ${selected.mode}`)) void loadCatalog(harness, false)
     })()
   }
 
   const chooseMode = (mode: HarnessMode): void => {
-    void (async () => {
-      if (await apply(`/harness ${selected.harness} ${mode}`)) setPane('root')
-    })()
+    if (mode === selected.mode) return
+    void run(`/harness ${selected.harness} ${mode}`)
   }
 
-  const chooseModel = (model: string | undefined): void => {
+  const chooseModel = (model: HarnessModelInfo): void => {
+    const effort = model.defaultReasoningEffort ?? model.reasoningEfforts?.[0]?.id
     if (selected.harness === 'dsh') {
-      if (model === undefined) {
-        setPane('root')
-        return
-      }
-      const group = directoryState.groups.find(candidate => candidate.models.some(item => item.id === model))
-      setBusy(true)
-      setError(null)
+      const group = directoryState.groups.find(candidate =>
+        candidate.models.some(item => item.id === model.id))
       void (async () => {
+        setBusy(true)
+        setError(null)
         try {
-          if (group !== undefined) await directory.select({ provider: group.id, model })
+          if (group !== undefined) {
+            await directory.select({
+              provider: group.id,
+              model: model.id,
+              ...(effort === undefined ? {} : { reasoningEffort: effort }),
+            })
+          }
           if (!await command(`/harness dsh ${selected.mode}`)) throw new Error(t('error.select'))
           setOpen(false)
-          setPane('root')
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -266,164 +347,44 @@ export function HarnessSelector(
       return
     }
     void (async () => {
-      if (await apply(`/harness ${selected.harness} ${selected.mode} ${model ?? '@native'}`)) {
-        setOpen(false)
-        setPane('root')
-      }
+      const suffix = effort === undefined ? '' : ` ${effort}`
+      if (await run(`/harness ${selected.harness} ${selected.mode} ${model.id}${suffix}`)) setOpen(false)
     })()
   }
 
-  const chooseEffort = (effort: string | undefined): void => {
-    const model = currentModel ?? '@native'
-    void (async () => {
-      if (await apply(`/harness ${selected.harness} ${selected.mode} ${model} ${effort ?? '@native'}`)) {
-        setOpen(false)
-        setPane('root')
-      }
-    })()
+  const chooseEffort = (model: HarnessModelInfo, effort: string): void => {
+    if (selected.harness === 'dsh') {
+      const group = directoryState.groups.find(candidate =>
+        candidate.models.some(item => item.id === model.id))
+      void (async () => {
+        setBusy(true)
+        setError(null)
+        try {
+          if (group !== undefined) {
+            await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort })
+          }
+          await command(`/harness dsh ${selected.mode}`)
+        } catch (reason: unknown) {
+          setError(errorText(reason))
+        } finally {
+          setBusy(false)
+        }
+      })()
+      return
+    }
+    void run(`/harness ${selected.harness} ${selected.mode} ${model.id} ${effort}`)
   }
 
-  const back = (): React.JSX.Element => (
-    <div className={css.header}>
-      <button type="button" className={css.back} aria-label={t('menu.back')} onClick={() => setPane('root')}>‹</button>
-      <span className={css.title}>{t('menu.title')}</span>
-    </div>
-  )
-
-  const optionRow = (
-    key: string,
-    name: string,
-    selectedRow: boolean,
-    onSelect: () => void,
-    meta?: string,
-  ): React.JSX.Element => (
-    <button key={key} type="button" className={css.option} disabled={busy} onClick={onSelect}>
-      <span className={css.optionCopy}>
-        <span className={css.optionName}>{name}</span>
-        {meta === undefined ? null : <span className={css.optionMeta}>{meta}</span>}
-      </span>
-      <span className={css.check} aria-hidden>{selectedRow ? '✓' : ''}</span>
-    </button>
-  )
-
-  const renderPane = (): React.JSX.Element => {
-    if (pane === 'harness') {
-      return (
-        <>
-          {back()}
-          <div className={css.list}>
-            {harnesses.map(id => optionRow(
-              id,
-              harnessLabel(id, t),
-              id === selected.harness,
-              () => chooseHarness(id),
-            ))}
-          </div>
-        </>
-      )
-    }
-    if (pane === 'mode') {
-      return (
-        <>
-          {back()}
-          <div className={css.list}>
-            {(['default', 'plan'] as const).map(mode => optionRow(
-              mode,
-              modeLabel(mode, t),
-              mode === selected.mode,
-              () => chooseMode(mode),
-            ))}
-          </div>
-        </>
-      )
-    }
-    if (pane === 'model') {
-      const status = catalog?.status
-      return (
-        <>
-          {back()}
-          {status === 'error' && catalog?.error !== undefined
-            ? <div className={css.error} role="status">{t('catalog.error')}: {catalog.error}</div>
-            : null}
-          <div className={css.list}>
-            {selected.harness !== 'dsh' && optionRow(
-              '@native',
-              t('model.native'),
-              selected.model === undefined,
-              () => chooseModel(undefined),
-              external?.name,
-            )}
-            {status === 'loading' && models.length === 0
-              ? <div className={css.status}>{t('catalog.loading')}</div>
-              : models.length === 0
-                ? <div className={css.status}>{t('catalog.empty')}</div>
-                : models.map(model => optionRow(
-                  model.id,
-                  model.name,
-                  model.id === currentModel,
-                  () => chooseModel(model.id),
-                  model.resolvedModel === undefined
-                    ? model.description
-                    : `${model.description ?? ''} → ${model.resolvedModel}`.trim(),
-                ))}
-          </div>
-        </>
-      )
-    }
-    if (pane === 'effort') {
-      return (
-        <>
-          {back()}
-          <div className={css.list}>
-            {optionRow(
-              '@native',
-              t('effort.native'),
-              selected.effort === undefined,
-              () => chooseEffort(undefined),
-            )}
-            {efforts.map(effort => optionRow(
-              effort.id,
-              effortLabel(effort.id, t),
-              selected.effort === effort.id,
-              () => chooseEffort(effort.id),
-              effort.description,
-            ))}
-          </div>
-        </>
-      )
-    }
-    return (
-      <div className={css.list}>
-        <button type="button" className={css.cell} onClick={() => setPane('harness')}>
-          <span className={css.cellLabel}>{t('menu.harness')}</span>
-          <span className={css.cellValue}>{harnessLabel(selected.harness, t)}</span>
-          <span className={css.cellChevron} aria-hidden>›</span>
-        </button>
-        <button type="button" className={css.cell} onClick={() => setPane('mode')}>
-          <span className={css.cellLabel}>{t('menu.mode')}</span>
-          <span className={css.cellValue}>{modeLabel(selected.mode, t)}</span>
-          <span className={css.cellChevron} aria-hidden>›</span>
-        </button>
-        <button type="button" className={css.cell} onClick={() => setPane('model')}>
-          <span className={css.cellLabel}>{t('menu.model')}</span>
-          <span className={css.cellValue}>{currentModel ?? t('model.native')}</span>
-          <span className={css.cellChevron} aria-hidden>›</span>
-        </button>
-        <button
-          type="button"
-          className={css.cell}
-          disabled={efforts.length === 0}
-          onClick={() => setPane('effort')}
-        >
-          <span className={css.cellLabel}>{t('menu.effort')}</span>
-          <span className={css.cellValue}>
-            {currentEffort === undefined ? t('effort.native') : effortLabel(currentEffort, t)}
-          </span>
-          <span className={css.cellChevron} aria-hidden>›</span>
-        </button>
-      </div>
-    )
-  }
+  const status = catalog?.status
+  const sourceLabel = selected.harness === 'dsh'
+    ? `${t('catalog.dsh')} · ${models.length}`
+    : status === 'loading'
+      ? t('catalog.loading')
+      : status === 'error'
+        ? `${t('catalog.error')}${catalog?.error === undefined ? '' : `: ${catalog.error}`}`
+        : status === 'ready'
+          ? `${catalog?.source === 'profile' ? t('catalog.profile') : t('catalog.native')} · ${models.length}`
+          : t('catalog.pending')
 
   return (
     <div className={css.root}>
@@ -435,9 +396,11 @@ export function HarnessSelector(
         disabled={locked || projection === undefined || busy}
         onClick={() => setOpen(value => !value)}
       >
-        <span className={css.triggerHarness}>{harnessLabel(selected.harness, t)}</span>
-        <span className={css.triggerDivider} aria-hidden>·</span>
-        <span className={css.triggerLabel}>{currentModel ?? t('model.none')}</span>
+        <Mark svg={harnessIcon(selected.harness)} className={css.triggerMark} />
+        {currentModelMark === undefined || currentModelMark === harnessIcon(selected.harness)
+          ? null
+          : <Mark svg={currentModelMark} className={css.triggerMark} />}
+        <span className={css.triggerLabel}>{currentName ?? t('model.none')}</span>
         {currentEffort === undefined
           ? null
           : <span className={css.triggerEffort}>{effortLabel(currentEffort, t)}</span>}
@@ -451,27 +414,88 @@ export function HarnessSelector(
           role="dialog"
           aria-label={t('menu.title')}
         >
-          {renderPane()}
-          {error === null ? null : <div className={css.error} role="status">{error}</div>}
-          <div className={css.footer}>
-            <span className={css.source}>
-              {catalog === undefined
-                ? selected.harness === 'dsh'
-                  ? `${t('catalog.dsh')} · ${models.length}`
-                  : t('catalog.pending')
-                : catalog.status === 'ready'
-                  ? `${catalog.source === 'profile' ? t('catalog.profile') : t('catalog.native')} · ${catalog.models.length}${catalog.fetchedAt === undefined ? '' : ` · ${catalog.fetchedAt.slice(11, 16)}`}`
-                  : catalog.status === 'loading'
-                    ? t('catalog.loading')
-                    : `${t('catalog.error')}${catalog.error === undefined ? '' : `: ${catalog.error}`}`}
+          <div className={css.harnessRow} role="tablist" aria-label={t('menu.harness')}>
+            {harnesses.map(id => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={id === selected.harness}
+                aria-label={harnessLabel(id, t)}
+                title={harnessLabel(id, t)}
+                className={css.harnessTab}
+                data-active={id === selected.harness}
+                disabled={busy}
+                onClick={() => chooseHarness(id)}
+              >
+                <Mark svg={harnessIcon(id)} className={css.harnessMark} />
+              </button>
+            ))}
+            <span className={css.modeGroup}>
+              {(['default', 'plan'] as const).map(mode => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={css.modeButton}
+                  data-active={mode === selected.mode}
+                  disabled={busy}
+                  onClick={() => chooseMode(mode)}
+                >
+                  {modeLabel(mode, t)}
+                </button>
+              ))}
             </span>
+          </div>
+          {error === null ? null : <div className={css.error} role="status">{error}</div>}
+          <div className={css.list}>
+            {models.length === 0 && status !== 'loading'
+              ? <div className={css.status}>{t('catalog.empty')}</div>
+              : models.map(model => {
+                const levels = model.reasoningEfforts ?? []
+                const active = model.id === currentModel
+                const candidate = repeatedNames.has(model.name)
+                  ? model.id
+                  : model.description ?? model.resolvedModel
+                // A meta line repeating the display name tells the user nothing.
+                const meta = candidate !== undefined && !sameLabel(candidate, model.name)
+                  ? candidate
+                  : undefined
+                return (
+                  <div key={model.id} className={css.modelRow} data-active={active}>
+                    <button
+                      type="button"
+                      className={css.modelButton}
+                      title={model.id}
+                      disabled={busy}
+                      onClick={() => chooseModel(model)}
+                    >
+                      <Mark svg={rowIcon(model, selected.harness)} className={css.modelMark} />
+                      <span className={css.modelCopy}>
+                        <span className={css.modelName}>{model.name}</span>
+                        {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
+                      </span>
+                    </button>
+                    {levels.length === 0 ? null : (
+                      <EffortSlider
+                        levels={levels}
+                        value={active ? currentEffort : model.defaultReasoningEffort}
+                        disabled={busy || !active}
+                        onCommit={effort => chooseEffort(model, effort)}
+                      />
+                    )}
+                  </div>
+                )
+              })}
+          </div>
+          <div className={css.footer}>
+            <span className={css.source}>{sourceLabel}</span>
             {selected.harness === 'dsh'
               ? null
               : (
                 <button
                   type="button"
                   className={css.refresh}
-                  disabled={busy || catalog?.status === 'loading'}
+                  disabled={busy || status === 'loading'}
                   onClick={() => { void loadCatalog(selected.harness, true) }}
                 >
                   {t('menu.refresh')}

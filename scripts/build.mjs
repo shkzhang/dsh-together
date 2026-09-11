@@ -73,7 +73,7 @@ await build({
   // Plain CSS pulled in by reused client components (katex and friends) is the
   // platform's job; only this plugin's `.module.css` files are bundled, and the
   // module plugin below intercepts those before this loader applies.
-  loader: { '.css': 'empty' },
+  loader: { '.css': 'empty', '.svg': 'text' },
   banner: { js: `var module = { exports: {} }; var exports = module.exports; window.__ModuleLoader__.load({ id: ${JSON.stringify('dsh-federated-harness')}, factory: (require) => {` },
   footer: { js: 'return module.exports; } });' },
   plugins: [cssModules],

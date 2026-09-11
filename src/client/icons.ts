@@ -1,0 +1,82 @@
+/**
+ * Brand marks for the Harness buttons and model rows. The SVGs come from the
+ * MIT-licensed lobe-icons set and are inlined as markup so the plugin ships no
+ * separate asset requests. Every mark except OpenAI and Kimi carries its own
+ * brand fills; those two inherit `currentColor` so they stay visible in both
+ * themes.
+ * @module dsh-federated-harness/client/icons
+ */
+
+import chatglm from './icons/chatglm-color.svg'
+import claude from './icons/claude-color.svg'
+import deepseek from './icons/deepseek-color.svg'
+import doubao from './icons/doubao-color.svg'
+import gemini from './icons/gemini-color.svg'
+import grok from './icons/grok.svg'
+import hunyuan from './icons/hunyuan-color.svg'
+import kimi from './icons/kimi.svg'
+import minimax from './icons/minimax-color.svg'
+import mistral from './icons/mistral-color.svg'
+import openai from './icons/openai.svg'
+import qwen from './icons/qwen-color.svg'
+import type { HarnessId } from '../contracts.ts'
+
+const BY_HARNESS: Record<HarnessId, string> = { dsh: deepseek, codex: openai, claude }
+
+/**
+ * Model-id fragments mapped to the mark of the family they belong to. Order
+ * matters: the first matching family wins, so a vendor's own alias always
+ * beats the catch-all product names below it.
+ */
+const BY_MODEL: readonly (readonly [string, string])[] = [
+  ['claude', claude],
+  ['opus', claude],
+  ['sonnet', claude],
+  ['haiku', claude],
+  ['glm', chatglm],
+  ['chatglm', chatglm],
+  ['deepseek', deepseek],
+  ['kimi', kimi],
+  ['moonshot', kimi],
+  ['qwen', qwen],
+  ['tongyi', qwen],
+  ['hunyuan', hunyuan],
+  ['混元', hunyuan],
+  ['doubao', doubao],
+  ['豆包', doubao],
+  ['gemini', gemini],
+  ['gemma', gemini],
+  ['grok', grok],
+  ['minimax', minimax],
+  ['abab', minimax],
+  ['mistral', mistral],
+  ['codestral', mistral],
+  ['magistral', mistral],
+  ['gpt', openai],
+  ['openai', openai],
+]
+
+/**
+ * Return the brand mark for one Harness button.
+ * @param harness - Selected Harness id.
+ * @returns Inline SVG markup.
+ */
+export function harnessIcon(harness: HarnessId): string {
+  return BY_HARNESS[harness]
+}
+
+/**
+ * Return the brand mark closest to one model, falling back to its Harness mark.
+ * @param model - Model id or display name.
+ * @param harness - Harness the model belongs to.
+ * @returns Inline SVG markup.
+ */
+export function modelIcon(model: string, harness: HarnessId): string {
+  const value = model.toLowerCase()
+  for (const [fragment, mark] of BY_MODEL) {
+    if (value.includes(fragment)) return mark
+  }
+  // OpenAI reasoning models are named `o3`, `o4-mini`, and so on.
+  if (/^o\d/u.test(value)) return openai
+  return BY_HARNESS[harness]
+}
