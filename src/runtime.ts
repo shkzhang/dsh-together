@@ -6,7 +6,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -25,6 +25,7 @@ import type {
 import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
 import { DshTurnProjector } from './projector.ts'
+import { rewindLastUserMessage } from './rewind.ts'
 import { FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -319,12 +320,14 @@ export class FederatedHarnessRuntime extends Service {
     if (agent.status === 'running') {
       return { kind: 'error', text: 'federated-harness: stop the running turn before editing its message' }
     }
-    const previous = lastUserMessage(agent.session)
-    if (previous === undefined) {
-      return { kind: 'error', text: 'federated-harness: this Session has no user message to edit' }
-    }
     const state = await this.state.read(agent.session)
     const harness = state.selected.harness
+    // The rewritten message replaces the turn it edits, so the transcript shows
+    // one message instead of two and the model never reads both versions.
+    const message = rewindLastUserMessage(agent.session, text)
+    if (message === undefined) {
+      return { kind: 'error', text: 'federated-harness: this Session has no user message to edit' }
+    }
     const rewrite = harness === 'dsh' ? undefined : state.bindings[harness]?.turnId
     if (rewrite !== undefined) {
       await this.state.update(agent.session, current => ({
@@ -333,11 +336,7 @@ export class FederatedHarnessRuntime extends Service {
         updatedAt: new Date().toISOString(),
       }))
     }
-    agent.followup(createUserMessage({
-      // Attachments ride along; only the text is rewritten.
-      content: [{ type: 'text', text }, ...previous.content.filter(block => block.type !== 'text')],
-      source: { kind: 'user' },
-    }))
+    agent.followup(message)
     return {
       kind: 'success',
       text: `federated-harness: re-sending the edited message through ${harness}`

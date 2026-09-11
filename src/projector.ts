@@ -189,8 +189,20 @@ export class DshTurnProjector {
     this.began = true
     this.openStep()
     for (const message of messages) {
+      // An edit already placed this message on the surface and the loop then
+      // claimed the same identity, so appending it again would duplicate it.
+      if (this.onSurface(String(message.id))) continue
       this.session.append('user/message', message, { surfaceOp: 'append' })
     }
+  }
+
+  /** Whether the current surface already carries one user-message identity. */
+  private onSurface(id: string): boolean {
+    for (const seq of this.session.surface.nodes) {
+      const event = this.session.eventAt(seq)
+      if (event?.type === 'user/message' && String(event.data.id) === id) return true
+    }
+    return false
   }
 
   /** Apply one provider event synchronously in native order. */

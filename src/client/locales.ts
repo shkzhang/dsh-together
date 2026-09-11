@@ -31,6 +31,12 @@ export const zh = {
   'catalog.profile': '配置列表',
   'catalog.dsh': 'DSH 模型目录',
   'error.select': '切换 Harness 失败',
+  'edit.action': '编辑',
+  'edit.cancel': '取消',
+  'edit.send': '发送',
+  'edit.copy': '复制',
+  'edit.copied': '已复制',
+  'attachment.count': '［{count} 个附件］',
 } as const
 
 export type FederatedHarnessKey = keyof typeof zh
@@ -67,4 +73,10 @@ export const en = {
   'catalog.profile': 'Configured list',
   'catalog.dsh': 'DSH model catalog',
   'error.select': 'Failed to switch Harness',
+  'edit.action': 'Edit',
+  'edit.cancel': 'Cancel',
+  'edit.send': 'Send',
+  'edit.copy': 'Copy',
+  'edit.copied': 'Copied',
+  'attachment.count': '[{count} attachment(s)]',
 } satisfies Record<FederatedHarnessKey, string>

@@ -4,11 +4,13 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { HarnessSelector } from './HarnessSelector.tsx'
+import { UserMessageRow } from './UserMessageRow.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   MODEL_INVOCATIONS,
@@ -101,5 +103,29 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, HarnessSelector))
+  })
+  // The shipped user-message row is a keyed entry too, so the plugin's row
+  // replaces it the same way the selector shadows the shipped model seat.
+  ctx.inject(['slots', 'sessions'], scope => {
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node',
+      key: 'user',
+      priority: -10,
+      locale: NS,
+      inject: (sessionId: SessionId) => {
+        const binding = sessions.binding(sessionId)
+        if (binding === undefined) throw new Error(`federated-harness: session "${String(sessionId)}" is unavailable`)
+        return {
+          command: async (line: string) => {
+            const result = await binding.session.command(line)
+            if (!result.ok) throw new Error(result.error.message)
+            if (!result.value.matched) {
+              throw new Error(`federated-harness: ${line.trim().split(/\s+/u)[0] ?? line} was not recognized`)
+            }
+            return true
+          },
+        }
+      },
+    }, UserMessageRow))
   })
 }
