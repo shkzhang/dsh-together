@@ -5,7 +5,7 @@ import {
   expandAssistantStream,
 } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import { DshTurnProjector, streamForContent } from '../src/projector.ts'
+import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
 
 function user(text: string) {
@@ -142,6 +142,18 @@ describe('DshTurnProjector', () => {
 
     expect(() => projector.finish()).toThrow('without an assistant response')
     projector.fail(new Error('invalid native result'))
+  })
+})
+
+describe('rewriteCodexCitations', () => {
+  it('turns citation directives and local-path links into inline-code mentions', () => {
+    expect(rewriteCodexCitations('See :codex-file-citation{path="/w/a.ts" purpose="source"}.')).toBe('See `/w/a.ts`.')
+    expect(rewriteCodexCitations('Read [a.html](/Users/x/a.html) now')).toBe('Read `/Users/x/a.html` now')
+  })
+
+  it('leaves images and remote links untouched', () => {
+    expect(rewriteCodexCitations('![shot](/Users/x/a.png)')).toBe('![shot](/Users/x/a.png)')
+    expect(rewriteCodexCitations('[docs](https://example.com)')).toBe('[docs](https://example.com)')
   })
 })
 

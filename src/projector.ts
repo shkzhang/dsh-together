@@ -40,6 +40,24 @@ function json(value: unknown): string {
   }
 }
 
+/**
+ * Rewrite Codex's citation directives and local-path links into inline-code
+ * paths. DSH resolves inline-code file mentions against this turn's produced
+ * files and opens them in the workspace viewer, while a local-path markdown
+ * link is not a clickable destination at all.
+ * @param text - Authored assistant text.
+ * @returns Text with citation markup expressed the way DSH renders it.
+ */
+export function rewriteCodexCitations(text: string): string {
+  return text
+    .replace(/:codex-file-citation\{([^}]*)\}/gu, (match, attributes: string) => {
+      const path = /path="([^"]+)"/u.exec(attributes)?.[1]
+      return path === undefined ? match : `\`${path}\``
+    })
+    // Images keep their destination: they resolve to the same-origin file URL.
+    .replace(/(?<!!)\[([^\]]*)\]\((\/[^)\s]+)\)/gu, (_match, _label: string, path: string) => `\`${path}\``)
+}
+
 /** Compact a provider-complete message into DSH's durable stream representation. */
 export function streamForContent(
   content: readonly ContentBlock[],
@@ -235,18 +253,23 @@ export class DshTurnProjector {
   private assistant(event: HarnessAssistantEvent): void {
     if (event.content.length === 0) return
     this.openStep()
-    if (event.content.some(block => block.type === 'text' && block.text.trim() !== '')) {
+    // Citation directives and local-path links become inline-code mentions so
+    // DSH can open the produced file straight from the transcript.
+    const content = event.content.map(block =>
+      block.type === 'text' ? { ...block, text: rewriteCodexCitations(block.text) } : block,
+    )
+    if (content.some(block => block.type === 'text' && block.text.trim() !== '')) {
       this.visibleResponse = true
     }
-    for (const block of event.content) {
+    for (const block of content) {
       if (block.type === 'tool-call') this.representedCalls.add(String(block.id))
     }
-    const hasTools = event.content.some(block => block.type === 'tool-call')
+    const hasTools = content.some(block => block.type === 'tool-call')
     this.lastAssistantSeq = this.session.append('assistant/message', {
       turn: this.turn,
       step: this.step,
       message: createAssistantMessage({
-        content: [...event.content],
+        content: [...content],
         source: {
           provider: `federated/${this.harness}`,
           model: event.model ?? this.fallbackModel,
@@ -258,7 +281,7 @@ export class DshTurnProjector {
           },
         },
       }),
-      stream: streamForContent(event.content, hasTools ? 'tool-calls' : 'stop', event.usage),
+      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', event.usage),
       ...(event.usage === undefined ? {} : { usage: event.usage }),
     }, { surfaceOp: 'append' }).seq
   }
