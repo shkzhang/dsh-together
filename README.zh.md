@@ -114,6 +114,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `codex.models` | `[]` | Web Harness 选择器显示的模型 |
 | `codex.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `codex.home` | 用户默认 | 托管进程使用的隔离 `CODEX_HOME`；DSH 因而拥有独立会话，不会被其他 Codex 客户端阻塞 |
+| `codex.attachedOwner` | `true` | 当某个 Codex 客户端已持有会话时，通过其本机 IPC router 请该客户端执行本轮，DSH 无需第二个 writer 也能继续写入 |
 | `codex.sandbox` | `workspace-write` | 原生 `read-only`、`workspace-write` 或 `danger-full-access` sandbox |
 | `codex.approvalPolicy` | `on-request` | 原生 `untrusted`、`on-request` 或 `never` 审批策略 |
 | `claude.enabled` | `true` | subprocess 服务可用时注册 Claude Code |
@@ -161,7 +162,7 @@ DSH root Session
 
 ### 产品适配器
 
-Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。
+Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
@@ -178,6 +179,7 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 
 - [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md)——归属、事件投影、替代方案与扩展路径。
 - [同轮引导决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md)——每轮的 steering 接缝及其 inbox 回退。
+- [共享会话决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md)——向其他 Codex 客户端已经持有的会话写入。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
@@ -226,6 +228,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **图片路径不是持久 attachment**——Codex image item 会保留保存路径与元数据，但不会被接纳进 DSH attachment store。
 - **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片；仅产品自有的工具回退到通用卡片。
 - **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。
+- **共享会话的轮次由 owner 执行**——当其他 Codex 客户端持有该会话时，由该客户端执行本轮，DSH 跟随 app-server 仍可读取的轮次记录，因此这类轮次以 item 粒度到达，其审批与原生对话框仍留在该客户端。
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。

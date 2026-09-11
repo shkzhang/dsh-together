@@ -114,6 +114,7 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `codex.models` | `[]` | Models shown by the Web Harness selector |
 | `codex.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
 | `codex.home` | user default | Isolated `CODEX_HOME` for managed processes; DSH keeps its own threads, so another Codex client never blocks a turn |
+| `codex.attachedOwner` | `true` | Ask the Codex client that already owns a thread to run the turn over its local IPC router, so DSH keeps writing without a second writer |
 | `codex.sandbox` | `workspace-write` | Native `read-only`, `workspace-write`, or `danger-full-access` sandbox |
 | `codex.approvalPolicy` | `on-request` | Native `untrusted`, `on-request`, or `never` approval policy |
 | `claude.enabled` | `true` | Register Claude Code when the subprocess service is available |
@@ -161,7 +162,7 @@ The router joins `agent/pre-step` after downstream listeners accept or rewrite i
 
 ### Product adapters
 
-Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed. A later user message reaches the live turn through `turn/steer`, and an interrupt settles that turn locally after a grace period so stopping never waits on a silent app server.
+Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed. A later user message reaches the live turn through `turn/steer`, and an interrupt settles that turn locally after a grace period so stopping never waits on a silent app server. When another Codex client already owns the thread, the provider asks that client to run the turn over the desktop IPC router instead, because one thread admits only one app-server writer.
 
 Claude Code uses the official Agent SDK with `persistSession: true`, resumes the retained native session id, and routes every SDK-spawned CLI process through DSH subprocess ownership. Its mapper handles assistant text, thinking, tool use, tool results, terminal results, usage, permission denials, and selected status messages. `canUseTool` and MCP elicitation use DSH approval and question services. Its prompt is a streaming input, so a later user message joins the running query and the input closes once the product reports its result.
 
@@ -178,6 +179,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 
 - [Architecture decision](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md) — ownership, event projection, alternatives, and extension path.
 - [Mid-turn steering decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md) — the per-turn steering seam and its inbox fallback.
+- [Shared-thread decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md) — writing to a thread another Codex client already owns.
 - [Source entry](src/index.ts) — configuration schema and provider composition.
 - [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
 - [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
@@ -226,6 +228,7 @@ These limits describe the current managed-provider implementation.
 - **Image paths are not durable attachments** — Codex image items retain saved paths and metadata but are not admitted into the DSH attachment store.
 - **Mapped tool cards** — native tools map onto DSH's own `bash`, `read`, `edit`, `write`, `grep`, `glob`, `web_search`, and `web_fetch` cards, and Codex file changes render as the diff card; product-only tools fall back to a generic card.
 - **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.
+- **Shared-thread turns ride their owner** — when another Codex client owns the thread, that client runs the turn and DSH follows the turn record the app-server still serves, so those turns arrive at item granularity and their approvals and native dialogs stay in that client.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
 - **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.

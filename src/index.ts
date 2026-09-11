@@ -81,6 +81,11 @@ export interface CodexConfig {
    * client's way (DSH then needs its own sign-in).
    */
   readonly home?: string
+  /**
+   * Whether a Codex thread another client owns may run its turn through that
+   * client over the desktop app's local IPC router. Enabled by default.
+   */
+  readonly attachedOwner?: boolean
   /** Native Codex filesystem and process sandbox. */
   readonly sandbox?: CodexProviderConfig['sandbox']
   /** Native Codex approval policy before requests reach the DSH approval bridge. */
@@ -134,6 +139,7 @@ const codexSchema: z<CodexConfig> = z.object({
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
   home: z.string().min(1),
+  attachedOwner: z.boolean().default(true),
   sandbox: z.union(['read-only', 'workspace-write', 'danger-full-access'] as const)
     .default('workspace-write'),
   approvalPolicy: z.union(['untrusted', 'on-request', 'never'] as const)
@@ -193,6 +199,7 @@ function resolveConfig(config: Config): ResolvedConfig {
         models: codex?.models ?? [],
         env: codex?.env ?? {},
         ...(codex?.home === undefined ? {} : { home: codex.home }),
+        attachedOwner: codex?.attachedOwner ?? true,
         sandbox: codex?.sandbox ?? 'workspace-write',
         approvalPolicy: codex?.approvalPolicy ?? 'on-request',
         disposeGraceMs: codex?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,

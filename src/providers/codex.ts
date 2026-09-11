@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -12,7 +12,9 @@ import type {
   HarnessTurnRequest,
   HarnessTurnResult,
 } from '../contracts.ts'
-import { CodexAppServerProtocol } from './codex-protocol.ts'
+import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
+import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
+import { CodexAppServerProtocol, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
 
 interface CodexManifest {
   readonly bin: { readonly codex: string }
@@ -29,6 +31,12 @@ export interface CodexProviderConfig {
    * thread store, so a Codex app holding a thread no longer blocks a turn.
    */
   readonly home?: string
+  /**
+   * Whether a thread another Codex client owns may run its turn through that
+   * client. Enabled by default: the desktop app's local IPC router can start
+   * the turn for us and the app-server still serves the turn's record.
+   */
+  readonly attachedOwner?: boolean
   readonly sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
   readonly approvalPolicy: 'untrusted' | 'on-request' | 'never'
   readonly disposeGraceMs: number
@@ -46,6 +54,7 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
     { id: 'approvals', availability: 'bridged', detail: 'Codex approval requests use the DSH approval UI and audit log.' },
     { id: 'user-input', availability: 'bridged', detail: 'Codex structured questions use the DSH question UI.' },
     { id: 'mid-turn-steering', availability: 'native', detail: 'A message sent while a turn runs is forwarded into the active Codex turn.' },
+    { id: 'owner-shared-write', availability: 'conditional', detail: 'When another Codex client has the thread open, DSH asks that client to run the turn through the local IPC router and follows the turn record; approvals stay in that client.' },
     { id: 'image-generation', availability: 'conditional', detail: 'Native app-server image generation is retained when the selected Codex account exposes it; saved paths are projected into DSH.' },
     { id: 'computer-use', availability: 'unavailable', detail: 'Managed CLI has no Codex Desktop computer-use host; an attached native-host provider is required.' },
   ],
@@ -64,21 +73,22 @@ function spawnEnv(config: CodexProviderConfig): Record<string, string> {
 }
 
 /**
- * Rewrite the app-server's write-conflict refusal into an actionable message:
- * the same thread is already open in another Codex client, which the managed
- * provider cannot share.
+ * Rewrite the app-server's write-conflict refusal into an actionable message
+ * for the case the attached-owner path cannot take either: the same thread is
+ * open in another Codex client and that client did not accept the turn.
  */
 function describeStartFailure(error: unknown, binding: HarnessTurnRequest['binding']): Error {
   const message = error instanceof Error ? error.message : String(error)
-  if (!/active writer/iu.test(message)) {
+  if (!isActiveWriterConflict(error)) {
     return error instanceof Error ? error : new Error(message)
   }
   const thread = binding?.nativeSessionId ?? 'this thread'
   return new Error(
     `federated-harness: Codex ${thread} is already open in another Codex client, `
-    + 'so the managed app-server cannot write to it. Close that client, start a new '
-    + 'Codex session, or set codex.home in the Bundle config to give DSH its own '
-    + 'isolated Codex home (DSH then keeps separate threads and never contends). '
+    + 'which did not accept the turn through the local IPC router, so the managed '
+    + 'app-server cannot write to it. Keep that client running so it can own the '
+    + 'turn, close the thread there, start a new Codex session, or set codex.home in '
+    + 'the Bundle config to give DSH its own isolated Codex home. '
     + `Original error: ${message}`,
   )
 }
@@ -185,9 +195,13 @@ export class CodexManagedProvider implements HarnessProvider {
       this.ctx.logger.debug('federated-harness Codex stderr: %s', String(chunk).trimEnd())
     })
     try {
-      await protocol.initialize().catch((error: unknown) => {
-        throw describeStartFailure(error, request.binding)
-      })
+      try {
+        await protocol.initialize()
+      } catch (error: unknown) {
+        const owned = await this.runOwnedTurn(request, protocol, error)
+        if (owned === undefined) throw describeStartFailure(error, request.binding)
+        return owned
+      }
       const result = await protocol.run(request.prompt, request.images, request.steering)
       return {
         status: result.status,
@@ -202,6 +216,90 @@ export class CodexManagedProvider implements HarnessProvider {
     } finally {
       request.signal.removeEventListener('abort', onAbort)
       await dispose(protocol, child)
+    }
+  }
+
+  /**
+   * Run the turn through the client that already owns this thread. Codex
+   * refuses a second writer for one thread, but the desktop app's local IPC
+   * router lets another client ask the owner to run the turn and the
+   * app-server keeps serving that turn's record, which this path follows.
+   * @param request - The routed turn, including the retained thread binding.
+   * @param protocol - Connected app-server client, used read-only here.
+   * @param cause - The failure that made the managed resume impossible.
+   * @returns The turn result, or undefined when no owner could take it.
+   */
+  private async runOwnedTurn(
+    request: HarnessTurnRequest,
+    protocol: CodexAppServerProtocol,
+    cause: unknown,
+  ): Promise<HarnessTurnResult | undefined> {
+    const threadId = request.binding?.nativeSessionId
+    if (this.config.attachedOwner === false || threadId === undefined || !isActiveWriterConflict(cause)) {
+      return undefined
+    }
+    const socketPath = codexIpcSocketPath(this.config.home)
+    if (!existsSync(socketPath)) return undefined
+    let ipc: CodexIpcClient
+    try {
+      ipc = await CodexIpcClient.open(socketPath)
+    } catch (error: unknown) {
+      this.ctx.logger.debug(
+        'federated-harness: Codex IPC router unusable at %s: %s',
+        socketPath,
+        error instanceof Error ? error.message : String(error),
+      )
+      return undefined
+    }
+    const model = request.model ?? this.config.model
+    const effort = request.effort ?? this.config.effort
+    try {
+      request.steering(async (message) => {
+        await steerOwnedTurn(ipc, {
+          threadId,
+          text: message.text,
+          input: codexTurnInput(message.text, message.images),
+          cwd: request.cwd,
+        })
+      })
+      let outcome: Awaited<ReturnType<typeof runOwnedTurn>>
+      try {
+        outcome = await runOwnedTurn({
+          threadId,
+          text: request.prompt,
+          input: codexTurnInput(request.prompt, request.images),
+          cwd: request.cwd,
+          ...(model === undefined ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
+          signal: request.signal,
+          emit: request.emit,
+          ipc,
+          readTurns: (id, limit) => protocol.readTurns(id, limit),
+        })
+      } catch (error: unknown) {
+        // Keep the actionable guidance and add what the attached attempt hit.
+        throw new Error(
+          `${describeStartFailure(cause, request.binding).message} `
+          + `Attached attempt failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      if (outcome.status === 'failed') {
+        throw new Error(
+          `federated-harness: the Codex client that owns this thread reported turn ${outcome.turnId ?? 'unknown'} as failed`,
+        )
+      }
+      return {
+        status: outcome.status === 'interrupted' ? 'interrupted' : 'completed',
+        binding: {
+          nativeSessionId: threadId,
+          cursor: (request.binding?.cursor ?? 0) + 1,
+          updatedAt: new Date().toISOString(),
+          ...(request.binding?.model === undefined ? {} : { model: request.binding.model }),
+          ...(request.binding?.transcriptPath === undefined ? {} : { transcriptPath: request.binding.transcriptPath }),
+        },
+      }
+    } finally {
+      ipc.close()
     }
   }
 }

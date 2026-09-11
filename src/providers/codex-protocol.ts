@@ -77,7 +77,7 @@ function stringifyToolResult(value: unknown): string {
  * @returns App-server input items; the server accepts inline data URLs, so
  *   attached images need no temporary files on disk.
  */
-function turnInput(text: string, images: readonly HarnessTurnImage[]): JsonObject[] {
+export function codexTurnInput(text: string, images: readonly HarnessTurnImage[]): JsonObject[] {
   return [
     { type: 'text', text, text_elements: [] },
     ...images.map(image => ({
@@ -329,6 +329,46 @@ export function codexToolCompleted(item: JsonObject): HarnessEvent | undefined {
   }
 }
 
+/** One turn as the app-server's read-only history reports it. */
+export interface CodexTurnSnapshot {
+  readonly id: string
+  /** `inProgress` while the owner still runs the turn; otherwise terminal. */
+  readonly status: string
+  readonly items: readonly JsonObject[]
+}
+
+/**
+ * Whether one app-server failure means another client already owns the
+ * thread's writer, so this process can never resume it.
+ * @param error - Failure raised by `thread/resume` or `thread/start`.
+ * @returns Whether the message reports the active-writer conflict.
+ */
+export function isActiveWriterConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /active writer/iu.test(message)
+}
+
+/**
+ * Project one item from a turn snapshot into transcript events. A user message
+ * is omitted because the DSH loop already owns it, and a tool that is still
+ * running reports only its start.
+ * @param item - Item as `thread/turns/list` returned it.
+ * @returns Ordered events for that item; empty when it carries no content.
+ */
+export function codexItemEvents(item: JsonObject): readonly HarnessEvent[] {
+  const id = optionalString(item.id)
+  if (id === undefined || item.type === 'userMessage') return []
+  const content = assistantContent(item)
+  if (content !== undefined) {
+    return [{ type: 'assistant', id, phase: assistantPhase(item.phase), content }]
+  }
+  const started = codexToolStarted(item)
+  const events = started === undefined ? [] : [started]
+  if (item.status === 'inProgress') return events
+  const completed = codexToolCompleted(item)
+  return completed === undefined ? events : [...events, completed]
+}
+
 function assistantContent(item: JsonObject, accumulated?: string): readonly ContentBlock[] | undefined {
   switch (item.type) {
     case 'agentMessage': {
@@ -486,7 +526,7 @@ export class CodexAppServerProtocol {
       : {}
     const response = object(await this.transport.request('turn/start', {
       threadId,
-      input: turnInput(prompt, images),
+      input: codexTurnInput(prompt, images),
       ...collaborationMode,
       ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
     }, this.config.signal), 'turn/start response')
@@ -523,8 +563,41 @@ export class CodexAppServerProtocol {
     await this.transport.request('turn/steer', {
       threadId,
       expectedTurnId: turnId,
-      input: turnInput(message.text, message.images),
+      input: codexTurnInput(message.text, message.images),
     }, this.config.signal)
+  }
+
+  /**
+   * Read a thread's newest turns through the app-server's history API. Reading
+   * stays available while another Codex client owns the thread's writer, which
+   * is what lets a follower project a turn its owner is running.
+   * @param threadId - Thread to page.
+   * @param limit - Maximum turns to return, newest first.
+   * @returns Turns with their items; empty when the server reports none.
+   */
+  async readTurns(threadId: string, limit: number): Promise<readonly CodexTurnSnapshot[]> {
+    const response = object(await this.transport.request('thread/turns/list', {
+      threadId,
+      limit,
+      itemsView: 'full',
+    }, this.config.signal), 'thread/turns/list response')
+    if (!Array.isArray(response.data)) return []
+    const turns: CodexTurnSnapshot[] = []
+    for (const entry of response.data) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+      const turn = entry as JsonObject
+      const id = optionalString(turn.id)
+      if (id === undefined) continue
+      turns.push({
+        id,
+        status: optionalString(turn.status) ?? 'inProgress',
+        items: Array.isArray(turn.items)
+          ? turn.items.filter((item): item is JsonObject =>
+              typeof item === 'object' && item !== null && !Array.isArray(item))
+          : [],
+      })
+    }
+    return turns
   }
 
   /** Best-effort native interruption; local process cleanup remains authoritative. */
