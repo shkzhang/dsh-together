@@ -50,7 +50,7 @@ describe('ClaudeMessageMapper', () => {
       {
         type: 'tool-started',
         id: 'tool-1',
-        name: 'Read',
+        name: 'read',
         arguments: { file_path: '/workspace/a.ts' },
       },
     ])

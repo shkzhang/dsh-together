@@ -156,6 +156,7 @@ describe('CodexAppServerProtocol', () => {
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
       cwd: '/workspace',
       model: 'gpt-test',
+      effort: 'high',
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
       mode: 'plan',
@@ -186,6 +187,7 @@ describe('CodexAppServerProtocol', () => {
       expect(requests.find(request => request.method === 'turn/start')?.params)
         .toMatchObject({
           threadId: 'thread-1',
+          effort: 'high',
           collaborationMode: {
             mode: 'plan',
             settings: { model: 'gpt-test', developer_instructions: null },

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
@@ -23,7 +24,7 @@ async function workspace(): Promise<string> {
   return root
 }
 
-async function mount(): Promise<Context> {
+async function mount(catalog?: HarnessCatalog): Promise<Context> {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin((pluginCtx) => {
@@ -32,6 +33,7 @@ async function mount(): Promise<Context> {
       defaultHarness: 'dsh',
       defaultMode: 'default',
       maxHistoryMessages: 20,
+      ...(catalog === undefined ? {} : { catalog }),
     })
   })
   return ctx
@@ -53,7 +55,72 @@ function info(): HarnessProvider['info'] {
   }
 }
 
+function claudeInfo(): HarnessProvider['info'] {
+  return {
+    id: 'claude',
+    name: 'Fake Claude',
+    transport: 'managed-sdk',
+    capabilities: [{ id: 'native-session-resume', availability: 'native', detail: 'test' }],
+    models: [{ id: 'claude-first', name: 'Claude First' }],
+  }
+}
+
 describe('FederatedHarnessRuntime', () => {
+  it('validates a reasoning effort against the native catalog and stores the accepted pair', async () => {
+    const catalog = new HarnessCatalog(60_000)
+    await catalog.models('codex', async () => [{
+      id: 'gpt-6-astra',
+      name: 'GPT-6-Astra',
+      reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }],
+      defaultReasoningEffort: 'low',
+    }], [])
+    const ctx = await mount(catalog)
+    const codex: HarnessProvider = {
+      info: { ...info(), models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra' }] },
+      runTurn: async () => { throw new Error('not called') },
+    }
+    ctx.federatedHarness.register(codex)
+    const session = testSession(await workspace(), 'runtime-effort')
+    const agent = testAgent(ctx, session)
+
+    await expect(ctx.federatedHarness.select(agent, 'codex', 'default', 'gpt-6-astra', false, 'high'))
+      .resolves.toMatchObject({ selected: { harness: 'codex', model: 'gpt-6-astra', effort: 'high' } })
+    await expect(ctx.federatedHarness.select(agent, 'codex', 'default', undefined, false, 'ultra'))
+      .resolves.toMatchObject({ selected: { effort: 'low' } })
+    const cleared = await ctx.federatedHarness.select(agent, 'codex', 'default', undefined, false, undefined, true)
+    expect(cleared.selected).toMatchObject({ harness: 'codex', model: 'gpt-6-astra' })
+    expect(cleared.selected.effort).toBeUndefined()
+  })
+
+  it('uses the target provider default or first configured model when switching Harnesses', async () => {
+    const ctx = await mount()
+    const codex: HarnessProvider = {
+      info: { ...info(), models: [{ id: 'codex-default', name: 'Codex Default' }], defaultModel: 'codex-default' },
+      runTurn: async () => { throw new Error('not called') },
+    }
+    const claude: HarnessProvider = {
+      info: claudeInfo(),
+      runTurn: async () => { throw new Error('not called') },
+    }
+    ctx.federatedHarness.register(codex)
+    ctx.federatedHarness.register(claude)
+    const session = testSession(await workspace(), 'runtime-model-switch')
+    const agent = testAgent(ctx, session)
+
+    await expect(ctx.federatedHarness.select(agent, 'codex', 'default')).resolves.toMatchObject({
+      selected: { harness: 'codex', model: 'codex-default' },
+    })
+    await expect(ctx.federatedHarness.select(agent, 'claude', 'default')).resolves.toMatchObject({
+      selected: { harness: 'claude', model: 'claude-first' },
+    })
+    await expect(ctx.federatedHarness.select(agent, 'claude', 'plan', 'claude-custom')).resolves.toMatchObject({
+      selected: { harness: 'claude', model: 'claude-custom' },
+    })
+    await expect(ctx.federatedHarness.select(agent, 'claude', 'default', undefined, true)).resolves.toMatchObject({
+      selected: { harness: 'claude' },
+    })
+  })
+
   it('routes one accepted turn through the selected provider and persists its binding', async () => {
     const cwd = await workspace()
     const ctx = await mount()
@@ -61,9 +128,11 @@ describe('FederatedHarnessRuntime', () => {
     const provider: HarnessProvider = {
       info: info(),
       runTurn: vi.fn(async (request) => {
-        handoff = JSON.parse(await readFile(request.handoffPath, 'utf8')) as unknown
-        expect(request.handoffPrompt).toContain(request.handoffPath)
+        expect(request.handoffPath).toBeDefined()
+        handoff = JSON.parse(await readFile(request.handoffPath as string, 'utf8')) as unknown
+        expect(request.prompt).toContain(request.handoffPath as string)
         expect(request.mode).toBe('plan')
+        expect(request.effort).toBe('high')
         request.emit({
           type: 'assistant',
           id: 'fake-answer',
@@ -88,8 +157,10 @@ describe('FederatedHarnessRuntime', () => {
     ))
 
     const session = testSession(cwd, 'runtime-complete')
+    // A handoff carries existing conversation, so this Session already has one turn.
+    session.append('user/message', input('earlier question'), { surfaceOp: 'append' })
     const agent = testAgent(ctx, session)
-    await ctx.federatedHarness.select(agent, 'codex', 'plan')
+    await ctx.federatedHarness.select(agent, 'codex', 'plan', undefined, false, 'high')
     session.append('turn/start', { turn: 1 })
     const message = input('continue the implementation')
     const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
@@ -112,7 +183,7 @@ describe('FederatedHarnessRuntime', () => {
       currentInput: [{ content: [{ type: 'text', text: 'continue the implementation' }] }],
     })
     expect(session.snapshotEvents().map(event => event.type)).toEqual([
-      'turn/start', 'step/start', 'user/message', 'assistant/message', 'step/end',
+      'user/message', 'turn/start', 'step/start', 'user/message', 'assistant/message', 'step/end',
     ])
 
     const statePath = join(resolveHandoffDirectory(cwd, '.federated', session.id), 'state.v1.json')
@@ -125,6 +196,107 @@ describe('FederatedHarnessRuntime', () => {
       cursor: 9,
       model: 'fake-gpt',
     })
+  })
+
+  it('forwards the first turn of an empty Session without a handoff document', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    let handoffPath: string | undefined
+    let prompt = ''
+    const provider: HarnessProvider = {
+      info: info(),
+      runTurn: async (request) => {
+        handoffPath = request.handoffPath
+        prompt = request.prompt
+        request.emit({
+          type: 'assistant',
+          id: 'answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'ok' }],
+        })
+        return {
+          status: 'completed',
+          binding: {
+            nativeSessionId: 'native-thread-1',
+            cursor: 1,
+            updatedAt: '2026-09-11T00:00:00.000Z',
+          },
+        }
+      },
+    }
+    ctx.federatedHarness.register(provider)
+    const session = testSession(cwd, 'runtime-empty-first')
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+
+    session.append('turn/start', { turn: 1 })
+    const message = input('hello codex')
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+
+    expect(handoffPath).toBeUndefined()
+    expect(prompt).toBe('hello codex')
+  })
+
+  it('continues in place without a handoff document while the Harness stays selected', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const prompts: string[] = []
+    const handoffs: Array<string | undefined> = []
+    const provider: HarnessProvider = {
+      info: info(),
+      runTurn: async (request) => {
+        prompts.push(request.prompt)
+        handoffs.push(request.handoffPath)
+        request.emit({
+          type: 'assistant',
+          id: `answer-${prompts.length}`,
+          phase: 'final',
+          content: [{ type: 'text', text: 'ok' }],
+        })
+        return {
+          status: 'completed',
+          binding: {
+            nativeSessionId: 'native-thread-1',
+            cursor: prompts.length,
+            updatedAt: '2026-09-11T00:00:00.000Z',
+          },
+        }
+      },
+    }
+    ctx.federatedHarness.register(provider)
+    const session = testSession(cwd, 'runtime-direct')
+    // Continuation needs something to have continued from.
+    session.append('user/message', input('earlier question'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+
+    const runTurn = async (text: string, turn: number): Promise<void> => {
+      session.append('turn/start', { turn })
+      const message = input(text)
+      await ctx.waterfall(ctx as never, 'agent/pre-step', {
+        agent,
+        messages: [message],
+        turn,
+        step: 1,
+        signal: new AbortController().signal,
+      }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+    }
+
+    // The first external turn has no native session yet, so it hands off…
+    await runTurn('first message', 1)
+    expect(handoffs[0]).toBeDefined()
+    expect(prompts[0]).toContain(handoffs[0] as string)
+
+    // …while the next one continues inside the product session with the user's own text.
+    await runTurn('second message', 2)
+    expect(handoffs[1]).toBeUndefined()
+    expect(prompts[1]).toBe('second message')
   })
 
   it('pairs unfinished native tools before propagating a provider failure', async () => {

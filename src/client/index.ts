@@ -1,0 +1,105 @@
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import { HarnessSelector } from './HarnessSelector.tsx'
+import { en, zh, type FederatedHarnessKey } from './locales.ts'
+import {
+  MODEL_INVOCATIONS,
+  REMOTE_NAMESPACE,
+  type FederatedModelsResult,
+} from '../invocations.ts'
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface LocaleNamespaceMap { federatedHarness: FederatedHarnessKey }
+}
+
+const NS = 'federatedHarness'
+
+export const inject = ['slots', 'locale', 'sessions', 'remote', 'remote.commands', 'remote.session', 'modelDirectories']
+
+/**
+ * Host model catalog namespace consumed by the selector. Every Remote method
+ * answers the transport envelope (`{ ok, value }`) around the Host face's own
+ * result, so the unwrapping happens here rather than at each call site.
+ */
+interface RemoteModelsHandle {
+  models(harness: string, refresh: boolean): Promise<
+    | { readonly ok: true; readonly value: FederatedModelsResult }
+    | { readonly ok: false; readonly error: { readonly message: string } }
+  >
+}
+
+function mountedModels(ctx: ClientContext): RemoteModelsHandle | undefined {
+  const reflect = (ctx as unknown as { reflect?: { get(path: string): unknown } }).reflect
+  const handle = reflect?.get(`remote.${REMOTE_NAMESPACE}`)
+  return typeof handle === 'object' && handle !== null ? handle as RemoteModelsHandle : undefined
+}
+
+export function apply(ctx: ClientContext): void {
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'federated-harness: dictionaries')
+  const sessions = ctx.sessions as unknown as ISessions
+  let mounted: RemoteModelsHandle | undefined
+  let mounting: Promise<RemoteModelsHandle> | undefined
+  const mountModels = (): Promise<RemoteModelsHandle> => {
+    if (mounted !== undefined) return Promise.resolve(mounted)
+    mounting ??= (async () => {
+      try {
+        await ctx.remote.$mount({ package: 'dsh-federated-harness', descriptors: [...MODEL_INVOCATIONS] })
+        const handle = mountedModels(ctx)
+        if (handle === undefined) {
+          throw new Error('federated-harness: the federatedHarnessModels Remote namespace did not mount')
+        }
+        mounted = handle
+        return handle
+      } catch (error: unknown) {
+        // A failed mount must stay retryable: the first failure may race the
+        // Connection coming up, and a cached rejection would blank the model
+        // list for the rest of the page lifetime.
+        mounting = undefined
+        throw error
+      }
+    })()
+    return mounting
+  }
+  const loadModels = async (harness: string, refresh: boolean): Promise<FederatedModelsResult> => {
+    const handle = await mountModels()
+    const result = await handle.models(harness, refresh)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
+  ctx.effect(() => {
+    void mountModels().catch(() => {})
+    return () => {}
+  }, 'federated-harness: remote model namespace')
+  ctx.inject(['slots', 'modelDirectories', 'remote.session'], scope => {
+    scope.slots.inject('conversation.input.model', () => scope.slots.register({
+      name: 'conversation.input.model',
+      priority: -10,
+      locale: NS,
+      inject: (sessionId: SessionId) => {
+        const binding = sessions.binding(sessionId)
+        if (binding === undefined) throw new Error(`federated-harness: session "${String(sessionId)}" is unavailable`)
+        const directory = scope.modelDirectories.directoryFor(sessionId)
+        return {
+          directory,
+          command: async (line: string) => {
+            const result = await binding.session.command(line)
+            if (!result.ok) throw new Error(result.error.message)
+            if (!result.value.matched) {
+              throw new Error(`federated-harness: ${line.trim().split(/\s+/u)[0] ?? line} was not recognized`)
+            }
+            return true
+          },
+          loadModels,
+        }
+      },
+    }, HarnessSelector))
+  })
+}

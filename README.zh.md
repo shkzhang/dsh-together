@@ -47,8 +47,20 @@ dsh --profile web
 /harness
 /harness codex default
 /harness claude plan
+/harness codex default gpt-5-codex
+/harness claude plan claude-sonnet-4
+/harness codex default gpt-6-astra high
 /harness dsh default
 ```
+
+模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
+
+Web 客户端会替换 composer 中的模型座位：一个 chip 显示当前 Harness、模型与思考强度，打开的卡片可以逐层选择 Harness、模式、模型和思考强度。DSH 使用正常的 DSH 模型目录；Codex 与 Claude Code 列出各自接口返回的模型。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
+
+外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。
+
+只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
 
@@ -64,13 +76,25 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
     defaultMode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
+    modelProbeTtlMs: 300000
+    modelProbeWarmup: true
     codex:
       enabled: true
+      effort: high
+      models:
+        - id: gpt-5-codex
+          name: GPT-5 Codex
+          description: Coding model exposed by the configured Codex account
       sandbox: workspace-write
       approvalPolicy: on-request
       disposeGraceMs: 3000
     claude:
       enabled: true
+      effort: high
+      models:
+        - id: claude-sonnet-4
+          name: Claude Sonnet 4
+          description: Claude Code model exposed by the configured account
       permissionMode: default
       disposeGraceMs: 3000
 ```
@@ -81,13 +105,20 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `defaultMode` | `default` | 初始协作模式：`default` 或 `plan` |
 | `handoffRoot` | `.dsh/handoffs` | 交接文件和状态文件所属的绝对路径或工作区相对路径 |
 | `maxHistoryMessages` | `200` | 一个交接文件中最多复制的既有 DSH 模型历史消息数 |
+| `modelProbeTtlMs` | `300000` | 探测到的原生模型目录保持新鲜的毫秒数 |
+| `modelProbeWarmup` | `true` | 插件加载时对每个已启用的目录探测一次 |
 | `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
 | `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
+| `codex.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
+| `codex.models` | `[]` | Web Harness 选择器显示的模型 |
 | `codex.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
+| `codex.home` | 用户默认 | 托管进程使用的隔离 `CODEX_HOME`；DSH 因而拥有独立会话，不会被其他 Codex 客户端阻塞 |
 | `codex.sandbox` | `workspace-write` | 原生 `read-only`、`workspace-write` 或 `danger-full-access` sandbox |
 | `codex.approvalPolicy` | `on-request` | 原生 `untrusted`、`on-request` 或 `never` 审批策略 |
 | `claude.enabled` | `true` | subprocess 服务可用时注册 Claude Code |
 | `claude.model` | 原生设置 | 可选的非空原生模型覆盖值 |
+| `claude.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
+| `claude.models` | `[]` | Web Harness 选择器显示的模型 |
 | `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `claude.permissionMode` | `default` | 联邦 plan 模式以外使用的原生 permission mode |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |

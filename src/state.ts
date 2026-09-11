@@ -60,6 +60,10 @@ function isMode(value: unknown): value is HarnessMode {
   return value === 'default' || value === 'plan'
 }
 
+function isExternalHarness(value: unknown): value is ExternalHarnessId {
+  return value === 'codex' || value === 'claude'
+}
+
 function binding(value: unknown): HarnessBinding | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return
   const input = value as Record<string, unknown>
@@ -75,6 +79,10 @@ function binding(value: unknown): HarnessBinding | undefined {
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.transcriptPath === undefined ? {} : { transcriptPath: input.transcriptPath }),
   }
+}
+
+function optionalModel(value: unknown): string | undefined {
+  return value === undefined ? undefined : typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
 /** Validate a sidecar read before it can select an executable Harness. */
@@ -96,6 +104,14 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   if (!isHarness(selected.harness) || !isMode(selected.mode)) {
     throw new Error('federated-harness: state selection has an unknown harness or mode')
   }
+  const selectedModel = optionalModel(selected.model)
+  if (selected.model !== undefined && selectedModel === undefined) {
+    throw new Error('federated-harness: state selection has an invalid model')
+  }
+  const selectedEffort = optionalModel(selected.effort)
+  if (selected.effort !== undefined && selectedEffort === undefined) {
+    throw new Error('federated-harness: state selection has an invalid reasoning effort')
+  }
   if (selected.previousHarness !== undefined && !isHarness(selected.previousHarness)) {
     throw new Error('federated-harness: state selection has an unknown previous harness')
   }
@@ -114,18 +130,28 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   if (typeof input.updatedAt !== 'string') {
     throw new Error('federated-harness: state updatedAt must be a string')
   }
+  if (input.lastRunHarness !== undefined && !isExternalHarness(input.lastRunHarness)) {
+    throw new Error('federated-harness: state lastRunHarness is unknown')
+  }
+  if (input.handoffRequired !== undefined && typeof input.handoffRequired !== 'boolean') {
+    throw new Error('federated-harness: state handoffRequired must be a boolean')
+  }
   return {
     schema: 'dsh.federated.state.v1',
     dshSessionId: expectedSessionId,
     selected: {
       harness: selected.harness,
       mode: selected.mode,
+      ...(selectedModel === undefined ? {} : { model: selectedModel }),
+      ...(selectedEffort === undefined ? {} : { effort: selectedEffort }),
       ...(selected.previousHarness === undefined ? {} : { previousHarness: selected.previousHarness }),
     },
     bindings: {
       ...(codex === undefined ? {} : { codex }),
       ...(claude === undefined ? {} : { claude }),
     },
+    ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
+    ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),
     updatedAt: input.updatedAt,
   }
 }
@@ -231,14 +257,25 @@ export class FederatedStateStore {
   }
 
   /** Select a Harness and preserve the preceding selection for handoff metadata. */
-  select(session: Session, harness: HarnessId, mode: HarnessMode): Promise<FederatedSessionState> {
+  select(
+    session: Session,
+    harness: HarnessId,
+    mode: HarnessMode,
+    model?: string,
+    effort?: string,
+  ): Promise<FederatedSessionState> {
     return this.update(session, current => ({
       ...current,
       selected: {
         harness,
         mode,
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
         previousHarness: current.selected.harness,
       },
+      // Only a route change asks for a handoff; re-selecting the same Harness
+      // keeps the product conversation continuous.
+      ...(current.selected.harness === harness ? {} : { handoffRequired: true }),
       updatedAt: new Date().toISOString(),
     }))
   }
@@ -255,6 +292,8 @@ export class FederatedStateStore {
         ? { ...current.selected, previousHarness: harness }
         : current.selected,
       bindings: { ...current.bindings, [harness]: value },
+      lastRunHarness: harness,
+      handoffRequired: false,
       updatedAt: new Date().toISOString(),
     }))
   }

@@ -47,8 +47,20 @@ Run one of these commands from the DSH composer. The selection applies to the ne
 /harness
 /harness codex default
 /harness claude plan
+/harness codex default gpt-5-codex
+/harness claude plan claude-sonnet-4
+/harness codex default gpt-6-astra high
 /harness dsh default
 ```
+
+Use `@native` as the model argument to clear an explicit external override and return to the provider's native default.
+
+The Web client replaces the composer model seat with a federated selector. It shows the active Harness, model, and reasoning effort in one chip and opens a card that drills into the Harness, mode, model, and effort lists. DSH keeps the normal DSH model catalog; Codex and Claude Code list the models their own interface reports. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
+When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
+
+External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again.
+
+A Session hands off to a product only when the route changed or that product has no native session yet, and only when the Session already holds conversation worth carrying: the first message of a brand-new Session is forwarded like any other. Later turns are forwarded as the user's own message, so the product keeps its own conversation instead of re-reading a handoff document every time. Images attached in the composer travel with the turn: Codex receives inline image input, and Claude Code receives base64 image blocks.
 
 `/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
 
@@ -64,13 +76,25 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
     defaultMode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
+    modelProbeTtlMs: 300000
+    modelProbeWarmup: true
     codex:
       enabled: true
+      effort: high
+      models:
+        - id: gpt-5-codex
+          name: GPT-5 Codex
+          description: Coding model exposed by the configured Codex account
       sandbox: workspace-write
       approvalPolicy: on-request
       disposeGraceMs: 3000
     claude:
       enabled: true
+      effort: high
+      models:
+        - id: claude-sonnet-4
+          name: Claude Sonnet 4
+          description: Claude Code model exposed by the configured account
       permissionMode: default
       disposeGraceMs: 3000
 ```
@@ -81,13 +105,20 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `defaultMode` | `default` | Initial collaboration mode: `default` or `plan` |
 | `handoffRoot` | `.dsh/handoffs` | Absolute or workspace-relative owner of handoff and state files |
 | `maxHistoryMessages` | `200` | Maximum prior DSH model-history messages copied into one handoff |
+| `modelProbeTtlMs` | `300000` | Milliseconds a probed native model catalog stays fresh |
+| `modelProbeWarmup` | `true` | Probe every enabled catalog once during plugin load |
 | `codex.enabled` | `true` | Register Codex when the subprocess service is available |
 | `codex.model` | native setting | Optional non-empty native model override |
+| `codex.effort` | native setting | Optional native reasoning effort override |
+| `codex.models` | `[]` | Models shown by the Web Harness selector |
 | `codex.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
+| `codex.home` | user default | Isolated `CODEX_HOME` for managed processes; DSH keeps its own threads, so another Codex client never blocks a turn |
 | `codex.sandbox` | `workspace-write` | Native `read-only`, `workspace-write`, or `danger-full-access` sandbox |
 | `codex.approvalPolicy` | `on-request` | Native `untrusted`, `on-request`, or `never` approval policy |
 | `claude.enabled` | `true` | Register Claude Code when the subprocess service is available |
 | `claude.model` | native setting | Optional non-empty native model override |
+| `claude.effort` | native setting | Optional native reasoning effort override |
+| `claude.models` | `[]` | Models shown by the Web Harness selector |
 | `claude.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
 | `claude.permissionMode` | `default` | Native permission mode outside federated plan mode |
 | `*.disposeGraceMs` | `3000` | Grace between managed process termination tiers |

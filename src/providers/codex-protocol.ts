@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import type { Readable, Writable } from 'node:stream'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -6,6 +7,7 @@ import type {
   HarnessEvent,
   HarnessInteractionBridge,
   HarnessMode,
+  HarnessTurnImage,
 } from '../contracts.ts'
 
 type JsonObject = Record<string, unknown>
@@ -14,6 +16,8 @@ type JsonObject = Record<string, unknown>
 export interface CodexProtocolConfig {
   readonly cwd: string
   readonly model?: string
+  /** Reasoning effort override applied to every turn of this thread. */
+  readonly effort?: string
   readonly sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
   readonly approvalPolicy: 'untrusted' | 'on-request' | 'never'
   readonly mode: HarnessMode
@@ -68,8 +72,17 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
   switch (item.type) {
     case 'commandExecution':
       return {
-        name: 'codex.command_execution',
-        arguments: { command: item.command, cwd: item.cwd, source: item.source },
+        // DSH's own terminal card keys on `bash` and reads
+        // `command`/`description`/`workdir`; matching that shape here is what
+        // makes an external command render as the native card.
+        name: 'bash',
+        arguments: {
+          command: item.command,
+          description: typeof item.description === 'string' && item.description.trim() !== ''
+            ? item.description
+            : `Codex: ${String(item.command ?? '').slice(0, 80)}`,
+          workdir: item.cwd,
+        },
       }
     case 'fileChange':
       return { name: 'codex.file_change', arguments: { changes: item.changes } }
@@ -86,9 +99,17 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
         arguments: item.arguments,
       }
     case 'webSearch':
-      return { name: 'codex.web_search', arguments: { query: item.query, action: item.action } }
+      // DSH's web card reads `queries` for the `web_search` tool name.
+      return {
+        name: 'web_search',
+        arguments: {
+          queries: typeof item.query === 'string' ? [item.query] : [],
+          action: item.action,
+        },
+      }
     case 'imageView':
-      return { name: 'codex.image_view', arguments: { path: item.path } }
+      // DSH's read card reads `file_path`.
+      return { name: 'read', arguments: { file_path: item.path } }
     case 'imageGeneration':
       return {
         name: 'codex.image_generation',
@@ -292,6 +313,7 @@ function usageFromThread(value: unknown): TokenUsage | undefined {
 export class CodexAppServerProtocol {
   private readonly transport: JsonRpcLineTransport
   private readonly completed = Promise.withResolvers<JsonObject>()
+  private interruptTimer: NodeJS.Timeout | undefined
   private readonly accumulated = new Map<string, string>()
   private readonly startedTools = new Set<string>()
   private threadId: string | undefined
@@ -348,7 +370,7 @@ export class CodexAppServerProtocol {
   }
 
   /** Start one turn and wait for the matching terminal notification. */
-  async run(prompt: string): Promise<CodexProtocolResult> {
+  async run(prompt: string, images: readonly HarnessTurnImage[] = []): Promise<CodexProtocolResult> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
     const collaborationMode = this.config.mode === 'plan' && this.model !== undefined
@@ -361,8 +383,17 @@ export class CodexAppServerProtocol {
       : {}
     const response = object(await this.transport.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      input: [
+        { type: 'text', text: prompt, text_elements: [] },
+        // The app server accepts inline data URLs for image input, so attached
+        // images need no temporary files on disk.
+        ...images.map(image => ({
+          type: 'image' as const,
+          url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`,
+        })),
+      ],
       ...collaborationMode,
+      ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
     }, this.config.signal), 'turn/start response')
     const turn = object(response.turn, 'turn/start turn')
     this.commitTurnId(string(turn.id, 'turn id'))
@@ -382,17 +413,29 @@ export class CodexAppServerProtocol {
 
   /** Best-effort native interruption; local process cleanup remains authoritative. */
   interrupt(): void {
-    if (this.threadId === undefined || this.turnId === undefined || this.closed) return
-    void this.transport.request('turn/interrupt', {
-      threadId: this.threadId,
-      turnId: this.turnId,
-    }).catch(() => {})
+    if (this.closed) return
+    const turnId = this.turnId ?? this.pendingTurnId
+    if (this.threadId !== undefined && turnId !== undefined) {
+      void this.transport.request('turn/interrupt', {
+        threadId: this.threadId,
+        turnId,
+      }).catch(() => {})
+    }
+    // The server does not always answer an interrupt with a terminal
+    // notification, and an early interrupt can arrive before the turn id
+    // exists; settle the local turn so DSH never waits on it forever.
+    this.interruptTimer ??= setTimeout(() => {
+      this.completed.resolve({ status: 'interrupted' })
+    }, INTERRUPT_GRACE_MS)
+    this.interruptTimer.unref?.()
   }
 
   /** Detach protocol listeners and reject outstanding requests. */
   close(): void {
     if (this.closed) return
     this.closed = true
+    if (this.interruptTimer !== undefined) clearTimeout(this.interruptTimer)
+    this.interruptTimer = undefined
     this.transport.close()
   }
 
@@ -514,6 +557,7 @@ export class CodexAppServerProtocol {
   private appendDelta(itemId: unknown, delta: unknown): void {
     if (typeof itemId !== 'string' || typeof delta !== 'string') return
     this.accumulated.set(itemId, `${this.accumulated.get(itemId) ?? ''}${delta}`)
+    this.config.emit({ type: 'assistant-delta', id: itemId, text: delta })
   }
 
   private emitStarted(item: JsonObject): void {
@@ -597,3 +641,5 @@ export class CodexAppServerProtocol {
 export function codexCallId(nativeId: string): ToolCallId {
   return ToolCallId(`codex:${nativeId}`)
 }
+/** Time an interrupted turn may take to report its own terminal state. */
+const INTERRUPT_GRACE_MS = 5_000

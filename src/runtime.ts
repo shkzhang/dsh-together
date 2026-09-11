@@ -5,6 +5,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-attachment'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -18,7 +19,9 @@ import type {
   HarnessMode,
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessTurnImage,
 } from './contracts.ts'
+import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
 import { DshTurnProjector } from './projector.ts'
 import { FederatedStateStore } from './state.ts'
@@ -35,6 +38,8 @@ export interface FederatedHarnessRuntimeConfig {
   readonly defaultHarness: HarnessId
   readonly defaultMode: HarnessMode
   readonly maxHistoryMessages: number
+  /** Native model catalog used to validate one model and effort pair when it is available. */
+  readonly catalog?: HarnessCatalog
 }
 
 interface PreStepPayload {
@@ -53,15 +58,42 @@ function isMode(value: string): value is HarnessMode {
   return value === 'default' || value === 'plan'
 }
 
+/** Join the text blocks of the accepted user messages into one prompt. */
+function userMessageText(messages: readonly UserMessage[]): string {
+  const parts: string[] = []
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'text') parts.push(block.text)
+    }
+  }
+  return parts.join('\n\n')
+}
+
+function defaultExternalModel(
+  harness: Exclude<HarnessId, 'dsh'>,
+  providers: ReadonlyMap<Exclude<HarnessId, 'dsh'>, HarnessProvider>,
+): string | undefined {
+  const provider = providers.get(harness)
+  return provider?.info.defaultModel ?? provider?.info.models?.[0]?.id
+}
+
 function parseSelection(rawInput: string):
   | { readonly kind: 'show' }
-  | { readonly kind: 'select'; readonly harness: HarnessId; readonly mode?: HarnessMode }
+  | {
+      readonly kind: 'select'
+      readonly harness: HarnessId
+      readonly mode?: HarnessMode
+      readonly model?: string
+      readonly resetModel?: boolean
+      readonly effort?: string
+      readonly resetEffort?: boolean
+    }
   | { readonly kind: 'error'; readonly message: string } {
   const trimmed = rawInput.trim()
   if (trimmed === '' || trimmed === 'status') return { kind: 'show' }
   const parts = trimmed.split(/\s+/u)
-  if (parts.length > 2) {
-    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude] [default|plan]' }
+  if (parts.length > 4) {
+    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude] [default|plan] [model|@native] [effort|@native]' }
   }
   const harness = parts[0]
   if (harness === undefined || !isHarness(harness)) {
@@ -71,7 +103,19 @@ function parseSelection(rawInput: string):
   if (rawMode !== undefined && !isMode(rawMode)) {
     return { kind: 'error', message: 'Mode must be default or plan.' }
   }
-  return { kind: 'select', harness, ...(rawMode === undefined ? {} : { mode: rawMode }) }
+  const rawModel = parts[2]
+  const rawEffort = parts[3]
+  return {
+    kind: 'select',
+    harness,
+    ...(rawMode === undefined ? {} : { mode: rawMode }),
+    ...(rawModel === '@native'
+      ? { resetModel: true }
+      : rawModel === undefined ? {} : { model: rawModel }),
+    ...(rawEffort === '@native'
+      ? { resetEffort: true }
+      : rawEffort === undefined ? {} : { effort: rawEffort }),
+  }
 }
 
 function bindingLine(id: ExternalHarnessId, state: FederatedSessionState): string {
@@ -85,9 +129,11 @@ function bindingLine(id: ExternalHarnessId, state: FederatedSessionState): strin
 export class FederatedHarnessRuntime extends Service {
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   private readonly state: FederatedStateStore
+  private readonly catalog: HarnessCatalog | undefined
 
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
     super(ctx, 'federatedHarness')
+    this.catalog = config.catalog
     this.state = new FederatedStateStore(
       config.handoffRoot,
       config.defaultHarness,
@@ -109,6 +155,10 @@ export class FederatedHarnessRuntime extends Service {
                   agent,
                   parsed.harness,
                   parsed.mode ?? (await this.state.read(agent.session)).selected.mode,
+                  parsed.model,
+                  parsed.resetModel ?? false,
+                  parsed.effort,
+                  parsed.resetEffort ?? false,
                 )
             return { kind: 'success', text: this.describe(agent, state) }
           } catch (error: unknown) {
@@ -150,6 +200,11 @@ export class FederatedHarnessRuntime extends Service {
       })
   }
 
+  /** Return one registered provider so a catalog probe can reach its product interface. */
+  provider(id: ExternalHarnessId): HarnessProvider | undefined {
+    return this.providers.get(id)
+  }
+
   /**
    * Select the backend used by the next turn.
    * @param agent Exact Session owner.
@@ -157,7 +212,15 @@ export class FederatedHarnessRuntime extends Service {
    * @param mode Default or plan collaboration mode.
    * @returns Persisted sidecar state after the selection.
    */
-  async select(agent: Agent, harness: HarnessId, mode: HarnessMode): Promise<FederatedSessionState> {
+  async select(
+    agent: Agent,
+    harness: HarnessId,
+    mode: HarnessMode,
+    model?: string,
+    resetModel = false,
+    effort?: string,
+    resetEffort = false,
+  ): Promise<FederatedSessionState> {
     if (harness !== 'dsh' && !this.providers.has(harness)) {
       throw new Error(`federated-harness: ${harness} is not enabled in this profile`)
     }
@@ -166,13 +229,48 @@ export class FederatedHarnessRuntime extends Service {
       throw new Error('federated-harness: DSH plan mode requires @deepseek-ai/dsh-plan-mode')
     }
     const current = await this.state.read(agent.session)
-    const selected = current.selected.harness === harness && current.selected.mode === mode
+    const sameHarness = current.selected.harness === harness
+    const selectedModel = harness === 'dsh'
+      ? undefined
+      : resetModel
+        ? undefined
+        : model ?? (sameHarness
+          ? current.selected.model
+          : defaultExternalModel(harness, this.providers))
+    const requestedEffort = harness === 'dsh'
+      ? undefined
+      : resetEffort
+        ? undefined
+        : effort ?? (sameHarness ? current.selected.effort : undefined)
+    const selectedEffort = this.supportedEffort(harness, selectedModel, requestedEffort)
+    const selected = current.selected.harness === harness
+      && current.selected.mode === mode
+      && current.selected.model === selectedModel
+      && current.selected.effort === selectedEffort
       ? current
-      : await this.state.select(agent.session, harness, mode)
+      : await this.state.select(agent.session, harness, mode, selectedModel, selectedEffort)
     if (harness === 'dsh' && planMode !== undefined) {
       planMode.set(agent, mode === 'plan')
     }
     return selected
+  }
+
+  /**
+   * Drop an effort the selected model does not accept, falling back to that
+   * model's default. Unknown catalogs keep the requested value because the
+   * product interface stays authoritative for unlisted models.
+   */
+  private supportedEffort(
+    harness: HarnessId,
+    model: string | undefined,
+    effort: string | undefined,
+  ): string | undefined {
+    if (harness === 'dsh' || effort === undefined) return undefined
+    const entry = this.catalog?.peek(harness)
+    const info = entry?.models.find(candidate => candidate.id === model)
+    const levels = info?.reasoningEfforts
+    if (levels === undefined || levels.length === 0) return effort
+    return levels.some(level => level.id === effort) ? effort : info?.defaultReasoningEffort
   }
 
   private describe(agent: Agent, state: FederatedSessionState): string {
@@ -180,6 +278,8 @@ export class FederatedHarnessRuntime extends Service {
     const lines = [
       `Current Harness: ${state.selected.harness}`,
       `Mode: ${state.selected.mode}`,
+      ...(state.selected.model === undefined ? [] : [`Model: ${state.selected.model}`]),
+      ...(state.selected.effort === undefined ? [] : [`Reasoning effort: ${state.selected.effort}`]),
       `Available: ${available.join(', ')}`,
       'Native sessions:',
       bindingLine('codex', state),
@@ -249,6 +349,30 @@ export class FederatedHarnessRuntime extends Service {
     }
   }
 
+  /** Decode every image attached to this turn through the attachment service. */
+  private async collectImages(
+    messages: readonly UserMessage[],
+    signal: AbortSignal,
+  ): Promise<readonly HarnessTurnImage[]> {
+    const store = this.ctx.get('attachments')
+    const images: HarnessTurnImage[] = []
+    for (const message of messages) {
+      for (const block of message.content) {
+        if (block.type !== 'image') continue
+        if (store === undefined) {
+          throw new Error('federated-harness: this Session received an image but no attachment service is mounted')
+        }
+        const stored = await store.readImage(block.attachment, signal)
+        images.push({
+          mediaType: stored.ref.mediaType,
+          data: stored.data,
+          ...(stored.ref.name === undefined ? {} : { name: stored.ref.name }),
+        })
+      }
+    }
+    return images
+  }
+
   private async preStep(
     payload: PreStepPayload,
     next: () => Promise<PreStepDecision>,
@@ -268,34 +392,61 @@ export class FederatedHarnessRuntime extends Service {
     if (cwd === undefined) {
       throw new Error('federated-harness: external Harness turns require a Session workspace')
     }
+    const binding = state.bindings[harness]
+    // A continue-in-place turn forwards the user's own message. A handoff is
+    // needed when the route changed or the product has never seen this
+    // conversation — except on an empty Session, where there is nothing to
+    // hand over and the first turn is a plain message. The current input is
+    // not on the surface yet; the projector appends it below.
+    const priorHistory = binding === undefined
+      ? payload.agent.session.deriveMessages().length
+      : 0
+    const freshOnEmptySession = binding === undefined && priorHistory === 0
+    const needsHandoff = !freshOnEmptySession
+      && (state.handoffRequired === true || binding === undefined)
     const path = this.state.handoffPathFor(cwd, payload.agent.session.id)
-    const document = createHandoffDocument({
-      session: payload.agent.session,
-      state,
-      target: harness,
-      currentMessages: decision.messages,
-      providers: this.list(),
-      maxHistoryMessages: this.config.maxHistoryMessages,
-    })
+    const images = await this.collectImages(decision.messages, payload.signal)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
       payload.step,
       harness,
       `${harness}:native`,
+      {
+        emitFrame: frame => {
+          this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
+        },
+      },
     )
     try {
       projector.begin(decision.messages)
-      await writeHandoff(path, document)
+      let prompt: string
+      if (needsHandoff) {
+        const document = createHandoffDocument({
+          session: payload.agent.session,
+          state,
+          target: harness,
+          currentMessages: decision.messages,
+          providers: this.list(),
+          maxHistoryMessages: this.config.maxHistoryMessages,
+        })
+        await writeHandoff(path, document)
+        prompt = handoffPrompt(path, harness, state.selected.mode)
+      } else {
+        prompt = userMessageText(decision.messages)
+      }
       const result = await provider.runTurn({
         agent: payload.agent,
         dshSessionId: payload.agent.session.id,
         cwd,
         mode: state.selected.mode,
+        ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
+        ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
+        prompt,
+        images,
         currentMessages: decision.messages,
-        handoffPath: path,
-        handoffPrompt: handoffPrompt(path, harness, state.selected.mode),
-        ...(state.bindings[harness] === undefined ? {} : { binding: state.bindings[harness] }),
+        ...(needsHandoff ? { handoffPath: path } : {}),
+        ...(binding === undefined ? {} : { binding }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, projector),
         emit: event => { projector.accept(event) },

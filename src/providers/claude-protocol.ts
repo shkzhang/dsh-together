@@ -94,6 +94,7 @@ export class ClaudeMessageMapper {
     if (message.type === 'assistant') return this.assistant(message as unknown as JsonObject)
     if (message.type === 'user') return this.user(message as unknown as JsonObject)
     if (message.type === 'result') return this.result(message)
+    if (message.type === 'stream_event') return this.streamEvent(message as unknown as JsonObject)
     if (message.type === 'system' && message.subtype === 'status') {
       return [{ type: 'status', status: message.status ?? 'idle' }]
     }
@@ -106,6 +107,19 @@ export class ClaudeMessageMapper {
       }]
     }
     return []
+  }
+
+  /**
+   * Map one partial streaming event to a transient text delta. The settled
+   * `assistant` message later replaces the accumulated live chunks.
+   */
+  private streamEvent(message: JsonObject): HarnessEvent[] {
+    const event = object(message.event)
+    if (event === undefined || event.type !== 'content_block_delta') return []
+    const delta = object(event.delta)
+    if (delta === undefined || delta.type !== 'text_delta' || typeof delta.text !== 'string') return []
+    const index = typeof event.index === 'number' ? event.index : 0
+    return [{ type: 'assistant-delta', id: `claude-block-${String(index)}`, text: delta.text }]
   }
 
   private assistant(message: JsonObject): HarnessEvent[] {
@@ -133,7 +147,13 @@ export class ClaudeMessageMapper {
         blocks.push({ type: 'tool-call', id: callId, name: block.name, arguments: json(block.input ?? {}) })
         if (!this.startedTools.has(block.id)) {
           this.startedTools.add(block.id)
-          toolStarts.push({ type: 'tool-started', id: block.id, name: block.name, arguments: block.input ?? {} })
+          const display = dshToolCall(block.name, block.input ?? {})
+          toolStarts.push({
+            type: 'tool-started',
+            id: block.id,
+            name: display.name,
+            arguments: display.arguments,
+          })
         }
       }
     }
@@ -196,4 +216,66 @@ export function assertClaudeResult(message: SDKResultMessage): 'completed' | 'in
   const subtype = message.subtype
   const details = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('; ') : ''
   throw new Error(`federated-harness: Claude Code turn failed (${subtype})${details === '' ? '' : `: ${details}`}`)
+}
+/**
+ * Map one Claude Code tool call onto DSH's own tool vocabulary where the
+ * shapes line up, so the native card renders it instead of a generic blob.
+ * Claude's `Bash` matches DSH's `bash`: command plus a non-empty description.
+ */
+function dshToolCall(name: string, input: unknown): { name: string; arguments: unknown } {
+  const args = typeof input === 'object' && input !== null && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {}
+  const string = (key: string): string | undefined =>
+    typeof args[key] === 'string' ? args[key] as string : undefined
+  const number = (key: string): number | undefined =>
+    typeof args[key] === 'number' && Number.isFinite(args[key] as number) ? args[key] as number : undefined
+  const defined = (entries: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined))
+
+  switch (name) {
+    case 'Bash': {
+      const command = string('command') ?? ''
+      const described = string('description')
+      const description = described !== undefined && described.trim() !== ''
+        ? described
+        : `Claude Code: ${command.slice(0, 80)}`
+      return {
+        name: 'bash',
+        arguments: defined({ command, description, timeoutMs: number('timeout') }),
+      }
+    }
+    case 'Read':
+      return {
+        name: 'read',
+        arguments: defined({ file_path: string('file_path'), offset: number('offset'), limit: number('limit') }),
+      }
+    case 'Edit':
+      return {
+        name: 'edit',
+        arguments: defined({
+          file_path: string('file_path'),
+          old_string: string('old_string'),
+          new_string: string('new_string'),
+          replace_all: typeof args.replace_all === 'boolean' ? args.replace_all : undefined,
+        }),
+      }
+    case 'Write':
+      return { name: 'write', arguments: defined({ file_path: string('file_path'), content: string('content') }) }
+    case 'Grep':
+      return {
+        name: 'grep',
+        arguments: defined({ pattern: string('pattern'), path: string('path'), include: string('include') }),
+      }
+    case 'Glob':
+      return { name: 'glob', arguments: defined({ pattern: string('pattern'), path: string('path') }) }
+    case 'WebSearch': {
+      const query = string('query')
+      return { name: 'web_search', arguments: { queries: query === undefined ? [] : [query] } }
+    }
+    case 'WebFetch':
+      return { name: 'web_fetch', arguments: defined({ url: string('url') }) }
+    default:
+      return { name, arguments: input ?? {} }
+  }
 }

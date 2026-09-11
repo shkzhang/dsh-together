@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import {
   query,
   type ElicitationRequest,
@@ -5,14 +6,17 @@ import {
   type Options,
   type PermissionMode,
   type Query,
+  type SDKUserMessage,
   type SDKResultMessage,
   type SpawnOptions,
 } from '@anthropic-ai/claude-agent-sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import { scrubbedParentEnv, type SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import { claudeModelsFromSupported } from '../catalog.ts'
 import type {
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessModelInfo,
   HarnessTurnRequest,
   HarnessTurnResult,
 } from '../contracts.ts'
@@ -22,12 +26,15 @@ import { assertClaudeResult, ClaudeMessageMapper } from './claude-protocol.ts'
 /** Deployment-owned Claude Code process and permission settings. */
 export interface ClaudeProviderConfig {
   readonly model?: string
+  readonly effort?: string
+  readonly models: readonly HarnessModelInfo[]
   readonly env: Record<string, string>
   readonly permissionMode: Exclude<PermissionMode, 'plan'>
   readonly disposeGraceMs: number
 }
 
-const CLAUDE_INFO: HarnessProviderInfo = {
+export function claudeProviderInfo(models: readonly HarnessModelInfo[], defaultModel?: string): HarnessProviderInfo {
+  return {
   id: 'claude',
   name: 'Claude Code',
   transport: 'managed-sdk',
@@ -40,9 +47,52 @@ const CLAUDE_INFO: HarnessProviderInfo = {
     { id: 'subagents', availability: 'native', detail: 'Claude Task/subagent activity stays inside the native session and its tool lifecycle is projected.' },
     { id: 'native-dialogs', availability: 'conditional', detail: 'Unknown native dialog kinds remain fail-closed until a typed DSH renderer is registered.' },
   ],
+  models,
+  ...(defaultModel === undefined ? {} : { defaultModel }),
+  }
 }
 
 type ElicitationContent = Record<string, string | number | boolean | string[]>
+
+/** Effort levels the Claude Agent SDK accepts; other products' levels are ignored. */
+const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+type ClaudeEffort = (typeof CLAUDE_EFFORT_LEVELS)[number]
+
+function claudeEffort(value: string | undefined): ClaudeEffort | undefined {
+  return value !== undefined && (CLAUDE_EFFORT_LEVELS as readonly string[]).includes(value)
+    ? value as ClaudeEffort
+    : undefined
+}
+
+/** Upper bound for one SDK model probe, covering CLI start and the control request. */
+const MODEL_PROBE_TIMEOUT_MS = 30_000
+
+/**
+ * Build the SDK prompt for one turn: plain text while the product continues
+ * its own session, or a streaming user message when images travel with it.
+ */
+function claudePrompt(request: HarnessTurnRequest): string | AsyncIterable<SDKUserMessage> {
+  if (request.images.length === 0) return request.prompt
+  const content = [
+    { type: 'text' as const, text: request.prompt },
+    ...request.images.map(image => ({
+      type: 'image' as const,
+      source: {
+        type: 'base64' as const,
+        media_type: image.mediaType as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp',
+        data: Buffer.from(image.data).toString('base64'),
+      },
+    })),
+  ]
+  return (async function* () {
+    yield {
+      type: 'user' as const,
+      parent_tool_use_id: null,
+      message: { role: 'user' as const, content },
+    }
+  })()
+}
 
 function parseJsonObject(value: string | undefined): ElicitationContent | undefined {
   if (value === undefined || value.trim() === '') return
@@ -124,12 +174,41 @@ async function dispose(queryHandle: Query | undefined, children: readonly Subpro
 
 /** Resumable Claude Code provider over the official Agent SDK. */
 export class ClaudeManagedProvider implements HarnessProvider {
-  readonly info = CLAUDE_INFO
+  readonly info: HarnessProviderInfo
 
   constructor(
     private readonly ctx: Context,
     private readonly config: ClaudeProviderConfig,
-  ) {}
+  ) {
+    this.info = claudeProviderInfo(config.models, config.model)
+  }
+
+  /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */
+  async listModels(): Promise<readonly HarnessModelInfo[]> {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(new Error('federated-harness: Claude model probe timed out')), MODEL_PROBE_TIMEOUT_MS)
+    const children: SubprocessHandle[] = []
+    const handle = query({
+      prompt: (async function* () { await new Promise(() => {}) })(),
+      options: {
+        abortController: controller,
+        cwd: process.cwd(),
+        permissionMode: this.config.permissionMode,
+        env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
+        spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
+          const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
+          children.push(spawned)
+          return new ManagedClaudeProcess(spawned)
+        },
+      },
+    })
+    try {
+      return claudeModelsFromSupported(await handle.supportedModels())
+    } finally {
+      clearTimeout(timeout)
+      await dispose(handle, children).catch(() => {})
+    }
+  }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
     const controller = new AbortController()
@@ -142,6 +221,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
     request.signal.addEventListener('abort', onAbort, { once: true })
     if (request.signal.aborted) onAbort()
     const permissionMode: PermissionMode = request.mode === 'plan' ? 'plan' : this.config.permissionMode
+    const effort = claudeEffort(request.effort ?? this.config.effort)
     const options: Options = {
       abortController: controller,
       cwd: request.cwd,
@@ -152,7 +232,8 @@ export class ClaudeManagedProvider implements HarnessProvider {
       permissionMode,
       tools: { type: 'preset', preset: 'claude_code' },
       env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
-      ...(this.config.model === undefined ? {} : { model: this.config.model }),
+      ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
+      ...(effort === undefined ? {} : { effort }),
       ...(request.binding === undefined ? {} : { resume: request.binding.nativeSessionId }),
       ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: async (toolName, input, details) => {
@@ -181,7 +262,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
 
     let terminal: SDKResultMessage | undefined
     try {
-      queryHandle = query({ prompt: request.handoffPrompt, options })
+      queryHandle = query({ prompt: claudePrompt(request), options })
       for await (const message of queryHandle) {
         for (const event of mapper.accept(message)) request.emit(event)
         if (message.type === 'result') terminal = message

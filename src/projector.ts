@@ -1,5 +1,6 @@
 import {
   AssistantStreamAccumulator,
+  LlmAttemptId,
   ToolCallId,
   createAssistantMessage,
   createToolResultMessage,
@@ -7,6 +8,7 @@ import {
   type ContentBlock,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
+import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -22,6 +24,12 @@ interface ToolTrace {
   readonly name: string
   readonly arguments: string
   readonly callSeq: SessionSeq
+}
+
+/** Optional publication hook for transient live-assistant frames. */
+export interface DshTurnProjectorOptions {
+  /** Publish one live-assistant frame for this Session's owning Agent. */
+  readonly emitFrame?: (frame: AssistantStreamFrame) => void
 }
 
 function json(value: unknown): string {
@@ -80,6 +88,10 @@ export class DshTurnProjector {
   private visibleResponse = false
   private readonly representedCalls = new Set<string>()
   private readonly tools = new Map<string, ToolTrace>()
+  private liveAttempt: LlmAttemptId | undefined
+  private liveRevision = 0
+  private liveIndex = 0
+  private lastAssistantSeq: SessionSeq | undefined
 
   constructor(
     private readonly session: Session,
@@ -87,8 +99,61 @@ export class DshTurnProjector {
     firstStep: number,
     private readonly harness: ExternalHarnessId,
     private readonly fallbackModel: string,
+    private readonly options: DshTurnProjectorOptions = {},
   ) {
     this.step = firstStep
+  }
+
+  /**
+   * Publish one streamed assistant text delta as a transient live chunk. The
+   * frame group starts lazily and is replaced by the assembled
+   * `assistant/message` once the product settles its message.
+   */
+  delta(text: string): void {
+    if (text.length === 0) return
+    const attemptId = this.openLive()
+    this.options.emitFrame?.({
+      type: 'chunk',
+      attemptId,
+      revision: this.liveRevision,
+      index: this.liveIndex++,
+      time: Date.now(),
+      chunk: { type: 'text-delta', index: 0, text },
+    })
+  }
+
+  private openLive(): LlmAttemptId {
+    if (this.liveAttempt !== undefined) return this.liveAttempt
+    this.liveRevision = Date.now()
+    this.liveIndex = 0
+    const attemptId = LlmAttemptId(
+      `federated-${String(this.session.id)}-${this.turn}-${this.step}-${this.liveRevision}`,
+    )
+    this.liveAttempt = attemptId
+    this.options.emitFrame?.({
+      type: 'start',
+      attemptId,
+      revision: this.liveRevision,
+      turn: this.turn,
+      step: this.step,
+    })
+    return attemptId
+  }
+
+  private closeLive(): void {
+    const attemptId = this.liveAttempt
+    if (attemptId === undefined) return
+    this.liveAttempt = undefined
+    const seq = this.lastAssistantSeq
+    this.options.emitFrame?.({
+      type: 'end',
+      attemptId,
+      revision: this.liveRevision,
+      index: this.liveIndex,
+      outcome: seq === undefined
+        ? { kind: 'abandoned' }
+        : { kind: 'committed', eventType: 'assistant/message', seq },
+    })
   }
 
   /** Open the first synthetic step and append the already accepted user batch. */
@@ -106,6 +171,9 @@ export class DshTurnProjector {
     switch (event.type) {
       case 'assistant':
         this.assistant(event)
+        return
+      case 'assistant-delta':
+        this.delta(event.text)
         return
       case 'tool-started':
         this.toolStarted(event)
@@ -126,6 +194,7 @@ export class DshTurnProjector {
     if (!this.visibleResponse) {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
+    this.closeLive()
     this.closeStep()
   }
 
@@ -141,6 +210,7 @@ export class DshTurnProjector {
       })
     }
     this.tools.clear()
+    this.closeLive()
     this.closeStep()
   }
 
@@ -172,7 +242,7 @@ export class DshTurnProjector {
       if (block.type === 'tool-call') this.representedCalls.add(String(block.id))
     }
     const hasTools = event.content.some(block => block.type === 'tool-call')
-    this.session.append('assistant/message', {
+    this.lastAssistantSeq = this.session.append('assistant/message', {
       turn: this.turn,
       step: this.step,
       message: createAssistantMessage({
@@ -190,7 +260,7 @@ export class DshTurnProjector {
       }),
       stream: streamForContent(event.content, hasTools ? 'tool-calls' : 'stop', event.usage),
       ...(event.usage === undefined ? {} : { usage: event.usage }),
-    }, { surfaceOp: 'append' })
+    }, { surfaceOp: 'append' }).seq
   }
 
   private toolStarted(event: HarnessToolStartedEvent): void {

@@ -15,6 +15,10 @@ export type ExternalHarnessId = Exclude<HarnessId, 'dsh'>
 export interface HarnessSelection {
   readonly harness: HarnessId
   readonly mode: HarnessMode
+  /** Explicit native model for an external Harness; absent means native default. */
+  readonly model?: string
+  /** Explicit native reasoning effort for an external Harness; absent means the selected model's default. */
+  readonly effort?: string
   readonly previousHarness?: HarnessId
 }
 
@@ -33,6 +37,17 @@ export interface FederatedSessionState {
   readonly dshSessionId: string
   readonly selected: HarnessSelection
   readonly bindings: Partial<Record<ExternalHarnessId, HarnessBinding>>
+  /**
+   * Harness that actually served the latest external turn. A Session whose
+   * selection still matches it continues inside the product session;
+   * any other value means the next turn needs a handoff document.
+   */
+  readonly lastRunHarness?: ExternalHarnessId
+  /**
+   * True when the next external turn must carry the DSH conversation to the
+   * product. A route change sets it; completing one external turn clears it.
+   */
+  readonly handoffRequired?: boolean
   readonly updatedAt: string
 }
 
@@ -52,6 +67,31 @@ export interface HarnessProviderInfo {
   readonly name: string
   readonly transport: 'managed-cli' | 'managed-sdk' | 'attached-native-host'
   readonly capabilities: readonly HarnessCapability[]
+  /** Models configured for this provider in the active DSH profile. */
+  readonly models: readonly HarnessModelInfo[]
+  /** Model used when no explicit per-session override is selected. */
+  readonly defaultModel?: string
+}
+
+/** One reasoning effort level a model accepts. */
+export interface HarnessReasoningEffort {
+  readonly id: string
+  /** Short product label; defaults to the id when the product exposes none. */
+  readonly name: string
+  readonly description?: string
+}
+
+/** One model exposed by an external Harness, from its native catalog or the profile. */
+export interface HarnessModelInfo {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  /** Wire model this alias resolves to when the product reports one; absent for direct ids. */
+  readonly resolvedModel?: string
+  /** Effort levels this model accepts; absent when the product exposes none. */
+  readonly reasoningEfforts?: readonly HarnessReasoningEffort[]
+  /** Effort selected when the user chooses no explicit level. */
+  readonly defaultReasoningEffort?: string
 }
 
 /** Assistant content delivered as one provider-complete block or message. */
@@ -62,6 +102,17 @@ export interface HarnessAssistantEvent {
   readonly content: readonly ContentBlock[]
   readonly model?: string
   readonly usage?: TokenUsage
+}
+
+/**
+ * One assistant text delta from the product's own stream, published as a
+ * transient DSH live chunk and later replaced by the assembled message.
+ */
+export interface HarnessAssistantDeltaEvent {
+  readonly type: 'assistant-delta'
+  /** Product-issued item id the delta belongs to. */
+  readonly id: string
+  readonly text: string
 }
 
 /** A native tool became visible before or as it started. */
@@ -91,6 +142,7 @@ export interface HarnessStatusEvent {
 /** Ordered events accepted by the DSH projector. */
 export type HarnessEvent =
   | HarnessAssistantEvent
+  | HarnessAssistantDeltaEvent
   | HarnessToolStartedEvent
   | HarnessToolCompletedEvent
   | HarnessStatusEvent
@@ -121,13 +173,34 @@ export interface HarnessTurnRequest {
   readonly dshSessionId: SessionId
   readonly cwd: string
   readonly mode: HarnessMode
+  /** Explicit model selected in the Harness UI, if any. */
+  readonly model?: string
+  /** Explicit reasoning effort selected in the Harness UI, if any. */
+  readonly effort?: string
+  /**
+   * Prompt text for this turn: the handoff prompt when the product has to pick
+   * up DSH history, otherwise the user's own message text.
+   */
+  readonly prompt: string
+  /** Images attached to this turn, already decoded by the attachment service. */
+  readonly images: readonly HarnessTurnImage[]
   readonly currentMessages: readonly UserMessage[]
-  readonly handoffPath: string
-  readonly handoffPrompt: string
+  /** Handoff document written for this turn; absent when the product just continues. */
+  readonly handoffPath?: string
   readonly binding?: HarnessBinding
   readonly signal: AbortSignal
   readonly interaction: HarnessInteractionBridge
   readonly emit: (event: HarnessEvent) => void
+}
+
+/** One decoded image handed to an external product's own image input. */
+export interface HarnessTurnImage {
+  /** Verified raster media type, for example `image/png`. */
+  readonly mediaType: string
+  /** Encoded bytes exactly as stored by the attachment service. */
+  readonly data: Uint8Array
+  /** Optional display name; never a filesystem path. */
+  readonly name?: string
 }
 
 /** Native identity and cursor committed after one external turn. */
@@ -139,5 +212,7 @@ export interface HarnessTurnResult {
 /** Runtime adapter for one full Harness. */
 export interface HarnessProvider {
   readonly info: HarnessProviderInfo
+  /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
+  listModels?(): Promise<readonly HarnessModelInfo[]>
   runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult>
 }

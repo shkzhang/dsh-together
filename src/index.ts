@@ -5,15 +5,24 @@
 
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
-import type { HarnessId, HarnessMode } from './contracts.ts'
-import { ClaudeManagedProvider, type ClaudeProviderConfig } from './providers/claude.ts'
-import { CodexManagedProvider, type CodexProviderConfig } from './providers/codex.ts'
+import { HarnessCatalog } from './catalog.ts'
+import type { HarnessId, HarnessMode, HarnessModelInfo } from './contracts.ts'
+import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
+import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
+import { installFederatedHarnessProjection } from './projection.ts'
+import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import { DEFAULT_HANDOFF_ROOT } from './state.ts'
 
 export type * from './contracts.ts'
+export {
+  createFederatedHarnessProjectionDefinition,
+  installFederatedHarnessProjection,
+  type FederatedHarnessProjection,
+} from './projection.ts'
 export {
   createHandoffDocument,
   handoffPrompt,
@@ -27,11 +36,25 @@ export {
   parseFederatedState,
   resolveHandoffDirectory,
 } from './state.ts'
+export {
+  HarnessCatalog,
+  claudeModelsFromSupported,
+  codexModelsFromList,
+  type HarnessCatalogEntry,
+} from './catalog.ts'
+export {
+  FederatedHarnessCatalogService,
+  INVOCATIONS as MODEL_INVOCATIONS,
+  REMOTE_NAMESPACE,
+  TYPERT_MANIFEST,
+  type FederatedModelsResult,
+} from './remote.ts'
 
 export const name = 'federated-harness'
 
 const DEFAULT_MAX_HISTORY_MESSAGES = 200
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
+const DEFAULT_MODEL_PROBE_TTL_MS = 300_000
 const CLAUDE_PERMISSION_MODES = [
   'default',
   'acceptEdits',
@@ -46,8 +69,18 @@ export interface CodexConfig {
   readonly enabled?: boolean
   /** Native model override; omission leaves Codex settings authoritative. */
   readonly model?: string
+  /** Native reasoning effort override; omission leaves Codex settings authoritative. */
+  readonly effort?: string
+  /** Models displayed by the DSH Harness selector. */
+  readonly models?: HarnessModelInfo[]
   /** Explicit environment values added after DSH credential scrubbing. */
   readonly env?: Record<string, string>
+  /**
+   * Isolated CODEX_HOME for managed processes. Omit to share the user's
+   * default home; set one to keep DSH threads out of every other Codex
+   * client's way (DSH then needs its own sign-in).
+   */
+  readonly home?: string
   /** Native Codex filesystem and process sandbox. */
   readonly sandbox?: CodexProviderConfig['sandbox']
   /** Native Codex approval policy before requests reach the DSH approval bridge. */
@@ -62,6 +95,10 @@ export interface ClaudeConfig {
   readonly enabled?: boolean
   /** Native model override; omission leaves Claude settings authoritative. */
   readonly model?: string
+  /** Native reasoning effort override; omission leaves Claude settings authoritative. */
+  readonly effort?: string
+  /** Models displayed by the DSH Harness selector. */
+  readonly models?: HarnessModelInfo[]
   /** Explicit environment values added after DSH credential scrubbing. */
   readonly env?: Record<string, string>
   /** Native permission behavior used outside federated plan mode. */
@@ -80,6 +117,10 @@ export interface Config {
   readonly handoffRoot?: string
   /** Maximum prior DSH messages copied into one handoff document. */
   readonly maxHistoryMessages?: number
+  /** Milliseconds a probed native model catalog stays fresh. */
+  readonly modelProbeTtlMs?: number
+  /** Probe every enabled catalog once during plugin load. */
+  readonly modelProbeWarmup?: boolean
   /** Codex product settings. */
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
@@ -89,7 +130,10 @@ export interface Config {
 const codexSchema: z<CodexConfig> = z.object({
   enabled: z.boolean().default(true),
   model: z.string().min(1),
+  effort: z.string().min(1),
+  models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
+  home: z.string().min(1),
   sandbox: z.union(['read-only', 'workspace-write', 'danger-full-access'] as const)
     .default('workspace-write'),
   approvalPolicy: z.union(['untrusted', 'on-request', 'never'] as const)
@@ -101,6 +145,8 @@ const codexSchema: z<CodexConfig> = z.object({
 const claudeSchema: z<ClaudeConfig> = z.object({
   enabled: z.boolean().default(true),
   model: z.string().min(1),
+  effort: z.string().min(1),
+  models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
   permissionMode: z.union([...CLAUDE_PERMISSION_MODES]).default('default'),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
@@ -113,6 +159,9 @@ export const Config: z<Config> = z.object({
   handoffRoot: z.string().min(1).default(DEFAULT_HANDOFF_ROOT),
   maxHistoryMessages: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)
     .default(DEFAULT_MAX_HISTORY_MESSAGES),
+  modelProbeTtlMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
+    .default(DEFAULT_MODEL_PROBE_TTL_MS),
+  modelProbeWarmup: z.boolean().default(true),
   codex: codexSchema,
   claude: claudeSchema,
 })
@@ -122,6 +171,8 @@ interface ResolvedConfig {
   readonly defaultMode: HarnessMode
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
+  readonly modelProbeTtlMs: number
+  readonly modelProbeWarmup: boolean
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
 }
@@ -134,23 +185,30 @@ function resolveConfig(config: Config): ResolvedConfig {
     defaultMode: config.defaultMode ?? 'default',
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
+    modelProbeTtlMs: config.modelProbeTtlMs ?? DEFAULT_MODEL_PROBE_TTL_MS,
+    modelProbeWarmup: config.modelProbeWarmup ?? true,
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
+        models: codex?.models ?? [],
         env: codex?.env ?? {},
+        ...(codex?.home === undefined ? {} : { home: codex.home }),
         sandbox: codex?.sandbox ?? 'workspace-write',
         approvalPolicy: codex?.approvalPolicy ?? 'on-request',
         disposeGraceMs: codex?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(codex?.model === undefined ? {} : { model: codex.model }),
+        ...(codex?.effort === undefined ? {} : { effort: codex.effort }),
       },
     },
     claude: {
       enabled: claude?.enabled ?? true,
       provider: {
+        models: claude?.models ?? [],
         env: claude?.env ?? {},
         permissionMode: claude?.permissionMode ?? 'default',
         disposeGraceMs: claude?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(claude?.model === undefined ? {} : { model: claude.model }),
+        ...(claude?.effort === undefined ? {} : { effort: claude.effort }),
       },
     },
   }
@@ -171,25 +229,64 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (resolved.defaultHarness === 'claude' && !resolved.claude.enabled) {
     throw new Error('federated-harness: defaultHarness claude requires claude.enabled')
   }
-  new FederatedHarnessRuntime(ctx, {
+  const catalog = new HarnessCatalog(resolved.modelProbeTtlMs)
+  const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
     defaultHarness: resolved.defaultHarness,
     defaultMode: resolved.defaultMode,
     maxHistoryMessages: resolved.maxHistoryMessages,
+    catalog,
   })
+  ctx.inject(['typert'], (remoteCtx) => {
+    new FederatedHarnessCatalogService(remoteCtx, runtime, catalog)
+    remoteCtx.effect(
+      () => remoteCtx.typert.register(TYPERT_MANIFEST),
+      'federated-harness: typert manifest',
+    )
+  })
+  const projectionProviders = [
+    ...(resolved.codex.enabled ? [codexProviderInfo(resolved.codex.provider.models, resolved.codex.provider.model)] : []),
+    ...(resolved.claude.enabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
+  ]
+  installFederatedHarnessProjection(ctx, {
+    selected: {
+      harness: resolved.defaultHarness,
+      mode: resolved.defaultMode,
+      ...(resolved.defaultHarness === 'codex' && resolved.codex.provider.model !== undefined
+        ? { model: resolved.codex.provider.model } : {}),
+      ...(resolved.defaultHarness === 'claude' && resolved.claude.provider.model !== undefined
+        ? { model: resolved.claude.provider.model } : {}),
+    },
+  }, projectionProviders)
   if (!resolved.codex.enabled && !resolved.claude.enabled) return
   ctx.inject(['subprocess'], (providerCtx) => {
+    const providers = []
     if (resolved.codex.enabled) {
-      providerCtx.federatedHarness.register(new CodexManagedProvider(
+      const provider = new CodexManagedProvider(
         providerCtx,
         resolved.codex.provider,
-      ))
+      )
+      providerCtx.federatedHarness.register(provider)
+      providers.push(provider)
     }
     if (resolved.claude.enabled) {
-      providerCtx.federatedHarness.register(new ClaudeManagedProvider(
+      const provider = new ClaudeManagedProvider(
         providerCtx,
         resolved.claude.provider,
-      ))
+      )
+      providerCtx.federatedHarness.register(provider)
+      providers.push(provider)
+    }
+    if (resolved.modelProbeWarmup) {
+      for (const provider of providers) {
+        void catalog
+          .models(
+            provider.info.id,
+            async () => await provider.listModels?.() ?? provider.info.models,
+            provider.info.models,
+          )
+          .catch(() => {})
+      }
     }
   })
 }

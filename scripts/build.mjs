@@ -1,4 +1,4 @@
-import { rm, mkdir } from 'node:fs/promises'
+import { rm, mkdir, readFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -30,4 +30,51 @@ await build({
   target: 'node22',
   sourcemap: true,
   packages: 'external',
+})
+
+const cssModules = {
+  name: 'federated-css-modules',
+  setup(build) {
+    build.onLoad({ filter: /\.module\.css$/ }, async args => {
+      const source = await readFile(args.path, 'utf8')
+      const names = [...source.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)\s*\{/g)].map(match => match[1])
+      const classes = Object.fromEntries(names.map(name => [name, `dsh-federated-${name}`]))
+      const rewritten = source.replace(/\.([A-Za-z_][A-Za-z0-9_-]*)/g, (_, name) => `.${classes[name] ?? name}`)
+      return {
+        contents: `if (typeof document !== 'undefined') { const style = document.createElement('style'); style.dataset.pluginCss = 'federated-harness'; style.textContent = ${JSON.stringify(rewritten)}; document.head.appendChild(style); } export default ${JSON.stringify(classes)};`,
+        loader: 'js',
+        resolveDir: new URL('.', `file://${args.path}`).pathname,
+      }
+    })
+  },
+}
+
+await build({
+  entryPoints: [fileURLToPath(new URL('./src/client/index.ts', root))],
+  outfile: fileURLToPath(new URL('./client.js', lib)),
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  target: 'es2022',
+  sourcemap: true,
+  // Platform modules come from the shell's frozen module table; bundling them
+  // would duplicate React, the slot runtime, and every shared primitive.
+  external: [
+    'react',
+    'react/jsx-runtime',
+    'react-dom',
+    'react-dom/client',
+    '@deepseek-ai/cordis',
+    '@deepseek-ai/dsh-client-store',
+    '@deepseek-ai/dsh-client-ui-slots',
+    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-dockkit',
+  ],
+  // Plain CSS pulled in by reused client components (katex and friends) is the
+  // platform's job; only this plugin's `.module.css` files are bundled, and the
+  // module plugin below intercepts those before this loader applies.
+  loader: { '.css': 'empty' },
+  banner: { js: `var module = { exports: {} }; var exports = module.exports; window.__ModuleLoader__.load({ id: ${JSON.stringify('dsh-federated-harness')}, factory: (require) => {` },
+  footer: { js: 'return module.exports; } });' },
+  plugins: [cssModules],
 })

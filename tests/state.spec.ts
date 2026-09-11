@@ -75,4 +75,29 @@ describe('FederatedStateStore', () => {
       updatedAt: 'time',
     }, 'expected')).toThrow(/invalid Codex binding/u)
   })
+
+  it('flags a handoff on route changes and clears it after a completed turn', async () => {
+    const cwd = await workspace()
+    const session = testSession(cwd, 'state-handoff-flag')
+    const store = new FederatedStateStore('.federated', 'dsh', 'default')
+
+    const toCodex = await store.select(session, 'codex', 'default')
+    expect(toCodex.handoffRequired).toBe(true)
+
+    const bound = await store.bind(session, 'codex', {
+      nativeSessionId: 'thread-1',
+      cursor: 3,
+      updatedAt: '2026-09-11T00:00:00.000Z',
+    })
+    expect(bound.handoffRequired).toBe(false)
+
+    // Re-selecting the same route keeps the product conversation continuous…
+    const sameRoute = await store.select(session, 'codex', 'plan')
+    expect(sameRoute.handoffRequired).toBe(false)
+
+    // …while a detour through DSH needs a fresh handoff on the way back.
+    await store.select(session, 'dsh', 'default')
+    const backToCodex = await store.select(session, 'codex', 'default')
+    expect(backToCodex.handoffRequired).toBe(true)
+  })
 })
