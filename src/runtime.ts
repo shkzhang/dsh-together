@@ -462,7 +462,23 @@ export class FederatedHarnessRuntime extends Service {
     }
     const state = await this.state.read(payload.agent.session)
     const harness = state.selected.harness
-    if (harness === 'dsh') return decision
+    // A queued edit applies to this turn whichever Harness runs it.
+    const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
+      ? state.pendingEdit
+      : undefined
+    if (harness === 'dsh') {
+      if (pendingEdit === undefined) return decision
+      // The DSH loop appends its own claimed batch and opens its step from that
+      // input; a replacement appended here would either duplicate the message
+      // or close the turn without a model request. The edit therefore runs as an
+      // ordinary append, and the queued replacement is consumed so it cannot
+      // reach a later turn.
+      await this.state.update(payload.agent.session, (current) => {
+        const { pendingEdit: _consumed, ...carried } = current
+        return { ...carried, updatedAt: new Date().toISOString() }
+      })
+      return decision
+    }
     const provider = this.providers.get(harness)
     if (provider === undefined) {
       throw new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
@@ -485,11 +501,6 @@ export class FederatedHarnessRuntime extends Service {
       && (state.handoffRequired === true || binding === undefined)
     const path = this.state.handoffPathFor(cwd, payload.agent.session.id)
     const images = await this.collectImages(decision.messages, payload.signal)
-    // A queued edit makes this turn own the transcript replacement and, when
-    // the product can rewrite history, the native turn being replaced.
-    const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
-      ? state.pendingEdit
-      : undefined
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
