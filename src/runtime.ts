@@ -25,7 +25,7 @@ import type {
 import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
 import { DshTurnProjector } from './projector.ts'
-import { rewindLastUserMessage } from './rewind.ts'
+import { editedUserMessage, lastUserTurnRange } from './edit.ts'
 import { FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -322,20 +322,26 @@ export class FederatedHarnessRuntime extends Service {
     }
     const state = await this.state.read(agent.session)
     const harness = state.selected.harness
-    // The rewritten message replaces the turn it edits, so the transcript shows
-    // one message instead of two and the model never reads both versions.
-    const message = rewindLastUserMessage(agent.session, text)
-    if (message === undefined) {
+    const previous = lastUserMessage(agent.session)
+    const range = lastUserTurnRange(agent.session)
+    if (previous === undefined || range === undefined) {
       return { kind: 'error', text: 'federated-harness: this Session has no user message to edit' }
     }
+    const message = editedUserMessage(previous, text)
     const rewrite = harness === 'dsh' ? undefined : state.bindings[harness]?.turnId
-    if (rewrite !== undefined) {
-      await this.state.update(agent.session, current => ({
-        ...current,
-        pendingEdit: { harness: harness as ExternalHarnessId, turnId: rewrite },
-        updatedAt: new Date().toISOString(),
-      }))
-    }
+    // The next turn owns the replacement: its message shadows the range this
+    // edit rewrote, so the transcript holds one message and the model never
+    // reads both versions. A product that can rewrite its own history drops
+    // that native turn as well.
+    await this.state.update(agent.session, current => ({
+      ...current,
+      pendingEdit: {
+        harness,
+        ...(rewrite === undefined ? {} : { turnId: rewrite }),
+        range: { startSeq: range.startSeq, endSeq: range.endSeq, shadowed: [...range.shadowed] },
+      },
+      updatedAt: new Date().toISOString(),
+    }))
     agent.followup(message)
     return {
       kind: 'success',
@@ -479,6 +485,11 @@ export class FederatedHarnessRuntime extends Service {
       && (state.handoffRequired === true || binding === undefined)
     const path = this.state.handoffPathFor(cwd, payload.agent.session.id)
     const images = await this.collectImages(decision.messages, payload.signal)
+    // A queued edit makes this turn own the transcript replacement and, when
+    // the product can rewrite history, the native turn being replaced.
+    const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
+      ? state.pendingEdit
+      : undefined
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -489,6 +500,7 @@ export class FederatedHarnessRuntime extends Service {
         emitFrame: frame => {
           this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
         },
+        ...(pendingEdit === undefined ? {} : { replaceRange: pendingEdit.range }),
       },
     )
     // A message the user sends while this turn runs arrives as next-step
@@ -523,10 +535,6 @@ export class FederatedHarnessRuntime extends Service {
     })
     try {
       projector.begin(decision.messages)
-      // A queued edit makes this turn replace the product's last one.
-      const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
-        ? state.pendingEdit
-        : undefined
       let prompt: string
       if (needsHandoff) {
         const document = createHandoffDocument({
@@ -549,7 +557,7 @@ export class FederatedHarnessRuntime extends Service {
         mode: state.selected.mode,
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
-        ...(pendingEdit === undefined ? {} : { replacesTurnId: pendingEdit.turnId }),
+        ...(pendingEdit?.turnId === undefined ? {} : { replacesTurnId: pendingEdit.turnId }),
         prompt,
         images,
         currentMessages: decision.messages,

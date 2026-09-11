@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {
   ExternalHarnessId,
   FederatedSessionState,
@@ -160,13 +160,29 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   }
 }
 
+/** Whether one value is an event sequence the surface can cite. */
+function isSeq(value: unknown): value is SessionSeq {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
 /** Validate one queued edit before the next turn may act on it. */
 function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return
   const input = value as Record<string, unknown>
-  if (!isExternalHarness(input.harness)) return
-  if (typeof input.turnId !== 'string' || input.turnId.length === 0) return
-  return { harness: input.harness, turnId: input.turnId }
+  if (!isHarness(input.harness)) return
+  if (input.turnId !== undefined && (typeof input.turnId !== 'string' || input.turnId.length === 0)) return
+  const range = input.range
+  if (typeof range !== 'object' || range === null || Array.isArray(range)) return
+  const candidate = range as Record<string, unknown>
+  if (!isSeq(candidate.startSeq) || !isSeq(candidate.endSeq)) return
+  if (!Array.isArray(candidate.shadowed)) return
+  const shadowed = candidate.shadowed.filter((seq): seq is SessionSeq => isSeq(seq))
+  if (shadowed.length !== candidate.shadowed.length) return
+  return {
+    harness: input.harness,
+    ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
+    range: { startSeq: candidate.startSeq, endSeq: candidate.endSeq, shadowed },
+  }
 }
 
 /** Serialized sidecar state with per-session write ordering. */

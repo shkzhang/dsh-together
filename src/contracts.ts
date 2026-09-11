@@ -1,6 +1,6 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
-import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 
 /** Harnesses selectable for the next DSH turn. */
 export type HarnessId = 'dsh' | 'codex' | 'claude'
@@ -51,12 +51,18 @@ export interface FederatedSessionState {
    */
   readonly handoffRequired?: boolean
   /**
-   * Edit queued by `/harness edit`: the next turn of that Harness replaces the
-   * native turn instead of following it.
+   * Edit queued by `/harness edit`: the next turn replaces the transcript rows
+   * the edited turn produced, and — when the product can rewrite its own
+   * history — that native turn as well.
    */
   readonly pendingEdit?: {
-    readonly harness: ExternalHarnessId
-    readonly turnId: string
+    readonly harness: HarnessId
+    readonly turnId?: string
+    readonly range: {
+      readonly startSeq: SessionSeq
+      readonly endSeq: SessionSeq
+      readonly shadowed: readonly SessionSeq[]
+    }
   }
   readonly updatedAt: string
 }
@@ -213,6 +219,15 @@ export interface HarnessTurnRequest {
    * drop a turn (Codex `thread/revert`) does so before starting this one.
    */
   readonly replacesTurnId?: string
+  /**
+   * Transcript range the edited message shadows instead of appending beside
+   * it, so one node carries the new text and hides the rows it rewrote.
+   */
+  readonly replacesRange?: {
+    readonly startSeq: SessionSeq
+    readonly endSeq: SessionSeq
+    readonly shadowed: readonly SessionSeq[]
+  }
   /**
    * Prompt text for this turn: the handoff prompt when the product has to pick
    * up DSH history, otherwise the user's own message text.

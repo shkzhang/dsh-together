@@ -18,6 +18,7 @@ import type {
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
+import type { EditableRange } from './edit.ts'
 
 interface ToolTrace {
   readonly callId: ToolCallId
@@ -30,6 +31,11 @@ interface ToolTrace {
 export interface DshTurnProjectorOptions {
   /** Publish one live-assistant frame for this Session's owning Agent. */
   readonly emitFrame?: (frame: AssistantStreamFrame) => void
+  /**
+   * Transcript range the first claimed message replaces instead of appending
+   * beside it. An edit passes the range its previous turn occupied.
+   */
+  readonly replaceRange?: EditableRange
 }
 
 function json(value: unknown): string {
@@ -101,6 +107,8 @@ export function streamForContent(
 /** Project ordered native events into standard DSH chat and tool events. */
 export class DshTurnProjector {
   private step: number
+  /** Range the next claimed message replaces, when this turn is an edit. */
+  private replaceRange: EditableRange | undefined
   private open = false
   private began = false
   private visibleResponse = false
@@ -129,6 +137,7 @@ export class DshTurnProjector {
     private readonly options: DshTurnProjectorOptions = {},
   ) {
     this.step = firstStep
+    this.replaceRange = options.replaceRange
   }
 
   /**
@@ -189,20 +198,19 @@ export class DshTurnProjector {
     this.began = true
     this.openStep()
     for (const message of messages) {
-      // An edit already placed this message on the surface and the loop then
-      // claimed the same identity, so appending it again would duplicate it.
-      if (this.onSurface(String(message.id))) continue
-      this.session.append('user/message', message, { surfaceOp: 'append' })
+      const replace = this.replaceRange
+      this.replaceRange = undefined
+      this.session.append('user/message', message, replace === undefined
+        ? { surfaceOp: 'append' }
+        : {
+            // An edited message is itself the replacement: it shadows the rows
+            // its previous turn produced, so one node carries the new text and
+            // hides the old ones. A separate replacement node would leave two
+            // nodes claiming one identity.
+            surfaceOp: { op: 'replace', startSeq: replace.startSeq, endSeq: replace.endSeq },
+            sourceEventSeqs: [...replace.shadowed],
+          })
     }
-  }
-
-  /** Whether the current surface already carries one user-message identity. */
-  private onSurface(id: string): boolean {
-    for (const seq of this.session.surface.nodes) {
-      const event = this.session.eventAt(seq)
-      if (event?.type === 'user/message' && String(event.data.id) === id) return true
-    }
-    return false
   }
 
   /** Apply one provider event synchronously in native order. */
