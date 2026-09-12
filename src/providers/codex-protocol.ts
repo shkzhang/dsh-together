@@ -761,8 +761,18 @@ export class CodexAppServerProtocol {
         this.config.emit({ type: 'tool-completed', id: callId, output, isError: true })
         return { success: false, contentItems: [{ type: 'inputText', text: output }] }
       }
-      default:
+      default: {
+        // Codex adds review families a client never enumerated (network
+        // access, MCP tool calls, later additions). Each one is an approval
+        // ask, so it goes to the DSH decision point — where the reviewer
+        // answers it — instead of failing the turn on an unknown method.
+        if (method.endsWith('/requestApproval')) {
+          const family = method.replace(/^item\//u, '').replace('/requestApproval', '')
+          const allowed = await this.approval(params, `codex.${family}`, params)
+          return { decision: allowed ? 'accept' : 'decline' }
+        }
         throw new Error(`federated-harness: unsupported Codex server request ${JSON.stringify(method)}`)
+      }
     }
   }
 
