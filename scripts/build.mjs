@@ -38,10 +38,17 @@ const cssModules = {
     build.onLoad({ filter: /\.module\.css$/ }, async args => {
       const source = await readFile(args.path, 'utf8')
       const names = [...source.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)\s*\{/g)].map(match => match[1])
-      const classes = Object.fromEntries(names.map(name => [name, `dsh-federated-${name}`]))
+      // Scope every class by its own stylesheet: two plugin modules may both
+      // declare `.row`, and a shared prefix would let the first injected rule
+      // win for the other module's elements.
+      const file = (new URL(args.path, 'file:').pathname.split('/').pop() ?? '')
+        .replace(/\.module\.css$/u, '')
+        .replace(/[^A-Za-z0-9]+/gu, '')
+      const scope = file === '' ? 'style' : file
+      const classes = Object.fromEntries(names.map(name => [name, `dsh-federated-${scope}-${name}`]))
       const rewritten = source.replace(/\.([A-Za-z_][A-Za-z0-9_-]*)/g, (_, name) => `.${classes[name] ?? name}`)
       return {
-        contents: `if (typeof document !== 'undefined') { const style = document.createElement('style'); style.dataset.pluginCss = 'federated-harness'; style.textContent = ${JSON.stringify(rewritten)}; document.head.appendChild(style); } export default ${JSON.stringify(classes)};`,
+        contents: `if (typeof document !== 'undefined') { const style = document.createElement('style'); style.dataset.pluginCss = ${JSON.stringify(`federated-harness/${scope}`)}; style.textContent = ${JSON.stringify(rewritten)}; document.head.appendChild(style); } export default ${JSON.stringify(classes)};`,
         loader: 'js',
         resolveDir: new URL('.', `file://${args.path}`).pathname,
       }
