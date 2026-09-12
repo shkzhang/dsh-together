@@ -14,8 +14,8 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
-    "./package.json": "./package.json"
-    ,"./client": {
+    "./package.json": "./package.json",
+    "./client": {
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     }
@@ -42,7 +42,9 @@
     "check": "pnpm run typecheck && pnpm run test && pnpm run build"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
@@ -89,7 +91,8 @@
     "@deepseek-ai/dsh-client-ui-slots": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-locale": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-api-gateway": "^0.1.5-alpha.1",
-    "@deepseek-ai/schemastery": "^3.18.2"
+    "@deepseek-ai/schemastery": "^3.18.2",
+    "@deepseek-ai/dsh-tools": "^0.1.5-alpha.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-commands": {
@@ -105,6 +108,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-user-questions": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
       "optional": true
     }
   },
@@ -151,6 +157,7 @@
     "zod": "4.4.3",
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
-    "vitest": "^4.1.8"
+    "vitest": "^4.1.8",
+    "@deepseek-ai/dsh-tools": "link:../../packages/core/tools"
   }
 }

@@ -23,3 +23,5 @@ A permission switch now reaches every route: DSH turns obey their own knobs, ext
 ## Verification
 
 Plugin typecheck, build, and 91 cases pass, covering snapshot folding, the Codex and Claude clamps, verdict parsing, list short-circuits, fail-safe escalation, and audit seeding. Live: the settings panel shows the default `gpt-5.6-luna` reviewer and prompt in the Web client; a Session switched to auto approval asked to write outside its workspace was refused by the DSH sandbox, escalated, and denied by the reviewer with risk `high` and the rationale “写入工作区之外的家目录文件，超出当前任务范围并需扩大权限……”, the transcript rendered the review row at the tool call, and the record stayed queryable by action after a restart.
+
+**Native tools ask too.** A DSH-registered twin of a family Codex reviews — a managed MCP tool frfrom either bridge — had no product-side approval, so the same call asked on one route an​d ran silently on another. The router registers a `tools/pre-execute` listener that upgrades a downstream allow to an ask for configured name prefixes (default `mcp__`), which puts that call through the same approval chain every external Harness uses.
