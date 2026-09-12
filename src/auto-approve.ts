@@ -26,6 +26,8 @@ import { readPermission, type PermissionPresetReader, type PermissionDefaults } 
 export interface AutoApproveSettings {
   /** Whether a preset-named Session answers approvals with the reviewer. */
   readonly enabled: boolean
+  /** Whether a sandboxed turn may reach the network without asking. */
+  readonly network: boolean
   /** Registered LLM provider route the review call runs on. */
   readonly provider: string
   /** Model the review call runs on. */
@@ -67,6 +69,7 @@ Answer with one JSON object and no other text:
 /** Reviewer defaults: enabled, on the workspace's default reviewer model. */
 export const DEFAULT_AUTO_APPROVE_SETTINGS: AutoApproveSettings = {
   enabled: true,
+  network: false,
   provider: 'sub2api',
   model: 'gpt-5.6-luna',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -99,6 +102,7 @@ export function parseAutoApproveSettings(value: unknown): AutoApproveSettings {
   const input = isRecord(value) ? value : {}
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_AUTO_APPROVE_SETTINGS.enabled,
+    network: typeof input.network === 'boolean' ? input.network : DEFAULT_AUTO_APPROVE_SETTINGS.network,
     provider: typeof input.provider === 'string' && input.provider.trim() !== ''
       ? input.provider.trim()
       : DEFAULT_AUTO_APPROVE_SETTINGS.provider,
@@ -131,6 +135,14 @@ export class AutoApproveSettingsStore {
 
   /** @param path - settings document location. */
   constructor(private readonly path: string = autoApproveSettingsPath()) {}
+
+  /**
+   * @returns the cached settings, without touching the disk — the turn router
+   * reads this on every tool call while the panel warms the cache.
+   */
+  snapshot(): AutoApproveSettings | undefined {
+    return this.cached
+  }
 
   /** @returns the current settings, read once from disk. */
   async read(): Promise<AutoApproveSettings> {

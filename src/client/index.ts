@@ -233,7 +233,7 @@ export function apply(ctx: ClientContext): void {
       name: 'settings.section',
       id: 'federated-harness',
       order: 30,
-      label: () => t('autoApprove.nav'),
+      label: () => t('perm.nav'),
       locale: NS,
     }, AutoApprovePanel))
   })

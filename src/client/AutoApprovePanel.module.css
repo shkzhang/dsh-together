@@ -99,3 +99,18 @@
   color: var(--dsh-danger, #d9483b);
   font-size: 12px;
 }
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--dsh-border, rgba(127, 127, 127, 0.22));
+  border-radius: 12px;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}

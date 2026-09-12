@@ -13,6 +13,7 @@ import css from './AutoApprovePanel.module.css'
 /** Settings document the reviewer stores, as the form edits it. */
 interface AutoApproveSettings {
   readonly enabled: boolean
+  readonly network: boolean
   readonly provider: string
   readonly model: string
   readonly systemPrompt: string
@@ -25,6 +26,7 @@ interface AutoApproveSettings {
 /** Form state: the same document with its lists as line-separated text. */
 interface Draft {
   enabled: boolean
+  network: boolean
   provider: string
   model: string
   systemPrompt: string
@@ -37,6 +39,7 @@ interface Draft {
 function draftOf(settings: AutoApproveSettings): Draft {
   return {
     enabled: settings.enabled,
+    network: settings.network,
     provider: settings.provider,
     model: settings.model,
     systemPrompt: settings.systemPrompt,
@@ -95,6 +98,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             enabled: draft.enabled,
+            network: draft.network,
             provider: draft.provider,
             model: draft.model,
             systemPrompt: draft.systemPrompt,
@@ -124,7 +128,20 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   }
   return (
     <div className={css.panel}>
-      <p className={css.hint}>{t('autoApprove.description')}</p>
+      <section className={css.card}>
+        <h3 className={css.cardTitle}>{t('perm.sandbox.title')}</h3>
+        <label className={css.check}>
+          <input
+            type="checkbox"
+            checked={draft.network}
+            onChange={event => { update('network', event.target.checked) }}
+          />
+          <span>{t('perm.sandbox.network')}</span>
+        </label>
+      </section>
+      <section className={css.card}>
+        <h3 className={css.cardTitle}>{t('perm.auto.title')}</h3>
+        <p className={css.hint}>{t('autoApprove.description')}</p>
       <label className={css.check}>
         <input
           type="checkbox"
@@ -196,6 +213,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         {saved ? <span className={css.saved}>{t('autoApprove.saved')}</span> : null}
         {error === undefined ? null : <span className={css.error}>{error}</span>}
       </div>
+      </section>
     </div>
   )
 }

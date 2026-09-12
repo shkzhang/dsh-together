@@ -56,6 +56,7 @@ describe('parseAutoApproveSettings', () => {
   it('fills every missing field from the documented defaults', () => {
     expect(parseAutoApproveSettings({})).toEqual({
       enabled: true,
+      network: false,
       provider: 'sub2api',
       model: 'gpt-5.6-luna',
       systemPrompt: DEFAULT_SYSTEM_PROMPT,

@@ -16,6 +16,7 @@ import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
+  type AutoApproveSettings,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
 import { DEFAULT_GATED_TOOL_PREFIXES, gatedTool, requestReview } from './tool-gate.ts'
@@ -258,13 +259,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     defaultMode: resolved.defaultMode,
     maxHistoryMessages: resolved.maxHistoryMessages,
     autoApprovePresets: resolved.autoApprovePresets,
-    network: resolved.network,
+    network: () => autoApproveSettings?.network ?? resolved.network,
     catalog,
   })
   // One reviewer answers asks for every route: the preset that names it is a
   // DSH Session fact, not a product one, so selecting it turns the same
   // pipeline on for DSH, Codex, and Claude Code alike.
-  const autoApprove = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(), {
+  const autoApproveStore = new AutoApproveSettingsStore()
+  let autoApproveSettings: AutoApproveSettings | undefined
+  const autoApprove = new AutoApproveReviewer(ctx, autoApproveStore, {
     autoApprovePresets: resolved.autoApprovePresets,
     permissionDefaults: () => permissionDefaultsFrom(ctx as unknown as ServiceLookup),
     presets: () => permissionPresetReaderFrom(ctx as unknown as ServiceLookup),
@@ -292,7 +295,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const gated = gatedTool(exec.name, resolved.gatedToolPrefixes)
         // Network is an authorization question on every route, so a route
         // without a sandbox gates its own network tools here.
-        || (!resolved.network && NETWORK_TOOLS.includes(exec.name))
+        || (!(autoApproveSettings?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
       if (decision.kind !== 'allow' || !gated) return decision
       const agent = exec.agent
       if (agent === undefined) return requestReview(exec.name, exec.arguments)
