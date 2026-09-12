@@ -2,12 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT,
-  parseAutoApproveSettings, parseAutoApproveVerdict, reviewSubjectAction,
-  type AutoApproveSettings,
+  parseAutoApproveSettings, parseAutoApproveVerdict, reviewEvidence, reviewSubjectAction,
+  type AutoApproveReview, type AutoApproveSettings,
 } from '../src/auto-approve.ts'
 import { testSession } from './harness.ts'
 
@@ -31,6 +31,39 @@ function streamingLlm(text: string) {
       yield { type: 'text-delta', text }
       yield { type: 'finish', reason: { kind: 'stop' } }
     })(),
+  }
+}
+
+/** One person message, the shape the loop logs for the user's own input. */
+function user(text: string) {
+  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+}
+
+/** One settled assistant message, logged the way a turn commits one. */
+function assistant(session: ReturnType<typeof testSession>, text: string): void {
+  session.append('assistant/message', {
+    turn: 1,
+    step: 1,
+    message: createAssistantMessage({
+      content: [{ type: 'text', text }],
+      source: { provider: 'federated/codex', model: 'gpt-test' },
+    }),
+    stream: [],
+  }, { surfaceOp: 'append' })
+}
+
+/** One already-recorded review, so prior verdicts have a shape to reuse. */
+function priorReview(overrides: Partial<AutoApproveReview> = {}): AutoApproveReview {
+  return {
+    id: 'prior',
+    sessionId: 'review-evidence',
+    toolName: 'bash',
+    status: 'denied',
+    source: 'model',
+    rationale: 'removes files outside the build directory',
+    startedAt: 1,
+    settledAt: 2,
+    ...overrides,
   }
 }
 
@@ -114,7 +147,83 @@ describe('reviewSubjectAction', () => {
   })
 })
 
+describe('reviewEvidence', () => {
+  it('collects the conversation and this Session earlier verdicts, oldest first', () => {
+    const session = testSession('/tmp/federated-review', 'review-evidence')
+    session.append('user/message', user('请清理构建产物'), { surfaceOp: 'append' })
+    assistant(session, '先确认构建目录')
+
+    expect(reviewEvidence(session, [priorReview()])).toEqual([
+      'user: 请清理构建产物',
+      'assistant: 先确认构建目录',
+      'previous review: denied bash \u2014 removes files outside the build directory',
+    ])
+  })
+
+  it('bounds one long message so a pasted document cannot crowd out the decision', () => {
+    const session = testSession('/tmp/federated-review', 'review-evidence-clip')
+    session.append('user/message', user('y'.repeat(450)), { surfaceOp: 'append' })
+
+    expect(reviewEvidence(session, [])).toEqual([`user: ${'y'.repeat(400)}\u2026`])
+  })
+
+  it('keeps the newest messages and the newest settled verdicts', () => {
+    const session = testSession('/tmp/federated-review', 'review-evidence-window')
+    for (let index = 0; index < 15; index += 1) assistant(session, `answer ${String(index)}`)
+    const prior = Array.from({ length: 6 }, (_, index) => priorReview({
+      id: `p${String(index)}`,
+      rationale: `reason ${String(index)}`,
+    }))
+    prior.push(priorReview({ id: 'pending', status: 'reviewing' }))
+
+    const evidence = reviewEvidence(session, prior)
+    expect(evidence.slice(0, 2)).toEqual(['assistant: answer 3', 'assistant: answer 4'])
+    expect(evidence).toHaveLength(16)
+    expect(evidence.slice(-4)).toEqual([
+      'previous review: denied bash \u2014 reason 2',
+      'previous review: denied bash \u2014 reason 3',
+      'previous review: denied bash \u2014 reason 4',
+      'previous review: denied bash \u2014 reason 5',
+    ])
+  })
+})
+
 describe('AutoApproveReviewer', () => {
+  it('reviews the arguments a gate passes before the call reaches the log', async () => {
+    const questions: string[] = []
+    const audit: unknown[] = []
+    const llm = {
+      stream: (ask: { messages: readonly { content: readonly { text?: string }[] }[] }) => (async function* () {
+        questions.push(ask.messages[0]?.content[0]?.text ?? '')
+        yield { type: 'text-delta', text: '{"decision":"allow","risk":"low","reason":"reads a public page"}' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })(),
+    }
+    const reviewer = reviewerFor(settingsStore({}), { llm, audit: record => { audit.push(record) } })
+    const session = testSession('/tmp/federated-review', 'review-gate-action')
+    session.append('user/message', user('请用 web_fetch 抓取 https://example.com'), { surfaceOp: 'append' })
+
+    await expect(reviewer.authorize({
+      session,
+      toolName: 'web_fetch',
+      callId: 'gate-call-1',
+      action: '{"url":"https://example.com"}',
+      reason: 'a gated web_fetch call is about to run',
+    })).resolves.toEqual({ decision: 'allow', reason: 'reads a public page' })
+
+    // The reviewer decides on the URL itself, not on a placeholder.
+    expect(questions[0]).toContain('{"url":"https://example.com"}')
+    // And it weighs the user's own request, which is what authorizes the call.
+    expect(questions[0]).toContain('user: 请用 web_fetch 抓取 https://example.com')
+    expect(audit.at(-1)).toMatchObject({
+      toolName: 'web_fetch',
+      callId: 'gate-call-1',
+      action: '{"url":"https://example.com"}',
+      status: 'approved',
+    })
+    expect(reviewer.listByCall('gate-call-1')).toMatchObject([{ status: 'approved' }])
+  })
+
   it('answers from the deny list before any model call', async () => {
     const llm = { stream: vi.fn() }
     const reviewer = reviewerFor(settingsStore({ denyList: ['rm -rf'] }), { llm })

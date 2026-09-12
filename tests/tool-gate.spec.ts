@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_GATED_TOOL_PREFIXES, gatedTool, requestReview } from '../src/tool-gate.ts'
+import {
+  DEFAULT_GATED_TOOL_PREFIXES, MAX_ACTION_TEXT, actionText, gatedTool, requestReview,
+} from '../src/tool-gate.ts'
 
 describe('tool gate', () => {
   it('asks about MCP tools by default and leaves other tools alone', () => {
@@ -19,5 +21,24 @@ describe('tool gate', () => {
       kind: 'ask',
       reason: 'bash needs a DSH decision before it runs',
     })
+  })
+
+  it('renders the arguments a reviewer decides on', () => {
+    expect(actionText({ url: 'https://example.com' })).toBe('{"url":"https://example.com"}')
+    // A call whose arguments are already one text value keeps it verbatim.
+    expect(actionText('mcp__sub2api__search {query: x}')).toBe('mcp__sub2api__search {query: x}')
+    // An empty argument set carries no action text, so the review shows the tool alone.
+    expect(actionText({})).toBe('')
+    expect(actionText(null)).toBe('')
+    expect(actionText(undefined)).toBe('')
+  })
+
+  it('keeps one review bounded and survives arguments that cannot serialize', () => {
+    const long = actionText({ command: 'x'.repeat(MAX_ACTION_TEXT + 50) })
+    expect(long.length).toBe(MAX_ACTION_TEXT + 1)
+    expect(long.endsWith('\u2026')).toBe(true)
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    expect(actionText(circular)).toBe('')
   })
 })

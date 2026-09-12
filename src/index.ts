@@ -19,7 +19,7 @@ import {
   type AutoApproveSettings,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
-import { DEFAULT_GATED_TOOL_PREFIXES, gatedTool, requestReview } from './tool-gate.ts'
+import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, requestReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
@@ -304,7 +304,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       const verdict = await autoApprove.authorize({
         session: agent.session,
         toolName: exec.name,
-        reason: 'a gated tool call is about to run',
+        callId: String(exec.callId),
+        action: actionText(exec.arguments),
+        reason: `a gated ${exec.name} call is about to run`,
       })
       if (verdict.decision === 'deny') {
         return { kind: 'deny', reason: verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
