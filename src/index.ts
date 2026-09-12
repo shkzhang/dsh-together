@@ -259,10 +259,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (decision === 'deny') return 'rejected'
     return next()
   }, { prepend: true })
-  ctx.effect(() => {
-    const disposers = registerControlRoutes(ctx, autoApprove)
-    return () => { for (const dispose of disposers) dispose() }
-  }, 'federated-harness: auto-approve control routes')
+  // The routes wait for the web server: a profile composes it after this
+  // plugin, so registering at apply time would find no registrar and leave the
+  // settings panel without a backend.
+  ctx.inject(['webServer'], (routeCtx) => {
+    const disposers = registerControlRoutes(routeCtx, autoApprove)
+    routeCtx.effect(() => () => {
+      for (const dispose of disposers) dispose()
+    }, 'federated-harness: auto-approve control routes')
+  })
   ctx.inject(['typert'], (remoteCtx) => {
     new FederatedHarnessCatalogService(remoteCtx, runtime, catalog)
     remoteCtx.effect(
