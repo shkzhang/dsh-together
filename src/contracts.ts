@@ -1,6 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { HarnessPermission } from './permissions.ts'
 
 /** Harnesses selectable for the next DSH turn. */
 export type HarnessId = 'dsh' | 'codex' | 'claude'
@@ -218,6 +219,12 @@ export interface HarnessTurnRequest {
   readonly dshSessionId: SessionId
   readonly cwd: string
   readonly mode: HarnessMode
+  /**
+   * Permission snapshot this turn runs under. Providers translate it into
+   * their native sandbox and permission controls, never wider than the DSH
+   * knob it came from.
+   */
+  readonly permission: HarnessPermission
   /** Explicit model selected in the Harness UI, if any. */
   readonly model?: string
   /** Explicit reasoning effort selected in the Harness UI, if any. */

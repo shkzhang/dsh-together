@@ -29,6 +29,9 @@ import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
 import { DshTurnProjector } from './projector.ts'
 import { appendEditReplacement, editedUserMessage, lastUserTurnRange } from './edit.ts'
+import {
+  readPermission, type HarnessPermission, type PermissionPresetReader,
+} from './permissions.ts'
 import { FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -43,6 +46,8 @@ export interface FederatedHarnessRuntimeConfig {
   readonly defaultHarness: HarnessId
   readonly defaultMode: HarnessMode
   readonly maxHistoryMessages: number
+  /** Preset keys whose approvals the plugin's own reviewer answers. */
+  readonly autoApprovePresets?: readonly string[]
   /** Native model catalog used to validate one model and effort pair when it is available. */
   readonly catalog?: HarnessCatalog
 }
@@ -386,6 +391,36 @@ export class FederatedHarnessRuntime extends Service {
     return lines.join('\n')
   }
 
+  /**
+   * Fold the Session's permission knobs over this deployment's defaults.
+   * The two knobs are log-only events owned by the sandbox-policy and approval
+   * services, so a missing service simply leaves the deployment default.
+   * @param session - Session the next turn belongs to.
+   * @returns the snapshot every provider translates into native controls.
+   */
+  private permission(session: Agent['session']): HarnessPermission {
+    const service = (name: string): unknown =>
+      (this.ctx as unknown as { get(key: string): unknown }).get(name)
+    const shell = service('shell') as { readonly sandboxMode?: unknown } | undefined
+    const approval = service('approval') as
+      | { readonly config?: { readonly policy?: unknown } }
+      | undefined
+    const presets = service('permissionPresets') as PermissionPresetReader | undefined
+    const sandbox = shell?.sandboxMode
+    const policy = approval?.config?.policy
+    return readPermission(
+      session,
+      {
+        ...(sandbox === 'read-only' || sandbox === 'workspace-write' || sandbox === 'danger-full-access'
+          ? { sandbox }
+          : {}),
+        ...(policy === 'ask' || policy === 'never' ? { approval: policy } : {}),
+      },
+      presets,
+      this.config.autoApprovePresets,
+    )
+  }
+
   private interaction(agent: Agent, projector: DshTurnProjector): HarnessInteractionBridge {
     return {
       approve: async (input) => {
@@ -470,6 +505,7 @@ export class FederatedHarnessRuntime extends Service {
     }
     const state = await this.state.read(payload.agent.session)
     const harness = state.selected.harness
+    const permission = this.permission(payload.agent.session)
     // A queued edit applies to this turn whichever Harness runs it. A newer DSH
     // queues it in its own edit service and logs the replacement itself, so the
     // plugin only has to make the product follow that rewrite.
@@ -581,6 +617,7 @@ export class FederatedHarnessRuntime extends Service {
         dshSessionId: payload.agent.session.id,
         cwd,
         mode: state.selected.mode,
+        permission,
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         ...(rewrite?.turnId === undefined ? {} : { replacesTurnId: rewrite.turnId }),

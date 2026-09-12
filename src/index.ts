@@ -3,7 +3,6 @@
  * @module dsh-federated-harness
  */
 
-import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -15,6 +14,7 @@ import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } fro
 import { installFederatedHarnessProjection } from './projection.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
+import { DEFAULT_AUTO_APPROVE_PRESETS } from './permissions.ts'
 import { DEFAULT_HANDOFF_ROOT } from './state.ts'
 
 export type * from './contracts.ts'
@@ -55,14 +55,6 @@ export const name = 'federated-harness'
 const DEFAULT_MAX_HISTORY_MESSAGES = 200
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
 const DEFAULT_MODEL_PROBE_TTL_MS = 300_000
-const CLAUDE_PERMISSION_MODES = [
-  'default',
-  'acceptEdits',
-  'bypassPermissions',
-  'dontAsk',
-  'auto',
-] as const satisfies readonly Exclude<PermissionMode, 'plan'>[]
-
 /** Codex adapter configuration. */
 export interface CodexConfig {
   /** Whether this profile exposes Codex as a selectable Harness. */
@@ -86,10 +78,6 @@ export interface CodexConfig {
    * client over the desktop app's local IPC router. Enabled by default.
    */
   readonly attachedOwner?: boolean
-  /** Native Codex filesystem and process sandbox. */
-  readonly sandbox?: CodexProviderConfig['sandbox']
-  /** Native Codex approval policy before requests reach the DSH approval bridge. */
-  readonly approvalPolicy?: CodexProviderConfig['approvalPolicy']
   /** Grace between managed process termination tiers. */
   readonly disposeGraceMs?: number
 }
@@ -106,8 +94,6 @@ export interface ClaudeConfig {
   readonly models?: HarnessModelInfo[]
   /** Explicit environment values added after DSH credential scrubbing. */
   readonly env?: Record<string, string>
-  /** Native permission behavior used outside federated plan mode. */
-  readonly permissionMode?: ClaudeProviderConfig['permissionMode']
   /** Grace between managed process termination tiers. */
   readonly disposeGraceMs?: number
 }
@@ -126,6 +112,11 @@ export interface Config {
   readonly modelProbeTtlMs?: number
   /** Probe every enabled catalog once during plugin load. */
   readonly modelProbeWarmup?: boolean
+  /**
+   * Permission presets whose approvals the plugin's own reviewer answers.
+   * Defaults to `auto-approve`.
+   */
+  readonly autoApprovePresets?: string[]
   /** Codex product settings. */
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
@@ -140,10 +131,6 @@ const codexSchema: z<CodexConfig> = z.object({
   env: z.dict(z.string()).default({}),
   home: z.string().min(1),
   attachedOwner: z.boolean().default(true),
-  sandbox: z.union(['read-only', 'workspace-write', 'danger-full-access'] as const)
-    .default('workspace-write'),
-  approvalPolicy: z.union(['untrusted', 'on-request', 'never'] as const)
-    .default('on-request'),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
@@ -154,7 +141,6 @@ const claudeSchema: z<ClaudeConfig> = z.object({
   effort: z.string().min(1),
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
-  permissionMode: z.union([...CLAUDE_PERMISSION_MODES]).default('default'),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
@@ -168,6 +154,7 @@ export const Config: z<Config> = z.object({
   modelProbeTtlMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_MODEL_PROBE_TTL_MS),
   modelProbeWarmup: z.boolean().default(true),
+  autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   codex: codexSchema,
   claude: claudeSchema,
 })
@@ -179,6 +166,7 @@ interface ResolvedConfig {
   readonly maxHistoryMessages: number
   readonly modelProbeTtlMs: number
   readonly modelProbeWarmup: boolean
+  readonly autoApprovePresets: readonly string[]
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
 }
@@ -193,6 +181,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
     modelProbeTtlMs: config.modelProbeTtlMs ?? DEFAULT_MODEL_PROBE_TTL_MS,
     modelProbeWarmup: config.modelProbeWarmup ?? true,
+    autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
@@ -200,8 +189,6 @@ function resolveConfig(config: Config): ResolvedConfig {
         env: codex?.env ?? {},
         ...(codex?.home === undefined ? {} : { home: codex.home }),
         attachedOwner: codex?.attachedOwner ?? true,
-        sandbox: codex?.sandbox ?? 'workspace-write',
-        approvalPolicy: codex?.approvalPolicy ?? 'on-request',
         disposeGraceMs: codex?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(codex?.model === undefined ? {} : { model: codex.model }),
         ...(codex?.effort === undefined ? {} : { effort: codex.effort }),
@@ -212,7 +199,6 @@ function resolveConfig(config: Config): ResolvedConfig {
       provider: {
         models: claude?.models ?? [],
         env: claude?.env ?? {},
-        permissionMode: claude?.permissionMode ?? 'default',
         disposeGraceMs: claude?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(claude?.model === undefined ? {} : { model: claude.model }),
         ...(claude?.effort === undefined ? {} : { effort: claude.effort }),
@@ -242,6 +228,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     defaultHarness: resolved.defaultHarness,
     defaultMode: resolved.defaultMode,
     maxHistoryMessages: resolved.maxHistoryMessages,
+    autoApprovePresets: resolved.autoApprovePresets,
     catalog,
   })
   ctx.inject(['typert'], (remoteCtx) => {

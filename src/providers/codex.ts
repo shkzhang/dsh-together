@@ -37,8 +37,6 @@ export interface CodexProviderConfig {
    * the turn for us and the app-server still serves the turn's record.
    */
   readonly attachedOwner?: boolean
-  readonly sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
-  readonly approvalPolicy: 'untrusted' | 'on-request' | 'never'
   readonly disposeGraceMs: number
 }
 
@@ -179,8 +177,7 @@ export class CodexManagedProvider implements HarnessProvider {
       {
         cwd: request.cwd,
         mode: request.mode,
-        sandbox: this.config.sandbox,
-        approvalPolicy: this.config.approvalPolicy,
+        permission: request.permission,
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,

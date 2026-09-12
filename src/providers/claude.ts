@@ -24,6 +24,7 @@ import type {
 } from '../contracts.ts'
 import { ManagedClaudeProcess, claudeSpawnSpec } from './claude-process.ts'
 import { assertClaudeResult, ClaudeMessageMapper } from './claude-protocol.ts'
+import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
 
 /** Deployment-owned Claude Code process and permission settings. */
 export interface ClaudeProviderConfig {
@@ -31,7 +32,6 @@ export interface ClaudeProviderConfig {
   readonly effort?: string
   readonly models: readonly HarnessModelInfo[]
   readonly env: Record<string, string>
-  readonly permissionMode: Exclude<PermissionMode, 'plan'>
   readonly disposeGraceMs: number
 }
 
@@ -289,7 +289,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       options: {
         abortController: controller,
         cwd: process.cwd(),
-        permissionMode: this.config.permissionMode,
+        permissionMode: 'default',
         env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
         spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
           const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
@@ -353,7 +353,11 @@ export class ClaudeManagedProvider implements HarnessProvider {
     }
     request.signal.addEventListener('abort', onAbort, { once: true })
     if (request.signal.aborted) onAbort()
-    const permissionMode: PermissionMode = request.mode === 'plan' ? 'plan' : this.config.permissionMode
+    // The DSH knobs own the ceiling, so the mode is derived per turn instead of
+    // pinned in the deployment config; a read-only Session also removes the
+    // write tools outright, which no pre-approval rule can then re-enable.
+    const permissionMode: PermissionMode = claudePermissionModeFor(request.permission, request.mode)
+    const disallowedTools = claudeDisallowedToolsFor(request.permission)
     const effort = claudeEffort(request.effort ?? this.config.effort)
     const options: Options = {
       abortController: controller,
@@ -364,6 +368,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       forwardSubagentText: true,
       permissionMode,
       tools: { type: 'preset', preset: 'claude_code' },
+      ...(disallowedTools.length === 0 ? {} : { disallowedTools: [...disallowedTools] }),
       env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
       ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
       ...(effort === undefined ? {} : { effort }),

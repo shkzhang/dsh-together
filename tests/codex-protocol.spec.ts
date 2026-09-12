@@ -159,8 +159,7 @@ describe('CodexAppServerProtocol', () => {
       cwd: '/workspace',
       model: 'gpt-test',
       effort: 'high',
-      sandbox: 'workspace-write',
-      approvalPolicy: 'on-request',
+      permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'plan',
       binding: {
         nativeSessionId: 'thread-1',
@@ -282,8 +281,7 @@ describe('CodexAppServerProtocol', () => {
 
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
       cwd: '/workspace',
-      sandbox: 'workspace-write',
-      approvalPolicy: 'on-request',
+      permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
       signal: new AbortController().signal,

@@ -11,6 +11,9 @@ import type {
   HarnessSteeringRegistrar,
   HarnessTurnImage,
 } from '../contracts.ts'
+import {
+  codexApprovalFor, codexSandboxPolicyFor, type HarnessPermission,
+} from '../permissions.ts'
 
 type JsonObject = Record<string, unknown>
 
@@ -20,8 +23,8 @@ export interface CodexProtocolConfig {
   readonly model?: string
   /** Reasoning effort override applied to every turn of this thread. */
   readonly effort?: string
-  readonly sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
-  readonly approvalPolicy: 'untrusted' | 'on-request' | 'never'
+  /** Permission snapshot this turn runs under; DSH owns the ceiling. */
+  readonly permission: HarnessPermission
   readonly mode: HarnessMode
   readonly binding?: HarnessBinding
   readonly interaction: HarnessInteractionBridge
@@ -483,18 +486,18 @@ export class CodexAppServerProtocol {
       ? await this.transport.request('thread/start', {
           cwd: this.config.cwd,
           ephemeral: false,
-          approvalPolicy: this.config.approvalPolicy,
+          approvalPolicy: codexApprovalFor(this.config.permission),
           approvalsReviewer: 'user',
-          sandbox: this.config.sandbox,
+          sandbox: this.config.permission.sandbox,
           ...(this.config.model === undefined ? {} : { model: this.config.model }),
         }, this.config.signal)
       : await this.transport.request('thread/resume', {
           threadId: binding.nativeSessionId,
           cwd: this.config.cwd,
           excludeTurns: true,
-          approvalPolicy: this.config.approvalPolicy,
+          approvalPolicy: codexApprovalFor(this.config.permission),
           approvalsReviewer: 'user',
-          sandbox: this.config.sandbox,
+          sandbox: this.config.permission.sandbox,
           ...(this.config.model === undefined ? {} : { model: this.config.model }),
         }, this.config.signal)
     const thread = object(object(response, 'thread response').thread, 'thread')
@@ -529,6 +532,11 @@ export class CodexAppServerProtocol {
     const response = object(await this.transport.request('turn/start', {
       threadId,
       input: codexTurnInput(prompt, images),
+      // The knobs can change between turns, so every turn restates the ceiling
+      // the DSH Session currently holds instead of relying on the thread's.
+      sandboxPolicy: codexSandboxPolicyFor(this.config.permission.sandbox),
+      approvalPolicy: codexApprovalFor(this.config.permission),
+      approvalsReviewer: 'user',
       ...collaborationMode,
       ...(this.config.effort === undefined ? {} : { effort: this.config.effort }),
     }, this.config.signal), 'turn/start response')
