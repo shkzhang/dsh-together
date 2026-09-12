@@ -18,6 +18,8 @@ import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
+import { DEFAULT_GATED_TOOL_PREFIXES, gatedTool, requestReview } from './tool-gate.ts'
+import type {} from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
   permissionDefaultsFrom, permissionPresetReaderFrom, type ServiceLookup,
@@ -124,6 +126,12 @@ export interface Config {
    * Defaults to `auto-approve`.
    */
   readonly autoApprovePresets?: string[]
+  /**
+   * Tool-name prefixes that ask DSH before they run, so a DSH-registered MCP
+   * tool reaches the same approval chain as an external Harness call.
+   * Defaults to `mcp__`.
+   */
+  readonly gatedToolPrefixes?: string[]
   /** Codex product settings. */
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
@@ -162,6 +170,7 @@ export const Config: z<Config> = z.object({
     .default(DEFAULT_MODEL_PROBE_TTL_MS),
   modelProbeWarmup: z.boolean().default(true),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
+  gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   codex: codexSchema,
   claude: claudeSchema,
 })
@@ -174,6 +183,7 @@ interface ResolvedConfig {
   readonly modelProbeTtlMs: number
   readonly modelProbeWarmup: boolean
   readonly autoApprovePresets: readonly string[]
+  readonly gatedToolPrefixes: readonly string[]
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
 }
@@ -189,6 +199,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     modelProbeTtlMs: config.modelProbeTtlMs ?? DEFAULT_MODEL_PROBE_TTL_MS,
     modelProbeWarmup: config.modelProbeWarmup ?? true,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
+    gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
@@ -259,6 +270,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (decision === 'deny') return 'rejected'
     return next()
   }, { prepend: true })
+  // DSH-native tool families match Codex's own review surface: a managed MCP
+  // tool call has no product-side approval, so the gate turns the downstream
+  // allow into an ask that the DSH approval chain answers — the reviewer under
+  // the auto-approval preset, the user otherwise.
+  ctx.inject(['tools'], (toolCtx) => {
+    toolCtx.on('tools/pre-execute', async (exec, next) => {
+      const decision = await next()
+      if (decision.kind !== 'allow' || !gatedTool(exec.name, resolved.gatedToolPrefixes)) return decision
+      return requestReview(exec.name)
+    })
+  })
   // The routes wait for the web server: a profile composes it after this
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
