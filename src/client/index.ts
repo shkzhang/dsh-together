@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { LiveSlotNode } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { UserMessageRow } from './UserMessageRow.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
@@ -118,6 +119,20 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, HarnessSelector))
+  })
+  // Every answered message names the product and model behind it, so the chip
+  // rides the shipped assistant action strip instead of the reply row.
+  ctx.inject(['slots', 'modelDirectories'], scope => {
+    scope.slots.inject('conversation.chat.assistant-actions', () => {
+      return scope.slots.register({
+        name: 'conversation.chat.assistant-actions',
+        id: 'harness',
+        order: 20,
+        inject: (sessionId: SessionId) => ({
+          directory: scope.modelDirectories.directoryFor(sessionId),
+        }),
+      }, HarnessBadge)
+    })
   })
   // A DSH client that declares the user-message action strip runs its own edit
   // entry there, so the plugin leaves that row alone. Where no strip exists, the

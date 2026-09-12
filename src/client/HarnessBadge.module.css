@@ -1,0 +1,26 @@
+/* Answering product and model chip at the end of one AI reply's action strip. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-caption);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.name {
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
