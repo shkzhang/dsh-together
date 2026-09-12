@@ -15,6 +15,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open, readFile, rename } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -341,10 +342,14 @@ export class AutoApproveReviewer {
    * @param store - settings document.
    * @param options - presets, deployment defaults, and audit sink.
    */
+  private loaded = false
+
   constructor(
     private readonly ctx: Context,
     private readonly store: AutoApproveSettingsStore,
     private readonly options: AutoApproveReviewerOptions,
+    /** Audit file whose settled records seed the index after a restart. */
+    private readonly auditPath?: string,
   ) {}
 
   /** @returns current settings. */
@@ -366,7 +371,32 @@ export class AutoApproveReviewer {
    * @returns reviews in start order.
    */
   list(sessionId: string, since = 0): readonly AutoApproveReview[] {
+    this.loadAudit()
     return (this.reviews.get(sessionId) ?? []).filter(review => review.startedAt > since)
+  }
+
+  /**
+   * Seed the in-memory index from the audit file once, so a transcript row
+   * still finds a review that ran before this Host process started.
+   */
+  private loadAudit(): void {
+    if (this.loaded || this.auditPath === undefined) return
+    this.loaded = true
+    try {
+      const text = readFileSync(this.auditPath, 'utf8')
+      for (const line of text.split('\n')) {
+        if (line.trim() === '') continue
+        try {
+          const parsed = JSON.parse(line) as AutoApproveReview
+          if (typeof parsed?.sessionId !== 'string') continue
+          this.remember(parsed)
+        } catch {
+          // A partial line at the tail of an append-only file is expected.
+        }
+      }
+    } catch {
+      // No audit file yet.
+    }
   }
 
   /**
@@ -374,8 +404,26 @@ export class AutoApproveReviewer {
    * @returns the review for that call, when one ran.
    */
   listByCall(callId: string): readonly AutoApproveReview[] {
+    this.loadAudit()
     const review = this.byCall.get(callId)
     return review === undefined ? [] : [review]
+  }
+
+  /**
+   * @param action - attempted action text recorded on the review.
+   * @returns the newest review of that exact action, when one ran.
+   */
+  listByAction(action: string): readonly AutoApproveReview[] {
+    this.loadAudit()
+    const sessions = [...this.reviews.values()]
+    for (let index = sessions.length - 1; index >= 0; index -= 1) {
+      const list = sessions[index] ?? []
+      for (let at = list.length - 1; at >= 0; at -= 1) {
+        const review = list[at]
+        if (review !== undefined && review.action === action) return [review]
+      }
+    }
+    return []
   }
 
   /**
@@ -455,10 +503,7 @@ export class AutoApproveReviewer {
     return (this.options.now ?? Date.now)()
   }
 
-  private record(review: Omit<AutoApproveReview, 'settledAt'>): void {
-    const settled: AutoApproveReview = review.status === 'reviewing'
-      ? review
-      : { ...review, settledAt: this.now() }
+  private remember(settled: AutoApproveReview): void {
     const list = this.reviews.get(settled.sessionId) ?? []
     const index = list.findIndex(entry => entry.id === settled.id)
     if (index >= 0) list[index] = settled
@@ -466,6 +511,13 @@ export class AutoApproveReviewer {
     while (list.length > REVIEWS_PER_SESSION) list.shift()
     this.reviews.set(settled.sessionId, list)
     if (settled.callId !== undefined) this.byCall.set(settled.callId, settled)
+  }
+
+  private record(review: Omit<AutoApproveReview, 'settledAt'>): void {
+    const settled: AutoApproveReview = review.status === 'reviewing'
+      ? review
+      : { ...review, settledAt: this.now() }
+    this.remember(settled)
     try {
       this.options.audit?.(settled)
     } catch (error: unknown) {

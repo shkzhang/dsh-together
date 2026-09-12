@@ -118,10 +118,17 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       const url = new URL(request.url ?? AUTO_APPROVE_REVIEWS_ROUTE, 'http://localhost')
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const callId = url.searchParams.get('callId')
+      const action = url.searchParams.get('action')
       const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10)
-      const found: readonly AutoApproveReview[] = callId === null
-        ? (sessionId === '' ? [] : reviewer.list(sessionId, Number.isFinite(since) ? since : 0))
-        : reviewer.listByCall(callId)
+      // A transcript row knows the call it belongs to. Native call ids and the
+      // ids DSH logs for the same call can differ, so the row may also name the
+      // exact action text the reviewer recorded.
+      const byCall = callId === null ? [] : reviewer.listByCall(callId)
+      const found: readonly AutoApproveReview[] = byCall.length > 0
+        ? byCall
+        : (action !== null
+          ? reviewer.listByAction(action)
+          : (sessionId === '' ? [] : reviewer.list(sessionId, Number.isFinite(since) ? since : 0)))
       const reviews = found
 
       json(response, 200, { reviews })

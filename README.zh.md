@@ -96,8 +96,6 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
         - id: gpt-5-codex
           name: GPT-5 Codex
           description: Coding model exposed by the configured Codex account
-      sandbox: workspace-write
-      approvalPolicy: on-request
       disposeGraceMs: 3000
     claude:
       enabled: true
@@ -106,7 +104,6 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
         - id: claude-sonnet-4
           name: Claude Sonnet 4
           description: Claude Code model exposed by the configured account
-      permissionMode: default
       disposeGraceMs: 3000
 ```
 
@@ -125,14 +122,11 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `codex.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `codex.home` | 用户默认 | 托管进程使用的隔离 `CODEX_HOME`；DSH 因而拥有独立会话，不会被其他 Codex 客户端阻塞 |
 | `codex.attachedOwner` | `true` | 当某个 Codex 客户端已持有会话时，通过其本机 IPC router 请该客户端执行本轮，DSH 无需第二个 writer 也能继续写入 |
-| `codex.sandbox` | `workspace-write` | 原生 `read-only`、`workspace-write` 或 `danger-full-access` sandbox |
-| `codex.approvalPolicy` | `on-request` | 原生 `untrusted`、`on-request` 或 `never` 审批策略 |
 | `claude.enabled` | `true` | subprocess 服务可用时注册 Claude Code |
 | `claude.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `claude.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
 | `claude.models` | `[]` | Web Harness 选择器显示的模型 |
 | `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
-| `claude.permissionMode` | `default` | 联邦 plan 模式以外使用的原生 permission mode |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
 
 外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills、hooks 和 MCP 配置继续由产品负责；此 Bundle 不会复制或改写它们。
@@ -149,6 +143,8 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 -----
 
+
+会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

@@ -77,6 +77,7 @@ export function ReviewRow({ node, t }: ReviewRowProps) {
       let next: ReviewRecord | undefined
       try {
         const url = `${AUTO_APPROVE_REVIEWS_ROUTE}?callId=${encodeURIComponent(node.data.callId)}`
+          + `&action=${encodeURIComponent(node.data.action)}`
         const response = await fetch(url, { headers: { accept: 'application/json' } })
         if (response.ok) {
           const body = await response.json() as { reviews: readonly ReviewRecord[] }

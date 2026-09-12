@@ -96,8 +96,6 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
         - id: gpt-5-codex
           name: GPT-5 Codex
           description: Coding model exposed by the configured Codex account
-      sandbox: workspace-write
-      approvalPolicy: on-request
       disposeGraceMs: 3000
     claude:
       enabled: true
@@ -106,7 +104,6 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
         - id: claude-sonnet-4
           name: Claude Sonnet 4
           description: Claude Code model exposed by the configured account
-      permissionMode: default
       disposeGraceMs: 3000
 ```
 
@@ -125,14 +122,11 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `codex.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
 | `codex.home` | user default | Isolated `CODEX_HOME` for managed processes; DSH keeps its own threads, so another Codex client never blocks a turn |
 | `codex.attachedOwner` | `true` | Ask the Codex client that already owns a thread to run the turn over its local IPC router, so DSH keeps writing without a second writer |
-| `codex.sandbox` | `workspace-write` | Native `read-only`, `workspace-write`, or `danger-full-access` sandbox |
-| `codex.approvalPolicy` | `on-request` | Native `untrusted`, `on-request`, or `never` approval policy |
 | `claude.enabled` | `true` | Register Claude Code when the subprocess service is available |
 | `claude.model` | native setting | Optional non-empty native model override |
 | `claude.effort` | native setting | Optional native reasoning effort override |
 | `claude.models` | `[]` | Models shown by the Web Harness selector |
 | `claude.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
-| `claude.permissionMode` | `default` | Native permission mode outside federated plan mode |
 | `*.disposeGraceMs` | `3000` | Grace between managed process termination tiers |
 
 An external default must have its provider enabled. The Profile must provide `ctx.subprocess` before an external provider becomes selectable. Native authentication, product homes, settings, project instructions, Skills, hooks, and MCP configuration remain product-owned; this Bundle does not copy or rewrite them.
@@ -149,6 +143,8 @@ If a provider fails after a native tool starts, the projector writes an error re
 
 -----
 
+
+The Session's own permission control owns the sandbox mode and approval policy every route runs under. The router translates them for Codex (`sandboxPolicy` and `approvalPolicy` restated on every `turn/start`) and for Claude Code (its permission mode, with the write tools removed outright in a read-only Session), and an approval ask always comes back to DSH. A Session whose preset names auto approval answers those asks with the plugin's own reviewer, configured under Settings → Auto approval: model, system prompt, allow list, deny list, and review budget.
 <a id="understand-the-implementation"></a>
 ## Understand the Implementation
 

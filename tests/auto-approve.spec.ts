@@ -1,12 +1,21 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT,
   parseAutoApproveSettings, parseAutoApproveVerdict, reviewSubjectAction,
   type AutoApproveSettings,
 } from '../src/auto-approve.ts'
 import { testSession } from './harness.ts'
+
+const roots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+})
 
 /** Minimal host face the reviewer reads: the LLM route and a logger. */
 function host(llm?: unknown): Context {
@@ -153,5 +162,34 @@ describe('AutoApproveReviewer', () => {
 
     await expect(reviewer.decide({ session, toolName: 'bash' })).resolves.toBeUndefined()
     expect(reviewer.list(String(session.id))).toEqual([])
+  })
+
+  it('finds a review that ran before this process started', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-federated-audit-'))
+    roots.push(directory)
+    const auditPath = join(directory, 'auto-approve-audit.jsonl')
+    const record = {
+      id: 'review-1',
+      sessionId: 'session-audit',
+      toolName: 'bash',
+      callId: 'native-call-1',
+      action: '{"command":"echo hi > ~/outside.txt"}',
+      status: 'denied',
+      source: 'model',
+      rationale: 'writes outside the workspace',
+      model: 'gpt-5.6-luna',
+      startedAt: 1,
+      settledAt: 2,
+    }
+    await writeFile(auditPath, `${JSON.stringify(record)}\n`, 'utf8')
+
+    const reviewer = new AutoApproveReviewer(host(), settingsStore({}), {
+      autoApprovePresets: ['auto-approve'],
+      permissionDefaults: () => ({}),
+      presets: () => undefined,
+    }, auditPath)
+
+    expect(reviewer.listByCall('native-call-1')).toMatchObject([{ status: 'denied', rationale: 'writes outside the workspace' }])
+    expect(reviewer.listByAction(record.action)).toMatchObject([{ id: 'review-1' }])
   })
 })

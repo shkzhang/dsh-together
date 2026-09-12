@@ -207,11 +207,16 @@ export function apply(ctx: ClientContext): void {
         }
       },
       update: context => context.state,
+      // The engine's own node shape: the Chat target reads `location` and
+      // `anchorSeq` for placement, so a partial node breaks the whole view.
       buildViewNode: context => (context.state === undefined ? null : {
         key: context.key,
         kind: context.kind,
         id: context.id,
         target: 'chat',
+        anchorSeq: context.start?.event.seq ?? context.matches[0]?.event.seq ?? 0,
+        location: context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' },
+        visibility: 'visible',
         data: context.state,
       }),
     })

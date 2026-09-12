@@ -246,7 +246,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     permissionDefaults: () => permissionDefaultsFrom(ctx as unknown as ServiceLookup),
     presets: () => permissionPresetReaderFrom(ctx as unknown as ServiceLookup),
     audit: autoApproveAuditSink(autoApproveAuditPath()),
-  })
+  }, autoApproveAuditPath())
   ctx.on('approval/request', async (request, next) => {
     const decision = await autoApprove.decide({
       session: request.agent.session,
