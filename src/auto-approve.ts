@@ -333,6 +333,8 @@ interface ReviewMessage {
  */
 export class AutoApproveReviewer {
   private readonly reviews = new Map<string, AutoApproveReview[]>()
+  /** Latest review per native call id, so a transcript row can find its own. */
+  private readonly byCall = new Map<string, AutoApproveReview>()
 
   /**
    * @param ctx - owning Cordis Context; the `llm` service runs review calls.
@@ -365,6 +367,15 @@ export class AutoApproveReviewer {
    */
   list(sessionId: string, since = 0): readonly AutoApproveReview[] {
     return (this.reviews.get(sessionId) ?? []).filter(review => review.startedAt > since)
+  }
+
+  /**
+   * @param callId - native tool call id the ask named.
+   * @returns the review for that call, when one ran.
+   */
+  listByCall(callId: string): readonly AutoApproveReview[] {
+    const review = this.byCall.get(callId)
+    return review === undefined ? [] : [review]
   }
 
   /**
@@ -454,6 +465,7 @@ export class AutoApproveReviewer {
     else list.push(settled)
     while (list.length > REVIEWS_PER_SESSION) list.shift()
     this.reviews.set(settled.sessionId, list)
+    if (settled.callId !== undefined) this.byCall.set(settled.callId, settled)
     try {
       this.options.audit?.(settled)
     } catch (error: unknown) {

@@ -1,0 +1,92 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 24px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--dsh-text-secondary, #8a8f98);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.field > span {
+  color: var(--dsh-text-secondary, #8a8f98);
+}
+
+.field input,
+.field textarea {
+  border: 1px solid var(--dsh-border, rgba(127, 127, 127, 0.28));
+  border-radius: 8px;
+  background: var(--dsh-surface, transparent);
+  color: inherit;
+  font: inherit;
+  padding: 7px 9px;
+  resize: vertical;
+}
+
+.field textarea {
+  font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.actions button {
+  border: 1px solid var(--dsh-border, rgba(127, 127, 127, 0.28));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 12px;
+}
+
+.actions button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.primary {
+  background: var(--dsh-accent, #4b6bfb) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+}
+
+.saved {
+  color: var(--dsh-success, #2e9e5b);
+  font-size: 12px;
+}
+
+.error {
+  color: var(--dsh-danger, #d9483b);
+  font-size: 12px;
+}

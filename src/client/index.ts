@@ -13,6 +13,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { UserMessageRow } from './UserMessageRow.tsx'
+import { AutoApprovePanel } from './AutoApprovePanel.tsx'
+import { ReviewRow } from './ReviewRow.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   MODEL_INVOCATIONS,
@@ -40,7 +42,7 @@ function declaresUserActions(nodes: readonly LiveSlotNode[]): boolean {
   return nodes.some(node => node.name === USER_ACTION_SLOT || declaresUserActions(node.children))
 }
 
-export const inject = ['slots', 'locale', 'sessions', 'remote', 'remote.commands', 'remote.session', 'modelDirectories']
+export const inject = ['slots', 'locale', 'sessions', 'uiConversation', 'remote', 'remote.commands', 'remote.session', 'modelDirectories']
 
 /**
  * Host model catalog namespace consumed by the selector. Every Remote method
@@ -180,5 +182,54 @@ export function apply(ctx: ClientContext): void {
       withdraw()
       while (watchers.length > 0) watchers.pop()?.()
     }
+  })
+
+  // The reviewer's own transcript row matches the same tool call the shipped
+  // card renders, so an approval shows where it happened and an unreviewed
+  // call renders nothing at all.
+  ctx.inject(['slots', 'uiConversation'], scope => {
+    scope.uiConversation.events.register({
+      kind: 'federated-review',
+      target: 'chat',
+      match: event => (event.type === 'tool/call'
+        ? { id: String(event.data.callId), role: 'start' }
+        : null),
+      start: (_context, match) => {
+        if (match.event.type !== 'tool/call') {
+          throw new Error('federated-review start requires tool/call')
+        }
+        const args: unknown = match.event.data.arguments
+        const text = typeof args === 'string' ? args : JSON.stringify(args)
+        return {
+          callId: String(match.event.data.callId),
+          toolName: match.event.data.name,
+          action: text.length > 400 ? `${text.slice(0, 400)}…` : text,
+        }
+      },
+      update: context => context.state,
+      buildViewNode: context => (context.state === undefined ? null : {
+        key: context.key,
+        kind: context.kind,
+        id: context.id,
+        target: 'chat',
+        data: context.state,
+      }),
+    })
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node',
+      key: 'federated-review',
+      locale: NS,
+    }, ReviewRow))
+  })
+  // The reviewer's settings join the settings sections beside Models.
+  ctx.inject(['slots', 'locale'], scope => {
+    const t = scope.locale.bind(NS)
+    scope.slots.inject('settings.section', () => scope.slots.register({
+      name: 'settings.section',
+      id: 'federated-harness',
+      order: 30,
+      label: () => t('autoApprove.nav'),
+      locale: NS,
+    }, AutoApprovePanel))
   })
 }

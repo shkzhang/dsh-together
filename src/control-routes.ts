@@ -7,16 +7,15 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { AutoApproveReview, AutoApproveReviewer, AutoApproveSettings } from './auto-approve.ts'
+import {
+  DEFAULT_AUTO_APPROVE_SETTINGS,
+  type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
+} from './auto-approve.ts'
+import {
+  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE,
+} from './invocations.ts'
 
-/** Prefix every control route shares. */
-export const CONTROL_ROUTE_PREFIX = '/api/federated-harness'
-
-/** Settings route the panel loads and saves through. */
-export const SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve`
-
-/** Review feed route the transcript rows poll. */
-export const REVIEWS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve/reviews`
+export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
 /** Minimal HTTP request shape the route handler reads. */
 interface RouteRequest {
@@ -83,11 +82,16 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
   const disposers: Array<() => void> = []
   disposers.push(webServer.register({
     kind: 'exact',
-    path: SETTINGS_ROUTE,
+    path: AUTO_APPROVE_SETTINGS_ROUTE,
     handler: async (request, response) => {
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
-        json(response, 200, await reviewer.settings())
+        // The panel offers a "restore defaults" action, so the answer
+        // carries the shipped document beside the stored one.
+        json(response, 200, {
+          settings: await reviewer.settings(),
+          defaults: DEFAULT_AUTO_APPROVE_SETTINGS,
+        })
         return
       }
       if (method !== 'POST' && method !== 'PUT') {
@@ -104,19 +108,22 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
   }))
   disposers.push(webServer.register({
     kind: 'exact',
-    path: REVIEWS_ROUTE,
+    path: AUTO_APPROVE_REVIEWS_ROUTE,
     handler: (request, response) => {
       const method = request.method ?? 'GET'
       if (method !== 'GET' && method !== 'HEAD') {
         json(response, 405, { error: 'method not allowed' })
         return
       }
-      const url = new URL(request.url ?? REVIEWS_ROUTE, 'http://localhost')
+      const url = new URL(request.url ?? AUTO_APPROVE_REVIEWS_ROUTE, 'http://localhost')
       const sessionId = url.searchParams.get('sessionId') ?? ''
+      const callId = url.searchParams.get('callId')
       const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10)
-      const reviews: readonly AutoApproveReview[] = sessionId === ''
-        ? []
-        : reviewer.list(sessionId, Number.isFinite(since) ? since : 0)
+      const found: readonly AutoApproveReview[] = callId === null
+        ? (sessionId === '' ? [] : reviewer.list(sessionId, Number.isFinite(since) ? since : 0))
+        : reviewer.listByCall(callId)
+      const reviews = found
+
       json(response, 200, { reviews })
     },
   }))

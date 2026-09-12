@@ -45,6 +45,19 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
 const codec = <T>(typeSymbol: string, parse: (value: unknown) => T) =>
   ({ mode: 'strict' as const, typeSymbol: `dsh-federated-harness#${typeSymbol}`, schema: { parse } })
 
+/**
+ * Host HTTP routes the browser half reads and writes. Declared here, beside
+ * the Remote descriptors, because both halves of the plugin share this module
+ * and the client must not import the host route module.
+ */
+export const CONTROL_ROUTE_PREFIX = '/api/federated-harness'
+
+/** Settings route the auto-approve panel loads and saves through. */
+export const AUTO_APPROVE_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve`
+
+/** Review feed route the transcript rows poll. */
+export const AUTO_APPROVE_REVIEWS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve/reviews`
+
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   id: 'dsh-federated-harness#federatedHarnessModels/models',
