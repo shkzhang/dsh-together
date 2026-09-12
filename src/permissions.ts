@@ -230,10 +230,11 @@ export function claudeDisallowedToolsFor(permission: HarnessPermission): readonl
   const writeTools = permission.sandbox === 'read-only'
     ? ['Edit', 'MultiEdit', 'Write', 'NotebookEdit']
     : []
-  // Claude routes network through its own tools, so "no direct network" is the
-  // same statement as removing them; the sandbox-free DSH route asks instead.
-  const networkTools = permission.network ? [] : ['WebFetch', 'WebSearch']
-  return [...writeTools, ...networkTools]
+  // Network is an authorization question, not a capability question: Claude's
+  // own network tools stay available and reach the approval path like every
+  // other ask. Only a read-only Session loses the write tools, because there the
+  // sandbox — not a decision — is what forbids the write.
+  return writeTools
 }
 
 /**

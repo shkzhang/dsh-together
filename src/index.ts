@@ -290,10 +290,23 @@ export function apply(ctx: Context, config: Config = {}): void {
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
       const gated = gatedTool(exec.name, resolved.gatedToolPrefixes)
-        // A route without a sandbox reaches the network through its own
-        // tools, so "no direct network" has to gate them here.
+        // Network is an authorization question on every route, so a route
+        // without a sandbox gates its own network tools here.
         || (!resolved.network && NETWORK_TOOLS.includes(exec.name))
       if (decision.kind !== 'allow' || !gated) return decision
+      const agent = exec.agent
+      if (agent === undefined) return requestReview(exec.name, exec.arguments)
+      // Codex's reviewer answers the call itself and hands its reason back to
+      // the model, so a denial is explained instead of silently refused.
+      const verdict = await autoApprove.authorize({
+        session: agent.session,
+        toolName: exec.name,
+        reason: 'a gated tool call is about to run',
+      })
+      if (verdict.decision === 'deny') {
+        return { kind: 'deny', reason: verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
+      }
+      if (verdict.decision === 'allow') return { kind: 'allow' }
       return requestReview(exec.name, exec.arguments)
     })
   })

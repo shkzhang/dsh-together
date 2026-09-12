@@ -427,6 +427,23 @@ export class AutoApproveReviewer {
   }
 
   /**
+   * Answer a gated tool call the way Codex's reviewer does: one decision, and
+   * the reviewer's own reason, so a denial can travel back to the model instead
+   * of disappearing into an outcome with no explanation.
+   * @param request - ask under review.
+   * @returns the decision, with the rationale when the reviewer produced one.
+   */
+  async authorize(
+    request: AutoApproveRequest,
+  ): Promise<{ readonly decision: 'allow' | 'deny' | 'ask'; readonly reason?: string }> {
+    const decision = await this.decide(request)
+    if (decision === undefined) return { decision: 'ask' }
+    const latest = (this.reviews.get(String(request.session.id)) ?? []).at(-1)
+    const reason = latest?.rationale
+    return reason === undefined ? { decision } : { decision, reason }
+  }
+
+  /**
    * Decide one approval request.
    * @param request - ask under review.
    * @returns `allow`, `deny`, or undefined to delegate to the human answerer.

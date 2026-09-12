@@ -64,9 +64,9 @@ describe('harness translation', () => {
     // A read-only turn also removes the write tools, so a broad pre-approval
     // rule in the user's own Claude settings cannot re-enable them.
     expect(claudeDisallowedToolsFor(permission({ sandbox: 'read-only' })))
-      .toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'])
-    // "No direct network" removes Claude's own network tools.
-    expect(claudeDisallowedToolsFor(permission())).toEqual(['WebFetch', 'WebSearch'])
+      .toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
+    // Network tools stay: they reach the approval path instead of vanishing.
+    expect(claudeDisallowedToolsFor(permission())).toEqual([])
     expect(claudeDisallowedToolsFor(permission({ network: true }))).toEqual([])
   })
 })
