@@ -2,21 +2,12 @@
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-caption);
+  gap: 6px;
+  /* Same tier as the clock and usage meta sharing this row. */
+  color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
-}
-
-.mark {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  object-fit: contain;
 }
 
 .name {

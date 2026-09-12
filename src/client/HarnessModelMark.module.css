@@ -1,0 +1,44 @@
+/* Harness mark with its model's mark stacked on the upper right. */
+.stack {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.base {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.base svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.overlay {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: content-box;
+  width: 10px;
+  height: 10px;
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+}
+
+.overlay svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+}

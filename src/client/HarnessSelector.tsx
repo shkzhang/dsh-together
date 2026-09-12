@@ -18,6 +18,8 @@ import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
 import { harnessIcon, modelIcon } from './icons.ts'
+import { Mark } from './Mark.tsx'
+import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -89,11 +91,6 @@ function rowIcon(model: HarnessModelInfo, harness: HarnessId): string {
 function sameLabel(left: string, right: string): boolean {
   const fold = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
   return fold(left) === fold(right)
-}
-
-/** Inline brand mark; the SVG markup is authored by the icon module. */
-function Mark({ svg, className }: { svg: string; className?: string | undefined }) {
-  return <span className={className} aria-hidden dangerouslySetInnerHTML={{ __html: svg }} />
 }
 
 /**
@@ -223,9 +220,6 @@ export function HarnessSelector(
     ? directoryState.current?.reasoningEffort
     : selected.effort) ?? currentModelInfo?.defaultReasoningEffort
   const currentName = currentModelInfo?.name ?? currentModel
-  const currentModelMark = currentModel === undefined
-    ? undefined
-    : rowIcon(currentModelInfo ?? { id: currentModel, name: currentModel }, selected.harness)
 
   const loadCatalog = async (harness: HarnessId, refresh: boolean): Promise<void> => {
     if (harness === 'dsh') {
@@ -419,10 +413,10 @@ export function HarnessSelector(
         disabled={locked || projection === undefined || busy}
         onClick={() => setOpen(value => !value)}
       >
-        <Mark svg={harnessIcon(selected.harness)} className={css.triggerMark} />
-        {currentModelMark === undefined || currentModelMark === harnessIcon(selected.harness)
-          ? null
-          : <Mark svg={currentModelMark} className={css.triggerMark} />}
+        <HarnessModelMark
+          harness={selected.harness}
+          model={currentModel}
+        />
         <span className={css.triggerLabel}>{currentName ?? t('model.none')}</span>
         {currentEffort === undefined
           ? null

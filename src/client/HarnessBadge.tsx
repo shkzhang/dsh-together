@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { HarnessId } from '../contracts.ts'
 import type { FederatedHarnessProjection } from '../projection.ts'
-import { harnessIcon, modelIcon } from './icons.ts'
+import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessBadge.module.css'
 
 /** One model row the directory currently offers. */
@@ -67,8 +67,7 @@ export function HarnessBadge({ directory: injectedDirectory, useProjection }: Ha
     .find(candidate => candidate.id === model)?.name ?? model
   return (
     <span className={css.badge} title={`${harness} · ${model}`} data-harness={harness}>
-      <img className={css.mark} src={harnessIcon(harness)} alt={harness} />
-      <img className={css.mark} src={modelIcon(model, harness)} alt="" />
+      <HarnessModelMark harness={harness} model={model} />
       <span className={css.name}>{display}</span>
     </span>
   )
