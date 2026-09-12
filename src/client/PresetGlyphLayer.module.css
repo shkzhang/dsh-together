@@ -1,0 +1,12 @@
+/* Leading slot of a preset row this plugin decorated: the shipped rows render
+   their own glyph in the same position, so this one matches their box. */
+.glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: inherit;
+}
+
+.glyph svg {
+  display: block;
+}

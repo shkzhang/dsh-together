@@ -7,6 +7,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* The strip is portaled into the card body after its input/output card, and
+     that body is a column flex container: the order puts the verdict back
+     above the result it explains. */
+  order: -1;
   margin: 4px 0 0 4px;
   padding: 8px 10px;
   border: 0.5px solid var(--dsw-alias-border-l1);

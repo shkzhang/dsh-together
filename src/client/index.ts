@@ -14,7 +14,7 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { UserMessageRow } from './UserMessageRow.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
-import { ToolReviewDetail } from './ToolReviewDetail.tsx'
+import { FederatedLayers } from './FederatedLayers.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   MODEL_INVOCATIONS,
@@ -184,14 +184,17 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  // The reviewer's verdict lands inside the shipped Tool row, at the head of
-  // the call's expanded body: the call shows first, then the decision, then
-  // its output. A call the reviewer never saw renders nothing at all.
+  // The verdict inside the tool card, and the glyph on the preset chip, are
+  // both drawn into rows official DSH rendered: it exposes no slot in either
+  // place, so the layers decorate them from the composer's left seat, which
+  // exists for every open Session and adds nothing of its own.
   ctx.inject(['slots', 'locale'], scope => {
-    scope.slots.inject('tool.call.detail', () => scope.slots.register({
-      name: 'tool.call.detail',
+    scope.slots.inject('conversation.input.left', () => scope.slots.register({
+      name: 'conversation.input.left',
+      id: 'federated-harness-layers',
+      order: 50,
       locale: NS,
-    }, ToolReviewDetail))
+    }, FederatedLayers))
   })
   // The reviewer's settings join the settings sections beside Models.
   ctx.inject(['slots', 'locale'], scope => {

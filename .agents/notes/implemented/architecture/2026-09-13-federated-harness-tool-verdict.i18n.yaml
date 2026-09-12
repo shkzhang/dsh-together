@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   git hash-object <note>.md <note>.zh.md
-2026-09-13-federated-harness-tool-verdict.md: 176820aa929cbbf19070e1d62b8600d593251a93
-2026-09-13-federated-harness-tool-verdict.zh.md: 52f807c7768b195b0de9d737b7748126e0d059b6
+2026-09-13-federated-harness-tool-verdict.md: 3a332615a34fb488a4d0b977ab203f5cb023d2f0
+2026-09-13-federated-harness-tool-verdict.zh.md: f8d56cc217c0d144374e3c995f7de01536e018b5

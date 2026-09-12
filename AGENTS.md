@@ -5,9 +5,10 @@
 ## 项目定位
 
 - 本目录是一个 **DSH 插件**，由 Host 半边（Bundle：`src/index.ts`、provider、runtime）与 Client 半边（`src/client/`，`dsh.client` 清单 + `lib/client.js`）组成。
-- **默认不修改 DSH 源码。** 上游仓库（`../..`，DeepSeek Harness 本体）的 `packages/`、`apps/`、`vendor/`、`docs/`、`scripts/`、`benchmarks/` 等用于查协议、事件、slot、Service Definition 与样例实现；不要在上游工作区留下与授权范围无关的改动。
-- 插件只使用 DSH 已公开的扩展点：Cordis 插件与服务、`agent/pre-step` 等类型化事件、client slot（例如 `conversation.input.model`、`conversation.chat.assistant-actions`）、Remote/Typert 面、`dsh.bundle`/`dsh.client` 清单与 Bundle patch 层。
-- **上游补丁只在用户明确授权后做**（例如为用户消息行新增插件操作槽、给工具卡片新增细节槽）。授权后仍受这些约束：① 开在上游仓库的独立分支（`codex/<主题>`），一次提交只解决一个问题，便于官方合并或整体 revert；② 尽量新增 slot / 新增可选字段 / 改一处渲染点，不改既有语义；③ 提交信息写明"为什么插件无法只靠公开扩展点实现"；④ 在本目录写 Agent Note 记录改动的文件清单、重建命令与回退方式；⑤ 改完重建受影响的上游包（`pnpm run build:lib:client`，或该包自己的 `tsdown`）并重启 `dsh web`，在真实页面验证后才算完成。
+- **禁止修改 DSH 源码；每次例外都要逐次获得用户同意。** 上游仓库（`../..`，DeepSeek Harness 本体）的 `packages/`、`apps/`、`vendor/`、`docs/`、`scripts/`、`benchmarks/` 等**只作为插件开发参考**：用于查协议、事件、slot、Service Definition 与样例实现。一次 "这次允许" 只对它当时说明的那件事生效，不得被推广为长期机制；未获明确同意时不得编辑、不得提交、不得在上游工作区留下改动。
+- 插件只使用 DSH 已公开的扩展点：Cordis 插件与服务、`agent/pre-step` 等类型化事件、client slot（例如 `conversation.input.model`、`conversation.chat.assistant-actions`、`conversation.input.left`）、Remote/Typert 面、`dsh.bundle`/`dsh.client` 清单与 Bundle patch 层。
+- **适配优先于改上游。** 官方没有对应 slot 时，先在插件侧适配（包括官方已发布的稳定 DOM 锚点，如 `data-chat-call-id`、`data-state`、`bodyWrap`），并把耦合点与失效条件写进 Agent Note；只有在插件侧确实做不到、且用户逐次同意后才动上游。
+- 插件必须在**官方原版 DSH** 上可用：任何功能都不得依赖未合并的上游补丁。当前唯一被用户接受的例外是 `codex/drop-replaced-rows` 分支上 `packages/client/ui-conversation` 的 assembler 显示修复（"被替换的行不再渲染"），它只影响编辑消息后的旧行是否消失；除它以外上游保持官方状态。
 
 ## 命令（在本目录执行）
 

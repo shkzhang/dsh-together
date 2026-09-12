@@ -8,9 +8,6 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
-// Type-only: pulls the `ctx.messageEdit` merge of newer DSH builds, whose edit
-// service already logged the replacement this plugin only has to mirror.
-import type {} from '@deepseek-ai/dsh-message-edit'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
