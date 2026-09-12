@@ -6,7 +6,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -468,11 +468,18 @@ export class FederatedHarnessRuntime extends Service {
       : undefined
     if (harness === 'dsh') {
       if (pendingEdit === undefined) return decision
-      // The DSH loop appends its own claimed batch and opens its step from that
-      // input; a replacement appended here would either duplicate the message
-      // or close the turn without a model request. The edit therefore runs as an
-      // ordinary append, and the queued replacement is consumed so it cannot
-      // reach a later turn.
+      // The loop appends its claimed batch itself and opens the step from that
+      // input, so the edit cannot ride along with that append. An empty plugin
+      // node replaces the rows the edit rewrote instead: it projects to no model
+      // message, while the transcript drops everything the range covers.
+      payload.agent.session.append('system/message', {
+        turn: payload.turn,
+        step: payload.step,
+        message: createSystemMessage('', 'dsh-federated-harness'),
+      }, {
+        surfaceOp: { op: 'replace', startSeq: pendingEdit.range.startSeq, endSeq: pendingEdit.range.endSeq },
+        sourceEventSeqs: [...pendingEdit.range.shadowed],
+      })
       await this.state.update(payload.agent.session, (current) => {
         const { pendingEdit: _consumed, ...carried } = current
         return { ...carried, updatedAt: new Date().toISOString() }
