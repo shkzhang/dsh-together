@@ -30,7 +30,8 @@ import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts
 import { DshTurnProjector } from './projector.ts'
 import { appendEditReplacement, editedUserMessage, lastUserTurnRange } from './edit.ts'
 import {
-  readPermission, type HarnessPermission, type PermissionPresetReader,
+  permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
+  type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
 import { FederatedStateStore } from './state.ts'
 
@@ -399,28 +400,14 @@ export class FederatedHarnessRuntime extends Service {
    * @returns the snapshot every provider translates into native controls.
    */
   private permission(session: Agent['session']): HarnessPermission {
-    const service = (name: string): unknown =>
-      (this.ctx as unknown as { get(key: string): unknown }).get(name)
-    const shell = service('shell') as { readonly sandboxMode?: unknown } | undefined
-    const approval = service('approval') as
-      | { readonly config?: { readonly policy?: unknown } }
-      | undefined
-    const presets = service('permissionPresets') as PermissionPresetReader | undefined
-    const sandbox = shell?.sandboxMode
-    const policy = approval?.config?.policy
+    const lookup = this.ctx as unknown as ServiceLookup
     return readPermission(
       session,
-      {
-        ...(sandbox === 'read-only' || sandbox === 'workspace-write' || sandbox === 'danger-full-access'
-          ? { sandbox }
-          : {}),
-        ...(policy === 'ask' || policy === 'never' ? { approval: policy } : {}),
-      },
-      presets,
+      permissionDefaultsFrom(lookup),
+      permissionPresetReaderFrom(lookup),
       this.config.autoApprovePresets,
     )
   }
-
   private interaction(agent: Agent, projector: DshTurnProjector): HarnessInteractionBridge {
     return {
       approve: async (input) => {

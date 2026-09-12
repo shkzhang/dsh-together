@@ -14,7 +14,14 @@ import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } fro
 import { installFederatedHarnessProjection } from './projection.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
-import { DEFAULT_AUTO_APPROVE_PRESETS } from './permissions.ts'
+import {
+  AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
+} from './auto-approve.ts'
+import { registerControlRoutes } from './control-routes.ts'
+import {
+  DEFAULT_AUTO_APPROVE_PRESETS,
+  permissionDefaultsFrom, permissionPresetReaderFrom, type ServiceLookup,
+} from './permissions.ts'
 import { DEFAULT_HANDOFF_ROOT } from './state.ts'
 
 export type * from './contracts.ts'
@@ -231,6 +238,31 @@ export function apply(ctx: Context, config: Config = {}): void {
     autoApprovePresets: resolved.autoApprovePresets,
     catalog,
   })
+  // One reviewer answers asks for every route: the preset that names it is a
+  // DSH Session fact, not a product one, so selecting it turns the same
+  // pipeline on for DSH, Codex, and Claude Code alike.
+  const autoApprove = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(), {
+    autoApprovePresets: resolved.autoApprovePresets,
+    permissionDefaults: () => permissionDefaultsFrom(ctx as unknown as ServiceLookup),
+    presets: () => permissionPresetReaderFrom(ctx as unknown as ServiceLookup),
+    audit: autoApproveAuditSink(autoApproveAuditPath()),
+  })
+  ctx.on('approval/request', async (request, next) => {
+    const decision = await autoApprove.decide({
+      session: request.agent.session,
+      toolName: request.toolName,
+      ...(request.callId === undefined ? {} : { callId: request.callId }),
+      ...(request.reason === undefined ? {} : { reason: request.reason }),
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
+    })
+    if (decision === 'allow') return 'allowed-once'
+    if (decision === 'deny') return 'rejected'
+    return next()
+  }, { prepend: true })
+  ctx.effect(() => {
+    const disposers = registerControlRoutes(ctx, autoApprove)
+    return () => { for (const dispose of disposers) dispose() }
+  }, 'federated-harness: auto-approve control routes')
   ctx.inject(['typert'], (remoteCtx) => {
     new FederatedHarnessCatalogService(remoteCtx, runtime, catalog)
     remoteCtx.effect(

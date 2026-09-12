@@ -79,6 +79,41 @@ export interface PermissionDefaults {
   readonly approval?: ApprovalPolicy
 }
 
+/** Narrow service lookup the host uses to read optional DSH services. */
+export interface ServiceLookup {
+  /** @param name - service name. @returns the service, or undefined. */
+  get(name: string): unknown
+}
+
+/**
+ * Read this deployment's permission defaults from the composed services.
+ * @param ctx - Context whose `shell` and `approval` services are inspected.
+ * @returns the defaults a Session without overrides runs under.
+ */
+export function permissionDefaultsFrom(ctx: ServiceLookup): PermissionDefaults {
+  const shell = ctx.get('shell') as { readonly sandboxMode?: unknown } | undefined
+  const approval = ctx.get('approval') as
+    | { readonly config?: { readonly policy?: unknown } }
+    | undefined
+  const sandbox = shell?.sandboxMode
+  const policy = approval?.config?.policy
+  return {
+    ...(sandbox === 'read-only' || sandbox === 'workspace-write' || sandbox === 'danger-full-access'
+      ? { sandbox }
+      : {}),
+    ...(policy === 'ask' || policy === 'never' ? { approval: policy } : {}),
+  }
+}
+
+/**
+ * @param ctx - Context that may compose the permission-presets service.
+ * @returns the preset reader, or undefined when the profile has none.
+ */
+export function permissionPresetReaderFrom(ctx: ServiceLookup): PermissionPresetReader | undefined {
+  const presets = ctx.get('permissionPresets') as PermissionPresetReader | undefined
+  return typeof presets?.current === 'function' ? presets : undefined
+}
+
 function isSandboxMode(value: unknown): value is SandboxMode {
   return value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access'
 }
