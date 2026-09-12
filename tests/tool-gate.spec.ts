@@ -11,9 +11,13 @@ describe('tool gate', () => {
   })
 
   it('names the tool in the ask the approval chain shows', () => {
-    expect(requestReview('mcp__github__create_issue')).toEqual({
+    expect(requestReview('mcp__github__create_issue', { title: 'hi' })).toEqual({
       kind: 'ask',
-      reason: 'mcp__github__create_issue needs a DSH decision before it runs',
+      reason: 'mcp__github__create_issue needs a DSH decision before it runs \u2014 {"title":"hi"}',
+    })
+    expect(requestReview('bash', {})).toEqual({
+      kind: 'ask',
+      reason: 'bash needs a DSH decision before it runs',
     })
   })
 })

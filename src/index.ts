@@ -61,6 +61,9 @@ export {
 
 export const name = 'federated-harness'
 
+/** Tools that reach the network on a route without a sandbox. */
+const NETWORK_TOOLS: readonly string[] = ['web_fetch', 'web_search']
+
 const DEFAULT_MAX_HISTORY_MESSAGES = 200
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
 const DEFAULT_MODEL_PROBE_TTL_MS = 300_000
@@ -132,6 +135,11 @@ export interface Config {
    * Defaults to `mcp__`.
    */
   readonly gatedToolPrefixes?: string[]
+  /**
+   * Whether a sandboxed turn may reach the network without asking.
+   * Defaults to false: every route asks DSH before a network call.
+   */
+  readonly network?: boolean
   /** Codex product settings. */
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
@@ -171,6 +179,7 @@ export const Config: z<Config> = z.object({
   modelProbeWarmup: z.boolean().default(true),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
+  network: z.boolean().default(false),
   codex: codexSchema,
   claude: claudeSchema,
 })
@@ -184,6 +193,7 @@ interface ResolvedConfig {
   readonly modelProbeWarmup: boolean
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
+  readonly network: boolean
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
 }
@@ -200,6 +210,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     modelProbeWarmup: config.modelProbeWarmup ?? true,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
+    network: config.network ?? false,
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
@@ -247,6 +258,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     defaultMode: resolved.defaultMode,
     maxHistoryMessages: resolved.maxHistoryMessages,
     autoApprovePresets: resolved.autoApprovePresets,
+    network: resolved.network,
     catalog,
   })
   // One reviewer answers asks for every route: the preset that names it is a
@@ -277,8 +289,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['tools'], (toolCtx) => {
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
-      if (decision.kind !== 'allow' || !gatedTool(exec.name, resolved.gatedToolPrefixes)) return decision
-      return requestReview(exec.name)
+      const gated = gatedTool(exec.name, resolved.gatedToolPrefixes)
+        // A route without a sandbox reaches the network through its own
+        // tools, so "no direct network" has to gate them here.
+        || (!resolved.network && NETWORK_TOOLS.includes(exec.name))
+      if (decision.kind !== 'allow' || !gated) return decision
+      return requestReview(exec.name, exec.arguments)
     })
   })
   // The routes wait for the web server: a profile composes it after this

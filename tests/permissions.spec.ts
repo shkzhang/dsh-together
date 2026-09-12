@@ -6,7 +6,7 @@ import {
 import { testSession } from './harness.ts'
 
 function permission(overrides: Partial<HarnessPermission> = {}): HarnessPermission {
-  return { sandbox: 'workspace-write', approval: 'ask', autoApprove: false, ...overrides }
+  return { sandbox: 'workspace-write', approval: 'ask', network: false, autoApprove: false, ...overrides }
 }
 
 describe('readPermission', () => {
@@ -16,7 +16,7 @@ describe('readPermission', () => {
     session.append('approval/policy', { policy: 'never' })
 
     expect(readPermission(session, { sandbox: 'danger-full-access', approval: 'ask' }))
-      .toEqual({ sandbox: 'read-only', approval: 'never', autoApprove: false })
+      .toEqual({ sandbox: 'read-only', approval: 'never', network: false, autoApprove: false })
   })
 
   it('routes a named preset to the plugin reviewer while asks can still reach it', () => {
@@ -34,19 +34,21 @@ describe('readPermission', () => {
 
   it('keeps the deployment default when no preset service is composed', () => {
     const session = testSession('/tmp/federated-perm', 'perm-default')
-    expect(readPermission(session)).toEqual({ sandbox: 'workspace-write', approval: 'ask', autoApprove: false })
+    expect(readPermission(session)).toEqual({ sandbox: 'workspace-write', approval: 'ask', network: false, autoApprove: false })
   })
 })
 
 describe('harness translation', () => {
   it('never sends Codex a sandbox wider than the DSH knob', () => {
-    expect(codexSandboxPolicyFor('read-only')).toEqual({ type: 'readOnly' })
-    expect(codexSandboxPolicyFor('workspace-write')).toEqual({ type: 'workspaceWrite' })
+    expect(codexSandboxPolicyFor('read-only')).toEqual({ type: 'readOnly', networkAccess: false })
+    expect(codexSandboxPolicyFor('workspace-write', true)).toEqual({ type: 'workspaceWrite', networkAccess: true })
+    expect(codexSandboxPolicyFor('workspace-write')).toEqual({ type: 'workspaceWrite', networkAccess: false })
     expect(codexSandboxPolicyFor('danger-full-access')).toEqual({ type: 'dangerFullAccess' })
 
     // A read-only Session asks strictly, and a full-access Session keeps DSH
     // out of the loop exactly as the preset intends.
-    expect(codexApprovalFor(permission({ sandbox: 'read-only' }))).toBe('untrusted')
+    // Codex itself runs with on-request, and the sandbox still blocks escapes.
+    expect(codexApprovalFor(permission({ sandbox: 'read-only' }))).toBe('on-request')
     expect(codexApprovalFor(permission())).toBe('on-request')
     expect(codexApprovalFor(permission({ sandbox: 'danger-full-access', approval: 'never' }))).toBe('never')
   })
@@ -62,7 +64,9 @@ describe('harness translation', () => {
     // A read-only turn also removes the write tools, so a broad pre-approval
     // rule in the user's own Claude settings cannot re-enable them.
     expect(claudeDisallowedToolsFor(permission({ sandbox: 'read-only' })))
-      .toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
-    expect(claudeDisallowedToolsFor(permission())).toEqual([])
+      .toEqual(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'])
+    // "No direct network" removes Claude's own network tools.
+    expect(claudeDisallowedToolsFor(permission())).toEqual(['WebFetch', 'WebSearch'])
+    expect(claudeDisallowedToolsFor(permission({ network: true }))).toEqual([])
   })
 })

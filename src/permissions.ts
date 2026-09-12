@@ -49,6 +49,8 @@ export type CodexApprovalPolicy = 'untrusted' | 'on-request' | 'never'
 export interface HarnessPermission {
   readonly sandbox: SandboxMode
   readonly approval: ApprovalPolicy
+  /** Whether a sandboxed turn may reach the network without asking. */
+  readonly network: boolean
   /** Preset the client selected, when a preset service is composed. */
   readonly preset?: string
   /** This Session's preset names the plugin's reviewer as its approval answerer. */
@@ -77,6 +79,7 @@ export interface PermissionPresetReader {
 export interface PermissionDefaults {
   readonly sandbox?: SandboxMode
   readonly approval?: ApprovalPolicy
+  readonly network?: boolean
 }
 
 /** Narrow service lookup the host uses to read optional DSH services. */
@@ -154,6 +157,7 @@ export function readPermission(
   return {
     sandbox,
     approval,
+    network: defaults.network ?? false,
     ...(preset === undefined ? {} : { preset }),
     autoApprove: permitsAsk && preset !== undefined && autoApprovePresets.includes(preset),
   }
@@ -163,14 +167,14 @@ export function readPermission(
  * @param sandbox - DSH sandbox mode.
  * @returns the Codex sandbox policy for one turn.
  */
-export function codexSandboxPolicyFor(sandbox: SandboxMode): CodexSandboxPolicy {
+export function codexSandboxPolicyFor(sandbox: SandboxMode, network = false): CodexSandboxPolicy {
   switch (sandbox) {
     case 'read-only':
-      return { type: 'readOnly' }
+      return { type: 'readOnly', networkAccess: network }
     case 'danger-full-access':
       return { type: 'dangerFullAccess' }
     case 'workspace-write':
-      return { type: 'workspaceWrite' }
+      return { type: 'workspaceWrite', networkAccess: network }
   }
 }
 
@@ -182,9 +186,11 @@ export function codexSandboxPolicyFor(sandbox: SandboxMode): CodexSandboxPolicy 
  */
 export function codexApprovalFor(permission: HarnessPermission): CodexApprovalPolicy {
   if (permission.approval === 'never') return 'never'
-  // `untrusted` keeps asking where a sandbox escape or a risky tool needs a
-  // decision, which is the strictest value that still routes asks to DSH.
-  return permission.sandbox === 'read-only' ? 'untrusted' : 'on-request'
+  // `on-request` is the value Codex itself runs with: the sandbox still blocks
+  // every escape, and the product asks when the model requests one, which
+  // keeps DSH's "denied, then the model retries with a wider mode" behavior
+  // identical on both routes.
+  return 'on-request'
 }
 
 /**
@@ -221,9 +227,13 @@ export function claudePermissionModeFor(
  * @returns tool names to disallow, empty when the snapshot may write.
  */
 export function claudeDisallowedToolsFor(permission: HarnessPermission): readonly string[] {
-  return permission.sandbox === 'read-only'
+  const writeTools = permission.sandbox === 'read-only'
     ? ['Edit', 'MultiEdit', 'Write', 'NotebookEdit']
     : []
+  // Claude routes network through its own tools, so "no direct network" is the
+  // same statement as removing them; the sandbox-free DSH route asks instead.
+  const networkTools = permission.network ? [] : ['WebFetch', 'WebSearch']
+  return [...writeTools, ...networkTools]
 }
 
 /**

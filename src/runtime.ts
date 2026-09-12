@@ -49,6 +49,8 @@ export interface FederatedHarnessRuntimeConfig {
   readonly maxHistoryMessages: number
   /** Preset keys whose approvals the plugin's own reviewer answers. */
   readonly autoApprovePresets?: readonly string[]
+  /** Deployment default for "a sandboxed turn may reach the network". */
+  readonly network?: boolean
   /** Native model catalog used to validate one model and effort pair when it is available. */
   readonly catalog?: HarnessCatalog
 }

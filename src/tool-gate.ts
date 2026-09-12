@@ -26,9 +26,21 @@ export function gatedTool(toolName: string, prefixes: readonly string[]): boolea
  * @param toolName - public tool name the model called.
  * @returns the `ask` decision the tool layer turns into an approval request.
  */
-export function requestReview(toolName: string): { readonly kind: 'ask'; readonly reason: string } {
+export function requestReview(
+  toolName: string,
+  args: unknown,
+): { readonly kind: 'ask'; readonly reason: string } {
+  let detail = ''
+  try {
+    const text = JSON.stringify(args)
+    if (typeof text === 'string' && text !== '{}' && text !== 'null') {
+      detail = ` \u2014 ${text.length > 400 ? `${text.slice(0, 400)}\u2026` : text}`
+    }
+  } catch {
+    // A non-serializable argument set still asks; only the detail drops.
+  }
   return {
     kind: 'ask',
-    reason: `${toolName} needs a DSH decision before it runs`,
+    reason: `${toolName} needs a DSH decision before it runs${detail}`,
   }
 }

@@ -534,7 +534,7 @@ export class CodexAppServerProtocol {
       input: codexTurnInput(prompt, images),
       // The knobs can change between turns, so every turn restates the ceiling
       // the DSH Session currently holds instead of relying on the thread's.
-      sandboxPolicy: codexSandboxPolicyFor(this.config.permission.sandbox),
+      sandboxPolicy: codexSandboxPolicyFor(this.config.permission.sandbox, this.config.permission.network),
       approvalPolicy: codexApprovalFor(this.config.permission),
       approvalsReviewer: 'user',
       ...collaborationMode,
