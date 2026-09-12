@@ -5,9 +5,9 @@
 ## 项目定位
 
 - 本目录是一个 **DSH 插件**，由 Host 半边（Bundle：`src/index.ts`、provider、runtime）与 Client 半边（`src/client/`，`dsh.client` 清单 + `lib/client.js`）组成。
-- **禁止直接修改 DSH 源码。** 上游仓库（`../..`，DeepSeek Harness 本体）的 `packages/`、`apps/`、`vendor/`、`docs/`、`scripts/`、`benchmarks/` 等**只作为插件开发参考**：用于查协议、事件、slot、Service Definition 与样例实现；不得编辑、不得提交、不得在上游工作区留下改动。
+- **默认不修改 DSH 源码。** 上游仓库（`../..`，DeepSeek Harness 本体）的 `packages/`、`apps/`、`vendor/`、`docs/`、`scripts/`、`benchmarks/` 等用于查协议、事件、slot、Service Definition 与样例实现；不要在上游工作区留下与授权范围无关的改动。
 - 插件只使用 DSH 已公开的扩展点：Cordis 插件与服务、`agent/pre-step` 等类型化事件、client slot（例如 `conversation.input.model`、`conversation.chat.assistant-actions`）、Remote/Typert 面、`dsh.bundle`/`dsh.client` 清单与 Bundle patch 层。
-- 确实需要 DSH 核心改动时（例如为用户消息行新增插件操作槽）：不要先改上游代码。把结论与最小补丁草案写进本目录的 Agent Note，向用户说明影响，由用户决定是否向上游提 PR。
+- **上游补丁只在用户明确授权后做**（例如为用户消息行新增插件操作槽、给工具卡片新增细节槽）。授权后仍受这些约束：① 开在上游仓库的独立分支（`codex/<主题>`），一次提交只解决一个问题，便于官方合并或整体 revert；② 尽量新增 slot / 新增可选字段 / 改一处渲染点，不改既有语义；③ 提交信息写明"为什么插件无法只靠公开扩展点实现"；④ 在本目录写 Agent Note 记录改动的文件清单、重建命令与回退方式；⑤ 改完重建受影响的上游包（`pnpm run build:lib:client`，或该包自己的 `tsdown`）并重启 `dsh web`，在真实页面验证后才算完成。
 
 ## 命令（在本目录执行）
 

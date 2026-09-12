@@ -1,0 +1,78 @@
+/* One review verdict, sitting at the head of the expanded Tool body above the
+   call's own input/output card, so the decision reads in the order it
+   happened: the call, the verdict, the result. */
+.strip {
+  --dsh-review-accent: var(--dsw-alias-label-tertiary);
+
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0 4px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: var(--dsw-alias-markdown-code-block);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.strip[data-status='reviewing'] {
+  --dsh-review-accent: var(--dsw-alias-state-warn-primary);
+}
+
+.strip[data-status='approved'] {
+  --dsh-review-accent: var(--dsw-alias-state-success-primary);
+}
+
+.strip[data-status='denied'] {
+  --dsh-review-accent: var(--dsw-alias-state-error-primary);
+}
+
+.strip[data-status='failed'],
+.strip[data-status='escalated'] {
+  --dsh-review-accent: var(--dsw-alias-state-warn-primary);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The dot carries the pending pulse; every other state keeps the same accent
+   as a still mark, so the whole strip reads as one line of status. */
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsh-review-accent);
+}
+
+.strip[data-status='reviewing'] .dot {
+  animation: dsh-federated-review-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dsh-federated-review-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.title {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.status {
+  color: var(--dsh-review-accent);
+  font-weight: 500;
+}
+
+.meta {
+  color: var(--dsw-alias-label-caption);
+}
+
+.reason {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}

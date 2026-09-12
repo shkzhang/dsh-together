@@ -144,7 +144,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 -----
 
 
-会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。
+会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。审查器根据申请、门控交上来的参数、最近的对话以及本次会话此前的结论作答；它的结论直接画在被拦下的那张工具卡片里——先显示审查中，再在该次调用的输出之上显示结论、风险、模型与理由——而不是卡片旁单独一行。
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -236,6 +236,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。
 - **共享会话的轮次由 owner 执行**——当其他 Codex 客户端持有该会话时，由该客户端执行本轮，DSH 跟随 app-server 仍可读取的轮次记录，因此这类轮次以 item 粒度到达，其审批与原生对话框仍留在该客户端。
 - **改写后的行需要客户端补丁**——只有应用本 checkout 中 `packages/client/ui-conversation/src/client/conversation/assembler.ts` 的补丁后，surface replacement 才会抹掉它覆盖的行；未打补丁的客户端会把替换内容与被替换的行并排画出。
+- **卡片内的审批结论需要客户端补丁**——插件填充的是官方工具行的 `tool.call.detail` 子 slot，由本 checkout 中 `packages/client/ui-tool/src/client` 的补丁声明；没有该补丁的客户端仍会作答，但时间线里不会出现任何结论。
 - **原生会话的第一个轮次无法截断**——当被改写的轮次本身就是该原生会话的第一轮时，Claude 没有更早的 chain entry 可以 fork，只能继续完整会话，因此该会话仍保留对话记录里已抹掉的那一轮。
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。

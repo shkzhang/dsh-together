@@ -14,7 +14,7 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { UserMessageRow } from './UserMessageRow.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
-import { ReviewRow } from './ReviewRow.tsx'
+import { ToolReviewDetail } from './ToolReviewDetail.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   MODEL_INVOCATIONS,
@@ -184,47 +184,14 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  // The reviewer's own transcript row matches the same tool call the shipped
-  // card renders, so an approval shows where it happened and an unreviewed
-  // call renders nothing at all.
-  ctx.inject(['slots', 'uiConversation'], scope => {
-    scope.uiConversation.events.register({
-      kind: 'federated-review',
-      target: 'chat',
-      match: event => (event.type === 'tool/call'
-        ? { id: String(event.data.callId), role: 'start' }
-        : null),
-      start: (_context, match) => {
-        if (match.event.type !== 'tool/call') {
-          throw new Error('federated-review start requires tool/call')
-        }
-        const args: unknown = match.event.data.arguments
-        const text = typeof args === 'string' ? args : JSON.stringify(args)
-        return {
-          callId: String(match.event.data.callId),
-          toolName: match.event.data.name,
-          action: text.length > 400 ? `${text.slice(0, 400)}…` : text,
-        }
-      },
-      update: context => context.state,
-      // The engine's own node shape: the Chat target reads `location` and
-      // `anchorSeq` for placement, so a partial node breaks the whole view.
-      buildViewNode: context => (context.state === undefined ? null : {
-        key: context.key,
-        kind: context.kind,
-        id: context.id,
-        target: 'chat',
-        anchorSeq: context.start?.event.seq ?? context.matches[0]?.event.seq ?? 0,
-        location: context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' },
-        visibility: 'visible',
-        data: context.state,
-      }),
-    })
-    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
-      name: 'conversation.chat.node',
-      key: 'federated-review',
+  // The reviewer's verdict lands inside the shipped Tool row, at the head of
+  // the call's expanded body: the call shows first, then the decision, then
+  // its output. A call the reviewer never saw renders nothing at all.
+  ctx.inject(['slots', 'locale'], scope => {
+    scope.slots.inject('tool.call.detail', () => scope.slots.register({
+      name: 'tool.call.detail',
       locale: NS,
-    }, ReviewRow))
+    }, ToolReviewDetail))
   })
   // The reviewer's settings join the settings sections beside Models.
   ctx.inject(['slots', 'locale'], scope => {

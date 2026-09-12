@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along an​d re-record with:
 #   git hash-object <note>.md <note>.zh.md
-2026-09-12-federated-harness-permissions.md: aa2741369f4e7a23f7f71a6ea5cad30e0f7ece4d
-2026-09-12-federated-harness-permissions.zh.md: 8f6961bc30f76bf706457fb0c743ab83d142d683
+2026-09-12-federated-harness-permissions.md: 1ebc5df027e69bced55ac49ffcfaa3a5cc84100b
+2026-09-12-federated-harness-permissions.zh.md: 917751590dbb4e16e216e451cc0e28524ff291e1

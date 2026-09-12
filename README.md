@@ -144,7 +144,7 @@ If a provider fails after a native tool starts, the projector writes an error re
 -----
 
 
-The Session's own permission control owns the sandbox mode and approval policy every route runs under. The router translates them for Codex (`sandboxPolicy` and `approvalPolicy` restated on every `turn/start`) and for Claude Code (its permission mode, with the write tools removed outright in a read-only Session), and an approval ask always comes back to DSH. A Session whose preset names auto approval answers those asks with the plugin's own reviewer, configured under Settings → Auto approval: model, system prompt, allow list, deny list, and review budget.
+The Session's own permission control owns the sandbox mode and approval policy every route runs under. The router translates them for Codex (`sandboxPolicy` and `approvalPolicy` restated on every `turn/start`) and for Claude Code (its permission mode, with the write tools removed outright in a read-only Session), and an approval ask always comes back to DSH. A Session whose preset names auto approval answers those asks with the plugin's own reviewer, configured under Settings → Auto approval: model, system prompt, allow list, deny list, and review budget. That reviewer decides on the ask, the arguments a gate hands over, the recent conversation, and this Session's earlier verdicts, and its decision renders inside the card that was held back — pending first, then the verdict with risk, model, and reason above that call's output — rather than as a row beside it.
 <a id="understand-the-implementation"></a>
 ## Understand the Implementation
 
@@ -236,6 +236,7 @@ These limits describe the current managed-provider implementation.
 - **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.
 - **Shared-thread turns ride their owner** — when another Codex client owns the thread, that client runs the turn and DSH follows the turn record the app-server still serves, so those turns arrive at item granularity and their approvals and native dialogs stay in that client.
 - **Rewritten rows need the client patch** — a surface replacement drops the rows it covers only with this checkout's `packages/client/ui-conversation/src/client/conversation/assembler.ts` patch; the shipped client draws the replacement beside the rows it shadows.
+- **Verdicts inside tool cards need the client patch** — the plugin fills the `tool.call.detail` child slot of the shipped Tool row, declared by this checkout's `packages/client/ui-tool/src/client` patch; a client without it answers reviews but renders no verdict in the transcript.
 - **A native session's first turn cannot be truncated** — when the rewritten turn started that native session, Claude has no earlier chain entry to fork at and resumes the full session, so that session keeps the turn the transcript dropped.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
