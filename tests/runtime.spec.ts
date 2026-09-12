@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HarnessCatalog } from '../src/catalog.ts'
-import type { HarnessProvider } from '../src/contracts.ts'
+import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
-import { parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
+import { atomicWriteJson, parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const roots: string[] = []
@@ -195,6 +195,153 @@ describe('FederatedHarnessRuntime', () => {
       nativeSessionId: 'native-thread-1',
       cursor: 9,
       model: 'fake-gpt',
+    })
+  })
+
+  it('consumes a queued edit on the DSH route and keeps the turn the loop owns', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const session = testSession(cwd, 'runtime-edit-dsh')
+    session.append('turn/start', { turn: 1 })
+    const startSeq = session.append('user/message', input('first question'), { surfaceOp: 'append' }).seq
+    const endSeq = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'first answer' }],
+        source: { provider: 'test/model', model: 'test' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' }).seq
+    const directory = resolveHandoffDirectory(cwd, '.federated', session.id)
+    await atomicWriteJson(join(directory, 'state.v1.json'), {
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: String(session.id),
+      selected: { harness: 'dsh', mode: 'default' },
+      bindings: {},
+      pendingEdit: { harness: 'dsh', range: { startSeq, endSeq, shadowed: [startSeq, endSeq] } },
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    })
+
+    const agent = testAgent(ctx, session)
+    session.append('turn/start', { turn: 2 })
+    const message = input('second question')
+    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
+    const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    }, next)
+
+    // The DSH loop still owns the turn and the edit only replaces the rows the
+    // rewritten turn produced.
+    expect(decision).toEqual({ kind: 'enter', messages: [message] })
+    expect(next).toHaveBeenCalledOnce()
+    const replacement = session.snapshotEvents().at(-1)
+    expect(replacement?.type).toBe('system/message')
+    expect(replacement?.surfaceOp).toEqual({ op: 'replace', startSeq, endSeq })
+    const state = parseFederatedState(
+      JSON.parse(await readFile(join(directory, 'state.v1.json'), 'utf8')) as unknown,
+      String(session.id),
+    )
+    expect(state.pendingEdit).toBeUndefined()
+  })
+
+  it('forwards the native identities a Claude edit rewrites', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const requests: HarnessTurnRequest[] = []
+    const provider: HarnessProvider = {
+      info: claudeInfo(),
+      runTurn: async (request) => {
+        requests.push(request)
+        request.emit({
+          type: 'assistant',
+          id: 'claude-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'rewritten answer' }],
+        })
+        return {
+          status: 'completed',
+          binding: {
+            nativeSessionId: 'native-session-1',
+            cursor: 4,
+            updatedAt: '2026-09-12T00:00:00.000Z',
+            promptUuid: 'prompt-2',
+            rewindToUuid: 'entry-1',
+            lastUuid: 'entry-2',
+          },
+        }
+      },
+    }
+    ctx.federatedHarness.register(provider)
+    const session = testSession(cwd, 'runtime-edit-claude')
+    session.append('turn/start', { turn: 1 })
+    const startSeq = session.append('user/message', input('first question'), { surfaceOp: 'append' }).seq
+    const endSeq = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'first answer' }],
+        source: { provider: 'federated/claude', model: 'claude-test' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' }).seq
+    const directory = resolveHandoffDirectory(cwd, '.federated', session.id)
+    await atomicWriteJson(join(directory, 'state.v1.json'), {
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: String(session.id),
+      selected: { harness: 'claude', mode: 'default' },
+      bindings: {
+        claude: {
+          nativeSessionId: 'native-session-1',
+          cursor: 2,
+          updatedAt: '2026-09-12T00:00:00.000Z',
+          promptUuid: 'prompt-1',
+          rewindToUuid: 'entry-0',
+          lastUuid: 'entry-1',
+        },
+      },
+      pendingEdit: {
+        harness: 'claude',
+        promptUuid: 'prompt-1',
+        rewindToUuid: 'entry-0',
+        range: { startSeq, endSeq, shadowed: [startSeq, endSeq] },
+      },
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    })
+
+    const agent = testAgent(ctx, session)
+    session.append('turn/start', { turn: 2 })
+    const message = input('second question')
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+
+    // The product receives both native identities: the prompt it has to drop
+    // and the entry it resumes after.
+    expect(requests[0]?.replacesPromptUuid).toBe('prompt-1')
+    expect(requests[0]?.rewindToUuid).toBe('entry-0')
+    expect(requests[0]?.prompt).toBe('second question')
+    // The session keeps the rewritten turn alone, and the next edit forks after
+    // what this turn produced.
+    expect(session.deriveMessages().flatMap(entry => entry.content
+      .flatMap(block => block.type === 'text' ? [block.text] : [])))
+      .toEqual(['second question', 'rewritten answer'])
+    const state = parseFederatedState(
+      JSON.parse(await readFile(join(directory, 'state.v1.json'), 'utf8')) as unknown,
+      String(session.id),
+    )
+    expect(state.bindings.claude).toMatchObject({
+      promptUuid: 'prompt-2',
+      rewindToUuid: 'entry-1',
+      lastUuid: 'entry-2',
     })
   })
 

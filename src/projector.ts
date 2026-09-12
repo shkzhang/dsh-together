@@ -18,7 +18,7 @@ import type {
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
-import type { EditableRange } from './edit.ts'
+import { appendEditReplacement, type EditableRange } from './edit.ts'
 
 interface ToolTrace {
   readonly callId: ToolCallId
@@ -200,16 +200,11 @@ export class DshTurnProjector {
     for (const message of messages) {
       const replace = this.replaceRange
       this.replaceRange = undefined
-      this.session.append('user/message', message, replace === undefined
-        ? { surfaceOp: 'append' }
-        : {
-            // An edited message is itself the replacement: it shadows the rows
-            // its previous turn produced, so one node carries the new text and
-            // hides the old ones. A separate replacement node would leave two
-            // nodes claiming one identity.
-            surfaceOp: { op: 'replace', startSeq: replace.startSeq, endSeq: replace.endSeq },
-            sourceEventSeqs: [...replace.shadowed],
-          })
+      // An edited message stays an ordinary row: the client draws a
+      // `user/message` the surface appended, and the replacement that drops the
+      // replaced turn is the plugin's separate empty node.
+      this.session.append('user/message', message, { surfaceOp: 'append' })
+      if (replace !== undefined) appendEditReplacement(this.session, this.turn, this.step, replace)
     }
   }
 

@@ -72,12 +72,18 @@ function binding(value: unknown): HarnessBinding | undefined {
   if (typeof input.updatedAt !== 'string') return
   if (input.model !== undefined && typeof input.model !== 'string') return
   if (input.turnId !== undefined && typeof input.turnId !== 'string') return
+  if (input.promptUuid !== undefined && typeof input.promptUuid !== 'string') return
+  if (input.rewindToUuid !== undefined && typeof input.rewindToUuid !== 'string') return
+  if (input.lastUuid !== undefined && typeof input.lastUuid !== 'string') return
   if (input.transcriptPath !== undefined && typeof input.transcriptPath !== 'string') return
   return {
     nativeSessionId: input.nativeSessionId,
     cursor: input.cursor as number,
     updatedAt: input.updatedAt,
     ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
+    ...(input.promptUuid === undefined ? {} : { promptUuid: input.promptUuid }),
+    ...(input.rewindToUuid === undefined ? {} : { rewindToUuid: input.rewindToUuid }),
+    ...(input.lastUuid === undefined ? {} : { lastUuid: input.lastUuid }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.transcriptPath === undefined ? {} : { transcriptPath: input.transcriptPath }),
   }
@@ -171,6 +177,8 @@ function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | u
   const input = value as Record<string, unknown>
   if (!isHarness(input.harness)) return
   if (input.turnId !== undefined && (typeof input.turnId !== 'string' || input.turnId.length === 0)) return
+  if (input.promptUuid !== undefined && (typeof input.promptUuid !== 'string' || input.promptUuid.length === 0)) return
+  if (input.rewindToUuid !== undefined && (typeof input.rewindToUuid !== 'string' || input.rewindToUuid.length === 0)) return
   const range = input.range
   if (typeof range !== 'object' || range === null || Array.isArray(range)) return
   const candidate = range as Record<string, unknown>
@@ -181,6 +189,8 @@ function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | u
   return {
     harness: input.harness,
     ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
+    ...(input.promptUuid === undefined ? {} : { promptUuid: input.promptUuid }),
+    ...(input.rewindToUuid === undefined ? {} : { rewindToUuid: input.rewindToUuid }),
     range: { startSeq: candidate.startSeq, endSeq: candidate.endSeq, shadowed },
   }
 }

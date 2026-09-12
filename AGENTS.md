@@ -17,6 +17,18 @@
 - 启动带插件的 Web：`bash scripts/start-web.sh --port 3080`
 - 沙箱内 `pnpm` 可能被拦（网络/IPC），优先用上面的直接命令。
 
+## 测试模型（固定）
+
+验收、探针与任何自动化测试只能使用下列模型，换用其它模型即视为无效验证：
+
+| Harness | 模型 id |
+| --- | --- |
+| DSH | `deepseek-v4.1-flash` |
+| Codex | `gpt-5.6-luna` |
+| Claude Code | `deepseek-v4.1-flash` |
+
+每条 Harness 路由都要先切到对应模型再跑；探针输出需带会话日志或 DOM 证据。
+
 ## 版本控制
 
 - 提交发生在**本目录**的 git 仓库；不要动上游仓库的工作区或索引。

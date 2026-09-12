@@ -65,6 +65,16 @@ Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 ch
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
 
+### 编辑上一条消息
+
+用户写下的最后一条消息在**复制**旁边带有**编辑**。发送编辑器后，该轮会用替换文本通过当前选中的 Harness 重新运行，被改写的轮次会离开对话记录，而不是与替换后的内容并排显示：
+
+- DSH：追加编辑后的消息，并追加一个内容为空的插件节点，由它的 surface replacement 抹掉上一轮产生的行；因此模型只读到替换后的内容，对话记录里保留一条普通的用户行。
+- Codex：改写自己的线程——路由器先回滚原生轮次（`thread/revert`），再运行新轮次，因此产品历史里保存的是替换后的消息，而不是两个版本。
+- Claude Code：把原生会话续接到被改写轮次之前的那条 chain entry（`resumeSessionAt` 与 `resumeDropsTurn`），因此产品会丢掉该轮次。当 CLI 拒绝这次 fork（被丢弃的区间里含有本插件从未观察到的条目）时，该轮会在完整会话上继续运行，Host 会记录这次拒绝。
+
+`/harness edit <替换文本>` 可在 composer 中完成同样的改写；当 Session 的 surface 里没有用户消息时会报告无可编辑内容。轮次运行中请先停止再编辑该消息。被改写的轮次会再次显示 `system-prompt` 卡片，因为只要 surface replacement 重启了请求序列，DSH 就会重复展示请求提示词。
+
 ### 配置 Bundle 行
 
 Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行并提供部署设置：
@@ -229,6 +239,8 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片；仅产品自有的工具回退到通用卡片。
 - **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。
 - **共享会话的轮次由 owner 执行**——当其他 Codex 客户端持有该会话时，由该客户端执行本轮，DSH 跟随 app-server 仍可读取的轮次记录，因此这类轮次以 item 粒度到达，其审批与原生对话框仍留在该客户端。
+- **改写后的行需要客户端补丁**——只有应用本 checkout 中 `packages/client/ui-conversation/src/client/conversation/assembler.ts` 的补丁后，surface replacement 才会抹掉它覆盖的行；未打补丁的客户端会把替换内容与被替换的行并排画出。
+- **原生会话的第一个轮次无法截断**——当被改写的轮次本身就是该原生会话的第一轮时，Claude 没有更早的 chain entry 可以 fork，只能继续完整会话，因此该会话仍保留对话记录里已抹掉的那一轮。
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。

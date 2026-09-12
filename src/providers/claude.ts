@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { randomUUID } from 'node:crypto'
 import {
   query,
   type ElicitationRequest,
@@ -76,10 +77,18 @@ const MODEL_PROBE_TIMEOUT_MS = 30_000
  * @param images - Attached images, already decoded.
  * @returns The SDK user message for this input.
  */
-function claudeUserMessage(text: string, images: readonly HarnessTurnImage[]): SDKUserMessage {
+/** Client-minted identity the product stamps on one prompt message. */
+type ClaudePromptUuid = NonNullable<SDKUserMessage['uuid']>
+
+function claudeUserMessage(
+  text: string,
+  images: readonly HarnessTurnImage[],
+  uuid: ClaudePromptUuid,
+): SDKUserMessage {
   return {
     type: 'user',
     parent_tool_use_id: null,
+    uuid,
     message: {
       role: 'user',
       content: [
@@ -95,6 +104,41 @@ function claudeUserMessage(text: string, images: readonly HarnessTurnImage[]): S
       ],
     },
   }
+}
+
+/** Result text the CLI reports when it refuses a truncating resume. */
+const RESUME_REFUSAL_PREFIX = 'Resume rejected by --resume-drops-turn:'
+
+/**
+ * Resume options that drop the turn one edit rewrites. The CLI forks at the
+ * entry before the replaced prompt and validates that everything past it
+ * belongs to that turn, so a session carrying entries this plugin never
+ * observed refuses the resume instead of silently dropping them.
+ * @param request - turn being run, including the identity of the turn it replaces.
+ * @returns the truncating resume pair, or undefined when the product keeps the session.
+ */
+function claudeTruncation(
+  request: HarnessTurnRequest,
+): { readonly resumeSessionAt: string; readonly resumeDropsTurn: string } | undefined {
+  if (request.binding === undefined) return undefined
+  if (request.replacesPromptUuid === undefined || request.rewindToUuid === undefined) return undefined
+  return { resumeSessionAt: request.rewindToUuid, resumeDropsTurn: request.replacesPromptUuid }
+}
+
+/**
+ * @param terminal - terminal SDK result of one attempt.
+ * @returns the refusal text when the CLI rejected a truncating resume.
+ */
+function resumeRefusal(terminal: SDKResultMessage): string | undefined {
+  if (terminal.subtype === 'success' && !terminal.is_error) return undefined
+  if (!('errors' in terminal)) return undefined
+  return terminal.errors.find((error: string) => error.startsWith(RESUME_REFUSAL_PREFIX))
+}
+
+/** Outcome of one Claude Code query: a settled turn, or a refused truncating resume. */
+interface ClaudeAttempt {
+  readonly result?: HarnessTurnResult
+  readonly refusal?: string
 }
 
 /**
@@ -263,8 +307,45 @@ export class ClaudeManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    const truncation = claudeTruncation(request)
+    if (truncation === undefined) return await this.requiredTurn(request)
+    const attempt = await this.runQuery(request, truncation)
+    if (attempt.result !== undefined) return attempt.result
+    // A refusal is deterministic, so re-sending the same fork fails forever.
+    // The documented recovery is to resume plainly, which keeps the entry the
+    // CLI protected — and therefore the replaced turn — and to report why.
+    this.ctx.logger.warn(
+      'federated-harness: Claude Code refused the truncating resume, continuing on the full session: %s',
+      String(attempt.refusal),
+    )
+    return await this.requiredTurn(request)
+  }
+
+  /**
+   * Run one query and require a settled turn.
+   * @param request - turn to run.
+   * @returns the settled turn result.
+   * @throws when the product refused a resume this call did not truncate.
+   */
+  private async requiredTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    const attempt = await this.runQuery(request)
+    if (attempt.result !== undefined) return attempt.result
+    throw new Error(`federated-harness: Claude Code refused the resume: ${String(attempt.refusal)}`)
+  }
+
+  /**
+   * Run one Claude Code query for this turn.
+   * @param request - turn to run.
+   * @param truncation - truncating resume pair when this turn rewrites a turn.
+   * @returns the settled turn, or the refusal that stopped a truncating resume.
+   */
+  private async runQuery(
+    request: HarnessTurnRequest,
+    truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
+  ): Promise<ClaudeAttempt> {
     const controller = new AbortController()
     const mapper = new ClaudeMessageMapper()
+    const promptUuid = randomUUID()
     const children: SubprocessHandle[] = []
     let queryHandle: Query | undefined
     const onAbort = (): void => {
@@ -286,7 +367,9 @@ export class ClaudeManagedProvider implements HarnessProvider {
       env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
       ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
       ...(effort === undefined ? {} : { effort }),
-      ...(request.binding === undefined ? {} : { resume: request.binding.nativeSessionId }),
+      ...(request.binding === undefined
+        ? {}
+        : { resume: request.binding.nativeSessionId, ...(truncation ?? {}) }),
       ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: async (toolName, input, details) => {
           mapper.markToolStarted(details.toolUseID)
@@ -313,10 +396,10 @@ export class ClaudeManagedProvider implements HarnessProvider {
     }
 
     let terminal: SDKResultMessage | undefined
-    const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images))
+    const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images, promptUuid))
     try {
       request.steering(async (message) => {
-        input.push(claudeUserMessage(message.text, message.images))
+        input.push(claudeUserMessage(message.text, message.images, randomUUID()))
       })
       queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
@@ -330,18 +413,29 @@ export class ClaudeManagedProvider implements HarnessProvider {
       if (terminal === undefined) {
         throw new Error('federated-harness: Claude Code ended without a terminal result')
       }
+      const refusal = resumeRefusal(terminal)
+      if (refusal !== undefined) return { refusal }
       const status = assertClaudeResult(terminal)
       const nativeSessionId = mapper.sessionId ?? request.binding?.nativeSessionId
       if (nativeSessionId === undefined) {
         throw new Error('federated-harness: Claude Code did not report a native session id')
       }
       return {
-        status,
-        binding: {
-          nativeSessionId,
-          cursor: (request.binding?.cursor ?? 0) + mapper.cursor,
-          updatedAt: new Date().toISOString(),
-          ...(mapper.model === undefined ? {} : { model: mapper.model }),
+        result: {
+          status,
+          binding: {
+            nativeSessionId,
+            cursor: (request.binding?.cursor ?? 0) + mapper.cursor,
+            updatedAt: new Date().toISOString(),
+            promptUuid,
+            // The entry before this prompt is where a later edit forks, and the
+            // last entry this turn produces becomes the next fork point.
+            ...(request.binding?.lastUuid === undefined
+              ? {}
+              : { rewindToUuid: request.binding.lastUuid }),
+            ...(mapper.chainUuid === undefined ? {} : { lastUuid: mapper.chainUuid }),
+            ...(mapper.model === undefined ? {} : { model: mapper.model }),
+          },
         },
       }
     } finally {

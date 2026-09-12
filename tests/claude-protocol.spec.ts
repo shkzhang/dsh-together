@@ -2,6 +2,40 @@ import { describe, expect, it } from 'vitest'
 import { assertClaudeResult, ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 
 describe('ClaudeMessageMapper', () => {
+  it('tracks the last main-thread chain entry a later rewrite resumes after', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.chainUuid).toBeUndefined()
+
+    mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'entry-1',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'answer' }] },
+    } as never)
+    expect(mapper.chainUuid).toBe('entry-1')
+
+    // A subagent frame belongs to a sidechain, so the fork point must not move.
+    mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'sidechain-1',
+      parent_tool_use_id: 'tool-1',
+      message: { content: [{ type: 'text', text: 'subagent answer' }] },
+    } as never)
+    expect(mapper.chainUuid).toBe('entry-1')
+
+    // A tool result is a chain entry of the main thread.
+    mapper.accept({
+      type: 'user',
+      session_id: 'claude-session',
+      uuid: 'entry-2',
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'ok' }] },
+    } as never)
+    expect(mapper.chainUuid).toBe('entry-2')
+  })
+
   it('maps native assistant, tool, result, model, and usage messages in stream order', () => {
     const mapper = new ClaudeMessageMapper()
 

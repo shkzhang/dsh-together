@@ -28,6 +28,12 @@ export interface HarnessBinding {
   readonly cursor: number
   /** Native turn the last DSH turn produced; an edit reverts from here. */
   readonly turnId?: string
+  /** Client uuid of the last Claude prompt, which an edit drops turn-wise. */
+  readonly promptUuid?: string
+  /** Chain entry before that prompt; a Claude edit resumes after it. */
+  readonly rewindToUuid?: string
+  /** Last chain entry that Claude turn produced: the next edit's resume point. */
+  readonly lastUuid?: string
   readonly model?: string
   readonly transcriptPath?: string
   readonly updatedAt: string
@@ -58,6 +64,8 @@ export interface FederatedSessionState {
   readonly pendingEdit?: {
     readonly harness: HarnessId
     readonly turnId?: string
+    readonly promptUuid?: string
+    readonly rewindToUuid?: string
     readonly range: {
       readonly startSeq: SessionSeq
       readonly endSeq: SessionSeq
@@ -219,6 +227,13 @@ export interface HarnessTurnRequest {
    * drop a turn (Codex `thread/revert`) does so before starting this one.
    */
   readonly replacesTurnId?: string
+  /**
+   * Claude prompt uuid of the turn this request replaces. Together with
+   * {@link rewindToUuid} the product resumes without that turn.
+   */
+  readonly replacesPromptUuid?: string
+  /** Kept-turn chain entry a Claude rewrite resumes after. */
+  readonly rewindToUuid?: string
   /**
    * Transcript range the edited message shadows instead of appending beside
    * it, so one node carries the new text and hides the rows it rewrote.

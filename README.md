@@ -65,6 +65,16 @@ A message sent while an external turn is still running reaches the product's own
 
 `/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
 
+### Edit the last message
+
+The last message the person wrote carries **Edit** beside **Copy**. Sending the editor re-runs that turn with the replacement text through the Harness the Session selected, and the rewritten turn leaves the transcript instead of standing beside its replacement:
+
+- DSH appends the edited message and one empty plugin node whose surface replacement drops the rows the previous turn produced, so the model reads the replacement once while the transcript keeps an ordinary user row.
+- Codex rewrites its own thread: the router reverts the native turn (`thread/revert`) before the new turn runs, so the product history holds the replacement rather than both versions.
+- Claude Code resumes its native session at the chain entry before the rewritten turn (`resumeSessionAt` with `resumeDropsTurn`), so the product drops that turn. When the CLI refuses that fork — the discarded range holds an entry this plugin never observed — the turn continues on the full session and the Host logs the refusal.
+
+`/harness edit <replacement text>` performs the same rewrite from the composer, and reports that the Session has nothing to edit when its surface holds no user message. Stop a running turn before editing its message. A rewritten turn shows its `system-prompt` card again, because DSH repeats the request prompt whenever a surface replacement restarts the request series.
+
 ### Configure the Bundle row
 
 The Bundle inserts row `federated-harness`. A later Profile patch can replace that row and supply deployment settings:
@@ -229,6 +239,8 @@ These limits describe the current managed-provider implementation.
 - **Mapped tool cards** — native tools map onto DSH's own `bash`, `read`, `edit`, `write`, `grep`, `glob`, `web_search`, and `web_fetch` cards, and Codex file changes render as the diff card; product-only tools fall back to a generic card.
 - **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.
 - **Shared-thread turns ride their owner** — when another Codex client owns the thread, that client runs the turn and DSH follows the turn record the app-server still serves, so those turns arrive at item granularity and their approvals and native dialogs stay in that client.
+- **Rewritten rows need the client patch** — a surface replacement drops the rows it covers only with this checkout's `packages/client/ui-conversation/src/client/conversation/assembler.ts` patch; the shipped client draws the replacement beside the rows it shadows.
+- **A native session's first turn cannot be truncated** — when the rewritten turn started that native session, Claude has no earlier chain entry to fork at and resumes the full session, so that session keeps the turn the transcript dropped.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
 - **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.

@@ -76,6 +76,46 @@ describe('FederatedStateStore', () => {
     }, 'expected')).toThrow(/invalid Codex binding/u)
   })
 
+  it('keeps the native identities an edit rewrites', () => {
+    const parsed = parseFederatedState({
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: 'expected',
+      selected: { harness: 'claude', mode: 'default' },
+      bindings: {
+        claude: {
+          nativeSessionId: 'native-session-1',
+          cursor: 3,
+          updatedAt: 'time',
+          promptUuid: 'prompt-1',
+          rewindToUuid: 'entry-1',
+          lastUuid: 'entry-2',
+        },
+      },
+      pendingEdit: {
+        harness: 'claude',
+        promptUuid: 'prompt-1',
+        rewindToUuid: 'entry-1',
+        range: { startSeq: 2, endSeq: 4, shadowed: [2, 3, 4] },
+      },
+      updatedAt: 'time',
+    }, 'expected')
+
+    expect(parsed.bindings.claude).toEqual({
+      nativeSessionId: 'native-session-1',
+      cursor: 3,
+      updatedAt: 'time',
+      promptUuid: 'prompt-1',
+      rewindToUuid: 'entry-1',
+      lastUuid: 'entry-2',
+    })
+    expect(parsed.pendingEdit).toEqual({
+      harness: 'claude',
+      promptUuid: 'prompt-1',
+      rewindToUuid: 'entry-1',
+      range: { startSeq: 2, endSeq: 4, shadowed: [2, 3, 4] },
+    })
+  })
+
   it('flags a handoff on route changes and clears it after a completed turn', async () => {
     const cwd = await workspace()
     const session = testSession(cwd, 'state-handoff-flag')

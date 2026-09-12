@@ -58,6 +58,7 @@ export class ClaudeMessageMapper {
   private cursorValue = 0
   private sessionIdValue: string | undefined
   private modelValue: string | undefined
+  private chainUuidValue: string | undefined
   private assistantText = ''
   private readonly startedTools = new Set<string>()
 
@@ -76,6 +77,14 @@ export class ClaudeMessageMapper {
     return this.modelValue
   }
 
+  /**
+   * Last main-thread chain entry this invocation observed. A later edit
+   * resumes after it, so the product drops exactly the turn it rewrote.
+   */
+  get chainUuid(): string | undefined {
+    return this.chainUuidValue
+  }
+
   /** Mark a tool as already projected by the permission callback. */
   markToolStarted(id: string): void {
     this.startedTools.add(id)
@@ -86,6 +95,13 @@ export class ClaudeMessageMapper {
     this.cursorValue += 1
     if ('session_id' in message && typeof message.session_id === 'string') {
       this.sessionIdValue = message.session_id
+    }
+    if ((message.type === 'assistant' || message.type === 'user')
+      && (message.parent_tool_use_id ?? null) === null
+      && typeof message.uuid === 'string' && message.uuid.length > 0) {
+      // Subagent frames belong to a sidechain, and partial stream events are
+      // not chain entries, so only settled main-thread messages move the point.
+      this.chainUuidValue = message.uuid
     }
     if (message.type === 'system' && message.subtype === 'init') {
       this.modelValue = message.model

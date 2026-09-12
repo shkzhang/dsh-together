@@ -1,15 +1,17 @@
 /**
- * Ranges and messages for editing the last user turn. The edited message is
- * itself the surface replacement — one node has to carry the new text and
- * shadow the rows the old turn produced, which is how compaction's own
- * replacement works. Appending a separate replacement node instead leaves two
- * nodes claiming one message identity, and the chat surface renders that
- * duplicate as its own row while the model reads the message twice.
+ * Ranges and messages for editing the last user turn. An edit appends the
+ * message the person rewrote and then one empty replacement node that shadows
+ * the rows its previous turn produced. The replacement carries no model
+ * message, so the transcript keeps the edited message as an ordinary row while
+ * the model stops reading both versions of the turn.
  * @module dsh-federated-harness/edit
  */
 
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+
+/** Source stamped on the replacement an edit appends. */
+export const EDIT_SOURCE = 'dsh-federated-harness'
 
 /** Surface range one edit replaces, with every node the replacement shadows. */
 export interface EditableRange {
@@ -50,4 +52,29 @@ export function editedUserMessage(previous: UserMessage, text: string): UserMess
     ...previous.content.filter(block => block.type !== 'text'),
   ]
   return createUserMessage({ content, source: { kind: 'user' } })
+}
+
+/**
+ * Append the replacement that drops the rows an edited turn produced. The node
+ * holds an empty system message, so it projects to no model message and draws
+ * no row: the edited message the person can see is the row the edit keeps.
+ * @param session - Session receiving the replacement.
+ * @param turn - Turn the replacement belongs to.
+ * @param step - Step the replacement belongs to.
+ * @param range - Surface range this edit rewrote.
+ */
+export function appendEditReplacement(
+  session: Session,
+  turn: number,
+  step: number,
+  range: EditableRange,
+): void {
+  session.append('system/message', {
+    turn,
+    step,
+    message: createSystemMessage('', EDIT_SOURCE),
+  }, {
+    surfaceOp: { op: 'replace', startSeq: range.startSeq, endSeq: range.endSeq },
+    sourceEventSeqs: [...range.shadowed],
+  })
 }
