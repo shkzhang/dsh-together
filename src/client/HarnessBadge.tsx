@@ -10,7 +10,6 @@ import { useEffect, useState } from 'react'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
-import type { HarnessId } from '../contracts.ts'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessBadge.module.css'
@@ -51,23 +50,22 @@ export type HarnessBadgeProps =
  * @param props - injected directory access and the Session projection hook.
  * @returns the badge, or nothing while the route names no model.
  */
-export function HarnessBadge({ directory: injectedDirectory, useProjection }: HarnessBadgeProps) {
+export function HarnessBadge({ messageId, directory: injectedDirectory, useProjection }: HarnessBadgeProps) {
   const directory = directoryStoreOf(injectedDirectory)
   const [directoryState, setDirectoryState] = useState<DirectoryState>(() => directory.getSnapshot())
   useEffect(() => directory.subscribe(() => { setDirectoryState(directory.getSnapshot()) }), [directory])
 
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
-  const harness: HarnessId = projection?.selected.harness ?? 'dsh'
-  const model = harness === 'dsh'
-    ? directoryState.current?.model
-    : projection?.selected.model ?? directoryState.current?.model
-  if (model === undefined || model === '') return null
+  // The badge labels the route this answer ran on, not the Session's current
+  // selection, so history keeps its own Harness and model after a switch.
+  const answer = projection?.answers[String(messageId)]
+  if (answer === undefined) return null
   const display = directoryState.groups
     .flatMap(group => group.models)
-    .find(candidate => candidate.id === model)?.name ?? model
+    .find(candidate => candidate.id === answer.model)?.name ?? answer.model
   return (
-    <span className={css.badge} title={`${harness} · ${model}`} data-harness={harness}>
-      <HarnessModelMark harness={harness} model={model} />
+    <span className={css.badge} title={`${answer.harness} · ${answer.model}`} data-harness={answer.harness}>
+      <HarnessModelMark harness={answer.harness} model={answer.model} />
       <span className={css.name}>{display}</span>
     </span>
   )

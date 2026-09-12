@@ -22,10 +22,18 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
+/** Answering product and model one assistant message recorded. */
+export interface FederatedAnswerRoute {
+  readonly harness: HarnessId
+  readonly model: string
+}
+
 /** Client-visible Harness choice and profile model catalog. */
 export interface FederatedHarnessProjection {
   readonly selected: HarnessSelection
   readonly providers: readonly HarnessProviderInfo[]
+  /** Answering product and model per assistant message identity. */
+  readonly answers: Readonly<Record<string, FederatedAnswerRoute>>
 }
 
 type FederatedHarnessProjectionDefinition = Omit<
@@ -76,6 +84,10 @@ const selectionSchema = z.object({
 const projectionSchema = z.object({
   selected: selectionSchema,
   providers: z.array(providerSchema),
+  answers: z.record(z.string(), z.object({
+    harness: z.enum(['dsh', 'codex', 'claude']),
+    model: z.string().min(1),
+  }).strict()),
 }).strict() as unknown as ZodType<FederatedHarnessProjection>
 
 function parseArgs(raw: string | undefined): {
@@ -146,10 +158,27 @@ export function createFederatedHarnessProjectionDefinition(
   }
   const definition = {
     key: 'federatedHarness',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: projectionSchema,
-    init: () => ({ selected: initialSelected, providers }),
+    init: () => ({ selected: initialSelected, providers, answers: {} }),
     apply: (state, event: SessionEvent) => {
+      // Every answer records the product and model that produced it, so a
+      // client can label a message with the route it actually ran on even
+      // after the Session switches Harness.
+      if (event.type === 'assistant/message') {
+        const message = event.data.message
+        const provider = message.source.provider
+        const routed = provider.startsWith('federated/') ? provider.slice('federated/'.length) : undefined
+        const harness: HarnessId = routed === 'codex' || routed === 'claude' ? routed : 'dsh'
+        if (message.source.model === '') return state
+        return {
+          ...state,
+          answers: {
+            ...state.answers,
+            [String(message.id)]: { harness, model: message.source.model },
+          },
+        }
+      }
       if (event.type !== 'command/run' || event.data.name !== 'harness') return state
       const parsed = parseArgs(event.data.args)
       if (parsed === undefined) return state
@@ -172,7 +201,7 @@ export function createFederatedHarnessProjectionDefinition(
       }
       return sameSelection(state.selected, selected)
         ? state
-        : { selected, providers: state.providers }
+        : { selected, providers: state.providers, answers: state.answers }
     },
     wire: { viewSchema: projectionSchema, view: state => state },
   } satisfies FederatedHarnessProjectionDefinition
