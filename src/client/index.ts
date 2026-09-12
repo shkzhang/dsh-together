@@ -130,6 +130,7 @@ export function apply(ctx: ClientContext): void {
         name: 'conversation.chat.assistant-actions',
         id: 'harness',
         order: 20,
+        locale: NS,
         inject: (sessionId: SessionId) => ({
           directory: scope.modelDirectories.directoryFor(sessionId),
         }),

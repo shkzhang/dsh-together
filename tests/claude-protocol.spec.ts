@@ -1,5 +1,54 @@
 import { describe, expect, it } from 'vitest'
-import { assertClaudeResult, ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
+import {
+  assertClaudeResult, claudeApiFailure, ClaudeMessageMapper,
+} from '../src/providers/claude-protocol.ts'
+
+describe('claudeApiFailure', () => {
+  const assistant = (text: string) => ({
+    type: 'assistant',
+    session_id: 'claude-session',
+    uuid: 'entry-1',
+    parent_tool_use_id: null,
+    message: { content: [{ type: 'text', text }] },
+  }) as never
+
+  it('reads a gateway rejection out of the assistant text the CLI prints', () => {
+    const message = 'API Error: 503 Account selection failed: no available OpenAI accounts'
+      + ' supporting model: deepseek-v4.1-flash (pool=0).'
+    expect(claudeApiFailure(assistant(message))).toBe(message)
+  })
+
+  it('leaves an ordinary answer and a terminal result alone', () => {
+    expect(claudeApiFailure(assistant('OK'))).toBeUndefined()
+    expect(claudeApiFailure({ type: 'result', subtype: 'success', is_error: false, result: '' } as never))
+      .toBeUndefined()
+  })
+})
+
+describe('ClaudeMessageMapper model reporting', () => {
+  it('keeps the model a turn ran on when the CLI reports a synthetic message', () => {
+    const mapper = new ClaudeMessageMapper()
+    mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'entry-1',
+      parent_tool_use_id: null,
+      message: { model: 'deepseek-v4.1-flash', content: [{ type: 'text', text: 'answer' }] },
+    } as never)
+    expect(mapper.model).toBe('deepseek-v4.1-flash')
+
+    // The CLI labels the notices it writes itself `<synthetic>`, and recording
+    // that as the answering model would leave the reply without a brand.
+    mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'entry-2',
+      parent_tool_use_id: null,
+      message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 503' }] },
+    } as never)
+    expect(mapper.model).toBe('deepseek-v4.1-flash')
+  })
+})
 
 describe('ClaudeMessageMapper', () => {
   it('tracks the last main-thread chain entry a later rewrite resumes after', () => {

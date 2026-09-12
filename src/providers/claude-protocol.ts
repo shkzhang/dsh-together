@@ -104,7 +104,7 @@ export class ClaudeMessageMapper {
       this.chainUuidValue = message.uuid
     }
     if (message.type === 'system' && message.subtype === 'init') {
-      this.modelValue = message.model
+      this.modelValue = productModel(message.model) ?? this.modelValue
       return [{ type: 'status', status: 'initialized', detail: `Claude Code ${message.claude_code_version}` }]
     }
     if (message.type === 'assistant') return this.assistant(message as unknown as JsonObject)
@@ -141,7 +141,9 @@ export class ClaudeMessageMapper {
   private assistant(message: JsonObject): HarnessEvent[] {
     const apiMessage = object(message.message)
     if (apiMessage === undefined || !Array.isArray(apiMessage.content)) return []
-    if (typeof apiMessage.model === 'string') this.modelValue = apiMessage.model
+    if (typeof apiMessage.model === 'string') {
+      this.modelValue = productModel(apiMessage.model) ?? this.modelValue
+    }
     const blocks: ContentBlock[] = []
     const toolStarts: HarnessEvent[] = []
     for (const raw of apiMessage.content) {
@@ -222,6 +224,46 @@ export class ClaudeMessageMapper {
       ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
     }]
   }
+}
+
+/** Upstream rejections the CLI prints as assistant text before it gives up. */
+const CLAUDE_GATEWAY_FAILURE = /^API Error:\s*5\d\d\b|no available .*accounts supporting model/iu
+
+/**
+ * Read an upstream gateway rejection out of one CLI message. The CLI surfaces
+ * the rejection as assistant text and then retries for minutes before its
+ * process exits, so the provider ends the turn on that text instead of leaving
+ * the person with no output for the whole retry window.
+ * @param message - one message the SDK yielded.
+ * @returns the gateway's own words when this message reports a failure.
+ */
+export function claudeApiFailure(message: SDKMessage): string | undefined {
+  if (message.type !== 'assistant') return undefined
+  const text = message.message.content
+    .flatMap(block => block.type === 'text' ? [block.text] : [])
+    .join('\n')
+    .trim()
+  return CLAUDE_GATEWAY_FAILURE.test(text) ? text : undefined
+}
+
+/**
+ * Model id the CLI reports for messages it synthesizes itself — an error
+ * notice, a slash-command answer, a locally produced result. Recording it as
+ * the answering model would label the reply with no model at all, so the
+ * mapper keeps the last real id instead and the projector falls back to the
+ * model the turn was asked for.
+ */
+const SYNTHETIC_MODEL = '<synthetic>'
+
+/**
+ * @param value - model id one SDK message reports.
+ * @returns the id, or undefined when the message carries no real model.
+ */
+function productModel(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === SYNTHETIC_MODEL) return undefined
+  return trimmed
 }
 
 /** Validate the terminal SDK result without exposing its internal object graph. */

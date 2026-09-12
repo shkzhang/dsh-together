@@ -23,7 +23,7 @@ import type {
   HarnessTurnResult,
 } from '../contracts.ts'
 import { ManagedClaudeProcess, claudeSpawnSpec } from './claude-process.ts'
-import { assertClaudeResult, ClaudeMessageMapper } from './claude-protocol.ts'
+import { assertClaudeResult, claudeApiFailure, ClaudeMessageMapper } from './claude-protocol.ts'
 import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
 
 /** Deployment-owned Claude Code process and permission settings. */
@@ -409,6 +409,13 @@ export class ClaudeManagedProvider implements HarnessProvider {
       queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
         for (const event of mapper.accept(message)) request.emit(event)
+        const failure = claudeApiFailure(message)
+        if (failure !== undefined) {
+          // The CLI keeps retrying an upstream rejection for minutes; end the
+          // turn with the gateway's own words instead of waiting it out.
+          input.close()
+          throw new Error(failure)
+        }
         if (message.type !== 'result') continue
         terminal = message
         // This turn is done: input pushed after the result belongs to the next

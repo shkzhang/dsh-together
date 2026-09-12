@@ -7,7 +7,7 @@
  * @module dsh-federated-harness/client/icons
  */
 
-import chatglm from './icons/chatglm-color.svg'
+import zhipu from './icons/zhipu-color.svg'
 import claude from './icons/claude-color.svg'
 import deepseek from './icons/deepseek-color.svg'
 import doubao from './icons/doubao-color.svg'
@@ -33,8 +33,10 @@ const BY_MODEL: readonly (readonly [string, string])[] = [
   ['opus', claude],
   ['sonnet', claude],
   ['haiku', claude],
-  ['glm', chatglm],
-  ['chatglm', chatglm],
+  ['glm', zhipu],
+  ['zhipu', zhipu],
+  ['chatglm', zhipu],
+  ['bigmodel', zhipu],
   ['deepseek', deepseek],
   ['kimi', kimi],
   ['moonshot', kimi],

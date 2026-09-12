@@ -14,6 +14,9 @@ describe('brand marks', () => {
     expect(modelIcon('gpt-5.6-sol', 'dsh')).toBe(harnessIcon('codex'))
     expect(modelIcon('claude-opus-4-6', 'codex')).toBe(harnessIcon('claude'))
     expect(modelIcon('glm-5.3', 'dsh')).toBe(modelIcon('chatglm-4', 'dsh'))
+    // GLM is Zhipu's model line, so the mark is the Zhipu asset rather than
+    // the retired ChatGLM avatar.
+    expect(modelIcon('glm-5.3', 'dsh')).toContain('Zhipu')
     expect(modelIcon('kimi-k3', 'dsh')).not.toBe(modelIcon('glm-5.3', 'dsh'))
   })
 

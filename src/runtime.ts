@@ -543,7 +543,10 @@ export class FederatedHarnessRuntime extends Service {
       payload.turn,
       payload.step,
       harness,
-      `${harness}:native`,
+      // A product message that names no model — a synthetic notice, say — still
+      // records the model the turn was asked for, so the reply keeps its own
+      // brand rather than falling back to the Harness.
+      state.selected.model ?? `${harness}:native`,
       {
         emitFrame: frame => {
           this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
