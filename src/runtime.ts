@@ -8,6 +8,9 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
+// Type-only: pulls the `ctx.messageEdit` merge of newer DSH builds, whose edit
+// service already logged the replacement this plugin only has to mirror.
+import type {} from '@deepseek-ai/dsh-message-edit'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
@@ -467,10 +470,13 @@ export class FederatedHarnessRuntime extends Service {
     }
     const state = await this.state.read(payload.agent.session)
     const harness = state.selected.harness
-    // A queued edit applies to this turn whichever Harness runs it.
+    // A queued edit applies to this turn whichever Harness runs it. A newer DSH
+    // queues it in its own edit service and logs the replacement itself, so the
+    // plugin only has to make the product follow that rewrite.
     const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
       ? state.pendingEdit
       : undefined
+    const coreEdit = this.ctx.get('messageEdit')?.pending(payload.agent.session) !== undefined
     if (harness === 'dsh') {
       if (pendingEdit === undefined) return decision
       // The loop appends its claimed batch itself and opens the step from that
@@ -493,6 +499,10 @@ export class FederatedHarnessRuntime extends Service {
       throw new Error('federated-harness: external Harness turns require a Session workspace')
     }
     const binding = state.bindings[harness]
+    // Native identity of the turn this edit rewrites: a queued plugin edit
+    // carries it, while a core-owned edit reads it off the binding that turn
+    // left behind.
+    const rewrite = coreEdit ? binding : pendingEdit
     // A continue-in-place turn forwards the user's own message. A handoff is
     // needed when the route changed or the product has never seen this
     // conversation — except on an empty Session, where there is nothing to
@@ -573,9 +583,9 @@ export class FederatedHarnessRuntime extends Service {
         mode: state.selected.mode,
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
-        ...(pendingEdit?.turnId === undefined ? {} : { replacesTurnId: pendingEdit.turnId }),
-        ...(pendingEdit?.promptUuid === undefined ? {} : { replacesPromptUuid: pendingEdit.promptUuid }),
-        ...(pendingEdit?.rewindToUuid === undefined ? {} : { rewindToUuid: pendingEdit.rewindToUuid }),
+        ...(rewrite?.turnId === undefined ? {} : { replacesTurnId: rewrite.turnId }),
+        ...(rewrite?.promptUuid === undefined ? {} : { replacesPromptUuid: rewrite.promptUuid }),
+        ...(rewrite?.rewindToUuid === undefined ? {} : { rewindToUuid: rewrite.rewindToUuid }),
         prompt,
         images,
         currentMessages: decision.messages,
