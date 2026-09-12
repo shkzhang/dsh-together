@@ -50,6 +50,7 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-ui-tool",
         "@deepseek-ai/dsh-client-ui-session",
@@ -85,6 +86,7 @@
     "@deepseek-ai/dsh-client-ui-conversation": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-ui-chat": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-ui-model-selection": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-ui-renderer": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-ui-session": "^0.1.5-alpha.1",
     "@deepseek-ai/dsh-client-ui-tool": "^0.1.5-alpha.1",
@@ -135,6 +137,7 @@
     "@deepseek-ai/dsh-client-ui-conversation": "link:../../packages/client/ui-conversation",
     "@deepseek-ai/dsh-client-ui-chat": "link:../../packages/client/ui-chat",
     "@deepseek-ai/dsh-client-ui-model-selection": "link:../../packages/client/ui-model-selection",
+    "@deepseek-ai/dsh-client-ui-primitives": "link:../../packages/client/ui-primitives",
     "@deepseek-ai/dsh-client-ui-renderer": "link:../../packages/client/ui-renderer",
     "@deepseek-ai/dsh-client-ui-session": "link:../../packages/client/ui-session",
     "@deepseek-ai/dsh-client-ui-tool": "link:../../packages/client/ui-tool",

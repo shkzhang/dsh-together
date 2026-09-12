@@ -37,6 +37,7 @@
 }
 
 .field input,
+.field select,
 .field textarea {
   box-sizing: border-box;
   width: 100%;
@@ -49,16 +50,21 @@
   resize: vertical;
 }
 
+.field select {
+  cursor: pointer;
+}
+
 .field textarea {
   font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 11px;
   line-height: 1.5;
 }
 
-.check {
+/* One switched setting: the shipped switch, then the label it turns on. */
+.toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 13px;
 }
 

@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
 import css from './AutoApprovePanel.module.css'
 
@@ -54,6 +55,53 @@ function linesOf(value: string): readonly string[] {
   return value.split('\n').map(line => line.trim()).filter(line => line !== '')
 }
 
+/** One provider the host advertises for the reviewer, with its models. */
+interface ProviderOption {
+  readonly id: string
+  readonly name: string
+  readonly models: readonly { readonly id: string; readonly name: string }[]
+}
+
+/** One row of a select control. */
+interface OptionRow {
+  readonly id: string
+  readonly label: string
+}
+
+/**
+ * Rows for one select: the advertised values in host order, with the stored
+ * value kept as its own row when the catalog does not carry it, so opening the
+ * panel never drops a hand-configured provider or model.
+ * @param values - advertised rows.
+ * @param current - value the settings document holds.
+ * @returns the option rows.
+ */
+function optionRows(
+  values: readonly { readonly id: string; readonly name: string }[],
+  current: string,
+): readonly OptionRow[] {
+  const rows = values.map(value => ({
+    id: value.id,
+    label: value.name === '' || value.name === value.id ? value.id : `${value.name} (${value.id})`,
+  }))
+  if (current !== '' && !rows.some(row => row.id === current)) {
+    return [{ id: current, label: current }, ...rows]
+  }
+  return rows
+}
+
+/**
+ * @param providers - advertised providers.
+ * @param provider - provider the settings document names.
+ * @returns the models that provider advertises.
+ */
+function modelsOf(providers: readonly ProviderOption[], provider: string): readonly {
+  readonly id: string
+  readonly name: string
+}[] {
+  return providers.find(candidate => candidate.id === provider)?.models ?? []
+}
+
 /** Props the settings section supplies to its panel. */
 export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
 
@@ -65,6 +113,7 @@ export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
 export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
+  const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [error, setError] = useState<string | undefined>(undefined)
   const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -74,9 +123,14 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
     try {
       const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, { headers: { accept: 'application/json' } })
       if (!response.ok) throw new Error(String(response.status))
-      const body = await response.json() as { settings: AutoApproveSettings; defaults: AutoApproveSettings }
+      const body = await response.json() as {
+        settings: AutoApproveSettings
+        defaults: AutoApproveSettings
+        providers?: readonly ProviderOption[]
+      }
       setDraft(draftOf(body.settings))
       setDefaults(body.defaults)
+      setProviders(body.providers ?? [])
     } catch {
       setError(t('autoApprove.error'))
     }
@@ -130,34 +184,48 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
     <div className={css.panel}>
       <section className={css.card}>
         <h3 className={css.cardTitle}>{t('perm.sandbox.title')}</h3>
-        <label className={css.check}>
-          <input
-            type="checkbox"
+        <div className={css.toggle}>
+          <Switch
             checked={draft.network}
-            onChange={event => { update('network', event.target.checked) }}
+            onChange={next => { update('network', next) }}
+            label={t('perm.sandbox.network')}
           />
           <span>{t('perm.sandbox.network')}</span>
-        </label>
+        </div>
       </section>
       <section className={css.card}>
         <h3 className={css.cardTitle}>{t('perm.auto.title')}</h3>
         <p className={css.hint}>{t('autoApprove.description')}</p>
-      <label className={css.check}>
-        <input
-          type="checkbox"
+      <div className={css.toggle}>
+        <Switch
           checked={draft.enabled}
-          onChange={event => { update('enabled', event.target.checked) }}
+          onChange={next => { update('enabled', next) }}
+          label={t('autoApprove.enabled')}
         />
         <span>{t('autoApprove.enabled')}</span>
-      </label>
+      </div>
       <div className={css.row}>
         <label className={css.field}>
           <span>{t('autoApprove.provider')}</span>
-          <input value={draft.provider} onChange={event => { update('provider', event.target.value) }} />
+          <select
+            value={draft.provider}
+            onChange={event => { update('provider', event.target.value) }}
+          >
+            {optionRows(providers, draft.provider).map(option => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
         </label>
         <label className={css.field}>
           <span>{t('autoApprove.model')}</span>
-          <input value={draft.model} onChange={event => { update('model', event.target.value) }} />
+          <select
+            value={draft.model}
+            onChange={event => { update('model', event.target.value) }}
+          >
+            {optionRows(modelsOf(providers, draft.provider), draft.model).map(option => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
         </label>
       </div>
       <div className={css.row}>
