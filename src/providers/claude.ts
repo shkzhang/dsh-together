@@ -408,14 +408,15 @@ export class ClaudeManagedProvider implements HarnessProvider {
       })
       queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
-        for (const event of mapper.accept(message)) request.emit(event)
+        // A gateway rejection is the turn's failure, not an answer: reading it
+        // before the mapper keeps the CLI's notice out of the transcript, where
+        // it would repeat the failure row word for word.
         const failure = claudeApiFailure(message)
         if (failure !== undefined) {
-          // The CLI keeps retrying an upstream rejection for minutes; end the
-          // turn with the gateway's own words instead of waiting it out.
           input.close()
           throw new Error(failure)
         }
+        for (const event of mapper.accept(message)) request.emit(event)
         if (message.type !== 'result') continue
         terminal = message
         // This turn is done: input pushed after the result belongs to the next

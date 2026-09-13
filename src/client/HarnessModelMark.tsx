@@ -1,10 +1,11 @@
 /**
- * Brand mark for the model answering a turn. The model is the subject, so it
- * carries its own family's mark even when another product routed the turn —
- * the Claude Code route runs DeepSeek, GLM, and Anthropic models alike, and a
- * harness badge stacked over them read as "every model is Claude". The route
- * itself is named beside the model instead. A model with no family of its own
- * falls back to the mark of the Harness that ran it.
+ * Composite brand mark: the answering model's own mark, with the Harness that
+ * routed the turn as a small badge on its lower right. The model is the
+ * subject, so the base mark comes from the model's family even when another
+ * product ran it — the Claude Code route runs DeepSeek, GLM, and Anthropic
+ * models alike — and the route badge sits inside the base mark's box so the
+ * model stays legible at 16px. A model with no family of its own draws the
+ * Harness mark alone rather than batching a mark onto itself.
  * @module dsh-federated-harness/client/HarnessModelMark
  */
 
@@ -29,12 +30,16 @@ export interface HarnessModelMarkProps {
  * @returns the composite mark.
  */
 export function HarnessModelMark({ harness, model, className }: HarnessModelMarkProps) {
-  const mark = model === undefined || model === ''
-    ? harnessIcon(harness)
+  const harnessMark = harnessIcon(harness)
+  const modelMark = model === undefined || model === ''
+    ? undefined
     : modelIcon(model, harness)
   return (
     <span className={className === undefined ? css.stack : `${css.stack} ${className}`} aria-hidden>
-      <Mark className={css.base} svg={mark} />
+      <Mark className={css.base} svg={modelMark ?? harnessMark} />
+      {modelMark === undefined || modelMark === harnessMark
+        ? null
+        : <Mark className={css.overlay} svg={harnessMark} />}
     </span>
   )
 }

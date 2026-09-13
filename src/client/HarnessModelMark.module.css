@@ -1,5 +1,4 @@
-/* One brand mark: the answering model's own, or its Harness when the model
-   names no family the plugin knows. */
+/* The model's mark with its routing Harness as a badge. */
 .stack {
   position: relative;
   display: inline-block;
@@ -21,4 +20,28 @@
   display: block;
   width: 16px;
   height: 16px;
+}
+
+/* The route badge sits inside the base mark's box (9px on a 16px mark) with a
+   surface-coloured ring, so a 16px chip shows "this model, run by that
+   product" rather than one brand swallowing the other. */
+.overlay {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: content-box;
+  width: 9px;
+  height: 9px;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, transparent));
+}
+
+.overlay svg {
+  display: block;
+  width: 9px;
+  height: 9px;
 }

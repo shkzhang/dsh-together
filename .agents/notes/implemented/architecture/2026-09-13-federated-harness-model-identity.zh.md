@@ -10,7 +10,7 @@ Status: implemented
 
 ## 决策
 
-**模型是主语，路由用文字说明。** 回答徽标只画模型自己的品牌（只有模型不属于插件认识的任何家族时才退回 Harness 标），并把执行路由的产品名写在模型名旁边——`GPT-5.6 Luna Codex`、`Claude Opus 4.6 Claude Code`——不再叠第二个 logo。`HarnessModelMark` 现在只画一个标，路由名来自插件词典。
+**模型是主语，路由挂在它的角标上。** 图形与选择器保持同一形状——模型自己的品牌为底，执行本轮的 Harness 作为右下角的小角标，且画在底标框内，使 16px 下模型仍然清晰可辨；回答徽标在旁边打印模型显示名。没有家族认领的模型只画 Harness 标，而不是给标再加标。
 
 **合成消息保留本轮的模型。** CLI 给它自己写的通知打上 `model: "<synthetic>"`；映射层现在忽略该值，投影器退回"本轮被请求的模型"，因此错误通知也能显示产生它的模型，而不是空白。
 
@@ -18,7 +18,7 @@ Status: implemented
 
 **审查面板改用官方控件。** 两个开关都换成官方 `Switch`（滑块而非复选框），提供方与模型改为由宿主提供数据的下拉：`GET /api/federated-harness/auto-approve` 现在返回 `providers`，来自 `ctx.llm.listProviders()` 与 `listModels(provider)`，并缓存一分钟，打开面板不会重复探测。目录里没有的已存值会保留成独立选项，手工配置的提供方或模型不会被丢掉。
 
-**网关拒绝时用 CLI 的原话结束本轮。** `claudeApiFailure` 从 assistant 文本里读出 CLI 的错误通知（`API Error: 5xx`，或网关的 "no available … accounts supporting model"），提供方据此立即结束本轮，而不是等进程退出。同样的文本本来也会进入失败行，因此被网关拒绝的 Claude 路由现在会同时说出模型与端点，而不是看起来毫无响应。
+**网关拒绝时用 CLI 的原话结束本轮，且只出现一次。** `claudeApiFailure` 在映射层把消息变成 assistant 行**之前**读出 CLI 的错误通知（`API Error: 5xx` 或网关的 "no available … accounts supporting model"），提供方据此收束本轮，时间线里只留失败行：既不会把通知重复成一条回复，也不会在 CLI 重试期间无声等待。
 
 ## 影响
 
@@ -26,4 +26,4 @@ Status: implemented
 
 ## 验证
 
-插件 typecheck、构建与 102 条用例通过（新增：Zhipu 资产、合成模型映射、网关失败读取）。Web 实测：设置面板显示两个滑块，提供方下拉包含 `sub2api` 与 `DeepSeek (deepseek-official)`，所选提供方发现 8 个模型；权限菜单里 `自动审批` 仍带盾牌；Codex 路由的回答徽标显示 `OpenAI · GPT-5.6 Luna Codex`；被推理网关拒绝的 Claude 路由在回复与失败行里都给出 `API Error: 503 Account selection failed: no available OpenAI accounts supporting model: deepseek-v4.1-flash`（在 CLI 自身的重试窗口之后）。
+插件 typecheck、构建与 102 条用例通过（新增：Zhipu 资产、合成模型映射、网关失败读取）。Web 实测：设置面板显示两个滑块，提供方下拉包含 `sub2api` 与 `DeepSeek (deepseek-official)`，所选提供方发现 8 个模型；权限菜单里 `自动审批` 仍带盾牌；Claude 路由下 chip 的组合标读出 `["DeepSeek","Claude"]`（鲸鱼为底、Claude 为角标）且标签为 `deepseek-v4.1-flash`；被推理网关拒绝的一轮在时间线里只有失败行（`API Error: 503 … deepseek-v4.1-flash (pool=0)`），不再有重复的正文。

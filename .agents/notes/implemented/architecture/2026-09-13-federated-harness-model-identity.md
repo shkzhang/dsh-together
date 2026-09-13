@@ -10,7 +10,7 @@ Three things read wrong in the client. GLM carried the retired ChatGLM avatar ra
 
 ## Decision
 
-**The model is the subject; the route is named in words.** The answer badge draws the model's own brand (falling back to the Harness only when the model names no family the plugin knows) and prints the routing product beside the model name — `GPT-5.6 Luna Codex`, `Claude Opus 4.6 Claude Code` — instead of stacking a second logo. `HarnessModelMark` is now one mark, and the badge reads the route label from the plugin dictionary.
+**The model is the subject; the route rides its badge.** The mark keeps the selector's shape — the model's own brand as the base, the Harness that ran the turn as a small badge on its lower right, drawn inside the base's box so the model stays legible at 16px — and the answer badge prints the model's display name beside it. A model no family claims draws the Harness mark alone rather than badging a mark onto itself.
 
 **A synthetic message keeps the turn's model.** The CLI marks the notices it writes itself with `model: "<synthetic>"`; the mapper now ignores that value and the projector falls back to the model the turn was asked for, so an error notice still shows the model that produced it rather than a blank.
 
@@ -18,7 +18,7 @@ Three things read wrong in the client. GLM carried the retired ChatGLM avatar ra
 
 **The reviewer panel uses the shipped controls.** Both switches are the shipped `Switch` (a slider, not a checkbox), and the provider and model are selects fed by the host: `GET /api/federated-harness/auto-approve` now answers with `providers`, discovered from `ctx.llm.listProviders()` and `listModels(provider)` and cached for a minute so opening the panel does not repeat discovery. A stored value the catalog does not carry stays as its own row, so a hand-configured provider or model is never dropped.
 
-**A gateway rejection ends the turn on the CLI's own words.** `claudeApiFailure` reads the CLI's error notice out of the assistant text (`API Error: 5xx`, or the gateway's "no available … accounts supporting model") and the provider ends the turn there instead of waiting for the process to exit. The same text already reaches the failure row, so a Claude-route turn that the gateway refuses now names the model and the endpoint instead of looking silent.
+**A gateway rejection ends the turn on the CLI's own words, once.** `claudeApiFailure` reads the CLI's error notice (`API Error: 5xx`, or the gateway's "no available … accounts supporting model") *before* the mapper turns that message into an assistant row, so the provider closes the turn with the text and the transcript shows the failure row alone: no notice repeated as a reply, and no silent wait while the CLI retries.
 
 ## Consequences
 
@@ -26,4 +26,4 @@ A reply says which model answered and which product ran it, without a Harness lo
 
 ## Verification
 
-Plugin typecheck, build, and 102 cases pass (new: the Zhipu asset, the synthetic-model mapping, the gateway-failure reader). Live on the web client: the settings panel shows two sliders and a provider select holding `sub2api` plus `DeepSeek (deepseek-official)`, with eight models discovered for the selected provider; the permission menu keeps its shield on `自动审批`; an answer badge on the Codex route reads `OpenAI · GPT-5.6 Luna Codex`; and a Claude-route turn that the inference gateway refuses reports `API Error: 503 Account selection failed: no available OpenAI accounts supporting model: deepseek-v4.1-flash` in both the reply and the turn failure, after the CLI's own retry window.
+Plugin typecheck, build, and 102 cases pass (new: the Zhipu asset, the synthetic-model mapping, the gateway-failure reader). Live on the web client: the settings panel shows two sliders and a provider select holding `sub2api` plus `DeepSeek (deepseek-official)`, with eight models discovered for the selected provider; the permission menu keeps its shield on `自动审批`; on the Claude route the chip's composite mark reports `["DeepSeek", "Claude"]` — DeepSeek base, Claude badge — beside `deepseek-v4.1-flash`; and a turn the inference gateway refuses shows the failure row alone, `API Error: 503 … supporting model: deepseek-v4.1-flash (pool=0)`, with no repeated reply body.

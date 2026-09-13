@@ -1,18 +1,16 @@
 /**
- * Model badge on every AI reply: the answering model's own mark and display
- * name, followed by the product that routed the turn when that product is not
- * DSH itself. Registered into the shipped assistant action strip, so it renders
- * at the end of each reply without touching the reply row itself.
+ * Harness and model badge on every AI reply: the model's own mark with the
+ * product that routed the turn as its badge, and the model's display name.
+ * Registered into the shipped assistant action strip, so it renders at the end
+ * of each reply without touching the reply row itself.
  * @module dsh-federated-harness/client/HarnessBadge
  */
 
 import { useEffect, useState } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
-import type { HarnessId } from '../contracts.ts'
 import type { FederatedHarnessProjection } from '../projection.ts'
-import type { FederatedHarnessKey } from './locales.ts'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessBadge.module.css'
 
@@ -46,23 +44,13 @@ function directoryStoreOf(directory: unknown): {
 export type HarnessBadgeProps =
   PropsRuntime<'conversation.chat.assistant-actions'>
   & InjectFace<HarnessBadgeInjected>
-  & PropsLocale<'federatedHarness'>
-
-/** Dictionary key naming one Harness in the badge. */
-function harnessKey(harness: HarnessId): FederatedHarnessKey {
-  switch (harness) {
-    case 'dsh': return 'harness.dsh'
-    case 'codex': return 'harness.codex'
-    case 'claude': return 'harness.claude'
-  }
-}
 
 /**
  * Render the product and model this conversation is routed through.
  * @param props - injected directory access and the Session projection hook.
  * @returns the badge, or nothing while the route names no model.
  */
-export function HarnessBadge({ messageId, directory: injectedDirectory, useProjection, t }: HarnessBadgeProps) {
+export function HarnessBadge({ messageId, directory: injectedDirectory, useProjection }: HarnessBadgeProps) {
   const directory = directoryStoreOf(injectedDirectory)
   const [directoryState, setDirectoryState] = useState<DirectoryState>(() => directory.getSnapshot())
   useEffect(() => directory.subscribe(() => { setDirectoryState(directory.getSnapshot()) }), [directory])
@@ -79,9 +67,6 @@ export function HarnessBadge({ messageId, directory: injectedDirectory, useProje
     <span className={css.badge} title={`${answer.harness} · ${answer.model}`} data-harness={answer.harness}>
       <HarnessModelMark harness={answer.harness} model={answer.model} />
       <span className={css.name}>{display}</span>
-      {answer.harness === 'dsh'
-        ? null
-        : <span className={css.route}>{t(harnessKey(answer.harness))}</span>}
     </span>
   )
 }

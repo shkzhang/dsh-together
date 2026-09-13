@@ -15,9 +15,3 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* The product that routed the turn, shown beside the model it ran. One step
-   dimmer than the model name so the model stays the subject. */
-.route {
-  color: var(--dsw-alias-label-caption);
-}
