@@ -452,6 +452,8 @@ export class CodexAppServerProtocol {
   private interruptTimer: NodeJS.Timeout | undefined
   private readonly accumulated = new Map<string, string>()
   private readonly startedTools = new Set<string>()
+  /** Retries this turn has reported so far, so each one numbers its own row. */
+  private retryCount = 0
   private threadId: string | undefined
   private turnId: string | undefined
   private pendingTurnId: string | undefined
@@ -839,6 +841,26 @@ export class CodexAppServerProtocol {
         if (this.turnId === undefined) this.pendingTurnId = id
         if (this.turnId !== undefined && id !== this.turnId) return
         this.completed.resolve(turn)
+        return
+      }
+      case 'error': {
+        // Codex retries a transient upstream failure inside the turn and reports
+        // each attempt here, so the retries become rows of their own; a terminal
+        // error (willRetry false) keeps failing the turn through its own path.
+        if (params.willRetry !== true) return
+        const error = object(params.error, 'error notification')
+        this.retryCount += 1
+        this.config.emit({
+          type: 'model-retry',
+          phase: 'scheduled',
+          retry: this.retryCount,
+          delayMs: 0,
+          failure: {
+            message: optionalString(error?.message) ?? 'Codex request failed',
+            code: 'codex_error',
+          },
+        })
+        this.config.emit({ type: 'model-retry', phase: 'started', retry: this.retryCount })
         return
       }
       case 'warning':

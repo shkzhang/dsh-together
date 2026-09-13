@@ -9,12 +9,14 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
+import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
   ExternalHarnessId,
   HarnessAssistantEvent,
   HarnessEvent,
+  HarnessModelRetryEvent,
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
@@ -127,6 +129,10 @@ export class DshTurnProjector {
   private liveRevision = 0
   private liveIndex = 0
   private lastAssistantSeq: SessionSeq | undefined
+  /** Retry chain this turn reports its product's own model-request retries on. */
+  private retryId: string | undefined
+  /** Attempts this chain has recorded, numbered by DSH rather than the product. */
+  private retryCount = 0
 
   constructor(
     private readonly session: Session,
@@ -224,6 +230,9 @@ export class DshTurnProjector {
         this.toolCompleted(event)
         return
       case 'status':
+        return
+      case 'model-retry':
+        this.modelRetry(event)
         return
     }
   }
@@ -353,6 +362,48 @@ export class DshTurnProjector {
       stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage),
       ...(this.stepUsage === undefined ? {} : { usage: this.stepUsage }),
     }, { surfaceOp: 'append' }).seq
+  }
+
+  /**
+   * Record one of the product's own model-request retries on DSH's retry chain,
+   * so a transient gateway failure the product rides out reads exactly like a
+   * retry DSH scheduled itself — including the attempt count and the reason
+   * each attempt failed.
+   * @param event - the scheduled retry, or the attempt that followed its wait.
+   */
+  private modelRetry(event: HarnessModelRetryEvent): void {
+    this.retryId ??= `federated-${this.harness}-${this.turn}-${this.step}`
+    const retryId = RetryId(this.retryId)
+    if (event.phase === 'started') {
+      this.session.append('llm/retry-started', {
+        retryId, turn: this.turn, step: this.step, retry: this.retryCount,
+      })
+      return
+    }
+    // DSH numbers its own chain, so the row stays consistent when a product
+    // counts attempts differently; the product's own numbering rides the reason.
+    this.retryCount += 1
+    this.session.append('llm/retry', {
+      retryId,
+      turn: this.turn,
+      step: this.step,
+      // The product owns the policy, so the chain carries no budget DSH would
+      // enforce; the attempt count is what the row reports.
+      provider: `federated/${this.harness}`,
+      // A product that publishes its attempt budget gets the counted row; one
+      // that does not keeps the open-ended form rather than inventing a bound.
+      ...(event.maxRetries !== undefined && this.retryCount <= event.maxRetries
+        ? { mode: 'normal' as const, maxRetries: event.maxRetries }
+        : { mode: 'always' as const }),
+      policyKey: `federated/${this.harness}`,
+      retry: this.retryCount,
+      delayMs: Math.max(0, Math.round(event.delayMs)),
+      failure: {
+        message: event.failure.message,
+        code: event.failure.code,
+        ...(event.failure.status === undefined ? {} : { status: event.failure.status }),
+      },
+    })
   }
 
   private toolStarted(event: HarnessToolStartedEvent): void {

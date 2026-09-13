@@ -164,6 +164,42 @@ export interface HarnessStatusEvent {
   readonly detail?: string
 }
 
+/** One model-request failure a product reported, together with its retry plan. */
+export interface HarnessModelRetryFailure {
+  /** Human-readable failure the product reported. */
+  readonly message: string
+  /** Stable machine code, when the product names one. */
+  readonly code: string
+  /** HTTP status of the failed attempt, when it had one. */
+  readonly status?: number
+}
+
+/**
+ * One retry of the product's own model request. A product retries transient
+ * upstream failures inside the turn, long before DSH sees a terminal error, so
+ * the projector records each attempt on DSH's own retry chain and the client
+ * draws the same row a DSH-routed request would.
+ */
+export type HarnessModelRetryEvent =
+  | {
+    readonly type: 'model-retry'
+    /** The product scheduled a retry after a failed attempt. */
+    readonly phase: 'scheduled'
+    /** 1-based attempt the product is about to run. */
+    readonly retry: number
+    /** Attempt budget the product reports, when it names one. */
+    readonly maxRetries?: number
+    /** Wait before the attempt, in milliseconds. */
+    readonly delayMs: number
+    readonly failure: HarnessModelRetryFailure
+  }
+  | {
+    readonly type: 'model-retry'
+    /** The wait ended and the product started that attempt. */
+    readonly phase: 'started'
+    readonly retry: number
+  }
+
 /** Ordered events accepted by the DSH projector. */
 export type HarnessEvent =
   | HarnessAssistantEvent
@@ -171,6 +207,7 @@ export type HarnessEvent =
   | HarnessToolStartedEvent
   | HarnessToolCompletedEvent
   | HarnessStatusEvent
+  | HarnessModelRetryEvent
 
 /** Human interaction callbacks implemented with DSH's existing UI services. */
 export interface HarnessInteractionBridge {

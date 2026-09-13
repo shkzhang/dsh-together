@@ -25,6 +25,58 @@ describe('claudeApiFailure', () => {
   })
 })
 
+describe('ClaudeMessageMapper retry rows', () => {
+  it('reports each scheduled retry and the attempt that follows its wait', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept({
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 2,
+      max_retries: 5,
+      retry_delay_ms: 8788,
+      error_status: 503,
+      error: 'api_error',
+      uuid: 'entry-retry',
+      session_id: 'claude-session',
+    } as never)).toEqual([{
+      type: 'model-retry',
+      phase: 'scheduled',
+      retry: 2,
+      maxRetries: 5,
+      delayMs: 8788,
+      failure: { message: 'API error (503) · attempt 2/5', code: 'api_error', status: 503 },
+    }])
+
+    // The message after the wait is the attempt that wait was for.
+    const after = mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'entry-next',
+      parent_tool_use_id: null,
+      message: { model: 'deepseek-v4.1-flash', content: [{ type: 'text', text: 'hi' }] },
+    } as never)
+    expect(after[0]).toEqual({ type: 'model-retry', phase: 'started', retry: 2 })
+  })
+
+  it('reads a retry that never got an answer as a connection failure', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept({
+      type: 'system',
+      subtype: 'api_retry',
+      attempt: 1,
+      max_retries: 3,
+      retry_delay_ms: 500,
+      error_status: null,
+      error: 'api_error',
+      uuid: 'entry-timeout',
+      session_id: 'claude-session',
+    } as never)[0]).toMatchObject({
+      phase: 'scheduled',
+      failure: { message: 'API error (no response) · attempt 1/3' },
+    })
+  })
+})
+
 describe('ClaudeMessageMapper model reporting', () => {
   it('keeps the model a turn ran on when the CLI reports a synthetic message', () => {
     const mapper = new ClaudeMessageMapper()

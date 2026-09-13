@@ -58,6 +58,8 @@ export class ClaudeMessageMapper {
   private cursorValue = 0
   private sessionIdValue: string | undefined
   private modelValue: string | undefined
+  /** Attempt whose retry wait is still open, so the next message starts it. */
+  private pendingRetry: number | undefined
   private chainUuidValue: string | undefined
   private assistantText = ''
   private readonly startedTools = new Set<string>()
@@ -91,7 +93,23 @@ export class ClaudeMessageMapper {
   }
 
   /** Map one SDK message to zero or more ordered DSH events. */
+  /**
+   * Map one SDK message. A retry is reported when the CLI schedules its wait,
+   * and the next message is the attempt that followed that wait, so the
+   * pending retry closes before this message's own events.
+   * @param message - one message the SDK yielded.
+   * @returns the DSH events this message produces, in order.
+   */
   accept(message: SDKMessage): HarnessEvent[] {
+    const pending = this.pendingRetry
+    this.pendingRetry = undefined
+    const events = this.mapMessage(message)
+    return pending === undefined
+      ? events
+      : [{ type: 'model-retry', phase: 'started', retry: pending }, ...events]
+  }
+
+  private mapMessage(message: SDKMessage): HarnessEvent[] {
     this.cursorValue += 1
     if ('session_id' in message && typeof message.session_id === 'string') {
       this.sessionIdValue = message.session_id
@@ -106,6 +124,26 @@ export class ClaudeMessageMapper {
     if (message.type === 'system' && message.subtype === 'init') {
       this.modelValue = productModel(message.model) ?? this.modelValue
       return [{ type: 'status', status: 'initialized', detail: `Claude Code ${message.claude_code_version}` }]
+    }
+    if (message.type === 'system' && message.subtype === 'api_retry') {
+      // The CLI retries a transient upstream failure several times before the
+      // turn can fail, and every attempt it schedules is worth a row of its own.
+      this.pendingRetry = message.attempt
+      return [{
+        type: 'model-retry',
+        phase: 'scheduled',
+        retry: message.attempt,
+        maxRetries: message.max_retries,
+        delayMs: message.retry_delay_ms,
+        failure: {
+          // The product's own attempt numbering rides the reason, while DSH
+          // numbers the chain it renders.
+          message: `API error (${message.error_status === null ? 'no response' : String(message.error_status)})`
+            + ` · attempt ${String(message.attempt)}/${String(message.max_retries)}`,
+          code: typeof message.error === 'string' ? message.error : 'api_error',
+          ...(message.error_status === null ? {} : { status: message.error_status }),
+        },
+      }]
     }
     if (message.type === 'assistant') return this.assistant(message as unknown as JsonObject)
     if (message.type === 'user') return this.user(message as unknown as JsonObject)
