@@ -10,7 +10,7 @@
  */
 
 import type { HarnessId } from '../contracts.ts'
-import { harnessIcon, modelIcon } from './icons.ts'
+import { harnessIcon, modelIconFor } from './icons.ts'
 import { Mark } from './Mark.tsx'
 import css from './HarnessModelMark.module.css'
 
@@ -20,6 +20,11 @@ export interface HarnessModelMarkProps {
   readonly harness: HarnessId
   /** Model answering, when the route names one. */
   readonly model?: string | undefined
+  /**
+   * Display name the model is known by, when the surface has one: it decides
+   * the brand before the selectable id does.
+   */
+  readonly modelName?: string | undefined
   /** Extra class composed onto the stack by the owning surface. */
   readonly className?: string | undefined
 }
@@ -29,11 +34,11 @@ export interface HarnessModelMarkProps {
  * @param props - Harness, model, and the owner's size class.
  * @returns the composite mark.
  */
-export function HarnessModelMark({ harness, model, className }: HarnessModelMarkProps) {
+export function HarnessModelMark({ harness, model, modelName, className }: HarnessModelMarkProps) {
   const harnessMark = harnessIcon(harness)
-  const modelMark = model === undefined || model === ''
+  const modelMark = (model === undefined || model === '') && (modelName === undefined || modelName === '')
     ? undefined
-    : modelIcon(model, harness)
+    : modelIconFor({ ...(modelName === undefined ? {} : { name: modelName }), ...(model === undefined ? {} : { id: model }) }, harness)
   return (
     <span className={className === undefined ? css.stack : `${css.stack} ${className}`} aria-hidden>
       <Mark className={css.base} svg={modelMark ?? harnessMark} />

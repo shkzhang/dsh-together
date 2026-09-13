@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
-import { harnessIcon, modelIcon } from '../src/client/icons.ts'
+import { harnessIcon, modelIcon, modelIconFor } from '../src/client/icons.ts'
 
 describe('brand marks', () => {
   test('every Harness renders its own mark', () => {
@@ -22,6 +22,18 @@ describe('brand marks', () => {
 
   test('an unclaimed model falls back to the Harness mark', () => {
     expect(modelIcon('mystery-1', 'claude')).toBe(harnessIcon('claude'))
+  })
+
+  test('a display name decides the mark before a gateway alias id does', () => {
+    // Claude Code's native catalogue can list a gateway model under a
+    // Claude-family alias: the id says `sonnet`, the name says which model
+    // actually answers, and the name is what the row shows.
+    const mark = modelIconFor({ id: 'sonnet', name: 'deepseek-v4.1-flash[1m]' }, 'claude')
+    expect(mark).toBe(modelIcon('deepseek-v4.1-flash', 'claude'))
+    expect(mark).toContain('DeepSeek')
+    // With no name, or one no family claims, the id still answers.
+    expect(modelIconFor({ id: 'claude-opus-4-6' }, 'claude')).toBe(harnessIcon('claude'))
+    expect(modelIconFor({ id: 'glm-5.3' }, 'codex')).toContain('Zhipu')
   })
 
   // A white glyph renders invisibly on the card's light surface; Kimi ships

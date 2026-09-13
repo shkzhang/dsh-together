@@ -82,3 +82,27 @@ export function modelIcon(model: string, harness: HarnessId): string {
   if (/^o\d/u.test(value)) return openai
   return BY_HARNESS[harness]
 }
+
+/**
+ * Return the mark for one model the client knows by both its selectable id and
+ * its display name. The name decides first: a gateway alias can carry a
+ * Claude-family id (`opus`, `sonnet`) whose display name is the model actually
+ * served (`deepseek-v4.1-flash[1m]`), and the name is the one the person reads —
+ * resolving the id first would brand that row with a product that never ran.
+ * The id answers for names no family claims, such as a bare alias.
+ * @param model - display name and selectable id, either absent.
+ * @param harness - Harness the model belongs to.
+ * @returns Inline SVG markup.
+ */
+export function modelIconFor(
+  model: { readonly name?: string | undefined; readonly id?: string | undefined },
+  harness: HarnessId,
+): string {
+  const harnessMark = harnessIcon(harness)
+  if (model.name !== undefined && model.name !== '') {
+    const named = modelIcon(model.name, harness)
+    if (named !== harnessMark) return named
+  }
+  if (model.id !== undefined && model.id !== '') return modelIcon(model.id, harness)
+  return harnessMark
+}

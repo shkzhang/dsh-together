@@ -65,7 +65,7 @@ export function HarnessBadge({ messageId, directory: injectedDirectory, useProje
     .find(candidate => candidate.id === answer.model)?.name ?? answer.model
   return (
     <span className={css.badge} title={`${answer.harness} · ${answer.model}`} data-harness={answer.harness}>
-      <HarnessModelMark harness={answer.harness} model={answer.model} />
+      <HarnessModelMark harness={answer.harness} model={answer.model} modelName={display} />
       <span className={css.name}>{display}</span>
     </span>
   )

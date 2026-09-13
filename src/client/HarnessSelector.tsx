@@ -17,7 +17,7 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
-import { harnessIcon, modelIcon } from './icons.ts'
+import { harnessIcon, modelIconFor } from './icons.ts'
 import { Mark } from './Mark.tsx'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessSelector.module.css'
@@ -75,16 +75,6 @@ function effortLabel(id: string, t: HarnessSelectorProps['t']): string {
 
 function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
-}
-
-/**
- * Brand mark for one model row. The display name is what the user reads, so it
- * decides first; the selectable id answers for names no family claims, such as
- * a bare `sonnet` alias.
- */
-function rowIcon(model: HarnessModelInfo, harness: HarnessId): string {
-  const mark = modelIcon(model.name, harness)
-  return mark === harnessIcon(harness) ? modelIcon(model.id, harness) : mark
 }
 
 /** Whether two labels are the same words once case and punctuation are ignored. */
@@ -416,6 +406,7 @@ export function HarnessSelector(
         <HarnessModelMark
           harness={selected.harness}
           model={currentModel}
+          modelName={currentModelInfo?.name}
         />
         <span className={css.triggerLabel}>{currentName ?? t('model.none')}</span>
         {currentEffort === undefined
@@ -486,7 +477,7 @@ export function HarnessSelector(
                       disabled={busy}
                       onClick={() => chooseModel(model)}
                     >
-                      <Mark svg={rowIcon(model, selected.harness)} className={css.modelMark} />
+                      <Mark svg={modelIconFor(model, selected.harness)} className={css.modelMark} />
                       <span className={css.modelCopy}>
                         <span className={css.modelName}>{model.name}</span>
                         {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
