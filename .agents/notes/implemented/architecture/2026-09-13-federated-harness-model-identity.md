@@ -10,7 +10,7 @@ Three things read wrong in the client. GLM carried the retired ChatGLM avatar ra
 
 ## Decision
 
-**The model is the subject; the route rides its badge.** The mark keeps the selector's shape — the model's own brand as the base, the Harness that ran the turn as a small badge on its lower right, drawn inside the base's box so the model stays legible at 16px — and the answer badge prints the model's display name beside it. A model no family claims draws the Harness mark alone rather than badging a mark onto itself.
+**The model is the subject; the route rides its badge.** The mark keeps the selector's shape — the model's own brand as the base, the Harness that ran the turn as a small badge on its lower right, drawn inside the base's box so the model stays legible at 16px — and the answer badge prints the model's display name beside it. A model no family claims draws the Harness mark alone rather than badging a mark onto itself. One rule decides that brand wherever a model appears: the display name first, the selectable id second, the Harness last — Claude Code's native catalogue lists a gateway model under a Claude-family alias (id `sonnet`, name `deepseek-v4.1-flash[1m]`), and resolving the id first branded the composer chip with a product that never ran while the menu row beside it showed the right one.
 
 **A synthetic message keeps the turn's model.** The CLI marks the notices it writes itself with `model: "<synthetic>"`; the mapper now ignores that value and the projector falls back to the model the turn was asked for, so an error notice still shows the model that produced it rather than a blank.
 
