@@ -69,6 +69,20 @@ function json(value: unknown): string {
   }
 }
 
+/**
+ * Compose the readable failure one Codex error notification carries: what the
+ * product printed, plus the detail it attached when it attached one.
+ * @param error - `error` field of an error notification.
+ * @returns the text a retry row and the turn's own failure both use.
+ */
+function codexErrorMessage(error: JsonObject | undefined): string {
+  const message = optionalString(error?.message) ?? 'Codex request failed'
+  const details = optionalString(error?.additionalDetails)
+  return details === undefined || details === '' || details === message
+    ? message
+    : `${message} — ${details}`
+}
+
 function stringifyToolResult(value: unknown): string {
   if (typeof value === 'string') return value
   if (value === null || value === undefined) return ''
@@ -454,6 +468,8 @@ export class CodexAppServerProtocol {
   private readonly startedTools = new Set<string>()
   /** Retries this turn has reported so far, so each one numbers its own row. */
   private retryCount = 0
+  /** Last failure notification Codex sent, kept for the turn's own failure text. */
+  private lastError: string | undefined
   private threadId: string | undefined
   private turnId: string | undefined
   private pendingTurnId: string | undefined
@@ -550,7 +566,10 @@ export class CodexAppServerProtocol {
     const terminal = await this.completed.promise.finally(() => { this.turnActive = false })
     const status = terminal.status
     if (status !== 'completed' && status !== 'interrupted') {
-      throw new Error(`federated-harness: Codex turn ended with status ${String(status)}`)
+      // The turn's own failure carries what Codex last said, so a failed turn
+      // reads as the upstream reason rather than a bare status word.
+      throw new Error(`federated-harness: Codex turn ended with status ${String(status)}`
+        + `${this.lastError === undefined ? '' : `: ${this.lastError}`}`)
     }
     return {
       nativeSessionId: threadId,
@@ -846,17 +865,23 @@ export class CodexAppServerProtocol {
       case 'error': {
         // Codex retries a transient upstream failure inside the turn and reports
         // each attempt here, so the retries become rows of their own; a terminal
-        // error (willRetry false) keeps failing the turn through its own path.
-        if (params.willRetry !== true) return
+        // error (willRetry false) fails the turn with the same words.
         const error = object(params.error, 'error notification')
+        const message = codexErrorMessage(error)
+        this.lastError = message
+        if (params.willRetry !== true) return
+        // The product states its own attempt budget in the message
+        // (`Reconnecting... 5/5`); the row shows it as the denominator.
+        const budget = /(\d+)\s*\/\s*(\d+)/u.exec(message)
         this.retryCount += 1
         this.config.emit({
           type: 'model-retry',
           phase: 'scheduled',
           retry: this.retryCount,
           delayMs: 0,
+          ...(budget === null ? {} : { maxRetries: Number(budget[2]) }),
           failure: {
-            message: optionalString(error?.message) ?? 'Codex request failed',
+            message,
             code: 'codex_error',
           },
         })

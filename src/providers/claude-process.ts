@@ -24,7 +24,10 @@ export function claudeSpawnSpec(options: SpawnOptions, graceMs: number): Subproc
   return {
     argv: [options.command, ...options.args],
     cwd: options.cwd,
-    stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' },
+    // stderr carries the CLI's own diagnostics — including the upstream error
+    // text behind each retry — so the provider reads it instead of forwarding
+    // it to the host log.
+    stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 64 * 1024 } },
     graceMs,
     signal: options.signal,
     env: claudeEnvironmentOverlay(options.env),

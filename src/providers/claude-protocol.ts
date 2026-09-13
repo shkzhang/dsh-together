@@ -58,6 +58,8 @@ export class ClaudeMessageMapper {
   private cursorValue = 0
   private sessionIdValue: string | undefined
   private modelValue: string | undefined
+  constructor(private readonly options: { readonly lastProductError?: () => string | undefined } = {}) {}
+
   /** Attempt whose retry wait is still open, so the next message starts it. */
   private pendingRetry: number | undefined
   private chainUuidValue: string | undefined
@@ -139,7 +141,8 @@ export class ClaudeMessageMapper {
           // The product's own attempt numbering rides the reason, while DSH
           // numbers the chain it renders.
           message: `API error (${message.error_status === null ? 'no response' : String(message.error_status)})`
-            + ` · attempt ${String(message.attempt)}/${String(message.max_retries)}`,
+            + ` · attempt ${String(message.attempt)}/${String(message.max_retries)}`
+            + productDetail(this.options.lastProductError),
           code: typeof message.error === 'string' ? message.error : 'api_error',
           ...(message.error_status === null ? {} : { status: message.error_status }),
         },
@@ -292,6 +295,15 @@ export function claudeApiFailure(message: SDKMessage): string | undefined {
  * model the turn was asked for.
  */
 const SYNTHETIC_MODEL = '<synthetic>'
+
+/**
+ * @param read - accessor for the last upstream failure line the CLI printed.
+ * @returns the detail to append to a retry's reason, empty when none is known.
+ */
+function productDetail(read: (() => string | undefined) | undefined): string {
+  const detail = read?.()
+  return detail === undefined || detail === '' ? '' : ` · ${detail}`
+}
 
 /**
  * @param value - model id one SDK message reports.

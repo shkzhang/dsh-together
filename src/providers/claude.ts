@@ -70,6 +70,8 @@ function claudeEffort(value: string | undefined): ClaudeEffort | undefined {
 
 /** Upper bound for one SDK model probe, covering CLI start and the control request. */
 const MODEL_PROBE_TIMEOUT_MS = 30_000
+/** stderr line that carries the upstream failure behind a retry or a refusal. */
+const CLI_ERROR_LINE = /API Error|api_error|selection failed|overloaded|rate limit/iu
 
 /**
  * Build one SDK user message carrying a prompt and any attached images.
@@ -271,6 +273,8 @@ async function dispose(queryHandle: Query | undefined, children: readonly Subpro
 /** Resumable Claude Code provider over the official Agent SDK. */
 export class ClaudeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
+  /** Last upstream failure line the CLI printed, shown with the retry it caused. */
+  private cliError: string | undefined
 
   constructor(
     private readonly ctx: Context,
@@ -344,7 +348,14 @@ export class ClaudeManagedProvider implements HarnessProvider {
     truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
   ): Promise<ClaudeAttempt> {
     const controller = new AbortController()
-    const mapper = new ClaudeMessageMapper()
+    // The CLI prints the upstream failure to stderr before it schedules the
+    // retry, so the retry row carries the concrete error instead of a status.
+    const mapper = new ClaudeMessageMapper({ lastProductError: () => this.cliError })
+    let stderrTail = ''
+    const refreshCliError = (): void => {
+      const line = stderrTail.split('\n').reverse().find(candidate => CLI_ERROR_LINE.test(candidate))
+      if (line !== undefined) this.cliError = line.trim().slice(0, 400)
+    }
     const promptUuid = randomUUID()
     const children: SubprocessHandle[] = []
     let queryHandle: Query | undefined
@@ -396,6 +407,10 @@ export class ClaudeManagedProvider implements HarnessProvider {
       spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
         const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
         children.push(spawned)
+        spawned.stderr?.on('data', (chunk: unknown) => {
+          // A bounded tail: the newest failure line is the one a retry shows.
+          stderrTail = `${stderrTail}${String(chunk)}`.slice(-4_000)
+        })
         return new ManagedClaudeProcess(spawned)
       },
     }
@@ -408,6 +423,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       })
       queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
+        refreshCliError()
         // A gateway rejection is the turn's failure, not an answer: reading it
         // before the mapper keeps the CLI's notice out of the transcript, where
         // it would repeat the failure row word for word.
