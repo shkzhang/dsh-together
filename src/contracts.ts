@@ -9,6 +9,12 @@ export type HarnessId = 'dsh' | 'codex' | 'claude'
 /** Collaboration modes shared by the first Codex and Claude Code adapters. */
 export type HarnessMode = 'default' | 'plan'
 
+/** Unified Harness and mode defaults applied to a Session without sidecar state. */
+export interface NewConversationDefaults {
+  readonly harness: HarnessId
+  readonly mode: HarnessMode
+}
+
 /** Harnesses executed outside the DSH model loop. */
 export type ExternalHarnessId = Exclude<HarnessId, 'dsh'>
 
@@ -298,6 +304,13 @@ export interface HarnessTurnRequest {
   /** Handoff document written for this turn; absent when the product just continues. */
   readonly handoffPath?: string
   readonly binding?: HarnessBinding
+  /**
+   * Newest native item this Session already shows for the bound thread, when
+   * the caller could read it off the transcript. A resumed thread publishes
+   * everything after it, so a conversation that lost events catches up without
+   * repeating what DSH already has.
+   */
+  readonly sync?: { readonly lastItemId?: string }
   readonly signal: AbortSignal
   readonly interaction: HarnessInteractionBridge
   readonly emit: (event: HarnessEvent) => void
@@ -327,4 +340,10 @@ export interface HarnessProvider {
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
   runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult>
+  /**
+   * Stop whatever this provider still drives, called when its registration is
+   * disposed. Stopping DSH has to stop the bound product conversations too, or
+   * a turn keeps running and spending quota with nobody watching it.
+   */
+  dispose?(): Promise<void> | void
 }

@@ -1,5 +1,4 @@
-# Bilingual-pair consistency record: the git blob hash of each side as of the
-# last confirmed-consistent state. The repository pairing gate covers the
-# root documentation corpus, so this plugin-owned note records its own pair.
-2026-09-11-federated-harness-selector.md: b5529dec17db5fc8d37fd8eaaaa5ec38a0c57c13
-2026-09-11-federated-harness-selector.zh.md: 61705d3924efac02b3006b9c75b69b4bd0594214
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-11-federated-harness-selector.md: e575217a7f8da26348eebc199cc31db9e70dad66
+2026-09-11-federated-harness-selector.zh.md: dcd8270b2d2c18eb11980c9568630e70228724eb

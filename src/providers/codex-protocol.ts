@@ -30,6 +30,31 @@ export interface CodexProtocolConfig {
   readonly interaction: HarnessInteractionBridge
   readonly signal: AbortSignal
   readonly emit: (event: HarnessEvent) => void
+  /**
+   * How long the app-server may stay silent while a turn runs before the turn
+   * record is consulted, in milliseconds.
+   */
+  readonly stallMs: number
+  /** Failed record reads that mean the stream is gone, not merely quiet. */
+  readonly streamAttempts: number
+  /** Items a previous connection already delivered, so a reconnected one does not repeat them. */
+  readonly delivered?: readonly string[]
+}
+
+/**
+ * Raised when the app-server stopped answering while a turn was running. The
+ * caller reconnects: the thread record still holds the turn, and DSH must never
+ * wait on a stream that is gone.
+ */
+export class CodexStreamLostError extends Error {
+  /**
+   * @param message - What stopped answering, and for how long.
+   * @param cause - The read failure that proved the stream was gone.
+   */
+  constructor(message: string, override readonly cause?: unknown) {
+    super(message)
+    this.name = 'CodexStreamLostError'
+  }
 }
 
 /** Native identity returned after the app-server turn settles. */
@@ -479,12 +504,25 @@ export class CodexAppServerProtocol {
   private closed = false
   private turnActive = false
   private latestUsage: TokenUsage | undefined
+  /** When the app-server last said anything about the running turn. */
+  private lastActivityAt = Date.now()
+  private watchdog: NodeJS.Timeout | undefined
+  private recovering = false
+  /** Consecutive record reads that failed since the last answered one. */
+  private lostAttempts = 0
+  /**
+   * Items this connection already published, keyed `<item id>:<start|done>`.
+   * A recovery read replays the whole turn record, so it needs to know which of
+   * those facts DSH already has — including the ones a previous connection sent.
+   */
+  private readonly delivered = new Set<string>()
 
   constructor(
     input: Readable,
     output: Writable,
     private readonly config: CodexProtocolConfig,
   ) {
+    for (const key of config.delivered ?? []) this.delivered.add(key)
     this.transport = new JsonRpcLineTransport(input, output)
     this.transport.onNotification((method, params) => { this.onNotification(method, params) })
     this.transport.onRequest((method, params) => this.onRequest(method, params))
@@ -562,8 +600,13 @@ export class CodexAppServerProtocol {
     const turnId = string(turn.id, 'turn id')
     this.commitTurnId(turnId)
     this.turnActive = true
+    this.lastActivityAt = Date.now()
+    this.startWatchdog()
     steering?.(message => this.steer(message))
-    const terminal = await this.completed.promise.finally(() => { this.turnActive = false })
+    const terminal = await this.completed.promise.finally(() => {
+      this.turnActive = false
+      this.stopWatchdog()
+    })
     const status = terminal.status
     if (status !== 'completed' && status !== 'interrupted') {
       // The turn's own failure carries what Codex last said, so a failed turn
@@ -667,13 +710,165 @@ export class CodexAppServerProtocol {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.stopWatchdog()
     if (this.interruptTimer !== undefined) clearTimeout(this.interruptTimer)
     this.interruptTimer = undefined
     this.transport.close()
   }
 
+  /**
+   * Publish what the thread recorded after one item DSH already shows. Called
+   * on a resumed thread: whatever happened while DSH was away — a turn another
+   * client ran, a stream that died, a Session that quit — reaches the
+   * transcript before the next turn adds to it.
+   * @param afterItemId - Newest native item this Session already shows.
+   */
+  async catchUp(afterItemId: string): Promise<void> {
+    const threadId = this.threadId
+    if (threadId === undefined) return
+    const turns = await this.readTurns(threadId, RECOVERY_TURNS_PAGE)
+    if (turns.length === 0) return
+    // The record is newest first; publishing runs oldest first so the
+    // transcript keeps the order the product wrote.
+    const ordered = [...turns].reverse()
+    let passed = false
+    for (const turn of ordered) {
+      const index = turn.items.findIndex(item => item.id === afterItemId)
+      if (index >= 0) {
+        passed = true
+        this.publishRecordedItems({ ...turn, items: turn.items.slice(index + 1) })
+        continue
+      }
+      if (passed) this.publishRecordedItems(turn)
+    }
+    // A marker from another thread proves nothing about this one, so an
+    // unmatched marker publishes nothing rather than repeating the thread.
+  }
+
+  /**
+   * Item keys this connection published. A successor connection seeds itself
+   * with them, so a reconnect never repeats a fact DSH already has.
+   * @returns Delivery keys of every item event this connection emitted.
+   */
+  deliveredKeys(): readonly string[] {
+    return [...this.delivered]
+  }
+
+  /**
+   * Turn this connection is running, as far as it got to know it.
+   * @returns The committed or early-notified turn id, when there is one.
+   */
+  activeTurnId(): string | undefined {
+    return this.turnId ?? this.pendingTurnId
+  }
+
+  /**
+   * Publish the items of one recorded turn that this connection never
+   * delivered. The record is the product's own account, so it is what a
+   * transcript that missed events catches up on.
+   * @param turn - Turn as the app-server's history reported it.
+   */
+  publishRecordedItems(turn: CodexTurnSnapshot): void {
+    for (const item of turn.items) {
+      for (const event of codexItemEvents(item)) {
+        const key = deliveredKey(event)
+        if (key === undefined || this.delivered.has(key)) continue
+        this.delivered.add(key)
+        this.config.emit(event)
+      }
+    }
+  }
+
+  /**
+   * Follow one turn through the thread record until it ends. Used after a
+   * reconnect, where the record is the only account of a turn whose live
+   * stream is gone.
+   * @param turnId - Turn the lost connection reported, when it got that far.
+   * @param options - Poll interval and how long the follow may last.
+   * @returns The status the record ended with, or `unknown` at the deadline.
+   */
+  async follow(
+    turnId: string | undefined,
+    options: { readonly pollMs: number; readonly deadlineMs: number },
+  ): Promise<{ readonly status: CodexFollowedStatus; readonly turnId: string | undefined }> {
+    const threadId = this.threadId
+    if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
+    const deadline = Date.now() + options.deadlineMs
+    let current: CodexTurnSnapshot | undefined
+    for (;;) {
+      const turns = await this.readTurns(threadId, RECOVERY_TURNS_PAGE)
+      const found = turnId === undefined ? turns[0] : turns.find(turn => turn.id === turnId)
+      if (found !== undefined) {
+        current = found
+        this.publishRecordedItems(found)
+        if (found.status !== 'inProgress') {
+          return { status: codexFollowedStatus(found.status), turnId: found.id }
+        }
+      }
+      if (Date.now() >= deadline) return { status: 'unknown', turnId: current?.id ?? turnId }
+      await delay(options.pollMs)
+    }
+  }
+
+  /**
+   * Keep one timer that notices an app-server which stopped talking while a
+   * turn still runs. A record read stays available even then, so DSH catches up
+   * on items that never arrived instead of waiting on a stream that is gone.
+   */
+  private startWatchdog(): void {
+    this.watchdog ??= setInterval(() => { void this.recoverFromStream() }, this.config.stallMs)
+    this.watchdog.unref?.()
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdog !== undefined) clearInterval(this.watchdog)
+    this.watchdog = undefined
+  }
+
+  /**
+   * Re-read the running turn after the stream went quiet: publish what this
+   * connection never delivered and settle the turn when the record already
+   * ended. Reads that keep failing mean the stream is gone, which the turn then
+   * reports as {@link CodexStreamLostError} instead of waiting forever.
+   */
+  private async recoverFromStream(): Promise<void> {
+    if (this.closed || this.recovering || !this.turnActive) return
+    if (Date.now() - this.lastActivityAt < this.config.stallMs) return
+    const threadId = this.threadId
+    if (threadId === undefined) return
+    this.recovering = true
+    try {
+      const turns = await this.readTurns(threadId, RECOVERY_TURNS_PAGE)
+      this.lastActivityAt = Date.now()
+      this.lostAttempts = 0
+      const current = this.currentRecordedTurn(turns)
+      if (current === undefined) return
+      this.publishRecordedItems(current)
+      if (current.status !== 'inProgress') this.completed.resolve({ id: current.id, status: current.status })
+    } catch (error: unknown) {
+      this.lostAttempts += 1
+      if (this.lostAttempts < this.config.streamAttempts) return
+      this.completed.reject(new CodexStreamLostError(
+        `federated-harness: the Codex app-server stopped answering mid-turn after `
+        + `${Math.round((Date.now() - this.lastActivityAt) / 1000)}s: `
+        + `${error instanceof Error ? error.message : String(error)}`,
+        error,
+      ))
+    } finally {
+      this.recovering = false
+    }
+  }
+
+  /** The recorded turn this connection runs, or the newest one it never saw. */
+  private currentRecordedTurn(turns: readonly CodexTurnSnapshot[]): CodexTurnSnapshot | undefined {
+    const id = this.turnId ?? this.pendingTurnId
+    if (id === undefined) return turns[0]
+    return turns.find(turn => turn.id === id)
+  }
+
   private nextCursor(): void {
     this.cursor += 1
+    this.lastActivityAt = Date.now()
   }
 
   private validateIds(params: JsonObject): void {
@@ -705,6 +900,7 @@ export class CodexAppServerProtocol {
     const itemId = string(params.itemId, 'approval item id')
     if (this.startedTools.has(itemId)) return
     this.startedTools.add(itemId)
+    this.delivered.add(`${itemId}:start`)
     this.config.emit({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
   }
 
@@ -776,9 +972,11 @@ export class CodexAppServerProtocol {
           : `codex.${String(params.namespace)}.${String(params.tool)}`
         if (!this.startedTools.has(callId)) {
           this.startedTools.add(callId)
+          this.delivered.add(`${callId}:start`)
           this.config.emit({ type: 'tool-started', id: callId, name, arguments: params.arguments })
         }
         const output = 'This managed Codex adapter cannot execute host-supplied dynamic tools. Use an attached native host provider for desktop capabilities.'
+        this.delivered.add(`${callId}:done`)
         this.config.emit({ type: 'tool-completed', id: callId, output, isError: true })
         return { success: false, contentItems: [{ type: 'inputText', text: output }] }
       }
@@ -808,6 +1006,7 @@ export class CodexAppServerProtocol {
     if (mapped?.type !== 'tool-started') return
     if (this.startedTools.has(mapped.id)) return
     this.startedTools.add(mapped.id)
+    this.delivered.add(`${mapped.id}:start`)
     this.config.emit(mapped)
   }
 
@@ -815,6 +1014,7 @@ export class CodexAppServerProtocol {
     const id = typeof item.id === 'string' ? item.id : ''
     const content = assistantContent(item, this.accumulated.get(id))
     if (content !== undefined && id !== '') {
+      this.delivered.add(`${id}:done`)
       this.config.emit({
         type: 'assistant',
         id,
@@ -827,7 +1027,10 @@ export class CodexAppServerProtocol {
       return
     }
     const mapped = codexToolCompleted(item)
-    if (mapped !== undefined) this.config.emit(mapped)
+    if (mapped?.type === 'tool-completed') {
+      this.delivered.add(`${mapped.id}:done`)
+      this.config.emit(mapped)
+    }
   }
 
   private onNotification(method: string, params: JsonObject): void {
@@ -910,5 +1113,40 @@ export class CodexAppServerProtocol {
 export function codexCallId(nativeId: string): ToolCallId {
   return ToolCallId(`codex:${nativeId}`)
 }
+
+/** How a followed turn ended, as the thread record reports it. */
+export type CodexFollowedStatus = 'completed' | 'interrupted' | 'failed' | 'unknown'
+
+function codexFollowedStatus(status: string): CodexFollowedStatus {
+  if (status === 'interrupted') return 'interrupted'
+  if (status === 'failed') return 'failed'
+  return 'completed'
+}
+
+/** Delivery key of one item event: one start and one completion per native item. */
+function deliveredKey(event: HarnessEvent): string | undefined {
+  switch (event.type) {
+    case 'tool-started':
+      return `${event.id}:start`
+    case 'tool-completed':
+      return `${event.id}:done`
+    case 'assistant':
+      return `${event.id}:done`
+    default:
+      return undefined
+  }
+}
+
+/** Record entries one read asks for; the running turn is among the newest. */
+const RECOVERY_TURNS_PAGE = 4
+
+/** Wait between thread-record reads of a followed turn. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
 /** Time an interrupted turn may take to report its own terminal state. */
 const INTERRUPT_GRACE_MS = 5_000

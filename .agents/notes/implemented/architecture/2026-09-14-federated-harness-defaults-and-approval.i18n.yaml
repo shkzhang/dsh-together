@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-14-federated-harness-defaults-and-approval.md: 68f05af9d0f1cf00cdbc19bf10d8e029e70e2b31
+2026-09-14-federated-harness-defaults-and-approval.zh.md: 31213d2b16eb58efa0cbe25c3383d5717eb389b7

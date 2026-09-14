@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import type { SubprocessHandle, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { codexModelsFromList } from '../catalog.ts'
 import type {
@@ -14,7 +14,8 @@ import type {
 } from '../contracts.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
-import { CodexAppServerProtocol, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
+import { CodexAppServerProtocol, CodexStreamLostError, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
+import type { CodexProtocolResult } from './codex-protocol.ts'
 
 interface CodexManifest {
   readonly bin: { readonly codex: string }
@@ -37,6 +38,18 @@ export interface CodexProviderConfig {
    * the turn for us and the app-server still serves the turn's record.
    */
   readonly attachedOwner?: boolean
+  /**
+   * How long the app-server may stay silent mid-turn before the turn record is
+   * consulted, in milliseconds. A quiet app-server is normal while a native
+   * tool runs, so the read is a catch-up, not a failure.
+   */
+  readonly stallMs: number
+  /** Failed record reads that mean the stream is gone rather than quiet. */
+  readonly streamAttempts: number
+  /** How long a reconnected app-server may follow a turn record before giving up. */
+  readonly recoverDeadlineMs: number
+  /** Wait between record reads of a followed turn, in milliseconds. */
+  readonly recoverPollMs: number
   readonly disposeGraceMs: number
 }
 
@@ -63,11 +76,17 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
 
 let bin: string | undefined
 
-/** Turn one provider-level home setting into the child process environment. */
+/**
+ * Turn one provider-level home setting into the child process environment.
+ * DSH Desktop hosts the harness inside Electron, where `process.execPath` is
+ * the Electron helper: it executes the Codex Node shim only in Node mode, so
+ * every managed Codex child needs that mode spelled out there.
+ */
 function spawnEnv(config: CodexProviderConfig): Record<string, string> {
-  return config.home === undefined
+  const env = config.home === undefined
     ? config.env
     : { ...config.env, CODEX_HOME: config.home }
+  return process.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' }
 }
 
 /**
@@ -100,7 +119,7 @@ function codexArgv(): string[] {
   return [process.execPath, bin, 'app-server', '--stdio']
 }
 
-async function dispose(protocol: CodexAppServerProtocol, child: SubprocessHandle): Promise<void> {
+async function stopAppServer(protocol: CodexAppServerProtocol, child: SubprocessHandle): Promise<void> {
   protocol.close()
   try {
     child.stdin?.end()
@@ -115,9 +134,51 @@ async function dispose(protocol: CodexAppServerProtocol, child: SubprocessHandle
 /** Upper bound for one native model probe, covering app-server start and `model/list`. */
 const MODEL_PROBE_TIMEOUT_MS = 30_000
 
+/** Stderr tail kept from a probe, where the app-server states its own refusal. */
+const MODEL_PROBE_STDERR_BYTES = 4_000
+
+/** What a probe collected from its app-server child while it ran. */
+interface ModelProbeFacts {
+  stderr: string
+  exit: SubprocessOutcome | undefined
+  timedOut: boolean
+}
+
+/**
+ * Explain a probe that produced no catalog. The JSON-RPC transport reports only
+ * that its input closed, so the child's stderr and exit facts — the app-server's
+ * own account of why it stopped — are what the message has to carry instead.
+ * @param cause - The failure the transport reported.
+ * @param facts - What the probe collected from the child.
+ * @returns The failure to raise, naming the timeout, the exit, and the stderr.
+ */
+function describeProbeFailure(cause: unknown, facts: ModelProbeFacts): Error {
+  const detail = facts.stderr.trim()
+  const parts = [
+    facts.timedOut
+      ? `federated-harness: Codex model probe produced no catalog within ${MODEL_PROBE_TIMEOUT_MS / 1_000}s`
+      : `federated-harness: Codex model probe produced no catalog: ${cause instanceof Error ? cause.message : String(cause)}`,
+    ...(facts.exit === undefined
+      ? []
+      : [facts.exit.signal === null
+          ? `app-server exited with code ${facts.exit.exitCode ?? 'unknown'}`
+          : `app-server was killed by ${facts.exit.signal}`]),
+    ...(detail === '' ? [] : [`app-server stderr: ${detail}`]),
+  ]
+  return new Error(parts.join('; '))
+}
+
+/** One app-server process this provider is currently driving, with its stream. */
+interface LiveTurn {
+  readonly protocol: CodexAppServerProtocol
+  readonly child: SubprocessHandle
+}
+
 /** Persistent-thread Codex provider over one managed app-server process per turn. */
 export class CodexManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
+  /** Turns this provider drives, so DSH quitting stops every one of them. */
+  private readonly live = new Set<LiveTurn>()
 
   constructor(
     private readonly ctx: Context,
@@ -128,13 +189,32 @@ export class CodexManagedProvider implements HarnessProvider {
 
   /** Read the signed-in account's Codex model catalog from the app server. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
+    const facts: ModelProbeFacts = { stderr: '', exit: undefined, timedOut: false }
+    try {
+      return await this.probeModels(facts)
+    } catch (error: unknown) {
+      throw describeProbeFailure(error, facts)
+    }
+  }
+
+  /**
+   * Run one app-server probe for the catalog.
+   * @param facts - Collector the caller reads once this probe fails.
+   * @returns The signed-in account's model catalog.
+   * @throws when the app-server stops before answering `model/list`.
+   */
+  private async probeModels(facts: ModelProbeFacts): Promise<readonly HarnessModelInfo[]> {
+    const timeout = AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS)
     const child = this.ctx.subprocess.spawn({
       argv: codexArgv(),
       cwd: process.cwd(),
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,
       env: spawnEnv(this.config),
-      signal: AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS),
+      signal: timeout,
+    })
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      facts.stderr = `${facts.stderr}${String(chunk)}`.slice(-MODEL_PROBE_STDERR_BYTES)
     })
     const transport = new JsonRpcLineTransport(
       child.stdout as NonNullable<SubprocessHandle['stdout']>,
@@ -150,6 +230,7 @@ export class CodexManagedProvider implements HarnessProvider {
       await transport.flush()
       return codexModelsFromList(await transport.request('model/list', {}))
     } finally {
+      facts.timedOut = timeout.aborted
       transport.close()
       try {
         child.stdin?.end()
@@ -158,7 +239,7 @@ export class CodexManagedProvider implements HarnessProvider {
       }
       child.terminate()
       await child.waitForExit().catch(() => {})
-      await child.done.catch(() => {})
+      facts.exit = await child.done.catch(() => undefined)
     }
   }
 
@@ -184,8 +265,12 @@ export class CodexManagedProvider implements HarnessProvider {
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         ...(request.binding === undefined ? {} : { binding: request.binding }),
+        stallMs: this.config.stallMs,
+        streamAttempts: this.config.streamAttempts,
       },
     )
+    const live: LiveTurn = { protocol, child }
+    this.live.add(live)
     const onAbort = (): void => { protocol.interrupt() }
     request.signal.addEventListener('abort', onAbort, { once: true })
     child.stderr?.on('data', (chunk: Buffer | string) => {
@@ -199,12 +284,27 @@ export class CodexManagedProvider implements HarnessProvider {
         if (owned === undefined) throw describeStartFailure(error, request.binding)
         return owned
       }
+      // A resumed thread may hold turns this Session never saw; publishing them
+      // first is what keeps the Codex conversation and the DSH transcript the
+      // same story after a crash, a quit, or another client's turn.
+      if (request.binding !== undefined && request.sync?.lastItemId !== undefined) {
+        await protocol.catchUp(request.sync.lastItemId)
+      }
       // An edited message replaces the turn it rewrote instead of stacking on
       // top of it, so the product's next request cannot see both.
       if (request.replacesTurnId !== undefined && request.binding !== undefined) {
         await protocol.revert(request.binding.nativeSessionId, request.replacesTurnId)
       }
-      const result = await protocol.run(request.prompt, request.images, request.steering)
+      let result: CodexProtocolResult
+      try {
+        result = await protocol.run(request.prompt, request.images, request.steering)
+      } catch (error: unknown) {
+        // A stream that stopped answering is recoverable: the thread record
+        // still holds the turn, so the conversation reconnects instead of
+        // failing on an app-server that is already gone.
+        if (!(error instanceof CodexStreamLostError)) throw error
+        return await this.reconnect(request, protocol, error)
+      }
       return {
         status: result.status,
         binding: {
@@ -218,7 +318,105 @@ export class CodexManagedProvider implements HarnessProvider {
       }
     } finally {
       request.signal.removeEventListener('abort', onAbort)
-      await dispose(protocol, child)
+      this.live.delete(live)
+      await stopAppServer(protocol, child)
+    }
+  }
+
+  /**
+   * Stop every turn this provider still owns. DSH quitting must not leave a
+   * bound Codex conversation running in the background: the turn stops with the
+   * Session that asked for it, and the thread record keeps what it had reached.
+   */
+  async dispose(): Promise<void> {
+    const live = [...this.live]
+    this.live.clear()
+    await Promise.all(live.map(async turn => {
+      turn.protocol.interrupt()
+      await stopAppServer(turn.protocol, turn.child)
+    }))
+  }
+
+  /**
+   * Reconnect after the app-server stopped answering mid-turn. A fresh
+   * app-server resumes the same thread, and the turn record carries every fact
+   * the lost stream never delivered — so a turn that is still running stays
+   * visible, and one that already ended settles instead of hanging.
+   * @param request - The turn that lost its stream.
+   * @param lost - The protocol whose stream died, source of what it delivered.
+   * @param cause - Failure to raise when the record cannot be followed.
+   * @returns The followed turn's outcome and the updated thread binding.
+   */
+  private async reconnect(
+    request: HarnessTurnRequest,
+    lost: CodexAppServerProtocol,
+    cause: CodexStreamLostError,
+  ): Promise<HarnessTurnResult> {
+    const binding = request.binding
+    if (binding === undefined) throw cause
+    this.ctx.logger.warn(
+      'federated-harness: reconnecting Codex thread %s after the app-server stopped answering',
+      binding.nativeSessionId,
+    )
+    request.emit({
+      type: 'status',
+      status: 'reconnect',
+      detail: `Codex stream lost; resuming thread ${binding.nativeSessionId}`,
+    })
+    const child = this.ctx.subprocess.spawn({
+      argv: codexArgv(),
+      cwd: request.cwd,
+      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+      graceMs: this.config.disposeGraceMs,
+      env: spawnEnv(this.config),
+      signal: request.signal,
+    })
+    const protocol = new CodexAppServerProtocol(
+      child.stdout as NonNullable<SubprocessHandle['stdout']>,
+      child.stdin as NonNullable<SubprocessHandle['stdin']>,
+      {
+        cwd: request.cwd,
+        mode: request.mode,
+        permission: request.permission,
+        interaction: request.interaction,
+        signal: request.signal,
+        emit: request.emit,
+        ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
+        ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
+        binding,
+        stallMs: this.config.stallMs,
+        streamAttempts: this.config.streamAttempts,
+        // The lost connection's own record of what it published, so the
+        // catch-up read repeats nothing DSH already shows.
+        delivered: lost.deliveredKeys(),
+      },
+    )
+    const live: LiveTurn = { protocol, child }
+    this.live.add(live)
+    try {
+      await protocol.initialize()
+      const followed = await protocol.follow(lost.activeTurnId(), {
+        pollMs: this.config.recoverPollMs,
+        deadlineMs: this.config.recoverDeadlineMs,
+      })
+      if (followed.status === 'unknown') throw cause
+      if (followed.status === 'failed') {
+        throw new Error(`federated-harness: the Codex turn ${followed.turnId ?? 'unknown'} failed while reconnecting`)
+      }
+      return {
+        status: followed.status === 'interrupted' ? 'interrupted' : 'completed',
+        binding: {
+          nativeSessionId: binding.nativeSessionId,
+          ...(followed.turnId === undefined ? {} : { turnId: followed.turnId }),
+          cursor: binding.cursor,
+          updatedAt: new Date().toISOString(),
+          ...(binding.model === undefined ? {} : { model: binding.model }),
+          ...(binding.transcriptPath === undefined ? {} : { transcriptPath: binding.transcriptPath }),
+        },
+      }
+    } finally {
+      this.live.delete(live)
+      await stopAppServer(protocol, child)
     }
   }
 

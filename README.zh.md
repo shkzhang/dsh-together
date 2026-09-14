@@ -55,7 +55,7 @@ dsh --profile web
 
 模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
-Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块，因此选择 Harness 就等于选择可用的模型集合。在任意一行的滑块上做一次手势，即可同时选中该模型与该档强度，模型和思考强度不必分两次操作。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行会把预览中的 Harness、模式和该模型一起提交；释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。
@@ -83,8 +83,9 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 - id: federated-harness
   name: dsh-federated-harness
   config:
-    defaultHarness: dsh
-    defaultMode: default
+    newConversation:
+      harness: dsh
+      mode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
     modelProbeTtlMs: 300000
@@ -109,8 +110,10 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
-| `defaultHarness` | `dsh` | Session 初始路由：`dsh`、`codex` 或 `claude` |
-| `defaultMode` | `default` | 初始协作模式：`default` 或 `plan` |
+| `newConversation.harness` | `dsh` | Session 初始路由：`dsh`、`codex` 或 `claude` |
+| `newConversation.mode` | `default` | 初始协作模式：`default` 或 `plan` |
+| `defaultHarness` | — | `newConversation.harness` 的兼容别名 |
+| `defaultMode` | — | `newConversation.mode` 的兼容别名 |
 | `handoffRoot` | `.dsh/handoffs` | 交接文件和状态文件所属的绝对路径或工作区相对路径 |
 | `maxHistoryMessages` | `200` | 一个交接文件中最多复制的既有 DSH 模型历史消息数 |
 | `modelProbeTtlMs` | `300000` | 探测到的原生模型目录保持新鲜的毫秒数 |
@@ -122,6 +125,10 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `codex.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `codex.home` | 用户默认 | 托管进程使用的隔离 `CODEX_HOME`；DSH 因而拥有独立会话，不会被其他 Codex 客户端阻塞 |
 | `codex.attachedOwner` | `true` | 当某个 Codex 客户端已持有会话时，通过其本机 IPC router 请该客户端执行本轮，DSH 无需第二个 writer 也能继续写入 |
+| `codex.stallMs` | `60000` | app-server 在轮次中途静默多久之后，DSH 转去读取轮次记录 |
+| `codex.streamAttempts` | `3` | 连续多少次记录读取失败即可判定 Codex 流已丢失，而不只是安静 |
+| `codex.recoverDeadlineMs` | `600000` | 重连后的 app-server 跟随某条轮次记录的最长时间，超时即报流已丢失 |
+| `codex.recoverPollMs` | `1000` | 重连期间两次轮次记录读取之间的等待 |
 | `claude.enabled` | `true` | subprocess 服务可用时注册 Claude Code |
 | `claude.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `claude.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
@@ -129,7 +136,11 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
 
+统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
+
 外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills、hooks 和 MCP 配置继续由产品负责；此 Bundle 不会复制或改写它们。
+
+轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 
 ### DSH 客户端会收到什么
 
@@ -144,7 +155,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 -----
 
 
-会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。审查器根据申请、门控交上来的参数、最近的对话以及本次会话此前的结论作答；它的结论直接画在被拦下的那张工具卡片里——先显示审查中，再在该次调用的输出之上显示结论、风险、模型与理由——而不是卡片旁单独一行。
+会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。设置编辑只有在显式点击「保存」且成功后才离开草稿；「恢复全部默认值」也只修改草稿。审查器根据申请、门控交上来的参数、最近的对话以及本次会话此前的结论作答；它的结论直接画在被拦下的那张工具卡片里——先显示审查中，再在该次调用的输出之上显示结论、风险、模型与理由——而不是卡片旁单独一行。
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -186,6 +197,8 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 - [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md)——归属、事件投影、替代方案与扩展路径。
 - [同轮引导决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md)——每轮的 steering 接缝及其 inbox 回退。
 - [共享会话决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md)——向其他 Codex 客户端已经持有的会话写入。
+- [默认值与审批设置决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md)——统一新对话默认值与审批设置的显式持久化。
+- [流恢复决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md)——为什么安静的 Codex 流要读它自己的轮次记录、丢失的流如何重连，以及停止 DSH 对已绑定对话做了什么。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
@@ -231,6 +244,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **仅同步从 DSH 发起的轮次**——Bundle 会同步从 DSH 启动的轮次，但不会 tail 或导入在原生客户端中独立创建的轮次。
 - **没有 Codex Desktop owner**——Codex 使用受管 CLI app-server；Desktop computer use 需要未来的 `attached-native-host` 提供方。
 - **正文流式、reasoning 后置**——原生文本 delta 以 DSH 临时 live chunk 发布，产品落定的 assistant 消息会替换它；reasoning 文本与工具项仍只在产品落定后出现。
+- **未收尾的调用会扣住它之后的内容**——投影保证每个调用与其结果相邻，因此当更早的调用仍未拿到结果时，产品报告的叙述文本、后续调用或引导消息都会等该调用收尾后才进入对话记录。等待期间文本 delta 仍照常流式显示。
 - **图片路径不是持久 attachment**——Codex image item 会保留保存路径与元数据，但不会被接纳进 DSH attachment store。
 - **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片；仅产品自有的工具回退到通用卡片。
 - **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。

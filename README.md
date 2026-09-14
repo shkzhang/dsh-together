@@ -55,7 +55,7 @@ Run one of these commands from the DSH composer. The selection applies to the ne
 
 Use `@native` as the model argument to clear an explicit external override and return to the provider's native default.
 
-The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, the level its slider currently points at, and an inline slider over the effort levels that model advertises, so choosing a Harness is what chooses the models on offer. One gesture on any row's slider selects that model and that level together, so a model and its reasoning effort never take two trips through the card. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
+The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, the level its slider currently points at, and an inline slider over the effort levels that model advertises. Clicking a Harness or mode changes only the card's local preview; it does not submit a route change. Clicking a model row commits the previewed Harness and mode with that model, while releasing or confirming an effort slider commits the previewed Harness, mode, model, and effort together. Closing the card or pressing Escape discards an uncommitted preview. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
 When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
 
 External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again.
@@ -83,8 +83,9 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 - id: federated-harness
   name: dsh-federated-harness
   config:
-    defaultHarness: dsh
-    defaultMode: default
+    newConversation:
+      harness: dsh
+      mode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
     modelProbeTtlMs: 300000
@@ -109,8 +110,10 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `defaultHarness` | `dsh` | Initial Session route: `dsh`, `codex`, or `claude` |
-| `defaultMode` | `default` | Initial collaboration mode: `default` or `plan` |
+| `newConversation.harness` | `dsh` | Initial Session route: `dsh`, `codex`, or `claude` |
+| `newConversation.mode` | `default` | Initial collaboration mode: `default` or `plan` |
+| `defaultHarness` | — | Accepted alias for `newConversation.harness` |
+| `defaultMode` | — | Accepted alias for `newConversation.mode` |
 | `handoffRoot` | `.dsh/handoffs` | Absolute or workspace-relative owner of handoff and state files |
 | `maxHistoryMessages` | `200` | Maximum prior DSH model-history messages copied into one handoff |
 | `modelProbeTtlMs` | `300000` | Milliseconds a probed native model catalog stays fresh |
@@ -122,6 +125,10 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `codex.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
 | `codex.home` | user default | Isolated `CODEX_HOME` for managed processes; DSH keeps its own threads, so another Codex client never blocks a turn |
 | `codex.attachedOwner` | `true` | Ask the Codex client that already owns a thread to run the turn over its local IPC router, so DSH keeps writing without a second writer |
+| `codex.stallMs` | `60000` | How long the app-server may stay silent mid-turn before DSH reads the turn record |
+| `codex.streamAttempts` | `3` | Failed record reads in a row that mean the Codex stream is lost rather than quiet |
+| `codex.recoverDeadlineMs` | `600000` | How long a reconnected app-server may follow one turn record before the turn reports the stream as lost |
+| `codex.recoverPollMs` | `1000` | Wait between turn-record reads while reconnecting |
 | `claude.enabled` | `true` | Register Claude Code when the subprocess service is available |
 | `claude.model` | native setting | Optional non-empty native model override |
 | `claude.effort` | native setting | Optional native reasoning effort override |
@@ -129,7 +136,11 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `claude.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
 | `*.disposeGraceMs` | `3000` | Grace between managed process termination tiers |
 
+Use `newConversation` as the unified default object. When both forms provide a value, the corresponding `newConversation` field takes precedence.
+
 An external default must have its provider enabled. The Profile must provide `ctx.subprocess` before an external provider becomes selectable. Native authentication, product homes, settings, project instructions, Skills, hooks, and MCP configuration remain product-owned; this Bundle does not copy or rewrite them.
+
+A Codex app-server that stops answering mid-turn is recovered instead of waited on. DSH reads the thread record the app-server still serves, publishes the facts the Session never received, and settles the turn when that record already ended; when the reads themselves fail, a fresh app-server resumes the thread and follows the record to its end. Disposing the plugin interrupts and terminates every turn it still drives, so quitting DSH stops the bound conversation. A resumed thread publishes what happened while DSH was away before the next turn adds to it, which keeps the Codex transcript and the DSH Session the same story.
 
 ### What DSH clients receive
 
@@ -144,7 +155,7 @@ If a provider fails after a native tool starts, the projector writes an error re
 -----
 
 
-The Session's own permission control owns the sandbox mode and approval policy every route runs under. The router translates them for Codex (`sandboxPolicy` and `approvalPolicy` restated on every `turn/start`) and for Claude Code (its permission mode, with the write tools removed outright in a read-only Session), and an approval ask always comes back to DSH. A Session whose preset names auto approval answers those asks with the plugin's own reviewer, configured under Settings → Auto approval: model, system prompt, allow list, deny list, and review budget. That reviewer decides on the ask, the arguments a gate hands over, the recent conversation, and this Session's earlier verdicts, and its decision renders inside the card that was held back — pending first, then the verdict with risk, model, and reason above that call's output — rather than as a row beside it.
+The Session's own permission control owns the sandbox mode and approval policy every route runs under. The router translates them for Codex (`sandboxPolicy` and `approvalPolicy` restated on every `turn/start`) and for Claude Code (its permission mode, with the write tools removed outright in a read-only Session), and an approval ask always comes back to DSH. A Session whose preset names auto approval answers those asks with the plugin's own reviewer, configured under Settings → Auto approval: model, system prompt, allow list, deny list, and review budget. Edits stay local to the settings draft until the explicit Save action succeeds; Restore all defaults also changes only that draft. That reviewer decides on the ask, the arguments a gate hands over, the recent conversation, and this Session's earlier verdicts, and its decision renders inside the card that was held back — pending first, then the verdict with risk, model, and reason above that call's output — rather than as a row beside it.
 <a id="understand-the-implementation"></a>
 ## Understand the Implementation
 
@@ -186,6 +197,8 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 - [Architecture decision](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md) — ownership, event projection, alternatives, and extension path.
 - [Mid-turn steering decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md) — the per-turn steering seam and its inbox fallback.
 - [Shared-thread decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md) — writing to a thread another Codex client already owns.
+- [Defaults and approval-settings decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md) — unified new-conversation defaults and explicit approval-settings persistence.
+- [Stream-recovery decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md) — why a quiet Codex stream is read from its own turn record, how a lost one reconnects, and what stopping DSH does to bound conversations.
 - [Source entry](src/index.ts) — configuration schema and provider composition.
 - [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
 - [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
@@ -231,6 +244,7 @@ These limits describe the current managed-provider implementation.
 - **DSH-originated turns only** — the Bundle synchronizes turns started from DSH and does not tail or import turns created independently in native clients.
 - **No Codex Desktop owner** — Codex uses the managed CLI app-server; Desktop computer use requires a future `attached-native-host` provider.
 - **Text streams, reasoning settles late** — native text deltas publish as transient DSH live chunks that the settled assistant message replaces, while reasoning text and tool items appear once the product settles them.
+- **An open call holds the facts behind it** — the projection keeps every call adjacent to its own result, so narration, a further call, or a steered message that a product reports while an earlier call still owes a result reaches the transcript only after that call settles. Live text deltas still stream while it waits.
 - **Image paths are not durable attachments** — Codex image items retain saved paths and metadata but are not admitted into the DSH attachment store.
 - **Mapped tool cards** — native tools map onto DSH's own `bash`, `read`, `edit`, `write`, `grep`, `glob`, `web_search`, and `web_fetch` cards, and Codex file changes render as the diff card; product-only tools fall back to a generic card.
 - **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.

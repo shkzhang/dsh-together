@@ -27,7 +27,14 @@ interface ToolTrace {
   readonly name: string
   readonly arguments: string
   readonly callSeq: SessionSeq
+  /** When the call opened, so a call the product never answers can be released. */
+  readonly openedAt: number
 }
+
+/** One product fact held back until the calls above it have settled. */
+type WithheldEntry =
+  | { readonly kind: 'event'; readonly event: HarnessEvent }
+  | { readonly kind: 'steer'; readonly message: UserMessage }
 
 /** Optional publication hook for transient live-assistant frames. */
 export interface DshTurnProjectorOptions {
@@ -38,6 +45,12 @@ export interface DshTurnProjectorOptions {
    * beside it. An edit passes the range its previous turn occupied.
    */
   readonly replaceRange?: EditableRange
+  /**
+   * How long a call may stay open after the product reported a later fact, in
+   * milliseconds; see {@link DshTurnProjector.releaseStalledCalls}. Absent means
+   * {@link DEFAULT_STALLED_CALL_MS}.
+   */
+  readonly stalledCallMs?: number
 }
 
 function json(value: unknown): string {
@@ -47,6 +60,14 @@ function json(value: unknown): string {
     return JSON.stringify({ unrenderable: String(value) })
   }
 }
+
+/**
+ * Default grace for a call the product never answered while it kept reporting
+ * later facts. Long enough that a tool still running — which is silent — is
+ * never touched, short enough that a dropped result cannot outlive a person's
+ * patience.
+ */
+export const DEFAULT_STALLED_CALL_MS = 120_000
 
 /**
  * Rewrite Codex's citation directives and local-path links into inline-code
@@ -125,10 +146,25 @@ export class DshTurnProjector {
   private stepUsage: HarnessAssistantEvent['usage']
   private readonly representedCalls = new Set<string>()
   private readonly tools = new Map<string, ToolTrace>()
+  /**
+   * Native calls whose result already reached the transcript. Two sources
+   * report a call (the product's own item stream and the approval bridge), so a
+   * replayed start can arrive after its result; reopening it there would leave
+   * a call nothing ever answers and hold the rest of the turn back forever.
+   */
+  private readonly settledCalls = new Set<string>()
+  /** Facts the product reported after the oldest open call opened. */
+  private newerFacts = 0
+  /** Newest native item this projector published, for a resume that catches up. */
+  private lastNativeItemId: string | undefined
+  /** Facts that arrived while a call still owed its result; see {@link withhold}. */
+  private readonly withheld: WithheldEntry[] = []
   private liveAttempt: LlmAttemptId | undefined
   private liveRevision = 0
   private liveIndex = 0
   private lastAssistantSeq: SessionSeq | undefined
+  /** Grace for a call the product never answered; see {@link releaseStalledCalls}. */
+  private readonly stalledCallMs: number
   /** Retry chain this turn reports its product's own model-request retries on. */
   private retryId: string | undefined
   /** Attempts this chain has recorded, numbered by DSH rather than the product. */
@@ -144,6 +180,7 @@ export class DshTurnProjector {
   ) {
     this.step = firstStep
     this.replaceRange = options.replaceRange
+    this.stalledCallMs = options.stalledCallMs ?? DEFAULT_STALLED_CALL_MS
   }
 
   /**
@@ -214,8 +251,101 @@ export class DshTurnProjector {
     }
   }
 
-  /** Apply one provider event synchronously in native order. */
+  /**
+   * Apply one provider event in native order, holding back the facts that would
+   * split a call from its result.
+   * @param event - product event in the order the product reported it.
+   */
   accept(event: HarnessEvent): void {
+    this.releaseStalledCalls()
+    if (this.withhold(event)) return
+    this.apply(event)
+  }
+
+  /**
+   * Newest native item this projector published, and the calls still open.
+   * A resume uses it to replay only what DSH never projected.
+   * @returns Progress facts for the caller's own durable record.
+   */
+  progress(): { readonly lastNativeItemId?: string; readonly openCalls: number } {
+    return {
+      ...(this.lastNativeItemId === undefined ? {} : { lastNativeItemId: this.lastNativeItemId }),
+      openCalls: this.tools.size,
+    }
+  }
+
+  /**
+   * Release a call the product never answered once later facts prove it moved
+   * on. A call and its result are one pair, so the missing result becomes a
+   * visible failure row instead of an open call that holds every later fact
+   * back — the state where a product that keeps working stays invisible.
+   */
+  private releaseStalledCalls(): void {
+    if (this.tools.size === 0 || this.newerFacts === 0) return
+    const now = Date.now()
+    for (const [nativeId, tool] of this.tools) {
+      if (now - tool.openedAt < this.stalledCallMs) continue
+      this.appendToolResult(tool, {
+        type: 'tool-completed',
+        id: nativeId,
+        output: 'External Harness stopped reporting this call while the turn continued; '
+          + 'its result never reached DSH.',
+        isError: true,
+      })
+      this.settleCall(nativeId)
+    }
+    if (this.tools.size > 0) return
+    this.publishStep()
+    this.closeStep()
+    this.drainWithheld()
+  }
+
+  /** Close one native call: its result is on the transcript and cannot be reopened. */
+  private settleCall(nativeId: string): void {
+    this.settledCalls.add(nativeId)
+    this.tools.delete(nativeId)
+    this.lastNativeItemId = nativeId
+    if (this.tools.size === 0) this.newerFacts = 0
+  }
+
+  /**
+   * Whether one product fact has to wait for the calls already on the
+   * transcript. A call and its result are one pair: an assistant message, a
+   * further call, or a user message written between them pushes the result past
+   * later content, and every provider that rebuilds the history then answers the
+   * still-open call on its own — the duplicate tool output a gateway rejects.
+   * Holding the later facts keeps the pair adjacent instead.
+   * @param event - product fact about to be projected.
+   * @returns true when the fact was queued instead of applied.
+   */
+  private withhold(event: HarnessEvent): boolean {
+    if (this.tools.size === 0) return false
+    // Live deltas, status, and retry rows never join the model surface, so they
+    // keep the order the product reported them in.
+    if (event.type === 'assistant-delta' || event.type === 'status' || event.type === 'model-retry') return false
+    // A product that keeps reporting while a call stays unanswered has moved on
+    // past it; that is what a dropped result looks like, and it is what lets the
+    // call be released instead of holding the rest of the turn back forever.
+    this.newerFacts += 1
+    // A completion is what releases the hold: the open call settles in place.
+    if (event.type === 'tool-completed' && this.tools.has(event.id)) return false
+    this.withheld.push({ kind: 'event', event })
+    return true
+  }
+
+  /** Write the held facts once no earlier call owes a result. */
+  private drainWithheld(): void {
+    while (this.tools.size === 0 && this.withheld.length > 0) {
+      const batch = this.withheld.splice(0, this.withheld.length)
+      for (const entry of batch) {
+        if (entry.kind === 'steer') this.steer(entry.message)
+        else this.accept(entry.event)
+      }
+    }
+  }
+
+  /** Apply one admitted product event to the log. */
+  private apply(event: HarnessEvent): void {
     switch (event.type) {
       case 'assistant':
         this.assistant(event)
@@ -239,10 +369,20 @@ export class DshTurnProjector {
 
   /**
    * Append one user message that the product accepted inside the running turn.
-   * The message is already away from the inbox, so the transcript owns it.
+   * The message is already away from the inbox, so the transcript owns it; a row
+   * that would split an open call from its result waits for it.
    * @param message - identified user content the product accepted as steering.
    */
   steer(message: UserMessage): void {
+    if (this.tools.size > 0) {
+      this.withheld.push({ kind: 'steer', message })
+      return
+    }
+    this.appendSteer(message)
+  }
+
+  /** Append one accepted user row at the current surface tail. */
+  private appendSteer(message: UserMessage): void {
     if (!this.began) throw new Error('federated-harness: projector cannot steer before it began')
     this.openStep()
     this.session.append('user/message', message, { surfaceOp: 'append' })
@@ -250,9 +390,11 @@ export class DshTurnProjector {
 
   /** Close the last complete step after a successful provider turn. */
   finish(): void {
-    if (this.tools.size > 0) {
-      throw new Error('federated-harness: provider completed with unfinished native tools')
-    }
+    // Facts held behind an open call still belong to this turn, and settling
+    // them can open further calls of its own.
+    this.requireSettledCalls()
+    this.drainWithheld()
+    this.requireSettledCalls()
     if (!this.visibleResponse) {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
@@ -261,18 +403,34 @@ export class DshTurnProjector {
     this.closeStep()
   }
 
-  /** Balance pending tool calls and step markers before propagating a provider failure. */
+  /** Refuse to close a turn the product reported with a call still open. */
+  private requireSettledCalls(): void {
+    if (this.tools.size > 0) {
+      throw new Error('federated-harness: provider completed with unfinished native tools')
+    }
+  }
+
+  /**
+   * Balance pending tool calls and step markers before propagating a provider
+   * failure. Calls the product never settled, and the facts that waited behind
+   * them, settle in transcript order so the interrupted turn stays replayable.
+   * @param error - failure the provider reported for this turn.
+   */
   fail(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error)
-    for (const [nativeId, tool] of this.tools) {
-      this.appendToolResult(tool, {
-        type: 'tool-completed',
-        id: nativeId,
-        output: `External Harness interrupted before the tool settled: ${message}`,
-        isError: true,
-      })
+    for (;;) {
+      for (const [nativeId, tool] of [...this.tools]) {
+        this.appendToolResult(tool, {
+          type: 'tool-completed',
+          id: nativeId,
+          output: `External Harness interrupted before the tool settled: ${message}`,
+          isError: true,
+        })
+        this.settleCall(nativeId)
+      }
+      if (this.withheld.length === 0) break
+      this.drainWithheld()
     }
-    this.tools.clear()
     // A cancelled turn keeps the narrator text it already produced, so the
     // interrupted Step still explains what the product did before the stop.
     this.publishStep()
@@ -323,6 +481,7 @@ export class DshTurnProjector {
     }
     this.unflushed.push(...content)
     this.stepNativeId = event.id
+    this.lastNativeItemId = event.id
     this.stepPhase = event.phase
     if (event.model !== undefined) this.stepModel = event.model
     if (event.usage !== undefined) this.stepUsage = event.usage
@@ -335,6 +494,10 @@ export class DshTurnProjector {
    */
   private publishStep(): void {
     if (this.unflushed.length === 0) return
+    // A call the product reported earlier still owes its result, and no Step may
+    // hold two assistant messages: this content waits for the release in
+    // {@link drainWithheld}.
+    if (this.tools.size > 0) return
     const content = this.unflushed
     this.unflushed = []
     if (this.published) {
@@ -408,6 +571,10 @@ export class DshTurnProjector {
 
   private toolStarted(event: HarnessToolStartedEvent): void {
     if (this.tools.has(event.id)) return
+    // The product and the approval bridge both report a call, and the replay of
+    // one can arrive after the result it belongs to; the pair already landed, so
+    // there is nothing left to open.
+    if (this.settledCalls.has(event.id)) return
     this.openStep()
     const callId = this.callIdFor(event.id)
     const argumentsText = json(event.arguments)
@@ -424,7 +591,14 @@ export class DshTurnProjector {
       name: event.name,
       arguments: argumentsText,
     })
-    this.tools.set(event.id, { callId, name: event.name, arguments: argumentsText, callSeq: call.seq })
+    this.lastNativeItemId = event.id
+    this.tools.set(event.id, {
+      callId,
+      name: event.name,
+      arguments: argumentsText,
+      callSeq: call.seq,
+      openedAt: Date.now(),
+    })
   }
 
   private toolCompleted(event: HarnessToolCompletedEvent): void {
@@ -435,10 +609,13 @@ export class DshTurnProjector {
     }
     if (tool === undefined) throw new Error('federated-harness: failed to synthesize a native tool call')
     this.appendToolResult(tool, event)
-    this.tools.delete(event.id)
+    this.settleCall(event.id)
     if (this.tools.size === 0) {
       this.publishStep()
       this.closeStep()
+      // The calls this Step declared are all answered, so the facts that queued
+      // behind them open the next Step in the order the product reported them.
+      this.drainWithheld()
     }
   }
 

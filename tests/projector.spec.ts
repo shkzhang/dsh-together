@@ -16,6 +16,35 @@ function user(text: string) {
   })
 }
 
+/** Model-visible facts of one message: its role, its calls, and the calls it answers. */
+function messageShape(session: Session) {
+  return session.deriveMessages().map(message => ({
+    role: message.role,
+    calls: message.content.flatMap(block => block.type === 'tool-call' ? [String(block.id)] : []),
+    results: message.content.flatMap(block => block.type === 'tool-result' ? [String(block.toolCallId)] : []),
+  }))
+}
+
+/**
+ * Assert the pairing every provider rebuilds this history with: a call stays
+ * open until its own result row answers it, and no other row may appear in
+ * between. A call whose result arrives after later content makes the rebuild
+ * invent a second result for it — the duplicate tool output a gateway rejects.
+ * @param shape - model-visible message facts in transcript order.
+ */
+function expectAdjacentCallResults(shape: ReturnType<typeof messageShape>): void {
+  let open: string[] = []
+  for (const message of shape) {
+    if (message.calls.length === 0 && message.results.length > 0) {
+      for (const answered of message.results) open = open.filter(callId => callId !== answered)
+      continue
+    }
+    expect(open, `a row follows unanswered calls ${open.join(', ')}`).toEqual([])
+    open = [...message.calls]
+  }
+  expect(open).toEqual([])
+}
+
 describe('DshTurnProjector', () => {
   it('projects native assistant and tool events into paired replayable DSH events', () => {
     const session = testSession('/tmp/federated-projector', 'projector-complete')
@@ -212,6 +241,237 @@ describe('DshTurnProjector', () => {
     const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
     expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
     expect(block?.type === 'tool-result' ? block.content : undefined)
+      .toEqual([{ type: 'text', text: expect.stringContaining('native process exited') }])
+    expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
+  })
+
+  it('keeps a call paired with its result when the product reports a later call first', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-overlapping-calls')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('compile the baseline')])
+    // Codex waits for approval on the first command and starts a second one,
+    // completed, before the first cell reports completed — the interleaving that
+    // used to leave the first result in a later Step than its call.
+    projector.accept({
+      type: 'assistant',
+      id: 'native-1',
+      phase: 'commentary',
+      content: [
+        { type: 'text', text: 'Compiling now.' },
+        {
+          type: 'tool-call',
+          id: ToolCallId('codex:exec-b'),
+          name: 'codex.command_execution',
+          arguments: '{"command":"latexmk"}',
+        },
+      ],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-b',
+      name: 'codex.command_execution',
+      arguments: { command: 'latexmk' },
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-d',
+      name: 'codex.command_execution',
+      arguments: { command: 'ls' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'exec-d', output: 'listing', isError: false })
+    projector.accept({ type: 'tool-completed', id: 'exec-b', output: 'compiled', isError: false })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const shape = messageShape(session)
+    expect(shape).toEqual([
+      { role: 'user', calls: [], results: [] },
+      { role: 'assistant', calls: ['codex:exec-b'], results: [] },
+      { role: 'user', calls: [], results: ['codex:exec-b'] },
+      { role: 'assistant', calls: ['codex:exec-d'], results: [] },
+      { role: 'user', calls: [], results: ['codex:exec-d'] },
+    ])
+    expectAdjacentCallResults(shape)
+    const calls = session.snapshotEvents().flatMap(event => event.type === 'tool/call' ? [event.data] : [])
+    const results = session.snapshotEvents().flatMap(event => event.type === 'tool/result' ? [event.data] : [])
+    // Each result stays in the Step its own call opened, and the held call opens
+    // that later Step instead of sharing the one the first call still owned.
+    expect(results.map(result => result.step)).toEqual(calls.map(call => call.step))
+    expect(calls.map(call => call.step)).toEqual([1, 2])
+  })
+
+  it('never reopens a settled call when the same native start arrives twice', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-duplicate-start')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('clone the repository')])
+    // One native command reaches the projector twice: the product's own item
+    // stream and the approval bridge both report it. The second copy is held
+    // behind the open call, so it is replayed after that call's result — the
+    // order where reopening it left every later fact withheld forever.
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-1',
+      name: 'bash',
+      arguments: { command: 'git clone https://example.test/repo' },
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-1',
+      name: 'codex.command_execution',
+      arguments: { command: 'git clone https://example.test/repo' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'exec-1', output: 'cloned', isError: false })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-2',
+      name: 'bash',
+      arguments: { command: 'pnpm test' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'exec-2', output: 'pass', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'final',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Repository cloned and tests pass.' }],
+    })
+    projector.finish()
+
+    const calls = session.snapshotEvents().flatMap(event => event.type === 'tool/call' ? [String(event.data.callId)] : [])
+    expect(calls).toEqual(['codex:exec-1', 'codex:exec-2'])
+    const results = session.snapshotEvents()
+      .flatMap(event => event.type === 'tool/result' ? [String(event.data.message.content[0]?.type === 'tool-result'
+        ? event.data.message.content[0].toolCallId
+        : '')] : [])
+    expect(results).toEqual(['codex:exec-1', 'codex:exec-2'])
+    expectAdjacentCallResults(messageShape(session))
+    const texts = session.deriveMessages().flatMap(message => message.content
+      .flatMap(block => block.type === 'text' ? [block.text] : []))
+    expect(texts).toContain('Repository cloned and tests pass.')
+  })
+
+  it('releases a call the product never answers once it moves on', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-dropped-result')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native', { stalledCallMs: 0 })
+
+    projector.begin([user('run the build')])
+    projector.accept({ type: 'tool-started', id: 'exec-lost', name: 'bash', arguments: { command: 'pnpm build' } })
+    // The result for `exec-lost` never arrives while the product keeps working;
+    // without the release the whole turn stayed withheld behind it.
+    projector.accept({
+      type: 'assistant',
+      id: 'later-1',
+      phase: 'commentary',
+      content: [{ type: 'text', text: 'Build output looks wrong, checking the types.' }],
+    })
+    projector.accept({
+      type: 'assistant',
+      id: 'later-2',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Finished the review.' }],
+    })
+    projector.finish()
+
+    const result = session.snapshotEvents()
+      .find(event => event.type === 'tool/result' && String(event.data.message.content[0]?.type === 'tool-result'
+        ? event.data.message.content[0].toolCallId
+        : '') === 'codex:exec-lost')
+    const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
+    expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
+    expect(block?.type === 'tool-result' ? block.content : undefined)
+      .toEqual([{ type: 'text', text: expect.stringContaining('never reached DSH') }])
+    expectAdjacentCallResults(messageShape(session))
+    const texts = session.deriveMessages().flatMap(message => message.content
+      .flatMap(block => block.type === 'text' ? [block.text] : []))
+    expect(texts).toContain('Finished the review.')
+  })
+
+  it('holds one mid-turn user message until the open call has its result', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-overlapping-steer')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('compile the baseline')])
+    projector.accept({
+      type: 'assistant',
+      id: 'native-1',
+      phase: 'commentary',
+      content: [{
+        type: 'tool-call',
+        id: ToolCallId('codex:exec-b'),
+        name: 'codex.command_execution',
+        arguments: '{"command":"latexmk"}',
+      }],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-b',
+      name: 'codex.command_execution',
+      arguments: { command: 'latexmk' },
+    })
+    projector.steer(user('also check the appendix'))
+    projector.accept({ type: 'tool-completed', id: 'exec-b', output: 'compiled', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'native-2',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Both are done.' }],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const shape = messageShape(session)
+    expectAdjacentCallResults(shape)
+    expect(shape.map(message => message.role)).toEqual([
+      'user', 'assistant', 'user', 'user', 'assistant',
+    ])
+    // The steered message keeps its own row, after the result it waited behind.
+    expect(session.deriveMessages().flatMap(message => message.content
+      .flatMap(block => block.type === 'text' ? [block.text] : [])))
+      .toEqual(['compile the baseline', 'also check the appendix', 'Both are done.'])
+  })
+
+  it('writes the facts a failure released only after the open calls settle', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-overlapping-failure')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('compile the baseline')])
+    projector.accept({
+      type: 'assistant',
+      id: 'native-1',
+      phase: 'commentary',
+      content: [{ type: 'text', text: 'Compiling now.' }],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-b',
+      name: 'codex.command_execution',
+      arguments: { command: 'latexmk' },
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'exec-d',
+      name: 'codex.command_execution',
+      arguments: { command: 'ls' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'exec-d', output: 'listing', isError: false })
+    projector.fail(new Error('native process exited'))
+
+    const shape = messageShape(session)
+    expectAdjacentCallResults(shape)
+    const calls = session.snapshotEvents().flatMap(event => event.type === 'tool/call' ? [event.data] : [])
+    const results = session.snapshotEvents().flatMap(event => event.type === 'tool/result' ? [event.data] : [])
+    expect(results.map(result => result.step)).toEqual(calls.map(call => call.step))
+    // The call the product never settled reports the interruption, and the batch
+    // that waited behind it still reaches the transcript.
+    const interrupted = results[0]?.message.content[0]
+    expect(interrupted?.type === 'tool-result' ? interrupted.isError : undefined).toBe(true)
+    expect(interrupted?.type === 'tool-result' ? interrupted.content : undefined)
       .toEqual([{ type: 'text', text: expect.stringContaining('native process exited') }])
     expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
   })

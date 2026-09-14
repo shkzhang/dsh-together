@@ -1,0 +1,41 @@
+# Agent Note: Federated Harness stream recovery
+
+Status: implemented
+
+English | [中文](2026-09-14-federated-harness-stream-recovery.zh.md)
+
+## Problem
+
+A Codex app-server can stop reporting while its turn keeps running: the process stays alive and its thread record keeps advancing, but DSH receives no further item events. A Session in that state publishes nothing new while the product keeps spending quota, and because the turn never settles, neither the transcript nor the DSH loop recovers on its own. Two defects produced that state. One native call reached the projector twice — the product's own item stream and the approval bridge both published its start — and the copy held behind the open call was replayed after that call's result, reopening an id nothing would ever answer. Every later fact was then withheld indefinitely. Stopping DSH additionally left the bound conversation's fate to process cleanup alone.
+
+## Decision
+
+One native call has one publisher. Providers publish `tool-started` from their own item stream, and the approval bridge no longer re-publishes it.
+
+`DshTurnProjector` settles each native call once and refuses to reopen a settled id, so a duplicate or replayed start cannot create an unanswerable call. A call the product never answers is released with a visible error row once later facts prove the product moved on past it, which bounds an open call to `DEFAULT_STALLED_CALL_MS` unless a caller passes its own value.
+
+`CodexAppServerProtocol` watches its own stream. After `codex.stallMs` of silence during a turn it reads the thread record through `thread/turns/list`, publishes the items DSH was never delivered — tracked as `<item id>:<start|done>` delivery keys — and settles the turn when that record already ended. `codex.streamAttempts` failed reads in a row raise `CodexStreamLostError` instead of waiting forever.
+
+A lost stream reconnects. The provider spawns a fresh app-server, resumes the same thread, seeds it with the lost connection's delivery keys so nothing repeats, and follows the turn record until it ends, bounded by `codex.recoverDeadlineMs` and polled every `codex.recoverPollMs`.
+
+Stopping DSH stops bound work. `HarnessProvider.dispose` interrupts and terminates every turn the provider still drives, and the runtime calls it when a provider's registration is disposed.
+
+A resumed thread catches up. The runtime derives the newest native item the Session already shows from the transcript itself — assistant replay state and tool-call ids — and the provider publishes everything the record holds after it, so a crash, a quit, or another client's turn leaves Codex and DSH telling the same story.
+
+## Alternatives considered
+
+**Failing the turn on a timeout** is simpler, but a Codex turn legitimately runs for a long time and the thread record already holds the truth. Reading it keeps the answer instead of discarding it.
+
+**Re-publishing the whole turn after a reconnect** would repeat facts the Session already shows. Delivery keys carry what a connection published, so a successor stays idempotent.
+
+**A separate progress file for the catch-up cursor** would drift from the transcript that DSH actually replays. The Session log is the authority and already carries the native ids.
+
+**Relying on process exit to stop Codex** leaves orphaned work whenever a child survives its parent. Disposal states the stop, and the record keeps whatever the turn had reached.
+
+## Consequences
+
+A quiet app-server costs one record read per `stallMs` while a turn runs. A long native tool is silent by nature, so a read is a catch-up that also proves liveness, not a failure; only reads that fail count toward the loss budget. A call released by the projector records a visible error row rather than a silently missing result. Sessions already stuck when this shipped stay stuck: the fix changes what the running process does with a stream, and cannot repair a log that never received the events.
+
+## Verification
+
+The plugin typecheck and the Vitest suite pass with 21 files and 126 tests in the DSH Desktop host. New cases cover the projector's replayed start and released call, the protocol's record catch-up, quiet-turn settlement and lost-stream failure, the new-conversation precedence, the state store's legacy constructor, and the seat and draft decisions.

@@ -451,6 +451,13 @@
   white-space: nowrap;
 }
 
+.preview {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .refresh {
   flex: 0 0 auto;
   padding: 2px 8px;

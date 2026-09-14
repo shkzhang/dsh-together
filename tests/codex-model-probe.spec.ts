@@ -1,0 +1,202 @@
+import { Readable, Writable } from 'node:stream'
+import type { Context } from '@deepseek-ai/cordis'
+import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import { describe, expect, it, vi } from 'vitest'
+import { CodexManagedProvider, type CodexProviderConfig } from '../src/providers/codex.ts'
+
+/** One `model/list` result in the app-server's own frame shape. */
+const MODEL_LIST_PAYLOAD = {
+  data: [
+    {
+      model: 'gpt-5.6-luna',
+      displayName: 'GPT-5.6-Luna',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Fast responses with lighter reasoning' }],
+      defaultReasoningEffort: 'low',
+    },
+  ],
+}
+
+/** Assemble the handle around streams this fake owns; the provider reads only these members. */
+function handle(
+  stdout: Readable,
+  stderr: Readable,
+  stdin: Writable,
+  outcome: SubprocessOutcome,
+): SubprocessHandle {
+  return {
+    stdin,
+    stdout,
+    stderr,
+    done: Promise.resolve(outcome),
+    terminate: () => {},
+    waitForExit: async () => true,
+  } as unknown as SubprocessHandle
+}
+
+/** A child that answers the probe's two requests the way a live app-server does. */
+function answeringChild(): SubprocessHandle {
+  const stdout = new Readable({ read() {} })
+  const stderr = new Readable({ read() {} })
+  const stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      // The transport's flush writes an empty string as a drain marker.
+      const line = String(chunk)
+      if (line.trim() !== '') {
+        const message = JSON.parse(line) as { id?: number; method?: string }
+        if (message.id !== undefined) {
+          const result = message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' }
+          stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`)
+        }
+      }
+      callback()
+    },
+  })
+  return handle(stdout, stderr, stdin, { exitCode: 0, signal: null })
+}
+
+/**
+ * A child that dies the way a mis-spawned app-server does: it writes to stderr,
+ * never emits a JSON-RPC frame, and closes stdout.
+ */
+function dyingChild(stderrText: string, exitCode: number | null): SubprocessHandle {
+  const stdout = new Readable({ read() {} })
+  const stderr = new Readable({ read() {} })
+  const stdin = new Writable({ write(_chunk, _encoding, callback) { callback() } })
+  setImmediate(() => {
+    stderr.push(stderrText)
+    stderr.push(null)
+    setImmediate(() => { stdout.push(null) })
+  })
+  return handle(stdout, stderr, stdin, { exitCode, signal: null })
+}
+
+/**
+ * A child that says nothing and closes stdout only when the probe's abort
+ * signal fires, which is what the provider does to a silent app-server.
+ */
+function hangingChild(controller: AbortController, stderrText: string): SubprocessHandle {
+  const stdout = new Readable({ read() {} })
+  const stderr = new Readable({ read() {} })
+  const stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      if (String(chunk).trim() !== '') {
+        stderr.push(stderrText)
+        controller.abort()
+      }
+      callback()
+    },
+  })
+  controller.signal.addEventListener('abort', () => {
+    stderr.push(null)
+    stdout.push(null)
+  }, { once: true })
+  return handle(stdout, stderr, stdin, { exitCode: null, signal: 'SIGTERM' })
+}
+
+/** Minimal host face the provider reads: the subprocess seam and a logger. */
+function host(children: readonly SubprocessHandle[], specs: SubprocessSpawnSpec[]): Context {
+  const queue = [...children]
+  return {
+    subprocess: {
+      spawn: (spec: SubprocessSpawnSpec) => {
+        specs.push(spec)
+        return queue.shift() as SubprocessHandle
+      },
+    },
+    logger: { warn: () => {}, debug: () => {}, info: () => {} },
+  } as unknown as Context
+}
+
+function config(overrides: Partial<CodexProviderConfig> = {}): CodexProviderConfig {
+  return { models: [], env: {}, disposeGraceMs: 1_000, ...overrides }
+}
+
+/** Run `body` while the process reports an Electron host, as DSH Desktop does. */
+async function withElectron(body: () => Promise<void>): Promise<void> {
+  Object.defineProperty(process.versions, 'electron', { value: '43.3.0', configurable: true, writable: true })
+  try {
+    await body()
+  } finally {
+    Reflect.deleteProperty(process.versions, 'electron')
+  }
+}
+
+/**
+ * Run `body` while the process reports a plain Node host, as CI and the CLI do.
+ * The runner itself may be DSH Desktop — an Electron process — so the branch
+ * under test has to be stated instead of inherited from the environment.
+ * @param body - Assertions that depend on a non-Electron host.
+ */
+async function withoutElectron(body: () => Promise<void>): Promise<void> {
+  const previous = process.versions.electron
+  const hadElectron = previous !== undefined
+  Reflect.deleteProperty(process.versions, 'electron')
+  try {
+    await body()
+  } finally {
+    if (hadElectron) {
+      Object.defineProperty(process.versions, 'electron', { value: previous, configurable: true, writable: true })
+    }
+  }
+}
+
+describe('Codex model probe', () => {
+  it('reads the catalog from the app-server shim', async () => {
+    await withoutElectron(async () => {
+      const specs: SubprocessSpawnSpec[] = []
+      const provider = new CodexManagedProvider(
+        host([answeringChild()], specs),
+        config({ home: '/tmp/isolated-codex-home' }),
+      )
+      const models = await provider.listModels()
+      expect(models.map(model => model.id)).toEqual(['gpt-5.6-luna'])
+      expect(models[0]?.reasoningEfforts?.map(effort => effort.id)).toEqual(['low'])
+      expect(specs[0]?.argv.slice(2)).toEqual(['app-server', '--stdio'])
+      expect(specs[0]?.argv[1]?.endsWith('codex.js')).toBe(true)
+      expect(specs[0]?.env?.CODEX_HOME).toBe('/tmp/isolated-codex-home')
+      // Outside Electron the shim already runs as Node; the flag would be noise.
+      expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe(undefined)
+    })
+  })
+
+  it('starts the shim in Node mode under an Electron host', async () => {
+    await withElectron(async () => {
+      const specs: SubprocessSpawnSpec[] = []
+      const provider = new CodexManagedProvider(host([answeringChild()], specs), config())
+      await provider.listModels()
+      expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe('1')
+    })
+  })
+
+  it('reports the app-server stderr and exit status behind a closed JSON-RPC input', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const provider = new CodexManagedProvider(
+      host([dyingChild('Error: failed to initialize sqlite state runtime under /tmp/codex\n', 1)], specs),
+      config(),
+    )
+    await expect(provider.listModels()).rejects.toThrow(
+      'federated-harness: Codex model probe produced no catalog: JSON-RPC input closed; '
+      + 'app-server exited with code 1; '
+      + 'app-server stderr: Error: failed to initialize sqlite state runtime under /tmp/codex',
+    )
+  })
+
+  it('names the probe timeout when the app-server stays silent', async () => {
+    const controller = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+    try {
+      const specs: SubprocessSpawnSpec[] = []
+      const provider = new CodexManagedProvider(
+        host([hangingChild(controller, 'WARNING: proceeding, even though we could not create PATH aliases\n')], specs),
+        config(),
+      )
+      await expect(provider.listModels()).rejects.toThrow(
+        'federated-harness: Codex model probe produced no catalog within 30s; '
+        + 'app-server was killed by SIGTERM; '
+        + 'app-server stderr: WARNING: proceeding, even though we could not create PATH aliases',
+      )
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+})

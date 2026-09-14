@@ -20,4 +20,4 @@ steering 不新增核心事件，也不修改 Session 格式：inbox 及其 spli
 
 ## 验证
 
-插件 typecheck 与 49 例 Vitest 套件通过，其中包括：活跃 sink 会把消息移出 inbox、被拒绝的 sink 会把它放回；Codex 协议测试断言了 `turn/steer` 请求与轮次结束后的拒绝；Claude 流式输入队列也有对应测试。针对受管 Codex Harness 的实机验收在 `sleep 20` 期间发送第二条消息：session log 中只有一次 `turn/end` 且包含三个 step，被引导的 `user/message` 位于两次原生工具调用之间，最终答复包含引导所要求的 `pwd` 输出。从 composer 停止同一 Harness 约九秒内结束该轮次。受管 Claude Code Harness 在其运行中的 query 内接受了一次引导，并在同一轮次内回答了两次请求。
+插件 typecheck 与 126 例 Vitest 套件通过，其中包括：活跃 sink 会把消息移出 inbox、被拒绝的 sink 会把它放回；Codex 协议测试断言了 `turn/steer` 请求与轮次结束后的拒绝；Claude 流式输入队列也有对应测试。针对受管 Codex Harness 的实机验收在 `sleep 20` 期间发送第二条消息：session log 中只有一次 `turn/end` 且包含三个 step，被引导的 `user/message` 位于两次原生工具调用之间，最终答复包含引导所要求的 `pwd` 输出。从 composer 停止同一 Harness 约九秒内结束该轮次。受管 Claude Code Harness 在其运行中的 query 内接受了一次引导，并在同一轮次内回答了两次请求。

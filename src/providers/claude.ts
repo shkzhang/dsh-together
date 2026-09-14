@@ -1,15 +1,14 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import {
-  query,
-  type ElicitationRequest,
-  type ElicitationResult,
-  type Options,
-  type PermissionMode,
-  type Query,
-  type SDKUserMessage,
-  type SDKResultMessage,
-  type SpawnOptions,
+import type {
+  ElicitationRequest,
+  ElicitationResult,
+  Options,
+  PermissionMode,
+  Query,
+  SDKUserMessage,
+  SDKResultMessage,
+  SpawnOptions,
 } from '@anthropic-ai/claude-agent-sdk'
 import type { Context } from '@deepseek-ai/cordis'
 import { scrubbedParentEnv, type SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
@@ -25,6 +24,18 @@ import type {
 import { ManagedClaudeProcess, claudeSpawnSpec } from './claude-process.ts'
 import { assertClaudeResult, claudeApiFailure, ClaudeMessageMapper } from './claude-protocol.ts'
 import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
+
+/**
+ * The Claude Code Agent SDK loads on first use. The provider's catalog and
+ * settings must stay importable — and a deployment that only routes to Codex
+ * must be able to load this plugin — without the SDK installed.
+ * @returns the SDK module, loaded once per Host process.
+ */
+let claudeAgentSdk: Promise<typeof import('@anthropic-ai/claude-agent-sdk')> | undefined
+function loadClaudeAgentSdk(): Promise<typeof import('@anthropic-ai/claude-agent-sdk')> {
+  claudeAgentSdk ??= import('@anthropic-ai/claude-agent-sdk')
+  return claudeAgentSdk
+}
 
 /** Deployment-owned Claude Code process and permission settings. */
 export interface ClaudeProviderConfig {
@@ -288,6 +299,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(new Error('federated-harness: Claude model probe timed out')), MODEL_PROBE_TIMEOUT_MS)
     const children: SubprocessHandle[] = []
+    const { query } = await loadClaudeAgentSdk()
     const handle = query({
       prompt: (async function* () { await new Promise(() => {}) })(),
       options: {
@@ -421,6 +433,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       request.steering(async (message) => {
         input.push(claudeUserMessage(message.text, message.images, randomUUID()))
       })
+      const { query } = await loadClaudeAgentSdk()
       queryHandle = query({ prompt: input, options })
       for await (const message of queryHandle) {
         refreshCliError()

@@ -51,6 +51,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-model-selection':
         specifier: link:../../packages/client/ui-model-selection
         version: link:../../packages/client/ui-model-selection
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: link:../../packages/client/ui-primitives
+        version: link:../../packages/client/ui-primitives
       '@deepseek-ai/dsh-client-ui-renderer':
         specifier: link:../../packages/client/ui-renderer
         version: link:../../packages/client/ui-renderer
@@ -69,9 +72,9 @@ importers:
       '@deepseek-ai/dsh-llm':
         specifier: link:../../packages/llm/llm
         version: link:../../packages/llm/llm
-      '@deepseek-ai/dsh-message-edit':
-        specifier: link:../../packages/interaction/message-edit
-        version: link:../../packages/interaction/message-edit
+      '@deepseek-ai/dsh-llm-retry':
+        specifier: link:../../packages/llm/llm-retry
+        version: link:../../packages/llm/llm-retry
       '@deepseek-ai/dsh-plan-mode':
         specifier: link:../../packages/plan/plan-mode
         version: link:../../packages/plan/plan-mode
@@ -90,6 +93,9 @@ importers:
       '@deepseek-ai/dsh-timeout':
         specifier: link:../../packages/util/timeout
         version: link:../../packages/util/timeout
+      '@deepseek-ai/dsh-tools':
+        specifier: link:../../packages/core/tools
+        version: link:../../packages/core/tools
       '@deepseek-ai/dsh-typert-protocol':
         specifier: link:../../packages/typert/protocol
         version: link:../../packages/typert/protocol

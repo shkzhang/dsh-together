@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-14-federated-harness-stream-recovery.md: 3f6c515826a1e18ba906673f22334765616e2b1c
+2026-09-14-federated-harness-stream-recovery.zh.md: 1abe379da3109afba5d8f0bcc26e654922501148

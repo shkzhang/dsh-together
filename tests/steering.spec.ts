@@ -30,8 +30,7 @@ async function mount(): Promise<Context> {
   await ctx.plugin((pluginCtx) => {
     new FederatedHarnessRuntime(pluginCtx, {
       handoffRoot: '.federated',
-      defaultHarness: 'dsh',
-      defaultMode: 'default',
+      newConversationDefaults: { harness: 'dsh', mode: 'default' },
       maxHistoryMessages: 20,
     })
   })

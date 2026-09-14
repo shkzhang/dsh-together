@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
+import { draftIsDirty } from './decisions.ts'
 import css from './AutoApprovePanel.module.css'
 
 /** Settings document the reviewer stores, as the form edits it. */
@@ -112,6 +113,7 @@ export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
  */
 export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
+  const [savedDraft, setSavedDraft] = useState<Draft | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [error, setError] = useState<string | undefined>(undefined)
@@ -128,7 +130,10 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         defaults: AutoApproveSettings
         providers?: readonly ProviderOption[]
       }
-      setDraft(draftOf(body.settings))
+      const loaded = draftOf(body.settings)
+      setDraft(loaded)
+      setSavedDraft(loaded)
+      setSaved(false)
       setDefaults(body.defaults)
       setProviders(body.providers ?? [])
     } catch {
@@ -163,7 +168,9 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           }),
         })
         if (!response.ok) throw new Error(String(response.status))
-        setDraft(draftOf(await response.json() as AutoApproveSettings))
+        const stored = draftOf(await response.json() as AutoApproveSettings)
+        setDraft(stored)
+        setSavedDraft(stored)
         setSaved(true)
       } catch {
         setError(t('autoApprove.error'))
@@ -180,6 +187,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
     setDraft(current => (current === undefined ? current : { ...current, [key]: value }))
     setSaved(false)
   }
+  const dirty = draftIsDirty(draft, savedDraft)
   return (
     <div className={css.panel}>
       <section className={css.card}>
@@ -278,8 +286,22 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         >
           {t('autoApprove.resetPrompt')}
         </button>
-        {saved ? <span className={css.saved}>{t('autoApprove.saved')}</span> : null}
-        {error === undefined ? null : <span className={css.error}>{error}</span>}
+        <button
+          type="button"
+          disabled={defaults === undefined || busy}
+          onClick={() => {
+            if (defaults === undefined) return
+            setDraft(draftOf(defaults))
+            setSaved(false)
+          }}
+        >
+          {t('autoApprove.resetDefaults')}
+        </button>
+        <span aria-live="polite">
+          {saved ? <span className={css.saved}>{t('autoApprove.saved')}</span> : null}
+          {!saved && dirty ? <span className={css.unsaved}>{t('autoApprove.unsaved')}</span> : null}
+          {error === undefined ? null : <span className={css.error}>{error}</span>}
+        </span>
       </div>
       </section>
     </div>

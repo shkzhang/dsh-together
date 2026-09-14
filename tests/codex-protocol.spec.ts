@@ -170,6 +170,8 @@ describe('CodexAppServerProtocol', () => {
       interaction: { approve, ask },
       signal: new AbortController().signal,
       emit: event => { events.push(event) },
+      stallMs: 60_000,
+      streamAttempts: 1,
     })
 
     try {
@@ -286,6 +288,8 @@ describe('CodexAppServerProtocol', () => {
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
       signal: new AbortController().signal,
       emit: () => {},
+      stallMs: 60_000,
+      streamAttempts: 1,
     })
 
     try {
@@ -310,6 +314,130 @@ describe('CodexAppServerProtocol', () => {
       server.close()
       clientInput.destroy()
       clientOutput.destroy()
+    }
+  })
+})
+
+describe('CodexAppServerProtocol recovery', () => {
+  /**
+   * One protocol over a fake app-server answering `respond`.
+   * @param respond - Handler for every request the protocol sends.
+   * @param options - Stall threshold and attempt budget under test.
+   */
+  function connect(
+    respond: (method: string, params: Record<string, unknown>) => unknown | Promise<unknown>,
+    options: { readonly stallMs?: number; readonly streamAttempts?: number } = {},
+  ) {
+    const clientInput = new PassThrough()
+    const clientOutput = new PassThrough()
+    const server = new JsonRpcLineTransport(clientOutput, clientInput)
+    const events: HarnessEvent[] = []
+    server.onRequest(async (method, params) => respond(method, params))
+    const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      cwd: '/workspace',
+      permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
+      mode: 'default',
+      binding: { nativeSessionId: 'thread-1', cursor: 0, updatedAt: '2026-09-14T00:00:00.000Z' },
+      interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+      signal: new AbortController().signal,
+      emit: event => { events.push(event) },
+      stallMs: options.stallMs ?? 60_000,
+      streamAttempts: options.streamAttempts ?? 1,
+    })
+    server.start()
+    return { protocol, events, server, clientInput, clientOutput }
+  }
+
+  it('publishes only the record tail after a resume marker', async () => {
+    const connection = connect(async (method) => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', model: 'gpt-test' } }
+      if (method === 'thread/turns/list') {
+        return {
+          data: [{
+            id: 'turn-9',
+            status: 'completed',
+            items: [
+              { id: 'item-1', type: 'agentMessage', phase: 'final_answer', text: 'already in the transcript' },
+              {
+                id: 'item-2',
+                type: 'commandExecution',
+                status: 'completed',
+                command: 'pnpm test',
+                cwd: '/workspace',
+                aggregatedOutput: 'pass',
+                exitCode: 0,
+              },
+            ],
+          }],
+        }
+      }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      await connection.protocol.catchUp('item-1')
+      // The row DSH already shows stays single; the one it never saw arrives.
+      expect(connection.events.map(event => `${event.type}:${'id' in event ? event.id : ''}`))
+        .toEqual(['tool-started:item-2', 'tool-completed:item-2'])
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it('settles a quiet turn from the record the app-server still serves', async () => {
+    const connection = connect(async (method) => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', model: 'gpt-test' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-7' } }
+      if (method === 'thread/turns/list') {
+        return {
+          data: [{
+            id: 'turn-7',
+            status: 'completed',
+            items: [{ id: 'm-1', type: 'agentMessage', phase: 'final_answer', text: 'finished while quiet' }],
+          }],
+        }
+      }
+      throw new Error(`unexpected request ${method}`)
+    }, { stallMs: 5 })
+    try {
+      await connection.protocol.initialize()
+      await expect(connection.protocol.run('do it')).resolves
+        .toMatchObject({ status: 'completed', turnId: 'turn-7' })
+      expect(connection.events).toContainEqual({
+        type: 'assistant',
+        id: 'm-1',
+        phase: 'final',
+        content: [{ type: 'text', text: 'finished while quiet' }],
+      })
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it('reports a lost stream instead of waiting forever', async () => {
+    const connection = connect(async (method) => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', model: 'gpt-test' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-8' } }
+      if (method === 'thread/turns/list') throw new Error('stream is gone')
+      throw new Error(`unexpected request ${method}`)
+    }, { stallMs: 5, streamAttempts: 2 })
+    try {
+      await connection.protocol.initialize()
+      await expect(connection.protocol.run('do it')).rejects.toThrow(/stopped answering mid-turn/u)
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
     }
   })
 })

@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { HarnessCatalog } from './catalog.ts'
-import type { HarnessId, HarnessMode, HarnessModelInfo } from './contracts.ts'
+import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
@@ -16,7 +16,6 @@ import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
-  type AutoApproveSettings,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
 import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, requestReview } from './tool-gate.ts'
@@ -68,6 +67,18 @@ const NETWORK_TOOLS: readonly string[] = ['web_fetch', 'web_search']
 const DEFAULT_MAX_HISTORY_MESSAGES = 200
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
 const DEFAULT_MODEL_PROBE_TTL_MS = 300_000
+/**
+ * How long a Codex app-server may stay silent mid-turn before DSH reads the
+ * turn record. A quiet app-server is normal while a native tool runs, so the
+ * read is a catch-up that also proves the stream is still alive.
+ */
+const DEFAULT_CODEX_STALL_MS = 60_000
+/** Record reads that fail in a row before the Codex stream counts as lost. */
+const DEFAULT_CODEX_STREAM_ATTEMPTS = 3
+/** How long a reconnected app-server follows a turn record before giving up. */
+const DEFAULT_CODEX_RECOVER_DEADLINE_MS = 600_000
+/** Wait between record reads while following a reconnected turn. */
+const DEFAULT_CODEX_RECOVER_POLL_MS = 1_000
 /** Codex adapter configuration. */
 export interface CodexConfig {
   /** Whether this profile exposes Codex as a selectable Harness. */
@@ -91,6 +102,26 @@ export interface CodexConfig {
    * client over the desktop app's local IPC router. Enabled by default.
    */
   readonly attachedOwner?: boolean
+  /**
+   * How long the Codex app-server may stay silent mid-turn before DSH consults
+   * the turn record, in milliseconds. Defaults to 60000.
+   */
+  readonly stallMs?: number
+  /**
+   * Failed record reads in a row that mean the stream is gone rather than
+   * quiet, after which the turn reconnects. Defaults to 3.
+   */
+  readonly streamAttempts?: number
+  /**
+   * How long a reconnected app-server may follow one turn record before the
+   * turn reports the stream as lost, in milliseconds. Defaults to 600000.
+   */
+  readonly recoverDeadlineMs?: number
+  /**
+   * Wait between turn-record reads while reconnecting, in milliseconds.
+   * Defaults to 1000.
+   */
+  readonly recoverPollMs?: number
   /** Grace between managed process termination tiers. */
   readonly disposeGraceMs?: number
 }
@@ -113,9 +144,11 @@ export interface ClaudeConfig {
 
 /** Deployment configuration for Session routing and both product adapters. */
 export interface Config {
-  /** Harness selected for a Session without sidecar state. */
+  /** Unified Harness and mode defaults for Sessions created without sidecar state. */
+  readonly newConversation?: Partial<NewConversationDefaults>
+  /** Legacy alias for `newConversation.harness`. */
   readonly defaultHarness?: HarnessId
-  /** Collaboration mode selected for a Session without sidecar state. */
+  /** Legacy alias for `newConversation.mode`. */
   readonly defaultMode?: HarnessMode
   /** Absolute or workspace-relative directory that owns handoff sidecars. */
   readonly handoffRoot?: string
@@ -155,6 +188,10 @@ const codexSchema: z<CodexConfig> = z.object({
   env: z.dict(z.string()).default({}),
   home: z.string().min(1),
   attachedOwner: z.boolean().default(true),
+  stallMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CODEX_STALL_MS),
+  streamAttempts: z.number().step(1).min(1).max(100).default(DEFAULT_CODEX_STREAM_ATTEMPTS),
+  recoverDeadlineMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CODEX_RECOVER_DEADLINE_MS),
+  recoverPollMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CODEX_RECOVER_POLL_MS),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
@@ -170,6 +207,10 @@ const claudeSchema: z<ClaudeConfig> = z.object({
 })
 
 export const Config: z<Config> = z.object({
+  newConversation: z.object({
+    harness: z.union(['dsh', 'codex', 'claude'] as const),
+    mode: z.union(['default', 'plan'] as const),
+  }),
   defaultHarness: z.union(['dsh', 'codex', 'claude'] as const).default('dsh'),
   defaultMode: z.union(['default', 'plan'] as const).default('default'),
   handoffRoot: z.string().min(1).default(DEFAULT_HANDOFF_ROOT),
@@ -186,8 +227,7 @@ export const Config: z<Config> = z.object({
 })
 
 interface ResolvedConfig {
-  readonly defaultHarness: HarnessId
-  readonly defaultMode: HarnessMode
+  readonly newConversationDefaults: NewConversationDefaults
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
   readonly modelProbeTtlMs: number
@@ -202,9 +242,12 @@ interface ResolvedConfig {
 function resolveConfig(config: Config): ResolvedConfig {
   const codex = config.codex
   const claude = config.claude
+  const newConversationDefaults: NewConversationDefaults = {
+    harness: config.newConversation?.harness ?? config.defaultHarness ?? 'dsh',
+    mode: config.newConversation?.mode ?? config.defaultMode ?? 'default',
+  }
   return {
-    defaultHarness: config.defaultHarness ?? 'dsh',
-    defaultMode: config.defaultMode ?? 'default',
+    newConversationDefaults,
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
     modelProbeTtlMs: config.modelProbeTtlMs ?? DEFAULT_MODEL_PROBE_TTL_MS,
@@ -219,6 +262,10 @@ function resolveConfig(config: Config): ResolvedConfig {
         env: codex?.env ?? {},
         ...(codex?.home === undefined ? {} : { home: codex.home }),
         attachedOwner: codex?.attachedOwner ?? true,
+        stallMs: codex?.stallMs ?? DEFAULT_CODEX_STALL_MS,
+        streamAttempts: codex?.streamAttempts ?? DEFAULT_CODEX_STREAM_ATTEMPTS,
+        recoverDeadlineMs: codex?.recoverDeadlineMs ?? DEFAULT_CODEX_RECOVER_DEADLINE_MS,
+        recoverPollMs: codex?.recoverPollMs ?? DEFAULT_CODEX_RECOVER_POLL_MS,
         disposeGraceMs: codex?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(codex?.model === undefined ? {} : { model: codex.model }),
         ...(codex?.effort === undefined ? {} : { effort: codex.effort }),
@@ -246,27 +293,28 @@ function resolveConfig(config: Config): ResolvedConfig {
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const resolved = resolveConfig(config)
-  if (resolved.defaultHarness === 'codex' && !resolved.codex.enabled) {
+  if (resolved.newConversationDefaults.harness === 'codex' && !resolved.codex.enabled) {
     throw new Error('federated-harness: defaultHarness codex requires codex.enabled')
   }
-  if (resolved.defaultHarness === 'claude' && !resolved.claude.enabled) {
+  if (resolved.newConversationDefaults.harness === 'claude' && !resolved.claude.enabled) {
     throw new Error('federated-harness: defaultHarness claude requires claude.enabled')
   }
   const catalog = new HarnessCatalog(resolved.modelProbeTtlMs)
+  const autoApproveStore = new AutoApproveSettingsStore()
+  void autoApproveStore.read().catch((error: unknown) => {
+    ctx.logger.warn('federated-harness: auto-approve settings preload failed: %s', String(error))
+  })
   const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
-    defaultHarness: resolved.defaultHarness,
-    defaultMode: resolved.defaultMode,
+    newConversationDefaults: resolved.newConversationDefaults,
     maxHistoryMessages: resolved.maxHistoryMessages,
     autoApprovePresets: resolved.autoApprovePresets,
-    network: () => autoApproveSettings?.network ?? resolved.network,
+    network: () => autoApproveStore.snapshot()?.network ?? resolved.network,
     catalog,
   })
   // One reviewer answers asks for every route: the preset that names it is a
   // DSH Session fact, not a product one, so selecting it turns the same
   // pipeline on for DSH, Codex, and Claude Code alike.
-  const autoApproveStore = new AutoApproveSettingsStore()
-  let autoApproveSettings: AutoApproveSettings | undefined
   const autoApprove = new AutoApproveReviewer(ctx, autoApproveStore, {
     autoApprovePresets: resolved.autoApprovePresets,
     permissionDefaults: () => permissionDefaultsFrom(ctx as unknown as ServiceLookup),
@@ -295,7 +343,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const gated = gatedTool(exec.name, resolved.gatedToolPrefixes)
         // Network is an authorization question on every route, so a route
         // without a sandbox gates its own network tools here.
-        || (!(autoApproveSettings?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
+        || (!(autoApproveStore.snapshot()?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
       if (decision.kind !== 'allow' || !gated) return decision
       const agent = exec.agent
       if (agent === undefined) return requestReview(exec.name, exec.arguments)
@@ -337,11 +385,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   ]
   installFederatedHarnessProjection(ctx, {
     selected: {
-      harness: resolved.defaultHarness,
-      mode: resolved.defaultMode,
-      ...(resolved.defaultHarness === 'codex' && resolved.codex.provider.model !== undefined
+      harness: resolved.newConversationDefaults.harness,
+      mode: resolved.newConversationDefaults.mode,
+      ...(resolved.newConversationDefaults.harness === 'codex' && resolved.codex.provider.model !== undefined
         ? { model: resolved.codex.provider.model } : {}),
-      ...(resolved.defaultHarness === 'claude' && resolved.claude.provider.model !== undefined
+      ...(resolved.newConversationDefaults.harness === 'claude' && resolved.claude.provider.model !== undefined
         ? { model: resolved.claude.provider.model } : {}),
     },
   }, projectionProviders)
@@ -372,7 +420,15 @@ export function apply(ctx: Context, config: Config = {}): void {
             async () => await provider.listModels?.() ?? provider.info.models,
             provider.info.models,
           )
-          .catch(() => {})
+          .catch((error: unknown) => {
+            // A silent warm-up failure leaves the client showing nothing but the
+            // transport error, so the probe's own reason is recorded here.
+            providerCtx.logger.warn(
+              'federated-harness: %s model probe failed: %s',
+              provider.info.id,
+              error instanceof Error ? error.message : String(error),
+            )
+          })
       }
     }
   })

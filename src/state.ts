@@ -8,6 +8,7 @@ import type {
   HarnessBinding,
   HarnessId,
   HarnessMode,
+  NewConversationDefaults,
 } from './contracts.ts'
 
 /** Default workspace-relative directory for state and handoff documents. */
@@ -199,12 +200,17 @@ function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | u
 export class FederatedStateStore {
   private readonly cache = new Map<string, FederatedSessionState>()
   private readonly writes = new Map<string, Promise<void>>()
+  private readonly defaults: NewConversationDefaults
 
   constructor(
     private readonly root: string,
-    private readonly defaultHarness: HarnessId,
-    private readonly defaultMode: HarnessMode,
-  ) {}
+    defaultsOrHarness: NewConversationDefaults | HarnessId,
+    legacyMode?: HarnessMode,
+  ) {
+    this.defaults = typeof defaultsOrHarness === 'string'
+      ? { harness: defaultsOrHarness, mode: legacyMode ?? 'default' }
+      : defaultsOrHarness
+  }
 
   /** Return the path of the resumable state document for a Session. */
   pathFor(cwd: string, id: SessionId): string {
@@ -221,7 +227,7 @@ export class FederatedStateStore {
     return {
       schema: 'dsh.federated.state.v1',
       dshSessionId: String(id),
-      selected: { harness: this.defaultHarness, mode: this.defaultMode },
+      selected: { ...this.defaults },
       bindings: {},
       updatedAt: now,
     }

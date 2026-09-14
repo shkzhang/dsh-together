@@ -101,6 +101,11 @@
   font-size: 12px;
 }
 
+.unsaved {
+  color: var(--dsh-warning, #b8860b);
+  font-size: 12px;
+}
+
 .error {
   color: var(--dsh-danger, #d9483b);
   font-size: 12px;

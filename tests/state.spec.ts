@@ -116,6 +116,20 @@ describe('FederatedStateStore', () => {
     })
   })
 
+  it('reads the same defaults from the grouped and the legacy constructor forms', async () => {
+    const cwd = await workspace()
+    const session = testSession(cwd, 'state-defaults')
+    const grouped = new FederatedStateStore('.federated', { harness: 'codex', mode: 'plan' })
+    const legacy = new FederatedStateStore('.federated', 'codex', 'plan')
+
+    expect(await legacy.read(session)).toEqual(await grouped.read(session))
+    expect((await legacy.read(session)).selected).toMatchObject({ harness: 'codex', mode: 'plan' })
+
+    // A legacy profile that names only the Harness keeps the default mode.
+    const harnessOnly = new FederatedStateStore('.federated', 'claude')
+    expect((await harnessOnly.read(session)).selected).toMatchObject({ harness: 'claude', mode: 'default' })
+  })
+
   it('flags a handoff on route changes and clears it after a completed turn', async () => {
     const cwd = await workspace()
     const session = testSession(cwd, 'state-handoff-flag')

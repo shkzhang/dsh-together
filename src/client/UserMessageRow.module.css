@@ -1,5 +1,6 @@
-/* The plugin's own user-message row: the shipped right-aligned bubble, with a
-   copy action beside an edit action that opens the inline editor. */
+/* The plugin's own user-message row: the shipped right-aligned record — its
+   attachments, the bubble, then the actions — where a copy action sits beside
+   an edit action that opens the inline editor. */
 .row {
   display: flex;
   flex-direction: column;
@@ -7,8 +8,19 @@
   gap: 4px;
 }
 
-.bubble {
+/* Attachments and bubble share one width cap, so an attachment row only ever
+   sets the record's width and never widens the bubble beside it. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
   max-width: min(680px, 82%);
+}
+
+.bubble {
+  max-width: 100%;
   padding: 10px 14px;
   border-radius: 16px;
   background: var(--dsw-alias-bg-layer-2);
@@ -25,20 +37,31 @@
   gap: 2px;
 }
 
+/* Copy and edit are icon actions on the shipped message chrome's own rhythm: a
+   28px hit target around a 15px glyph, with the label carried by Tooltip and
+   `aria-label` instead of visible text. */
 .action {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 6px;
   border: none;
-  border-radius: 8px;
+  border-radius: 28px;
   background: transparent;
-  color: var(--dsw-alias-label-caption);
-  font-size: 12px;
-  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+}
+
+.action svg {
+  width: 15px;
+  height: 15px;
 }
 
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .editor {
@@ -112,4 +135,60 @@
   color: var(--dsw-alias-state-error-primary);
   font-size: 12px;
   line-height: 18px;
+}
+
+/* The record's attachments. Images come from the Conversation image slot at the
+   shipped sizes; a generic file keeps the shipped card's own measurements. */
+.attachmentRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  gap: 8px;
+}
+
+.fileCard {
+  display: inline-flex;
+  flex: 0 0 240px;
+  align-items: center;
+  gap: 10px;
+  width: 240px;
+  min-height: 64px;
+  padding: 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  background: var(--dsw-specific-input-major);
+  box-sizing: border-box;
+}
+
+.fileIcon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.fileContent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fileName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.fileMeta {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 15px;
 }

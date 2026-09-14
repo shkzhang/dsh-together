@@ -18,6 +18,7 @@ import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
 import { harnessIcon, modelIconFor } from './icons.ts'
+import { seatPreviewing, seatRoute } from './decisions.ts'
 import { Mark } from './Mark.tsx'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessSelector.module.css'
@@ -156,6 +157,8 @@ export function HarnessSelector(
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
   const [open, setOpen] = useState(false)
+  const [previewHarness, setPreviewHarness] = useState<HarnessId | undefined>(undefined)
+  const [previewMode, setPreviewMode] = useState<HarnessMode | undefined>(undefined)
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -171,10 +174,18 @@ export function HarnessSelector(
     () => ['dsh', ...providers.map(provider => provider.id)],
     [providers],
   )
-  const external = selected.harness === 'dsh'
+  const shown = seatRoute(selected, open, {
+    ...(previewHarness === undefined ? {} : { harness: previewHarness }),
+    ...(previewMode === undefined ? {} : { mode: previewMode }),
+  })
+  const activeHarness = shown.harness
+  const activeMode = shown.mode
+  const previewing = seatPreviewing(selected, shown)
+
+  const external = activeHarness === 'dsh'
     ? undefined
-    : providers.find(provider => provider.id === selected.harness)
-  const catalog = selected.harness === 'dsh' ? undefined : catalogs[selected.harness]
+    : providers.find(provider => provider.id === activeHarness)
+  const catalog = activeHarness === 'dsh' ? undefined : catalogs[activeHarness]
   const dshModels = useMemo<readonly HarnessModelInfo[]>(
     () => directoryState.groups.flatMap(group => group.models.map(model => ({
       id: model.id,
@@ -191,7 +202,21 @@ export function HarnessSelector(
     }))),
     [directoryState.groups],
   )
-  const models = selected.harness === 'dsh' ? dshModels : catalog?.models ?? external?.models ?? []
+  const committedExternal = selected.harness === 'dsh'
+    ? undefined
+    : providers.find(provider => provider.id === selected.harness)
+  const committedCatalog = selected.harness === 'dsh' ? undefined : catalogs[selected.harness]
+  const committedModels = selected.harness === 'dsh'
+    ? dshModels
+    : committedCatalog?.models ?? committedExternal?.models ?? []
+  const committedModel = selected.harness === 'dsh'
+    ? directoryState.current?.model
+    : selected.model ?? committedExternal?.defaultModel ?? committedModels[0]?.id
+  const committedModelInfo = committedModels.find(model => model.id === committedModel)
+  const committedEffort = (selected.harness === 'dsh'
+    ? directoryState.current?.reasoningEffort
+    : selected.effort) ?? committedModelInfo?.defaultReasoningEffort
+  const models = activeHarness === 'dsh' ? dshModels : catalog?.models ?? external?.models ?? []
   // Aliases that resolve to one wire model repeat a display name; those rows
   // carry their selectable id so the duplicated names stay distinguishable.
   const repeatedNames = useMemo(() => {
@@ -199,17 +224,19 @@ export function HarnessSelector(
     for (const model of models) counts.set(model.name, (counts.get(model.name) ?? 0) + 1)
     return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name))
   }, [models])
-  const currentModel = selected.harness === 'dsh'
+  const previewModel = activeHarness === 'dsh'
     ? directoryState.current?.model
-    : selected.model ?? external?.defaultModel ?? models[0]?.id
-  const currentModelInfo = models.find(model => model.id === currentModel)
+    : selected.harness === activeHarness
+      ? selected.model ?? external?.defaultModel ?? models[0]?.id
+      : external?.defaultModel ?? models[0]?.id
+  const previewModelInfo = models.find(model => model.id === previewModel)
   // A selection omits the effort when the user never chose one; the knob then
   // shows the level the model itself would default to, which is what the Host
   // applies on the next request.
-  const currentEffort = (selected.harness === 'dsh'
+  const previewEffort = (activeHarness === 'dsh'
     ? directoryState.current?.reasoningEffort
-    : selected.effort) ?? currentModelInfo?.defaultReasoningEffort
-  const currentName = currentModelInfo?.name ?? currentModel
+    : selected.harness === activeHarness ? selected.effort : undefined) ?? previewModelInfo?.defaultReasoningEffort
+  const currentName = committedModelInfo?.name ?? committedModel
 
   const loadCatalog = async (harness: HarnessId, refresh: boolean): Promise<void> => {
     if (harness === 'dsh') {
@@ -250,10 +277,10 @@ export function HarnessSelector(
 
   useEffect(() => {
     if (!open) return
-    void loadCatalog(selected.harness, false)
-    // Catalog loads follow the card opening and the selected Harness only.
+    void loadCatalog(activeHarness, false)
+    // Catalog loads follow the card opening and the previewed Harness only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, selected.harness])
+  }, [open, activeHarness])
 
   useEffect(() => {
     if (selected.harness === 'dsh') return
@@ -280,7 +307,7 @@ export function HarnessSelector(
       ? above
       : Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - height - 8))
     setMenuPos({ left, top })
-  }, [open, catalogs, selected.harness])
+  }, [open, catalogs, activeHarness])
 
   useEffect(() => {
     if (!open) return
@@ -317,20 +344,19 @@ export function HarnessSelector(
   }
 
   const chooseHarness = (harness: HarnessId): void => {
-    if (harness === selected.harness) return
-    void (async () => {
-      if (await run(`/harness ${harness} ${selected.mode}`)) void loadCatalog(harness, false)
-    })()
+    if (harness === activeHarness) return
+    setError(null)
+    setPreviewHarness(harness)
   }
 
   const chooseMode = (mode: HarnessMode): void => {
-    if (mode === selected.mode) return
-    void run(`/harness ${selected.harness} ${mode}`)
+    if (mode === activeMode) return
+    setPreviewMode(mode)
   }
 
   const chooseModel = (model: HarnessModelInfo): void => {
     const effort = model.defaultReasoningEffort ?? model.reasoningEfforts?.[0]?.id
-    if (selected.harness === 'dsh') {
+    if (activeHarness === 'dsh') {
       const group = directoryState.groups.find(candidate =>
         candidate.models.some(item => item.id === model.id))
       void (async () => {
@@ -344,7 +370,7 @@ export function HarnessSelector(
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
             })
           }
-          if (!await command(`/harness dsh ${selected.mode}`)) throw new Error(t('error.select'))
+          if (!await command(`/harness dsh ${activeMode}`)) throw new Error(t('error.select'))
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -355,12 +381,12 @@ export function HarnessSelector(
     }
     void (async () => {
       const suffix = effort === undefined ? '' : ` ${effort}`
-      await run(`/harness ${selected.harness} ${selected.mode} ${model.id}${suffix}`)
+      await run(`/harness ${activeHarness} ${activeMode} ${model.id}${suffix}`)
     })()
   }
 
   const chooseEffort = (model: HarnessModelInfo, effort: string): void => {
-    if (selected.harness === 'dsh') {
+    if (activeHarness === 'dsh') {
       const group = directoryState.groups.find(candidate =>
         candidate.models.some(item => item.id === model.id))
       void (async () => {
@@ -370,7 +396,7 @@ export function HarnessSelector(
           if (group !== undefined) {
             await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort })
           }
-          await command(`/harness dsh ${selected.mode}`)
+          await command(`/harness dsh ${activeMode}`)
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -379,11 +405,11 @@ export function HarnessSelector(
       })()
       return
     }
-    void run(`/harness ${selected.harness} ${selected.mode} ${model.id} ${effort}`)
+    void run(`/harness ${activeHarness} ${activeMode} ${model.id} ${effort}`)
   }
 
   const status = catalog?.status
-  const sourceLabel = selected.harness === 'dsh'
+  const sourceLabel = activeHarness === 'dsh'
     ? `${t('catalog.dsh')} · ${models.length}`
     : status === 'loading'
       ? t('catalog.loading')
@@ -401,17 +427,25 @@ export function HarnessSelector(
         className={css.trigger}
         aria-label={t('trigger.aria')}
         disabled={locked || projection === undefined || busy}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => {
+          if (open) {
+            setOpen(false)
+            return
+          }
+          setPreviewHarness(selected.harness)
+          setPreviewMode(selected.mode)
+          setOpen(true)
+        }}
       >
         <HarnessModelMark
           harness={selected.harness}
-          model={currentModel}
-          modelName={currentModelInfo?.name}
+          model={committedModel}
+          modelName={committedModelInfo?.name}
         />
         <span className={css.triggerLabel}>{currentName ?? t('model.none')}</span>
-        {currentEffort === undefined
+        {committedEffort === undefined
           ? null
-          : <span className={css.triggerEffort}>{effortLabel(currentEffort, t)}</span>}
+          : <span className={css.triggerEffort}>{effortLabel(committedEffort, t)}</span>}
         <span className={css.chevron} aria-hidden>⌄</span>
       </button>
       {open && createPortal(
@@ -428,11 +462,11 @@ export function HarnessSelector(
                 key={id}
                 type="button"
                 role="tab"
-                aria-selected={id === selected.harness}
+                aria-selected={id === activeHarness}
                 aria-label={harnessLabel(id, t)}
                 title={harnessLabel(id, t)}
                 className={css.harnessTab}
-                data-active={id === selected.harness}
+                data-active={id === activeHarness}
                 disabled={busy}
                 onClick={() => chooseHarness(id)}
               >
@@ -445,7 +479,7 @@ export function HarnessSelector(
                   key={mode}
                   type="button"
                   className={css.modeButton}
-                  data-active={mode === selected.mode}
+                  data-active={mode === activeMode}
                   disabled={busy}
                   onClick={() => chooseMode(mode)}
                 >
@@ -460,7 +494,7 @@ export function HarnessSelector(
               ? <div className={css.status}>{t('catalog.empty')}</div>
               : models.map(model => {
                 const levels = model.reasoningEfforts ?? []
-                const active = model.id === currentModel
+                const active = model.id === previewModel
                 const candidate = repeatedNames.has(model.name)
                   ? model.id
                   : model.description ?? model.resolvedModel
@@ -477,7 +511,7 @@ export function HarnessSelector(
                       disabled={busy}
                       onClick={() => chooseModel(model)}
                     >
-                      <Mark svg={modelIconFor(model, selected.harness)} className={css.modelMark} />
+                      <Mark svg={modelIconFor(model, activeHarness)} className={css.modelMark} />
                       <span className={css.modelCopy}>
                         <span className={css.modelName}>{model.name}</span>
                         {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
@@ -486,7 +520,7 @@ export function HarnessSelector(
                     {levels.length === 0 ? null : (
                       <EffortSlider
                         levels={levels}
-                        value={active ? currentEffort : model.defaultReasoningEffort}
+                        value={active ? previewEffort : model.defaultReasoningEffort}
                         disabled={busy}
                         onCommit={effort => chooseEffort(model, effort)}
                       />
@@ -496,15 +530,16 @@ export function HarnessSelector(
               })}
           </div>
           <div className={css.footer}>
+            {previewing ? <span className={css.preview}>{t('menu.preview')}</span> : null}
             <span className={css.source}>{sourceLabel}</span>
-            {selected.harness === 'dsh'
+            {activeHarness === 'dsh'
               ? null
               : (
                 <button
                   type="button"
                   className={css.refresh}
                   disabled={busy || status === 'loading'}
-                  onClick={() => { void loadCatalog(selected.harness, true) }}
+                  onClick={() => { void loadCatalog(activeHarness, true) }}
                 >
                   {t('menu.refresh')}
                 </button>

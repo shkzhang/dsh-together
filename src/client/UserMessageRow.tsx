@@ -1,13 +1,22 @@
 /**
  * Plugin replacement for the shipped user-message row: the same right-aligned
- * bubble with a copy action, plus an edit control that rewrites the message and
- * sends it again through the selected Harness. The row is registered over
- * `conversation.chat.node` key `user`, which is a keyed seat, so this component
- * — not the shipped view — renders every message the person wrote.
+ * record — its attachments, the bubble, then copy and edit icon actions — plus
+ * an editor that rewrites the message and sends it again through the selected
+ * Harness. The row is registered over `conversation.chat.node` key `user`,
+ * which is a keyed seat, so this component — not the shipped view — renders
+ * every message the person wrote. It therefore draws the content blocks the
+ * shipped record draws: images through the Conversation image slot, generic
+ * files as file cards, and blocks with no arm of their own as JSON, so taking
+ * the seat never costs the person part of their own message.
  * @module dsh-federated-harness/client/UserMessageRow
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  fileExtension, FileTypeIcon, fileSizeText, IconCheckOutline16, IconCopyOutline16, IconEditOutline16,
+  JsonBlock, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { MessageImageSource, UserMessageNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './UserMessageRow.module.css'
@@ -28,36 +37,54 @@ export type UserMessageRowProps =
 /** How long the copy action shows its confirmation. */
 const COPIED_MS = 1_200
 
+/** One durable content block of the message this row draws. */
+type UserContentBlock = UserMessageNode['content'][number]
+
+/** One attachment this row draws, in source order. */
+type PresentedAttachment =
+  | { readonly type: 'image'; readonly image: MessageImageSource }
+  | { readonly type: 'file'; readonly name: string; readonly bytes: number }
+
 /**
- * Text of one user message, with a count for blocks this row cannot draw.
- * @param content - Message content blocks.
- * @returns Display text and the number of non-text blocks.
+ * Split one user message into what this row draws and what it returns
+ * untouched. `ContentBlockMap` is merge-extensible, so a block type no arm
+ * here knows about is handed back rather than dropped.
+ * @param content - Durable message content blocks.
+ * @returns joined text, attachments in source order, and the blocks left over.
  */
-export function userMessageParts(content: readonly unknown[]): {
+export function userMessageParts(content: readonly UserContentBlock[]): {
   readonly text: string
-  readonly attachments: number
+  readonly attachments: readonly PresentedAttachment[]
+  readonly rest: readonly UserContentBlock[]
 } {
-  const parts: string[] = []
-  let attachments = 0
+  const texts: string[] = []
+  const attachments: PresentedAttachment[] = []
+  const rest: UserContentBlock[] = []
   for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue
-    const entry = block as { readonly type?: unknown; readonly text?: unknown }
-    if (entry.type === 'text' && typeof entry.text === 'string') parts.push(entry.text)
-    else attachments += 1
+    if (block.type === 'text') texts.push(block.text)
+    else if (block.type === 'image') {
+      attachments.push({ type: 'image', image: { attachment: block.attachment } })
+    }
+    else if (block.type === 'file') {
+      const file = block.attachment
+      attachments.push({ type: 'file', name: file.name, bytes: file.bytes })
+    }
+    else rest.push(block)
   }
-  return { text: parts.join('\n\n'), attachments }
+  return { text: texts.join('\n\n'), attachments, rest }
 }
 
 /**
  * Render one user message with copy and edit actions.
- * @param props - node, injected command access, and locale.
- * @returns the bubble, or its inline editor while editing.
+ * @param props - node, injected command access, image slot, and locale.
+ * @returns the attachments and bubble, or the inline editor while editing.
  */
-export function UserMessageRow({ node, command, t }: UserMessageRowProps) {
+export function UserMessageRow({ node, command, renderMessageImages, t }: UserMessageRowProps) {
   const parts = useMemo(() => userMessageParts(node.data.content), [node.data.content])
-  const text = parts.attachments === 0
-    ? parts.text
-    : [parts.text, t('attachment.count', { count: parts.attachments })].filter(Boolean).join('\n\n')
+  const text = parts.text
+  const compact = parts.attachments.length > 1
+  const showBubble = text !== '' || parts.rest.length > 0
+  const truncated = useCallback((total: number): string => t('message.truncated', { total }), [t])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(text)
   const [copied, setCopied] = useState(false)
@@ -136,21 +163,62 @@ export function UserMessageRow({ node, command, t }: UserMessageRowProps) {
 
   return (
     <div className={css.row}>
-      <div className={css.bubble}>{text}</div>
+      <div className={css.stack}>
+        {parts.attachments.length === 0 ? null : (
+          <div className={css.attachmentRow} data-message-attachments>
+            {parts.attachments.map((attachment, index) => attachment.type === 'image'
+              ? (
+                <Fragment key={`image:${index}`}>
+                  {renderMessageImages({ images: [attachment.image], align: 'end', compact })}
+                </Fragment>
+              )
+              : (
+                <span key={`file:${index}`} className={css.fileCard} title={attachment.name}>
+                  <FileTypeIcon path={attachment.name} className={css.fileIcon} />
+                  <span className={css.fileContent}>
+                    <span className={css.fileName}>{attachment.name}</span>
+                    <span className={css.fileMeta}>
+                      {[fileExtension(attachment.name).toUpperCase().slice(0, 8), fileSizeText(attachment.bytes)]
+                        .filter(Boolean).join(' ')}
+                    </span>
+                  </span>
+                </span>
+              ))}
+          </div>
+        )}
+        {showBubble && (
+          <div className={css.bubble}>
+            {text}
+            {parts.rest.map((block, index) => (
+              <JsonBlock key={index} label={t('message.extraBlock')} payload={block} truncatedLabel={truncated} />
+            ))}
+          </div>
+        )}
+      </div>
       <div className={css.actions}>
-        <button type="button" className={css.action} onClick={copy}>
-          {copied ? t('edit.copied') : t('edit.copy')}
-        </button>
-        <button
-          type="button"
-          className={css.action}
-          onClick={() => {
-            setDraft(text)
-            setEditing(true)
-          }}
-        >
-          {t('edit.action')}
-        </button>
+        <Tooltip label={copied ? t('edit.copied') : t('edit.copy')}>
+          <button
+            type="button"
+            className={css.action}
+            aria-label={copied ? t('edit.copied') : t('edit.copy')}
+            onClick={copy}
+          >
+            {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
+          </button>
+        </Tooltip>
+        <Tooltip label={t('edit.action')}>
+          <button
+            type="button"
+            className={css.action}
+            aria-label={t('edit.action')}
+            onClick={() => {
+              setDraft(text)
+              setEditing(true)
+            }}
+          >
+            <IconEditOutline16 />
+          </button>
+        </Tooltip>
       </div>
     </div>
   )

@@ -21,6 +21,7 @@ import type {
   HarnessProviderInfo,
   HarnessSteerSink,
   HarnessTurnImage,
+  NewConversationDefaults,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
@@ -41,8 +42,7 @@ declare module '@deepseek-ai/cordis' {
 /** Resolved runtime settings independent from either product adapter. */
 export interface FederatedHarnessRuntimeConfig {
   readonly handoffRoot: string
-  readonly defaultHarness: HarnessId
-  readonly defaultMode: HarnessMode
+  readonly newConversationDefaults: NewConversationDefaults
   readonly maxHistoryMessages: number
   /** Preset keys whose approvals the plugin's own reviewer answers. */
   readonly autoApprovePresets?: readonly string[]
@@ -104,6 +104,44 @@ function userMessageText(messages: readonly UserMessage[]): string {
     }
   }
   return parts.join('\n\n')
+}
+
+/** How far back the transcript scan for the newest native item id looks. */
+const NATIVE_ITEM_SCAN_LIMIT = 2_000
+
+/**
+ * Newest native item one Session already shows for a Harness. Assistant rows
+ * carry the product's own item id in their replay state and tool rows carry it
+ * in the call id, so a resumed thread knows where DSH stopped without a second
+ * bookkeeping file that could drift from the transcript.
+ * @param session - Session whose transcript is scanned.
+ * @param harness - Harness whose native ids that transcript carries.
+ * @returns The native item id, or undefined when the Session shows none yet.
+ */
+export function lastProjectedNativeItem(
+  session: Agent['session'],
+  harness: ExternalHarnessId,
+): string | undefined {
+  const events = session.snapshotEvents()
+  const first = Math.max(0, events.length - NATIVE_ITEM_SCAN_LIMIT)
+  for (let index = events.length - 1; index >= first; index -= 1) {
+    const event = events[index]
+    if (event === undefined) continue
+    if (event.type === 'tool/call') {
+      const callId = String(event.data.callId)
+      if (callId.startsWith(`${harness}:`)) return callId.slice(harness.length + 1)
+      continue
+    }
+    if (event.type !== 'assistant/message') continue
+    const source = event.data.message.source as {
+      readonly replayState?: { readonly nativeMessageId?: unknown }
+    } | undefined
+    const native = source?.replayState?.nativeMessageId
+    if (typeof native !== 'string' || native.startsWith('synthetic-')) continue
+    if (native.startsWith(`${harness}:`)) continue
+    return native
+  }
+  return undefined
 }
 
 function defaultExternalModel(
@@ -173,8 +211,7 @@ export class FederatedHarnessRuntime extends Service {
     this.catalog = config.catalog
     this.state = new FederatedStateStore(
       config.handoffRoot,
-      config.defaultHarness,
-      config.defaultMode,
+      config.newConversationDefaults,
     )
     ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next))
     ctx.inject(['commands'], (commandCtx) => {
@@ -226,6 +263,15 @@ export class FederatedHarnessRuntime extends Service {
         if (this.providers.get(provider.info.id) === provider) {
           this.providers.delete(provider.info.id)
         }
+        // Unloading a provider stops the product work it still drives: a turn
+        // that outlives its Session keeps spending quota unseen.
+        void Promise.resolve(provider.dispose?.()).catch((error: unknown) => {
+          this.ctx.logger.warn(
+            'federated-harness: %s did not stop cleanly: %s',
+            provider.info.id,
+            error instanceof Error ? error.message : String(error),
+          )
+        })
       }
     }, `federatedHarness.register(${JSON.stringify(provider.info.id)})`)
   }
@@ -410,12 +456,10 @@ export class FederatedHarnessRuntime extends Service {
   private interaction(agent: Agent, projector: DshTurnProjector): HarnessInteractionBridge {
     return {
       approve: async (input) => {
-        projector.accept({
-          type: 'tool-started',
-          id: input.nativeCallId,
-          name: input.toolName,
-          arguments: input.arguments ?? {},
-        })
+        // The provider already published this call from its own item stream
+        // before it asked. Publishing it again here is what let one native call
+        // reach the projector twice, and a replay that landed after the call
+        // settled held every later fact back.
         const approval = this.ctx.get('approval')
         if (approval === undefined) return false
         const outcome = await approval.request({
@@ -521,6 +565,10 @@ export class FederatedHarnessRuntime extends Service {
       throw new Error('federated-harness: external Harness turns require a Session workspace')
     }
     const binding = state.bindings[harness]
+    // Where this Session's transcript stopped in the native thread: a resumed
+    // thread publishes everything after it, so a run that lost events — a
+    // crash, a quit, another client's turn — catches up before the next turn.
+    const sync = binding === undefined ? undefined : lastProjectedNativeItem(payload.agent.session, harness)
     // Native identity of the turn this edit rewrites: a queued plugin edit
     // carries it, while a core-owned edit reads it off the binding that turn
     // left behind.
@@ -617,6 +665,7 @@ export class FederatedHarnessRuntime extends Service {
         currentMessages: decision.messages,
         ...(needsHandoff ? { handoffPath: path } : {}),
         ...(binding === undefined ? {} : { binding }),
+        ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, projector),
         emit: event => { projector.accept(event) },

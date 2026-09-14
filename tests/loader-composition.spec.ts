@@ -115,6 +115,30 @@ describe('real Loader composition', () => {
     expect(execution?.result.text).toContain('Claude Code capabilities:')
   })
 
+  it('lets newConversation override the legacy default aliases', async () => {
+    const ctx = await boot([
+      '    defaultHarness: dsh',
+      '    defaultMode: default',
+      '    newConversation:',
+      '      harness: codex',
+      '      mode: plan',
+    ])
+
+    // A Session with no sidecar reads the profile's new-conversation defaults,
+    // so the resolved route proves which key won.
+    const session = testSession(root!, 'loader-new-conversation')
+    const agent = testAgent(ctx, session)
+    const execution = await ctx.commands.execute(
+      agent,
+      '/harness status',
+      [],
+      new AbortController().signal,
+    )
+    expect(execution?.result).toMatchObject({ kind: 'success' })
+    expect(execution?.result.text).toContain('Current Harness: codex')
+    expect(execution?.result.text).toContain('Mode: plan')
+  })
+
   it('fails during Loader activation when an external default is disabled', async () => {
     await expect(boot([
       '    defaultHarness: codex',
