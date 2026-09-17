@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -17,6 +17,9 @@ import {
   parseZcodeTurnResult,
   timelineHasText,
   zcodeFallbackEvent,
+  zcodeFamilySelection,
+  zcodeModelsFromEndpointRegistry,
+  zcodePersonalProviders,
   zcodeTimelineEvents,
   type ZcodeTimelineRow,
   type ZcodeTurnResultPayload,
@@ -34,6 +37,8 @@ export interface ZcodeProviderConfig {
   readonly disposeGraceMs: number
   /** Absolute path of the bundled `zcode.cjs` agent core. */
   readonly binary?: string
+  /** Root of the ZCode installation; defaults to `~/.zcode` (or `ZCODE_HOME`). */
+  readonly home?: string
   /** Session database of the ZCode installation, when it is not the default. */
   readonly dbPath?: string
 }
@@ -48,8 +53,20 @@ const BINARY_PROBES: readonly string[] = [
 ]
 
 /** Default session database of a ZCode installation. */
-export function defaultZcodeDbPath(): string {
-  return join(homedir(), '.zcode', 'cli', 'db', 'db.sqlite')
+export function zcodeDbPath(home: string): string {
+  return join(home, 'cli', 'db', 'db.sqlite')
+}
+
+/**
+ * Resolve the root of the ZCode installation this provider reads: an explicit
+ * config value, then `ZCODE_HOME`, then the user's default `~/.zcode`.
+ * @param config - provider configuration carrying an explicit override.
+ * @returns the installation root holding `v2/` and `cli/`.
+ */
+export function resolveZcodeHome(config: Pick<ZcodeProviderConfig, 'home'> = {}): string {
+  if (config.home !== undefined) return expand(config.home)
+  const fromEnv = process.env['ZCODE_HOME']
+  return typeof fromEnv === 'string' && fromEnv.length > 0 ? fromEnv : join(homedir(), '.zcode')
 }
 
 function expand(path: string): string {
@@ -118,6 +135,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },
       { id: 'approvals', availability: 'conditional', detail: 'The headless CLI has no permission channel: a Session whose approvals ask runs fail-closed (writes are denied inside ZCode), an auto-approving or never-asking Session edits inside the workspace.' },
       { id: 'mid-turn-steering', availability: 'unavailable', detail: 'A message sent while a headless turn runs waits for the next DSH step.' },
+      { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels are read from the endpoint registry the ZCode app caches, including models of personal providers configured inside ZCode.' },
       { id: 'per-session-model', availability: 'unavailable', detail: 'ZCode selects its model at the account level; a model chosen in the Harness selector is recorded but not applied.' },
       { id: 'live-text-stream', availability: 'unavailable', detail: 'The headless CLI prints its result when the turn settles, so assistant text and tool activity appear together after the turn.' },
     ],
@@ -219,6 +237,51 @@ export async function readZcodeTimeline(
   }
 }
 
+/**
+ * Read the newest endpoint registry the installed app cached. Every app
+ * version writes its own copy, so the newest `zcode-builtin.json` under the
+ * provider runtime is the registry the installed app actually runs with.
+ * @param home - root of the ZCode installation.
+ * @returns the parsed registry, or undefined when no copy is readable.
+ */
+async function readEndpointRegistry(home: string): Promise<unknown> {
+  const root = join(home, 'v2', 'runtime', 'provider')
+  if (!existsSync(root)) return undefined
+  let files: readonly string[]
+  try {
+    files = (await readdir(root, { recursive: true }))
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map(entry => join(root, entry))
+      .filter(path => path.endsWith('/zcode-builtin.json'))
+  } catch {
+    return undefined
+  }
+  let newest: { readonly path: string; readonly mtime: number } | undefined
+  for (const path of files) {
+    try {
+      const mtime = (await stat(path)).mtimeMs
+      if (newest === undefined || mtime > newest.mtime) newest = { path, mtime }
+    } catch {
+      continue
+    }
+  }
+  if (newest === undefined) return undefined
+  try {
+    return JSON.parse(await readFile(newest.path, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/** Read one optional JSON document under the installation root. */
+async function readJsonOptional(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
 /** Headless ZCode provider: one CLI process per external turn. */
 export class ZcodeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
@@ -231,6 +294,42 @@ export class ZcodeManagedProvider implements HarnessProvider {
   ) {
     this.info = zcodeProviderInfo(config.models)
     this.binary = resolveZcodeBinary(config)
+  }
+
+  /** Read the home directory this provider resolves its product facts from. */
+  private home(): string {
+    return resolveZcodeHome(this.config)
+  }
+
+  private dbPath(): string {
+    return this.config.dbPath ?? zcodeDbPath(this.home())
+  }
+
+  /**
+   * Read the model catalog out of the product's own local caches: the
+   * endpoint registry the app refreshes, the plan authentication cache, the
+   * provider-family selections, and the personal providers configured inside
+   * ZCode. Reading credentials is structurally impossible here — the personal
+   * reader keeps a field whitelist — and any unreadable cache leaves the
+   * catalog to the profile.
+   * @returns the models the installed ZCode offers, plan models first.
+   * @throws when no endpoint registry exists because the app never ran.
+   */
+  async listModels(): Promise<readonly HarnessModelInfo[]> {
+    const home = this.home()
+    const builtin = await readEndpointRegistry(home)
+    if (builtin === undefined) {
+      throw new Error(
+        `federated-harness: no ZCode endpoint registry under ${JSON.stringify(join(home, 'v2', 'runtime', 'provider'))} `
+        + '— open the ZCode desktop app once so it caches its registry',
+      )
+    }
+    return zcodeModelsFromEndpointRegistry({
+      builtin,
+      planCache: await readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
+      familySelection: zcodeFamilySelection(await readJsonOptional(join(home, 'v2', 'setting.json'))),
+      personal: zcodePersonalProviders(await readJsonOptional(join(home, 'v2', 'provider_config.json'))),
+    })
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
@@ -317,7 +416,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     request: HarnessTurnRequest,
     payload: ZcodeTurnResultPayload,
   ): Promise<HarnessTurnResult> {
-    const dbPath = this.config.dbPath ?? defaultZcodeDbPath()
+    const dbPath = this.dbPath()
     const rows = await readZcodeTimeline(dbPath, payload.sessionId, request.binding?.cursor ?? 0)
     const timeline = rows === undefined ? [] : attachTurnUsage(zcodeTimelineEvents(rows), payload.usage)
     if (timeline.length > 0 && timelineHasText(timeline)) {

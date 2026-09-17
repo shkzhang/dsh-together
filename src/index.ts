@@ -149,15 +149,18 @@ export interface ZcodeConfig {
   /** Whether this profile exposes ZCode as a selectable Harness. */
   readonly enabled?: boolean
   /**
-   * Models displayed by the DSH Harness selector. ZCode picks the model it
-   * runs at the account level, so these rows are advisory labels only.
+   * Models displayed by the DSH Harness selector when the product's endpoint
+   * registry is unreadable. ZCode picks the model it runs at the account
+   * level, so these rows are advisory labels only.
    */
   readonly models?: HarnessModelInfo[]
   /** Explicit environment values added after DSH credential scrubbing. */
   readonly env?: Record<string, string>
   /** Absolute path of the bundled `zcode.cjs`; defaults probe the installed app. */
   readonly binary?: string
-  /** ZCode session database, when it is not under the user's default home. */
+  /** Root of the ZCode installation; defaults to `~/.zcode` (or `ZCODE_HOME`). */
+  readonly home?: string
+  /** ZCode session database, when it is not under the installation root. */
   readonly dbPath?: string
   /** Grace between managed process termination tiers. */
   readonly disposeGraceMs?: number
@@ -234,6 +237,7 @@ const zcodeSchema: z<ZcodeConfig> = z.object({
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
   binary: z.string().min(1),
+  home: z.string().min(1),
   dbPath: z.string().min(1),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_DISPOSE_GRACE_MS),
@@ -324,6 +328,7 @@ function resolveConfig(config: Config): ResolvedConfig {
         env: zcode?.env ?? {},
         disposeGraceMs: zcode?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
         ...(zcode?.binary === undefined ? {} : { binary: zcode.binary }),
+        ...(zcode?.home === undefined ? {} : { home: zcode.home }),
         ...(zcode?.dbPath === undefined ? {} : { dbPath: zcode.dbPath }),
       },
     },
@@ -506,9 +511,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     if (resolved.modelProbeWarmup) {
       for (const provider of providers) {
-        // ZCode has no product interface to enumerate models, so its rows stay
-        // what the profile configured; probing would relabel them as native.
-        if (!('listModels' in provider)) continue
         void catalog
           .models(
             provider.info.id,

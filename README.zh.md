@@ -59,7 +59,7 @@ dsh --profile web
 Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行会把预览中的 Harness、模式和该模型一起提交；释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
-外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 没有按会话的模型接口：它在账号层面选择模型，因此其选择器行保持 Profile 配置的内容，选中的行只会随路由记录、不会作用于产品，选择器的“原生默认”才是如实的选择。
+外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 读取桌面应用缓存的端点注册表——账号选中的套餐贡献其模型行，在 ZCode 内配置的个人 provider 的模型随后加入，使用限定 id（`sub2api/glm-5.3`）并以 provider 名作为行描述。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 仍然没有按会话的模型接口：它在账号层面选择模型，因此选中的 ZCode 行只会随路由记录、不会作用于产品。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
 用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其 headless 轮次完全不接收同轮输入）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
@@ -137,9 +137,10 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `claude.models` | `[]` | Web Harness 选择器显示的模型 |
 | `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `zcode.enabled` | `true` | 在本机找到 agent 核心时注册 ZCode |
-| `zcode.models` | `[]` | Web Harness 选择器的参考模型行；ZCode 在账号层面选择模型 |
+| `zcode.models` | `[]` | 端点注册表不可读时 Web Harness 选择器的回退模型行；ZCode 在账号层面选择模型 |
 | `zcode.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
 | `zcode.binary` | 探测 | 应用安装在别处时，内置 `zcode.cjs` 的绝对路径 |
+| `zcode.home` | `~/.zcode` | ZCode 安装根目录（或 `ZCODE_HOME`），会话数据库与缓存的端点注册表都在其中 |
 | `zcode.dbPath` | `~/.zcode/cli/db/db.sqlite` | ZCode 会话数据库，安装位置不同时指定 |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
 
@@ -191,7 +192,7 @@ Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
-ZCode 为每个被路由的轮次运行一个 headless CLI 进程：该轮的提示词、权限模式、恢复身份和附加图片都通过 argv 传递，进程在轮次结束时以 JSON 打印落定结果。随后 provider 从 CLI 自身的会话数据库读取该会话的时间线——从上一个已投影行之后开始——并把其中的文本、reasoning 与工具 part 映射为流式产品发出的同一组 DSH 事件，因此工具卡片和 usage 仍会到达；数据库不可读时只投影落定的响应文本。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据；headless CLI 没有权限通道，因此审批需要人工确认的 Session 会在 ZCode 内部以拒绝收场（写入在那里被拒绝），自动审批或从不询问的 Session 在工作区内编辑，只有显式完全信任的 Session 才进入产品最宽松的模式。
+ZCode 为每个被路由的轮次运行一个 headless CLI 进程：该轮的提示词、权限模式、恢复身份和附加图片都通过 argv 传递，进程在轮次结束时以 JSON 打印落定结果。随后 provider 从 CLI 自身的会话数据库读取该会话的时间线——从上一个已投影行之后开始——并把其中的文本、reasoning 与工具 part 映射为流式产品发出的同一组 DSH 事件，因此工具卡片和 usage 仍会到达；数据库不可读时只投影落定的响应文本。模型目录来自应用缓存的端点注册表：family 选择器选中的套餐贡献其模型行，账号可用但未选中的其他套餐不进入列表，在 ZCode 内配置的个人 provider 以限定 id 加入。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据；headless CLI 没有权限通道，因此审批需要人工确认的 Session 会在 ZCode 内部以拒绝收场（写入在那里被拒绝），自动审批或从不询问的 Session 在工作区内编辑，只有显式完全信任的 Session 才进入产品最宽松的模式。
 
 ### 投影与进程生命周期
 
@@ -267,7 +268,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
 - **ZCode 在轮次结束后落定**——headless CLI 运行期间不输出任何内容，因此 ZCode 轮次没有实时文本，其工具活动在轮次结束时一起出现；中途被打断的轮次会报告中断，而没有落定的 ZCode 结果。
 - **ZCode 审批无法往返**——headless CLI 没有权限通道，因此 DSH 的询问永远不会在轮次中途到达用户：需要询问的 Session 以拒绝收场，模型自己的拒绝文本会解释被拒绝了什么。
-- **ZCode 模型是账号级**——为 ZCode 路由选择的模型会随选择记录并在 Host 日志中给出警告，但实际运行什么由已登录账号自身的设置决定。
+- **ZCode 模型是账号级**——选择器列出端点注册表的套餐模型与每个个人 provider 的模型行，但选中的行只会随选择记录并在 Host 日志中给出警告；实际运行什么由已登录账号自身的设置决定。
 - **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变 headless 参数、结果 JSON 或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。
 
 <a id="dev-note"></a>

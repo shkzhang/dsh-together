@@ -16,7 +16,8 @@ Bundle 此前只在 Codex 与 Claude Code 之间路由轮次。ZCode（Z.ai 的 
 
 - **注册跟随已安装产品。** `zcode.enabled` 控制配置行，但注册前会探测 agent 核心（配置 `binary`，其次 `GLM_BINARY_PATH`，再是标准应用安装位置）。未命中时记录一条警告并让 ZCode 保持不可选，而不是拖垮路由器服务的每一个 Session；显式配置的 `binary` 不存在仍在加载期失败，因为那是自包含的错误配置。
 - **权限以拒绝收场。** headless CLI 没有权限客户端：`build` 模式下每个会改动的工具都在 ZCode 内部被自动拒绝（"No permission client configured"），不会阻塞也不会询问。因此映射从不放宽 DSH 旋钮——`plan` 映射 `plan`，完全信任映射 `yolo`，`workspace-write` 只有当 Session 自己已经答复审批（`never` 策略或 auto-approve 预设）时才到 `edit`；所有需要询问的 Session 都运行 `build` 并得到模型自己的拒绝文本。审批无法在轮次中途往返 DSH；这是被记录的限制，不是静默的。
-- **模型选择保持账号级。** `--model` 不是 headless 参数，`--settings` 覆盖也无效，因此 provider 运行已登录账号的默认模型。为 ZCode 路由选择的模型会随选择记录并在 Host 日志中给出警告；能力表把 `per-session-model` 标为不可用，选择器的“原生默认”才是如实的选择。
+- **模型选择保持账号级。** `--model` 不是 headless 参数，`--settings` 覆盖也无效，因此 provider 运行已登录账号的默认模型。为 ZCode 路由选择的模型会随选择记录并在 Host 日志中给出警告；能力表把 `per-session-model` 标为不可用。
+- **模型目录来自产品自身的缓存。** `zcode-builtin.json`（桌面应用刷新的端点注册表）给出每个内置套餐 provider 的模型（`providerRules[].config.builtinModelIds`），套餐认证缓存（`coding-plan-cache.json`）说明账号能用哪些套餐，provider family 的选择状态（`setting.json` 的 `modelProviderFamilySelectedKeys`）说明选择器选了哪个套餐，`provider_config.json` 带着个人 provider 的模型顺序。`listModels()` 只读这些字段——个人配置文件里有凭据，其读取器保持字段白名单、绝不触碰 `access` 条目——并先产出套餐行，再产出带限定 id（`sub2api/glm-5.3`）的个人行，使套餐与个人 provider 同时提供的模型保持两行可区分。思考档位来自注册表的 `providerSiteRules`（`optionSpecs.reasoningLevel.values`，按小写正则匹配），因此每行都带产品自身会提供的档位。账号可用但未选中的套餐不进列表：否则可用 start 套餐的 GLM-5.2/GLM-5-Turbo 会漏进个人版账号。
 - **steering 缺席是构造性的。** headless 进程不接收同轮输入，provider 不注册 steering sink，runtime 的 inbox 回退把该消息作为独立轮次运行。
 - **逐步 usage 的时序。** 运行过工具的 step 在其 `step-finish` token 出现前就刷出了文本，因此该 assistant 组不携带 usage；最终 JSON 的轮次汇总 usage 只在没有 step 自报时挂到最后一条 assistant 事件上。
 

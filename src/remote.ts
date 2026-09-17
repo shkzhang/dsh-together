@@ -65,17 +65,6 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
     if (provider === undefined) {
       return { ok: false, error: `federated-harness: ${harness} is not enabled in this profile` }
     }
-    // A provider with no product interface to enumerate models — ZCode selects
-    // its model at the account level — keeps the profile rows as they were
-    // configured; probing would relabel them as a native catalog.
-    if (provider.listModels === undefined) {
-      return {
-        ok: true,
-        models: [...provider.info.models] as HarnessModelInfo[],
-        source: 'profile',
-        fetchedAt: new Date().toISOString(),
-      }
-    }
     try {
       const entry = await this.catalog.models(
         harness,
