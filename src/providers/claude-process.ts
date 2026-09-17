@@ -4,6 +4,7 @@ import {
   scrubbedParentEnv,
   type SubprocessHandle,
   type SubprocessOutcome,
+  type SubprocessOutputReader,
   type SubprocessSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
 
@@ -34,9 +35,48 @@ export function claudeSpawnSpec(options: SpawnOptions, graceMs: number): Subproc
   }
 }
 
+/**
+ * Bounded stderr tail assembled from collect-mode delta reads. The Claude
+ * spawn spec collects stderr (`{ maxBytes }`), so the raw `handle.stderr`
+ * stream never exists; the reader behind `collected.stderr` hands out
+ * `readFrom(offset)` deltas instead, and each SDK message pulls the newest
+ * delta so a retry row can carry the CLI's own failure line.
+ */
+export class CollectedStderrTail {
+  private reader: SubprocessOutputReader | undefined
+  private offset = 0
+  private tail = ''
+
+  /**
+   * Follow one newly spawned child's collected stderr. A later spawn replaces
+   * the followed reader: the newest process is the one whose failure a retry
+   * would explain.
+   * @param handle - child spawned with a collected stderr.
+   */
+  follow(handle: Pick<SubprocessHandle, 'collected'>): void {
+    const reader = handle.collected.stderr
+    if (reader !== undefined) {
+      this.reader = reader
+      this.offset = 0
+    }
+  }
+
+  /**
+   * Pull the unread delta into the bounded tail.
+   * @returns the retained tail, newest bytes last.
+   */
+  refresh(): string {
+    const reader = this.reader
+    if (reader === undefined) return this.tail
+    const read = reader.readFrom(this.offset)
+    this.offset = read.nextOffset
+    if (read.text.length > 0) this.tail = `${this.tail}${read.text}`.slice(-4_000)
+    return this.tail
+  }
+}
+
 /** SDK-facing process view backed by DSH's managed process-range owner. */
-export class ManagedClaudeProcess implements SpawnedProcess {
-  readonly stdin
+export class ManagedClaudeProcess implements SpawnedProcess {  readonly stdin
   readonly stdout
   private readonly events = new EventEmitter()
   private outcomeValue: SubprocessOutcome | undefined

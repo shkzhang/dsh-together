@@ -21,7 +21,7 @@ import type {
   HarnessTurnRequest,
   HarnessTurnResult,
 } from '../contracts.ts'
-import { ManagedClaudeProcess, claudeSpawnSpec } from './claude-process.ts'
+import { ManagedClaudeProcess, CollectedStderrTail, claudeSpawnSpec } from './claude-process.ts'
 import { assertClaudeResult, claudeApiFailure, ClaudeMessageMapper } from './claude-protocol.ts'
 import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
 
@@ -363,9 +363,14 @@ export class ClaudeManagedProvider implements HarnessProvider {
     // The CLI prints the upstream failure to stderr before it schedules the
     // retry, so the retry row carries the concrete error instead of a status.
     const mapper = new ClaudeMessageMapper({ lastProductError: () => this.cliError })
-    let stderrTail = ''
+    // The CLI prints the upstream failure to stderr before it schedules the
+    // retry, so the retry row carries the concrete error instead of a status.
+    // The spawn collects that stderr, so the tail comes from delta reads of
+    // the collected reader — the raw stderr stream never exists in collect
+    // mode.
+    const stderrTail = new CollectedStderrTail()
     const refreshCliError = (): void => {
-      const line = stderrTail.split('\n').reverse().find(candidate => CLI_ERROR_LINE.test(candidate))
+      const line = stderrTail.refresh().split('\n').reverse().find(candidate => CLI_ERROR_LINE.test(candidate))
       if (line !== undefined) this.cliError = line.trim().slice(0, 400)
     }
     const promptUuid = randomUUID()
@@ -419,10 +424,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
         const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
         children.push(spawned)
-        spawned.stderr?.on('data', (chunk: unknown) => {
-          // A bounded tail: the newest failure line is the one a retry shows.
-          stderrTail = `${stderrTail}${String(chunk)}`.slice(-4_000)
-        })
+        stderrTail.follow(spawned)
         return new ManagedClaudeProcess(spawned)
       },
     }
