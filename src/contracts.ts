@@ -63,22 +63,6 @@ export interface FederatedSessionState {
    * product. A route change sets it; completing one external turn clears it.
    */
   readonly handoffRequired?: boolean
-  /**
-   * Edit queued by `/harness edit`: the next turn replaces the transcript rows
-   * the edited turn produced, and — when the product can rewrite its own
-   * history — that native turn as well.
-   */
-  readonly pendingEdit?: {
-    readonly harness: HarnessId
-    readonly turnId?: string
-    readonly promptUuid?: string
-    readonly rewindToUuid?: string
-    readonly range: {
-      readonly startSeq: SessionSeq
-      readonly endSeq: SessionSeq
-      readonly shadowed: readonly SessionSeq[]
-    }
-  }
   readonly updatedAt: string
 }
 

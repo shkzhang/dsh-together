@@ -4,6 +4,8 @@ Status: implemented
 
 [English](2026-09-12-federated-harness-message-edit.md) | 中文
 
+> 已被[联邦 Harness 移除消息编辑](2026-09-15-federated-harness-drop-message-edit.zh.md)取代：插件不再实现编辑，因此这篇笔记记录的是已移除的设计。
+
 ## 问题
 
 用户写下的最后一条消息常常需要重发一次，而 DSH 之前没有这个能力。手工纠正只能在旧消息旁边再发一条：对话记录同时显示两个版本，模型也会读到两份。Session 日志按设计是只追加的，而每个产品又各自保有自己的原生历史，因此一次编辑要同时改写三个视图：DSH surface、对话记录与原生会话。

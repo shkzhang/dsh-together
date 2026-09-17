@@ -4,6 +4,8 @@ Status: implemented
 
 English | [中文](2026-09-12-federated-harness-message-edit.zh.md)
 
+> Superseded by [Federated Harness drops its message edit](2026-09-15-federated-harness-drop-message-edit.md): the plugin no longer implements editing, so this note records a removed design.
+
 ## Problem
 
 The last message a person writes is often the wrong one, and DSH had no way to send it again. Correcting it by hand means a new message beside the old one, so the transcript shows both versions and the model reads both. The Session log is append-only by design, and each product keeps its own native history, so an edit has to rewrite three views at once: the DSH surface, the transcript, and the native session.

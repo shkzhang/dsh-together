@@ -20,7 +20,6 @@ import type {
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
-import { appendEditReplacement, type EditableRange } from './edit.ts'
 
 interface ToolTrace {
   readonly callId: ToolCallId
@@ -40,11 +39,6 @@ type WithheldEntry =
 export interface DshTurnProjectorOptions {
   /** Publish one live-assistant frame for this Session's owning Agent. */
   readonly emitFrame?: (frame: AssistantStreamFrame) => void
-  /**
-   * Transcript range the first claimed message replaces instead of appending
-   * beside it. An edit passes the range its previous turn occupied.
-   */
-  readonly replaceRange?: EditableRange
   /**
    * How long a call may stay open after the product reported a later fact, in
    * milliseconds; see {@link DshTurnProjector.releaseStalledCalls}. Absent means
@@ -130,8 +124,6 @@ export function streamForContent(
 /** Project ordered native events into standard DSH chat and tool events. */
 export class DshTurnProjector {
   private step: number
-  /** Range the next claimed message replaces, when this turn is an edit. */
-  private replaceRange: EditableRange | undefined
   private open = false
   private began = false
   private visibleResponse = false
@@ -179,7 +171,6 @@ export class DshTurnProjector {
     private readonly options: DshTurnProjectorOptions = {},
   ) {
     this.step = firstStep
-    this.replaceRange = options.replaceRange
     this.stalledCallMs = options.stalledCallMs ?? DEFAULT_STALLED_CALL_MS
   }
 
@@ -241,13 +232,7 @@ export class DshTurnProjector {
     this.began = true
     this.openStep()
     for (const message of messages) {
-      const replace = this.replaceRange
-      this.replaceRange = undefined
-      // An edited message stays an ordinary row: the client draws a
-      // `user/message` the surface appended, and the replacement that drops the
-      // replaced turn is the plugin's separate empty node.
       this.session.append('user/message', message, { surfaceOp: 'append' })
-      if (replace !== undefined) appendEditReplacement(this.session, this.turn, this.step, replace)
     }
   }
 

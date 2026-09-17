@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-15-federated-harness-drop-message-edit.md: 7ef4d2cc8c87003d4f8e1951203a5c0c0797b2db
+2026-09-15-federated-harness-drop-message-edit.zh.md: 9773381c866b8cfa0079aaa1fb033d22ed863722

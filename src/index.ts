@@ -4,6 +4,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
@@ -321,16 +322,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     presets: () => permissionPresetReaderFrom(ctx as unknown as ServiceLookup),
     audit: autoApproveAuditSink(autoApproveAuditPath()),
   }, autoApproveAuditPath())
+  const reviewedRequests = new WeakSet<object>()
   ctx.on('approval/request', async (request, next) => {
-    const decision = await autoApprove.decide({
+    if (reviewedRequests.has(request)) return next()
+    const verdict = await autoApprove.authorize({
       session: request.agent.session,
       toolName: request.toolName,
       ...(request.callId === undefined ? {} : { callId: request.callId }),
       ...(request.reason === undefined ? {} : { reason: request.reason }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
     })
-    if (decision === 'allow') return 'allowed-once'
-    if (decision === 'deny') return 'rejected'
+    if (verdict.decision === 'allow') return 'allowed-once'
+    if (verdict.decision === 'deny') {
+      if (verdict.reason !== undefined) request.agent.inject(createUserMessage({
+        source: { kind: 'plugin', plugin: 'federated-harness' },
+        content: [{ type: 'text', text: `Approval rejected for ${request.toolName}: ${verdict.reason}` }],
+      }))
+      return 'rejected'
+    }
     return next()
   }, { prepend: true })
   // DSH-native tool families match Codex's own review surface: a managed MCP
@@ -360,7 +369,21 @@ export function apply(ctx: Context, config: Config = {}): void {
         return { kind: 'deny', reason: verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
       }
       if (verdict.decision === 'allow') return { kind: 'allow' }
-      return requestReview(exec.name, exec.arguments)
+      const approval = toolCtx.get('approval')
+      if (approval === undefined) return requestReview(exec.name, exec.arguments)
+      const request = {
+        agent, toolName: exec.name, callId: exec.callId,
+        reason: verdict.reason ?? requestReview(exec.name, exec.arguments).reason,
+      }
+      reviewedRequests.add(request)
+      try {
+        const outcome = await approval.request(request)
+        return outcome === 'allowed-once' ? { kind: 'allow' } : {
+          kind: 'deny', reason: verdict.reason ?? `${exec.name} approval ${outcome}`,
+        }
+      } finally {
+        reviewedRequests.delete(request)
+      }
     })
   })
   // The routes wait for the web server: a profile composes it after this

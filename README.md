@@ -65,15 +65,9 @@ A message sent while an external turn is still running reaches the product's own
 
 `/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
 
-### Edit the last message
+### Automatic approval failures
 
-The last message the person wrote carries **Edit** beside **Copy**. Sending the editor re-runs that turn with the replacement text through the Harness the Session selected, and the rewritten turn leaves the transcript instead of standing beside its replacement:
-
-- DSH appends the edited message and one empty plugin node whose surface replacement drops the rows the previous turn produced, so the model reads the replacement once while the transcript keeps an ordinary user row.
-- Codex rewrites its own thread: the router reverts the native turn (`thread/revert`) before the new turn runs, so the product history holds the replacement rather than both versions.
-- Claude Code resumes its native session at the chain entry before the rewritten turn (`resumeSessionAt` with `resumeDropsTurn`), so the product drops that turn. When the CLI refuses that fork — the discarded range holds an entry this plugin never observed — the turn continues on the full session and the Host logs the refusal.
-
-`/harness edit <replacement text>` performs the same rewrite from the composer, and reports that the Session has nothing to edit when its surface holds no user message. Stop a running turn before editing its message. A rewritten turn shows its `system-prompt` card again, because DSH repeats the request prompt whenever a surface replacement restarts the request series.
+The permission settings panel saves the reviewer’s `onError` policy explicitly: `ask` requests human approval (the default), `deny` rejects and returns the service diagnostic to the Harness, and `allow` grants the action. This policy handles service errors, timeouts, missing reviewer services, and unusable responses; a valid model denial stays denied. Cancellation always withdraws the action. Review records retain the original diagnostic, and concurrent requests keep their own reasons. Denials entering through the approval waterfall inject the reason into the owning agent’s next-step input; external Harness routes use their existing same-turn input forwarding.
 
 ### Configure the Bundle row
 
@@ -199,6 +193,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 - [Shared-thread decision](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md) — writing to a thread another Codex client already owns.
 - [Defaults and approval-settings decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md) — unified new-conversation defaults and explicit approval-settings persistence.
 - [Stream-recovery decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md) — why a quiet Codex stream is read from its own turn record, how a lost one reconnects, and what stopping DSH does to bound conversations.
+- [Message-edit removal decision](.agents/notes/implemented/architecture/2026-09-15-federated-harness-drop-message-edit.md) — why the plugin stopped editing messages and what the retained DSH-owned edit seam still does.
 - [Source entry](src/index.ts) — configuration schema and provider composition.
 - [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
 - [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
@@ -249,9 +244,8 @@ These limits describe the current managed-provider implementation.
 - **Mapped tool cards** — native tools map onto DSH's own `bash`, `read`, `edit`, `write`, `grep`, `glob`, `web_search`, and `web_fetch` cards, and Codex file changes render as the diff card; product-only tools fall back to a generic card.
 - **Same-turn input needs a live native turn** — steering reaches the active turn only while the product still accepts same-turn input, so a message that arrives as that turn settles becomes its own turn.
 - **Shared-thread turns ride their owner** — when another Codex client owns the thread, that client runs the turn and DSH follows the turn record the app-server still serves, so those turns arrive at item granularity and their approvals and native dialogs stay in that client.
-- **Rewritten rows need one client patch** — a surface replacement drops the rows it covers only with this checkout's `packages/client/ui-conversation/src/client/conversation/assembler.ts` patch (`codex/drop-replaced-rows`), the single upstream change this project keeps; the shipped client draws the replacement beside the rows it shadows.
 - **Card decorations follow the shipped DOM** — the approval verdict inside a tool card and the auto-approval glyph on the preset chip are drawn into the rows DSH rendered, keyed on the published `data-chat-call-id`, `data-state`, `bodyWrap`, and preset-label anchors. A release that renames them loses the decoration and nothing else; routing, reviews, and gating keep working.
-- **A native session's first turn cannot be truncated** — when the rewritten turn started that native session, Claude has no earlier chain entry to fork at and resumes the full session, so that session keeps the turn the transcript dropped.
+- **A DSH-owned edit cannot truncate a native session's first turn** — when the turn DSH rewrites started that native session, Claude has no earlier chain entry to fork at and resumes the full session, so that session keeps the turn DSH dropped.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
 - **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.

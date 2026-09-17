@@ -128,6 +128,7 @@
     "@deepseek-ai/dsh-llm": "link:../../packages/llm/llm",
     "@deepseek-ai/dsh-llm-retry": "link:../../packages/llm/llm-retry",
     "@deepseek-ai/dsh-plan-mode": "link:../../packages/plan/plan-mode",
+    "@deepseek-ai/dsh-permission-presets": "link:../../packages/interaction/permission-presets",
     "@deepseek-ai/dsh-sdk-protocol": "link:../../packages/sdk/protocol",
     "@deepseek-ai/dsh-session": "link:../../packages/core/session",
     "@deepseek-ai/dsh-session-projection": "link:../../packages/session/session-projection",

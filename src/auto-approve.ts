@@ -3,9 +3,8 @@
  * the reviewer answers every approval request through one pipeline: the
  * configured deny list, then the allow list, then a model review that judges
  * reversibility, blast radius, intent, and sensitivity, and finally the human
- * answerer when the model cannot decide. Failures and timeouts never approve:
- * they delegate to the human chain, so an unavailable reviewer degrades into
- * the behavior a Session without the preset already has.
+ * answerer when configured. Service failures follow the explicitly saved
+ * allow, deny, or ask policy and retain their diagnostic reason.
  *
  * The review is recorded while it runs and when it settles, so a client can
  * show the state at the tool call it decides. Records are session-scoped,
@@ -40,6 +39,8 @@ export interface AutoApproveSettings {
   readonly denyList: readonly string[]
   /** Milliseconds one review call may take before the ask falls back to the user. */
   readonly timeoutMs: number
+  /** Action on service failure, timeout, or an unusable response. */
+  readonly onError: 'allow' | 'deny' | 'ask'
   /** Token ceiling for one review answer. */
   readonly maxTokens: number
 }
@@ -78,6 +79,7 @@ export const DEFAULT_AUTO_APPROVE_SETTINGS: AutoApproveSettings = {
   allowList: [],
   denyList: [],
   timeoutMs: 20_000,
+  onError: 'ask',
   maxTokens: 512,
 }
 
@@ -117,6 +119,8 @@ export function parseAutoApproveSettings(value: unknown): AutoApproveSettings {
     allowList: strings(input.allowList, DEFAULT_AUTO_APPROVE_SETTINGS.allowList),
     denyList: strings(input.denyList, DEFAULT_AUTO_APPROVE_SETTINGS.denyList),
     timeoutMs: positive(input.timeoutMs, DEFAULT_AUTO_APPROVE_SETTINGS.timeoutMs),
+    onError: input.onError === 'allow' || input.onError === 'deny' || input.onError === 'ask'
+      ? input.onError : DEFAULT_AUTO_APPROVE_SETTINGS.onError,
     maxTokens: positive(input.maxTokens, DEFAULT_AUTO_APPROVE_SETTINGS.maxTokens),
   }
 }
@@ -220,8 +224,8 @@ const REVIEWS_PER_SESSION = 50
 
 /**
  * Read one reviewer answer. The prompt demands JSON, but a model may wrap it in
- * prose, so the parser accepts the first JSON object and falls back to a bare
- * allow/deny word; anything else is undecidable and escalates.
+ * prose, so the parser accepts the first JSON object and accepts an exact bare
+ * allow/deny word; anything else follows the configured failure policy.
  * @param text - raw reviewer output.
  * @returns the verdict, or undefined when the answer cannot be trusted.
  */
@@ -249,11 +253,8 @@ export function parseAutoApproveVerdict(text: string): AutoApproveVerdict | unde
       // Fall through to the word scan below.
     }
   }
-  const words = text.toUpperCase()
-  const allow = words.indexOf('ALLOW')
-  const deny = words.indexOf('DENY')
-  if (deny >= 0 && (allow < 0 || deny < allow)) return { decision: 'deny' }
-  if (allow >= 0) return { decision: 'allow' }
+  const word = text.trim().toLowerCase()
+  if (word === 'allow' || word === 'deny') return { decision: word }
   return undefined
 }
 
@@ -519,23 +520,11 @@ export class AutoApproveReviewer {
   async authorize(
     request: AutoApproveRequest,
   ): Promise<{ readonly decision: 'allow' | 'deny' | 'ask'; readonly reason?: string }> {
-    const decision = await this.decide(request)
-    if (decision === undefined) return { decision: 'ask' }
-    const latest = (this.reviews.get(String(request.session.id)) ?? []).at(-1)
-    const reason = latest?.rationale
-    return reason === undefined ? { decision } : { decision, reason }
-  }
-
-  /**
-   * Decide one approval request.
-   * @param request - ask under review.
-   * @returns `allow`, `deny`, or undefined to delegate to the human answerer.
-   */
-  async decide(request: AutoApproveRequest): Promise<AutoApproveDecision> {
     const settings = await this.store.read()
-    if (!settings.enabled) return undefined
+    request.signal?.throwIfAborted()
+    if (!settings.enabled) return { decision: 'ask' }
     const permission = this.permission(request.session)
-    if (!permission.autoApprove) return undefined
+    if (!permission.autoApprove) return { decision: 'ask' }
     const action = request.action === undefined || request.action === ''
       ? reviewSubjectAction(request.session, request.callId)
       : request.action
@@ -565,25 +554,31 @@ export class AutoApproveReviewer {
     const denied = matches(settings.denyList, haystack)
     if (denied !== undefined) {
       this.record({ ...base, status: 'denied', source: 'list', rationale: `deny list matched "${denied}"` })
-      return 'deny'
+      return { decision: 'deny', reason: `deny list matched "${denied}"` }
     }
     const allowed = matches(settings.allowList, haystack)
     if (allowed !== undefined) {
       this.record({ ...base, status: 'approved', source: 'list', rationale: `allow list matched "${allowed}"` })
-      return 'allow'
+      return { decision: 'allow', reason: `allow list matched "${allowed}"` }
     }
 
     this.record({ ...base, status: 'reviewing', source: 'model', model: settings.model })
-    const verdict = await this.review(settings, request, subject, base.id, permission.sandbox)
-    if (verdict === undefined) {
+    let verdict: AutoApproveVerdict
+    try {
+      verdict = await this.review(settings, request, subject, base.id, permission.sandbox)
+      request.signal?.throwIfAborted()
+    } catch (error: unknown) {
+      // Cancellation withdraws the action; an error policy never grants it.
+      request.signal?.throwIfAborted()
+      const reason = `Auto-approval service error: ${error instanceof Error ? error.message : String(error)}`
       this.record({
         ...base,
-        status: 'escalated',
-        source: 'human',
+        status: settings.onError === 'ask' ? 'escalated' : settings.onError === 'deny' ? 'denied' : 'approved',
+        source: settings.onError === 'ask' ? 'human' : 'model',
         model: settings.model,
-        rationale: 'the reviewer returned no usable decision',
+        rationale: reason,
       })
-      return undefined
+      return { decision: settings.onError, reason }
     }
     this.record({
       ...base,
@@ -593,7 +588,16 @@ export class AutoApproveReviewer {
       ...(verdict.reason === undefined ? {} : { rationale: verdict.reason }),
       ...(verdict.risk === undefined ? {} : { risk: verdict.risk }),
     })
-    return verdict.decision
+    return { decision: verdict.decision, ...(verdict.reason === undefined ? {} : { reason: verdict.reason }) }
+  }
+
+  /** Decide an approval for consumers that only accept a grant or refusal.
+   * @param request - action under review.
+   * @returns undefined only when a human answerer is needed.
+   */
+  async decide(request: AutoApproveRequest): Promise<AutoApproveDecision> {
+    const verdict = await this.authorize(request)
+    return verdict.decision === 'ask' ? undefined : verdict.decision
   }
 
   private permission(session: Session): ReturnType<typeof readPermission> {
@@ -637,11 +641,10 @@ export class AutoApproveReviewer {
     subject: ReviewSubject,
     reviewId: string,
     sandbox: string,
-  ): Promise<AutoApproveVerdict | undefined> {
+  ): Promise<AutoApproveVerdict> {
     const llm = (this.ctx as unknown as { get(key: string): unknown }).get('llm') as ReviewLlm | undefined
     if (llm === undefined) {
-      this.ctx.logger.warn('federated-harness: auto-approve needs the llm service; delegating to the user')
-      return undefined
+      throw new Error('the llm service is unavailable')
     }
     const controller = new AbortController()
     const timer = setTimeout(
@@ -684,7 +687,6 @@ export class AutoApproveReviewer {
         signal: controller.signal,
       })) {
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-        else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') text += chunk.text
         else if (chunk.type === 'finish') {
           const reason = chunk.reason as { readonly kind?: string; readonly failure?: { readonly message?: string } } | undefined
           if (reason?.kind === 'error' || reason?.kind === 'aborted') {
@@ -692,10 +694,13 @@ export class AutoApproveReviewer {
           }
         }
       }
-      return parseAutoApproveVerdict(text)
+      controller.signal.throwIfAborted()
+      const verdict = parseAutoApproveVerdict(text)
+      if (verdict === undefined) throw new Error('the reviewer returned no usable decision')
+      return verdict
     } catch (error: unknown) {
-      this.ctx.logger.warn('federated-harness: auto-approve review failed: %s', String(error))
-      return undefined
+      if (controller.signal.aborted) throw controller.signal.reason
+      throw error
     } finally {
       clearTimeout(timer)
       request.signal?.removeEventListener('abort', onAbort)

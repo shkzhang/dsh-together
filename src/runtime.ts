@@ -26,7 +26,6 @@ import type {
 import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
 import { DshTurnProjector } from './projector.ts'
-import { appendEditReplacement, editedUserMessage, lastUserTurnRange } from './edit.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
   type HarnessPermission, type ServiceLookup,
@@ -66,33 +65,6 @@ function isHarness(value: string): value is HarnessId {
 
 function isMode(value: string): value is HarnessMode {
   return value === 'default' || value === 'plan'
-}
-
-/**
- * Recognize `/harness edit <text>`.
- * @param rawInput - Command text after the command name.
- * @returns The replacement text, or undefined when the input is not an edit.
- */
-export function parseEditCommand(rawInput: string): string | undefined {
-  const match = /^\s*edit(?:\s+([\s\S]*))?$/u.exec(rawInput)
-  return match === null ? undefined : (match[1] ?? '').trim()
-}
-
-/**
- * The person's most recent message on the Session's current surface. Injected
- * context is user-role too, but never editable.
- * @param session - Session whose surface is read.
- * @returns That message, or undefined when the Session has none.
- */
-export function lastUserMessage(session: Agent['session']): UserMessage | undefined {
-  const nodes = [...session.surface.nodes].sort((left, right) => left - right)
-  for (let index = nodes.length - 1; index >= 0; index -= 1) {
-    const seq = nodes[index]
-    if (seq === undefined) continue
-    const event = session.eventAt(seq)
-    if (event?.type === 'user/message' && event.data.source.kind === 'user') return event.data
-  }
-  return undefined
 }
 
 /** Join the text blocks of the accepted user messages into one prompt. */
@@ -217,11 +189,9 @@ export class FederatedHarnessRuntime extends Service {
     ctx.inject(['commands'], (commandCtx) => {
       commandCtx.commands.register({
         name: 'harness',
-        description: 'Show or select the Harness and mode, or edit the last message and send it again',
-        input: { hint: '[dsh|codex|claude] [default|plan] | edit <text>' },
+        description: 'Show or select the Harness and mode',
+        input: { hint: '[dsh|codex|claude] [default|plan] [model|@native] [effort|@native]' },
         handler: async ({ agent, rawInput }) => {
-          const replacement = parseEditCommand(rawInput)
-          if (replacement !== undefined) return await this.editLastTurn(agent, replacement)
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
           try {
@@ -358,59 +328,6 @@ export class FederatedHarnessRuntime extends Service {
     return levels.some(level => level.id === effort) ? effort : info?.defaultReasoningEffort
   }
 
-  /**
-   * Send the user's last message again with replacement text. The Session log
-   * stays append-only — the edited message is a new turn — and a product that
-   * can rewrite its own history drops the turn being replaced before the next
-   * request, so the model never sees both versions.
-   * @param agent - Agent whose last message is edited.
-   * @param text - Replacement text.
-   * @returns Command outcome shown in the transcript.
-   */
-  private async editLastTurn(agent: Agent, text: string): Promise<{ kind: 'success' | 'error'; text: string }> {
-    if (text.length === 0) {
-      return { kind: 'error', text: 'federated-harness: /harness edit needs the replacement text' }
-    }
-    if (agent.status === 'running') {
-      return { kind: 'error', text: 'federated-harness: stop the running turn before editing its message' }
-    }
-    const state = await this.state.read(agent.session)
-    const harness = state.selected.harness
-    const previous = lastUserMessage(agent.session)
-    const range = lastUserTurnRange(agent.session)
-    if (previous === undefined || range === undefined) {
-      return { kind: 'error', text: 'federated-harness: this Session has no user message to edit' }
-    }
-    const message = editedUserMessage(previous, text)
-    // Products that can drop a turn give the edit its native identity: Codex
-    // reverts the turn, Claude resumes after the entry before its prompt.
-    const binding = harness === 'dsh' ? undefined : state.bindings[harness]
-    const rewrite = binding?.turnId !== undefined || binding?.promptUuid !== undefined
-    // The next turn owns the replacement: its message shadows the range this
-    // edit rewrote, so the transcript holds one message and the model never
-    // reads both versions. A product that can rewrite its own history drops
-    // that native turn as well.
-    await this.state.update(agent.session, current => ({
-      ...current,
-      pendingEdit: {
-        harness,
-        ...(binding?.turnId === undefined ? {} : { turnId: binding.turnId }),
-        ...(binding?.promptUuid === undefined ? {} : { promptUuid: binding.promptUuid }),
-        ...(binding?.rewindToUuid === undefined ? {} : { rewindToUuid: binding.rewindToUuid }),
-        range: { startSeq: range.startSeq, endSeq: range.endSeq, shadowed: [...range.shadowed] },
-      },
-      updatedAt: new Date().toISOString(),
-    }))
-    agent.followup(message)
-    return {
-      kind: 'success',
-      text: `federated-harness: re-sending the edited message through ${harness}`
-        + (rewrite
-          ? ` — ${harness} rewrites the turn it replaces`
-          : ' — this turn is appended, not rewritten'),
-    }
-  }
-
   private describe(agent: Agent, state: FederatedSessionState): string {
     const available = ['dsh', ...this.list().map(provider => provider.id)]
     const lines = [
@@ -536,26 +453,9 @@ export class FederatedHarnessRuntime extends Service {
     const state = await this.state.read(payload.agent.session)
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)
-    // A queued edit applies to this turn whichever Harness runs it. A newer DSH
-    // queues it in its own edit service and logs the replacement itself, so the
-    // plugin only has to make the product follow that rewrite.
-    const pendingEdit = state.pendingEdit !== undefined && state.pendingEdit.harness === harness
-      ? state.pendingEdit
-      : undefined
-    const coreEdit = this.ctx.get('messageEdit')?.pending(payload.agent.session) !== undefined
-    if (harness === 'dsh') {
-      if (pendingEdit === undefined) return decision
-      // The loop appends its claimed batch itself and opens the step from that
-      // input, so the edit cannot ride along with that append. An empty plugin
-      // node replaces the rows the edit rewrote instead: it projects to no model
-      // message, while the transcript drops everything the range covers.
-      appendEditReplacement(payload.agent.session, payload.turn, payload.step, pendingEdit.range)
-      await this.state.update(payload.agent.session, (current) => {
-        const { pendingEdit: _consumed, ...carried } = current
-        return { ...carried, updatedAt: new Date().toISOString() }
-      })
-      return decision
-    }
+    // A DSH-routed turn runs inside the loop that owns it: no handoff, no
+    // projection, and no plugin-appended message.
+    if (harness === 'dsh') return decision
     const provider = this.providers.get(harness)
     if (provider === undefined) {
       throw new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
@@ -569,10 +469,12 @@ export class FederatedHarnessRuntime extends Service {
     // thread publishes everything after it, so a run that lost events — a
     // crash, a quit, another client's turn — catches up before the next turn.
     const sync = binding === undefined ? undefined : lastProjectedNativeItem(payload.agent.session, harness)
-    // Native identity of the turn this edit rewrites: a queued plugin edit
-    // carries it, while a core-owned edit reads it off the binding that turn
-    // left behind.
-    const rewrite = coreEdit ? binding : pendingEdit
+    // Native identity of the turn a DSH-owned edit rewrites, when the product
+    // has an edit service that queued one: the plugin reads it off the binding
+    // the rewritten turn left behind, and the product drops that turn before
+    // the next request.
+    const coreEdit = this.ctx.get('messageEdit')?.pending(payload.agent.session) !== undefined
+    const rewrite = coreEdit ? binding : undefined
     // A continue-in-place turn forwards the user's own message. A handoff is
     // needed when the route changed or the product has never seen this
     // conversation — except on an empty Session, where there is nothing to
@@ -599,7 +501,6 @@ export class FederatedHarnessRuntime extends Service {
         emitFrame: frame => {
           this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
         },
-        ...(pendingEdit === undefined ? {} : { replaceRange: pendingEdit.range }),
       },
     )
     // A message the user sends while this turn runs arrives as next-step
@@ -672,9 +573,7 @@ export class FederatedHarnessRuntime extends Service {
         steering: forwardSteer,
       })
       projector.finish()
-      await this.state.bind(payload.agent.session, harness, result.binding, {
-        clearsEdit: pendingEdit !== undefined,
-      })
+      await this.state.bind(payload.agent.session, harness, result.binding)
       payload.signal.throwIfAborted()
       if (result.status === 'interrupted') {
         throw new Error(`federated-harness: ${provider.info.name} interrupted the turn`)

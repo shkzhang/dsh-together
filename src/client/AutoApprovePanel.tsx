@@ -22,6 +22,7 @@ interface AutoApproveSettings {
   readonly allowList: readonly string[]
   readonly denyList: readonly string[]
   readonly timeoutMs: number
+  readonly onError: 'allow' | 'deny' | 'ask'
   readonly maxTokens: number
 }
 
@@ -35,6 +36,7 @@ interface Draft {
   allowList: string
   denyList: string
   timeoutMs: string
+  onError: 'allow' | 'deny' | 'ask'
   maxTokens: string
 }
 
@@ -49,6 +51,7 @@ function draftOf(settings: AutoApproveSettings): Draft {
     denyList: settings.denyList.join('\n'),
     timeoutMs: String(settings.timeoutMs),
     maxTokens: String(settings.maxTokens),
+    onError: settings.onError,
   }
 }
 
@@ -165,6 +168,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
             denyList: linesOf(draft.denyList),
             timeoutMs: Number.parseInt(draft.timeoutMs, 10),
             maxTokens: Number.parseInt(draft.maxTokens, 10),
+            onError: draft.onError,
           }),
         })
         if (!response.ok) throw new Error(String(response.status))
@@ -246,6 +250,20 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           <input value={draft.maxTokens} onChange={event => { update('maxTokens', event.target.value) }} />
         </label>
       </div>
+      <label className={css.field}>
+        <span>{t('autoApprove.onError')}</span>
+        <select value={draft.onError} onChange={event => {
+          const onError = event.target.value
+          if (onError === 'allow' || onError === 'deny' || onError === 'ask') {
+            setDraft({ ...draft, onError })
+            setSaved(false)
+          }
+        }}>
+          <option value="ask">{t('autoApprove.onErrorAsk')}</option>
+          <option value="deny">{t('autoApprove.onErrorDeny')}</option>
+          <option value="allow">{t('autoApprove.onErrorAllow')}</option>
+        </select>
+      </label>
       <label className={css.field}>
         <span>{t('autoApprove.systemPrompt')}</span>
         <textarea

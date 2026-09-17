@@ -76,7 +76,7 @@ describe('FederatedStateStore', () => {
     }, 'expected')).toThrow(/invalid Codex binding/u)
   })
 
-  it('keeps the native identities an edit rewrites', () => {
+  it('keeps the native identities a Claude binding carries and drops a legacy edit queue', () => {
     const parsed = parseFederatedState({
       schema: 'dsh.federated.state.v1',
       dshSessionId: 'expected',
@@ -91,6 +91,7 @@ describe('FederatedStateStore', () => {
           lastUuid: 'entry-2',
         },
       },
+      // A sidecar written while the edit queue existed still loads.
       pendingEdit: {
         harness: 'claude',
         promptUuid: 'prompt-1',
@@ -108,12 +109,7 @@ describe('FederatedStateStore', () => {
       rewindToUuid: 'entry-1',
       lastUuid: 'entry-2',
     })
-    expect(parsed.pendingEdit).toEqual({
-      harness: 'claude',
-      promptUuid: 'prompt-1',
-      rewindToUuid: 'entry-1',
-      range: { startSeq: 2, endSeq: 4, shadowed: [2, 3, 4] },
-    })
+    expect('pendingEdit' in parsed).toBe(false)
   })
 
   it('reads the same defaults from the grouped and the legacy constructor forms', async () => {
@@ -122,7 +118,10 @@ describe('FederatedStateStore', () => {
     const grouped = new FederatedStateStore('.federated', { harness: 'codex', mode: 'plan' })
     const legacy = new FederatedStateStore('.federated', 'codex', 'plan')
 
-    expect(await legacy.read(session)).toEqual(await grouped.read(session))
+    // Each store instance stamps its own default, so only the configured state
+    // is comparable between them.
+    const withoutTime = ({ updatedAt: _time, ...rest }: Awaited<ReturnType<typeof grouped.read>>) => rest
+    expect(withoutTime(await legacy.read(session))).toEqual(withoutTime(await grouped.read(session)))
     expect((await legacy.read(session)).selected).toMatchObject({ harness: 'codex', mode: 'plan' })
 
     // A legacy profile that names only the Harness keeps the default mode.

@@ -119,53 +119,6 @@ describe('DshTurnProjector', () => {
     expect(replay.deriveMessages()).toEqual(session.deriveMessages())
   })
 
-  it('keeps an edited message as its own row and replaces the turn it rewrote', () => {
-    const session = testSession('/tmp/federated-projector', 'projector-edit')
-    session.append('turn/start', { turn: 1 })
-    session.append('step/start', { turn: 1, step: 1 })
-    const startSeq = session.append('user/message', user('first question'), { surfaceOp: 'append' }).seq
-    const endSeq = session.append('assistant/message', {
-      turn: 1,
-      step: 1,
-      message: createAssistantMessage({
-        content: [{ type: 'text', text: 'first answer' }],
-        source: { provider: 'federated/codex', model: 'codex:native' },
-      }),
-      stream: [],
-    }, { surfaceOp: 'append' }).seq
-    session.append('step/end', { turn: 1, step: 1 })
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-
-    session.append('turn/start', { turn: 2 })
-    const projector = new DshTurnProjector(session, 2, 1, 'codex', 'codex:native', {
-      replaceRange: { startSeq, endSeq, shadowed: [startSeq, endSeq] },
-    })
-    projector.begin([user('second question')])
-    projector.accept({
-      type: 'assistant',
-      id: 'edit-answer',
-      phase: 'final',
-      content: [{ type: 'text', text: 'second answer' }],
-    })
-    projector.finish()
-    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
-
-    expect(session.snapshotEvents().map(event => event.type)).toEqual([
-      'turn/start', 'step/start', 'user/message', 'assistant/message', 'step/end', 'turn/end',
-      'turn/start', 'step/start', 'user/message', 'system/message', 'assistant/message', 'step/end',
-      'turn/end',
-    ])
-    // The edited message stays an append row — the client only draws a
-    // `user/message` the surface appended — and the empty replacement projects
-    // to no model message of its own.
-    const edited = session.snapshotEvents().filter(event => event.type === 'user/message').at(-1)
-    expect(edited?.type).toBe('user/message')
-    expect(edited?.surfaceOp).toBe('append')
-    expect(session.deriveMessages().flatMap(message => message.content
-      .flatMap(block => block.type === 'text' ? [block.text] : [])))
-      .toEqual(['second question', 'second answer'])
-  })
-
   it('synthesizes an unknown tool call before an orphan native result', () => {
     const session = testSession('/tmp/federated-projector', 'projector-orphan')
     session.append('turn/start', { turn: 1 })

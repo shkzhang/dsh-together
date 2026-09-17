@@ -1,6 +1,4 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
-#   git hash-object <note>.md <note>.zh.md
-2026-09-12-federated-harness-message-edit.md: 26b258260929db7a2dea219fc4f7e6765f02883b
-2026-09-12-federated-harness-message-edit.zh.md: f2400a415d4ec74bba660ce1a431c7be5a2abc67
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-12-federated-harness-message-edit.md: 64a5b3a10fcdf0831b6f9e3d36e24aeefc1307d3
+2026-09-12-federated-harness-message-edit.zh.md: a49557b1e1ae08c30c6fd4ca193ca81c5cf47d16

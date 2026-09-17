@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
@@ -13,6 +13,7 @@ import SubprocessRuntime, {
   type SubprocessTerminalHandle,
   type SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
+import { AutoApproveReviewer } from '../src/auto-approve.ts'
 import * as FederatedHarnessPlugin from '../src/index.ts'
 import { testAgent, testSession } from './harness.ts'
 
@@ -20,6 +21,7 @@ let root: string | undefined
 let context: Context | undefined
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await context?.fiber.dispose()
   context = undefined
   if (root !== undefined) await rm(root, { recursive: true, force: true })
@@ -77,6 +79,10 @@ async function boot(pluginConfig: readonly string[]): Promise<Context> {
   } as unknown as NonNullable<typeof ctx.loader.internal>
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await ctx.loader.await()
+  // Loader.await settles the tree; failed fibers retain their rejection.
+  for (const entry of ctx.loader.entries()) {
+    if (entry.fiber?.state === 3) await entry.fiber.await()
+  }
   return ctx
 }
 
@@ -153,6 +159,23 @@ describe('real Loader composition', () => {
     await expect(boot([
       '    maxHistoryMessages: 0',
     ])).rejects.toThrow(/maxHistoryMessages/u)
+  })
+
+  it('returns an automatic denial and sends its service error to the owning Harness input', async () => {
+    const ctx = await boot([])
+    const agent = testAgent(ctx, testSession(root!, 'approval-diagnostic'))
+    const inject = vi.spyOn(agent, 'inject')
+    vi.spyOn(AutoApproveReviewer.prototype, 'authorize').mockResolvedValue({
+      decision: 'deny', reason: 'Auto-approval service error: endpoint returned 503',
+    })
+    const human = vi.fn(async () => 'allowed-once' as const)
+    const outcome = await ctx.waterfall('approval/request', { agent, toolName: 'codex.command_execution' }, human)
+    expect(outcome).toBe('rejected')
+    expect(human).not.toHaveBeenCalled()
+    expect(inject).toHaveBeenCalledWith(expect.objectContaining({
+      source: { kind: 'plugin', plugin: 'federated-harness' },
+      content: [{ type: 'text', text: 'Approval rejected for codex.command_execution: Auto-approval service error: endpoint returned 503' }],
+    }))
   })
 
   it('keeps the function-plugin namespace free of a default export', () => {

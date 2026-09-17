@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
@@ -197,35 +197,17 @@ describe('FederatedHarnessRuntime', () => {
     })
   })
 
-  it('consumes a queued edit on the DSH route and keeps the turn the loop owns', async () => {
-    const cwd = await workspace()
+  it('leaves a DSH-routed turn entirely to the loop', async () => {
     const ctx = await mount()
-    const session = testSession(cwd, 'runtime-edit-dsh')
+    const session = testSession(await workspace(), 'runtime-dsh-route')
     session.append('turn/start', { turn: 1 })
-    const startSeq = session.append('user/message', input('first question'), { surfaceOp: 'append' }).seq
-    const endSeq = session.append('assistant/message', {
-      turn: 1,
-      step: 1,
-      message: createAssistantMessage({
-        content: [{ type: 'text', text: 'first answer' }],
-        source: { provider: 'test/model', model: 'test' },
-      }),
-      stream: [],
-    }, { surfaceOp: 'append' }).seq
-    const directory = resolveHandoffDirectory(cwd, '.federated', session.id)
-    await atomicWriteJson(join(directory, 'state.v1.json'), {
-      schema: 'dsh.federated.state.v1',
-      dshSessionId: String(session.id),
-      selected: { harness: 'dsh', mode: 'default' },
-      bindings: {},
-      pendingEdit: { harness: 'dsh', range: { startSeq, endSeq, shadowed: [startSeq, endSeq] } },
-      updatedAt: '2026-09-12T00:00:00.000Z',
-    })
-
+    session.append('user/message', input('first question'), { surfaceOp: 'append' })
     const agent = testAgent(ctx, session)
     session.append('turn/start', { turn: 2 })
     const message = input('second question')
     const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
+    const before = session.snapshotEvents().length
+
     const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
@@ -234,23 +216,22 @@ describe('FederatedHarnessRuntime', () => {
       signal: new AbortController().signal,
     }, next)
 
-    // The DSH loop still owns the turn and the edit only replaces the rows the
-    // rewritten turn produced.
     expect(decision).toEqual({ kind: 'enter', messages: [message] })
     expect(next).toHaveBeenCalledOnce()
-    const replacement = session.snapshotEvents().at(-1)
-    expect(replacement?.type).toBe('system/message')
-    expect(replacement?.surfaceOp).toEqual({ op: 'replace', startSeq, endSeq })
-    const state = parseFederatedState(
-      JSON.parse(await readFile(join(directory, 'state.v1.json'), 'utf8')) as unknown,
-      String(session.id),
-    )
-    expect(state.pendingEdit).toBeUndefined()
+    // The loop owns the claimed batch, so the plugin appends nothing of its own.
+    expect(session.snapshotEvents()).toHaveLength(before)
   })
 
-  it('forwards the native identities a Claude edit rewrites', async () => {
+  it('forwards the native identities a DSH-owned edit rewrites', async () => {
     const cwd = await workspace()
     const ctx = await mount()
+    // The probe reads a core edit service. A build without one never reports a
+    // pending edit, and the plugin forwards no rewrite identity.
+    class PendingEdit extends Service {
+      constructor(pluginCtx: Context) { super(pluginCtx, 'messageEdit') }
+      pending(): { readonly startSeq: number } { return { startSeq: 1 } }
+    }
+    await ctx.plugin((pluginCtx) => { new PendingEdit(pluginCtx) })
     const requests: HarnessTurnRequest[] = []
     const provider: HarnessProvider = {
       info: claudeInfo(),
@@ -276,10 +257,10 @@ describe('FederatedHarnessRuntime', () => {
       },
     }
     ctx.federatedHarness.register(provider)
-    const session = testSession(cwd, 'runtime-edit-claude')
+    const session = testSession(cwd, 'runtime-core-edit-claude')
     session.append('turn/start', { turn: 1 })
-    const startSeq = session.append('user/message', input('first question'), { surfaceOp: 'append' }).seq
-    const endSeq = session.append('assistant/message', {
+    session.append('user/message', input('first question'), { surfaceOp: 'append' })
+    session.append('assistant/message', {
       turn: 1,
       step: 1,
       message: createAssistantMessage({
@@ -287,7 +268,7 @@ describe('FederatedHarnessRuntime', () => {
         source: { provider: 'federated/claude', model: 'claude-test' },
       }),
       stream: [],
-    }, { surfaceOp: 'append' }).seq
+    }, { surfaceOp: 'append' })
     const directory = resolveHandoffDirectory(cwd, '.federated', session.id)
     await atomicWriteJson(join(directory, 'state.v1.json'), {
       schema: 'dsh.federated.state.v1',
@@ -302,12 +283,6 @@ describe('FederatedHarnessRuntime', () => {
           rewindToUuid: 'entry-0',
           lastUuid: 'entry-1',
         },
-      },
-      pendingEdit: {
-        harness: 'claude',
-        promptUuid: 'prompt-1',
-        rewindToUuid: 'entry-0',
-        range: { startSeq, endSeq, shadowed: [startSeq, endSeq] },
       },
       updatedAt: '2026-09-12T00:00:00.000Z',
     })
@@ -328,11 +303,11 @@ describe('FederatedHarnessRuntime', () => {
     expect(requests[0]?.replacesPromptUuid).toBe('prompt-1')
     expect(requests[0]?.rewindToUuid).toBe('entry-0')
     expect(requests[0]?.prompt).toBe('second question')
-    // The session keeps the rewritten turn alone, and the next edit forks after
-    // what this turn produced.
+    // The plugin appends no replacement node of its own, so the transcript
+    // keeps every turn the surface still holds.
     expect(session.deriveMessages().flatMap(entry => entry.content
       .flatMap(block => block.type === 'text' ? [block.text] : [])))
-      .toEqual(['second question', 'rewritten answer'])
+      .toEqual(['first question', 'first answer', 'second question', 'rewritten answer'])
     const state = parseFederatedState(
       JSON.parse(await readFile(join(directory, 'state.v1.json'), 'utf8')) as unknown,
       String(session.id),

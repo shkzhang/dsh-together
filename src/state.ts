@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import type { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {
   ExternalHarnessId,
   FederatedSessionState,
@@ -130,7 +130,6 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   const bindingsInput = input.bindings as Record<string, unknown>
   const codex = binding(bindingsInput.codex)
   const claude = binding(bindingsInput.claude)
-  const pendingEdit = pendingEditOf(input.pendingEdit)
   if (bindingsInput.codex !== undefined && codex === undefined) {
     throw new Error('federated-harness: invalid Codex binding')
   }
@@ -162,37 +161,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     },
     ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
     ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),
-    ...(pendingEdit === undefined ? {} : { pendingEdit }),
     updatedAt: input.updatedAt,
-  }
-}
-
-/** Whether one value is an event sequence the surface can cite. */
-function isSeq(value: unknown): value is SessionSeq {
-  return Number.isSafeInteger(value) && (value as number) >= 0
-}
-
-/** Validate one queued edit before the next turn may act on it. */
-function pendingEditOf(value: unknown): FederatedSessionState['pendingEdit'] | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
-  const input = value as Record<string, unknown>
-  if (!isHarness(input.harness)) return
-  if (input.turnId !== undefined && (typeof input.turnId !== 'string' || input.turnId.length === 0)) return
-  if (input.promptUuid !== undefined && (typeof input.promptUuid !== 'string' || input.promptUuid.length === 0)) return
-  if (input.rewindToUuid !== undefined && (typeof input.rewindToUuid !== 'string' || input.rewindToUuid.length === 0)) return
-  const range = input.range
-  if (typeof range !== 'object' || range === null || Array.isArray(range)) return
-  const candidate = range as Record<string, unknown>
-  if (!isSeq(candidate.startSeq) || !isSeq(candidate.endSeq)) return
-  if (!Array.isArray(candidate.shadowed)) return
-  const shadowed = candidate.shadowed.filter((seq): seq is SessionSeq => isSeq(seq))
-  if (shadowed.length !== candidate.shadowed.length) return
-  return {
-    harness: input.harness,
-    ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
-    ...(input.promptUuid === undefined ? {} : { promptUuid: input.promptUuid }),
-    ...(input.rewindToUuid === undefined ? {} : { rewindToUuid: input.rewindToUuid }),
-    range: { startSeq: candidate.startSeq, endSeq: candidate.endSeq, shadowed },
   }
 }
 
@@ -330,22 +299,16 @@ export class FederatedStateStore {
     session: Session,
     harness: ExternalHarnessId,
     value: HarnessBinding,
-    options: { readonly clearsEdit?: boolean } = {},
   ): Promise<FederatedSessionState> {
-    return this.update(session, (current) => {
-      // A completed turn consumes the queued edit; the sidecar drops the key
-      // entirely so a later read cannot resurrect it.
-      const { pendingEdit: _consumed, ...carried } = current
-      return {
-        ...(options.clearsEdit === true ? carried : current),
-        selected: current.selected.harness === harness
-          ? { ...current.selected, previousHarness: harness }
-          : current.selected,
-        bindings: { ...current.bindings, [harness]: value },
-        lastRunHarness: harness,
-        handoffRequired: false,
-        updatedAt: new Date().toISOString(),
-      }
-    })
+    return this.update(session, current => ({
+      ...current,
+      selected: current.selected.harness === harness
+        ? { ...current.selected, previousHarness: harness }
+        : current.selected,
+      bindings: { ...current.bindings, [harness]: value },
+      lastRunHarness: harness,
+      handoffRequired: false,
+      updatedAt: new Date().toISOString(),
+    }))
   }
 }

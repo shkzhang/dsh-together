@@ -43,7 +43,7 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
 }
 
 const codec = <T>(typeSymbol: string, parse: (value: unknown) => T) =>
-  ({ mode: 'strict' as const, typeSymbol: `dsh-federated-harness#${typeSymbol}`, schema: { parse } })
+  ({ mode: 'strict' as const, typeSymbol: `dsh-federated-harness#${typeSymbol}`, create: () => ({ parse }) })
 
 /**
  * Host HTTP routes the browser half reads and writes. Declared here, beside

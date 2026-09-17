@@ -8,12 +8,15 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
-import type { LiveSlotNode } from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+// Type-only: the process permission catalog Remote namespace and its forwarded
+// catalog-changed event key.
+import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
-import { UserMessageRow } from './UserMessageRow.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
+import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
@@ -27,20 +30,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 const NS = 'federatedHarness'
-
-/** Shipped slot a DSH client declares once it renders user-message actions. */
-const USER_ACTION_SLOT = 'conversation.chat.user-actions'
-
-/**
- * Whether a declaration tree contains the user-message action strip. The strip
- * is a child slot of the Chat node seat, so it appears below that root rather
- * than as a root of its own.
- * @param nodes - declaration tree to inspect.
- * @returns whether the strip is declared anywhere in the tree.
- */
-function declaresUserActions(nodes: readonly LiveSlotNode[]): boolean {
-  return nodes.some(node => node.name === USER_ACTION_SLOT || declaresUserActions(node.children))
-}
 
 export const inject = ['slots', 'locale', 'sessions', 'uiConversation', 'remote', 'remote.commands', 'remote.session', 'modelDirectories']
 
@@ -123,8 +112,10 @@ export function apply(ctx: ClientContext): void {
     }, HarnessSelector))
   })
   // Every answered message names the product and model behind it, so the chip
-  // rides the shipped assistant action strip instead of the reply row.
-  ctx.inject(['slots', 'modelDirectories'], scope => {
+  // rides the shipped assistant action strip instead of the reply row. The
+  // model directory resolves its catalog through `remote.session`, so this
+  // scope declares that dependency too.
+  ctx.inject(['slots', 'modelDirectories', 'remote.session'], scope => {
     scope.slots.inject('conversation.chat.assistant-actions', () => {
       return scope.slots.register({
         name: 'conversation.chat.assistant-actions',
@@ -136,64 +127,38 @@ export function apply(ctx: ClientContext): void {
       }, HarnessBadge)
     })
   })
-  // A DSH client that declares the user-message action strip runs its own edit
-  // entry there, so the plugin leaves that row alone. Where no strip exists, the
-  // plugin's row is the only edit affordance the product offers, so it replaces
-  // the shipped row the same way the selector shadows the shipped model seat.
-  ctx.inject(['slots', 'sessions'], scope => {
-    const rows: Array<() => void> = []
-    const watchers: Array<() => void> = []
-    const withdraw = (): void => { while (rows.length > 0) rows.pop()?.() }
-    const registerRow = (): void => {
-      rows.push(scope.slots.inject('conversation.chat.node', () => scope.slots.register({
-        name: 'conversation.chat.node',
-        key: 'user',
-        priority: -10,
-        locale: NS,
-        inject: (sessionId: SessionId) => {
-          const binding = sessions.binding(sessionId)
-          if (binding === undefined) throw new Error(`federated-harness: session "${String(sessionId)}" is unavailable`)
-          return {
-            command: async (line: string) => {
-              const result = await binding.session.command(line)
-              if (!result.ok) throw new Error(result.error.message)
-              if (!result.value.matched) {
-                throw new Error(`federated-harness: ${line.trim().split(/\s+/u)[0] ?? line} was not recognized`)
-              }
-              return true
-            },
-          }
-        },
-      }, UserMessageRow)))
-    }
-    // Client plugins mount in batches, so the shipped strip can be declared
-    // after this plugin applies. Once it exists the shipped row owns the edit
-    // entry, and this row stands down; until then it is the only affordance.
-    const standDownWhenShipped = (): void => {
-      if (!declaresUserActions(scope.slots.snapshot('conversation.chat.node'))) return
-      withdraw()
-      while (watchers.length > 0) watchers.pop()?.()
-    }
-    if (!declaresUserActions(scope.slots.snapshot('conversation.chat.node'))) {
-      registerRow()
-      watchers.push(scope.slots.subscribe('conversation.chat.node', standDownWhenShipped))
-    }
-    return () => {
-      withdraw()
-      while (watchers.length > 0) watchers.pop()?.()
-    }
-  })
-
   // The verdict inside the tool card, and the glyph on the preset chip, are
   // both drawn into rows official DSH rendered: it exposes no slot in either
   // place, so the layers decorate them from the composer's left seat, which
-  // exists for every open Session and adds nothing of its own.
-  ctx.inject(['slots', 'locale'], scope => {
+  // exists for every open Session and adds nothing of its own. The preset
+  // label comes from the process permission catalog: the Session projection
+  // carries only the current value.
+  ctx.inject(['slots', 'locale', 'remote', 'remote.permissionPresets'], scope => {
+    let autoApproveLabel = ''
+    /** @returns the configured label of the auto-approval preset, or '' when it contributes none. */
+    const presetLabel = (): string => autoApproveLabel
+    const readPresetLabel = async (): Promise<void> => {
+      try {
+        const catalog = await scope.remote.permissionPresets.catalog()
+        autoApproveLabel = catalog.ok
+          ? catalog.value.options.find(option => option.value === AUTO_APPROVE_PRESET)?.name ?? ''
+          : ''
+      } catch {
+        // A catalog read that fails leaves the chip undecorated; the next
+        // catalog-changed notification retries.
+        autoApproveLabel = ''
+      }
+    }
+    scope.effect(() => {
+      void readPresetLabel()
+      return scope.remote.$on('permission-presets/catalog-changed', () => { void readPresetLabel() })
+    }, 'federated-harness: auto-approval preset label')
     scope.slots.inject('conversation.input.left', () => scope.slots.register({
       name: 'conversation.input.left',
       id: 'federated-harness-layers',
       order: 50,
       locale: NS,
+      inject: () => ({ presetLabel }),
     }, FederatedLayers))
   })
   // The reviewer's settings join the settings sections beside Models.

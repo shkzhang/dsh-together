@@ -96,6 +96,7 @@ describe('parseAutoApproveSettings', () => {
       allowList: [],
       denyList: [],
       timeoutMs: 20_000,
+      onError: 'ask',
       maxTokens: 512,
     })
   })
@@ -122,7 +123,7 @@ describe('parseAutoApproveVerdict', () => {
 
   it('reads JSON wrapped in prose and a bare decision word', () => {
     expect(parseAutoApproveVerdict('Sure:\n{"decision":"allow"}\n')).toEqual({ decision: 'allow' })
-    expect(parseAutoApproveVerdict('DENY — that would publish credentials.')).toEqual({ decision: 'deny' })
+    expect(parseAutoApproveVerdict('DENY')).toEqual({ decision: 'deny' })
   })
 
   it('refuses to read an unusable answer as a decision', () => {
@@ -301,5 +302,69 @@ describe('AutoApproveReviewer', () => {
 
     expect(reviewer.listByCall('native-call-1')).toMatchObject([{ status: 'denied', rationale: 'writes outside the workspace' }])
     expect(reviewer.listByAction(record.action)).toMatchObject([{ id: 'review-1' }])
+  })
+})
+
+
+describe('approval service failure policy', () => {
+  it.each(['allow', 'deny', 'ask'] as const)('preserves the service error when configured to %s', async onError => {
+    const session = testSession('/tmp/federated-review', 'failure-policy')
+    const reviewer = reviewerFor(settingsStore({ onError }), {
+      llm: { stream: async function* () { throw new Error('review endpoint unavailable: 503') } },
+    })
+    expect(await reviewer.authorize({ session, toolName: 'bash' })).toEqual({
+      decision: onError, reason: 'Auto-approval service error: review endpoint unavailable: 503',
+    })
+    expect(reviewer.list(String(session.id))[0]?.rationale).toContain('503')
+  })
+
+  it('keeps a model denial separate from the allow-on-error policy', async () => {
+    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), {
+      llm: streamingLlm('{"decision":"deny","reason":"unrelated deletion"}'),
+    })
+    expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'deny'), toolName: 'bash' }))
+      .toEqual({ decision: 'deny', reason: 'unrelated deletion' })
+  })
+
+  it('does not treat a reasoning decision as the final answer', async () => {
+    const reviewer = reviewerFor(settingsStore({ onError: 'deny' }), {
+      llm: { stream: async function* () {
+        yield { type: 'reasoning-delta', text: '{"decision":"allow"}' }
+        yield { type: 'text-delta', text: 'No valid result' }
+      } },
+    })
+    expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'reasoning'), toolName: 'bash' }))
+      .toMatchObject({ decision: 'deny', reason: expect.stringContaining('no usable decision') })
+    expect(parseAutoApproveVerdict('I cannot allow this')).toBeUndefined()
+  })
+
+  it('never grants a withdrawn action under allow-on-error', async () => {
+    const controller = new AbortController()
+    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), {
+      llm: { stream: async function* () {
+        controller.abort(new Error('user cancelled'))
+        throw new Error('aborted')
+      } },
+    })
+    await expect(reviewer.authorize({ session: testSession('/tmp/federated-review', 'cancel'), toolName: 'bash', signal: controller.signal }))
+      .rejects.toThrow('user cancelled')
+  })
+
+  it('keeps concurrent decisions paired with their own reason', async () => {
+    const releases: (() => void)[] = []
+    let number = 0
+    const reviewer = reviewerFor(settingsStore(), { llm: { stream: async function* () {
+      const id = ++number
+      await new Promise<void>(resolve => releases.push(resolve))
+      yield { type: 'text-delta', text: JSON.stringify({ decision: 'deny', reason: `reason ${id}` }) }
+    } } })
+    const session = testSession('/tmp/federated-review', 'parallel')
+    const first = reviewer.authorize({ session, toolName: 'first' })
+    const second = reviewer.authorize({ session, toolName: 'second' })
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    releases[1]!()
+    expect(await second).toMatchObject({ reason: 'reason 2' })
+    releases[0]!()
+    expect(await first).toMatchObject({ reason: 'reason 1' })
   })
 })

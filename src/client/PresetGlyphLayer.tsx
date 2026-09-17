@@ -4,28 +4,30 @@
  * from a closed glyph table keyed by preset value (`read-only`,
  * `workspace-write`, `danger-full-access`) and expose no slot, so a preset a
  * plugin answers for otherwise renders as a bare label. This layer decorates
- * the rendered label by the text the chip itself shows — read from the same
- * permission projection — and withdraws the glyph when another preset is
- * selected. Decoration only: a missing or renamed row leaves the chip exactly
- * as DSH rendered it.
+ * the rendered label by the text the chip itself shows — the configured name
+ * read from the process permission catalog — and withdraws the glyph when
+ * another preset is selected. Decoration only: a missing or renamed row leaves
+ * the chip exactly as DSH rendered it.
  * @module dsh-federated-harness/client/PresetGlyphLayer
  */
 
 import { useEffect } from 'react'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { AUTO_APPROVE_PRESET, autoApproveGlyphHtml } from './AutoApproveGlyph.tsx'
+import { autoApproveGlyphHtml } from './AutoApproveGlyph.tsx'
 import css from './PresetGlyphLayer.module.css'
 
-/** Props of the decoration layer: the composer seat's Session share and the dictionary. */
+/** Injected face: the configured auto-approval preset label from the process catalog. */
+export interface PresetGlyphLayerInjected {
+  /** @returns the configured display name of the auto-approval preset, or '' when it contributes none. */
+  readonly presetLabel: () => string
+}
+
+/** Props of the decoration layer: the composer seat's Session share, the injected label, and the dictionary. */
 export type PresetGlyphLayerProps =
   PropsRuntime<'conversation.input.left'>
+  & InjectFace<PresetGlyphLayerInjected>
   & PropsLocale<'federatedHarness'>
-
-/** Permission preset select the chip renders, narrowed to the fields this layer reads. */
-interface PermissionOptions {
-  readonly options: readonly { readonly value: string; readonly name: string }[]
-}
 
 /** Marker attribute on every glyph this layer injects. */
 const GLYPH_ATTRIBUTE = 'data-federated-preset-glyph'
@@ -46,29 +48,21 @@ function onlyGlyphs(records: readonly MutationRecord[]): boolean {
 
 /**
  * Decorate the preset rows with the glyph this plugin owns.
- * @param props - the Session share and the plugin dictionary.
+ * @param props - the Session share, the injected preset label, and the plugin dictionary.
  * @returns nothing; the layer only edits the rows DSH already rendered.
  */
-export function PresetGlyphLayer({ useProjection }: PresetGlyphLayerProps) {
-  // The same projection the chip draws from, so the matched text is whatever
-  // the profile configured, in whatever locale the client runs. The key's
-  // client type merge lives in the permission-presets package, which this
-  // plugin does not depend on, so the read is untyped.
-  const readProjection = useProjection as unknown as (key: string) => unknown
-  const permissions = readProjection('permissions') as PermissionOptions | undefined
-  const label = permissions?.options.find(option => option.value === AUTO_APPROVE_PRESET)?.name
-
+export function PresetGlyphLayer({ presetLabel }: PresetGlyphLayerProps) {
   useEffect(() => {
-    if (label === undefined || label === '') return
     let scheduled = false
-    const decorate = (name: string): void => {
+    const decorate = (): void => {
       scheduled = false
+      const name = presetLabel()
       for (const selector of LABEL_SELECTORS) {
         for (const target of document.querySelectorAll(selector)) {
           const parent = target.parentElement
           if (parent === null) continue
           const existing = parent.querySelector(`[${GLYPH_ATTRIBUTE}]`)
-          if ((target.textContent ?? '').trim() !== name) {
+          if (name === '' || (target.textContent ?? '').trim() !== name) {
             existing?.remove()
             continue
           }
@@ -84,15 +78,15 @@ export function PresetGlyphLayer({ useProjection }: PresetGlyphLayerProps) {
     const observer = new MutationObserver((records) => {
       if (scheduled || onlyGlyphs(records)) return
       scheduled = true
-      setTimeout(() => { decorate(label) }, 0)
+      setTimeout(() => { decorate() }, 0)
     })
     observer.observe(document.body, { childList: true, subtree: true })
-    decorate(label)
+    decorate()
     return () => {
       observer.disconnect()
       for (const glyph of injectedGlyphs()) glyph.remove()
     }
-  }, [label])
+  }, [presetLabel])
 
   return null
 }
