@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   attachTurnUsage,
@@ -16,6 +16,7 @@ import {
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeDbPath } from '../src/providers/zcode.ts'
+import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
 import type { SubprocessHandle, SubprocessSpawnSpec, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { parseFederatedState } from '../src/state.ts'
@@ -30,14 +31,14 @@ describe('zcodePermissionModeFor', () => {
     expect(zcodePermissionModeFor(permission({ sandbox: 'danger-full-access' }), 'plan')).toBe('plan')
   })
 
-  it('runs fail-closed while the DSH knobs would ask', () => {
+  it('routes every asking Session through the bridged ask mode', () => {
     expect(zcodePermissionModeFor(permission(), 'default')).toBe('build')
+    expect(zcodePermissionModeFor(permission({ autoApprove: true }), 'default')).toBe('build')
     expect(zcodePermissionModeFor(permission({ sandbox: 'read-only' }), 'default')).toBe('build')
   })
 
-  it('lets the workspace edit once the Session answers approvals itself', () => {
+  it('lets the workspace edit once the Session never asks', () => {
     expect(zcodePermissionModeFor(permission({ approval: 'never' }), 'default')).toBe('edit')
-    expect(zcodePermissionModeFor(permission({ autoApprove: true }), 'default')).toBe('edit')
   })
 
   it('reaches full access only from an explicit full-access Session', () => {
@@ -241,166 +242,256 @@ describe('zcode sidecar state', () => {
   })
 })
 
+/** File that exists, so the provider's binary probe resolves it. */
+const existingFile = import.meta.url.startsWith('file:') ? new URL('.', import.meta.url).pathname : '.'
+
 /**
- * Fake subprocess handle shaped exactly as the service contract promises for
- * this provider's spec: piped stdout as a Readable, collected stderr behind
- * `collected.stderr`, and a settled outcome. The raw `stderr` field stays
- * undefined — collect mode never populates it — which is the exact contract
- * detail a real run must not get wrong.
+ * Scripted ZCode app server: a PassThrough pair the test drives like the real
+ * stdio protocol. Frames the client writes are recorded and answered by the
+ * script; frames the test pushes arrive as server traffic, so runTurn runs
+ * against the real protocol client code.
  */
-function fakeHandle(stdout: string, options: {
-  readonly stderr?: string
-  readonly outcome?: Partial<SubprocessOutcome>
-} = {}): SubprocessHandle {
-  const collected = options.stderr ?? ''
-  let terminated = false
+function scriptedAppServer(script: {
+  readonly sessionId?: string
+  readonly modelSelectionExpected?: boolean
+  readonly permission?: { readonly allowed: boolean }
+}): {
+  readonly handle: SubprocessHandle
+  readonly written: () => readonly Record<string, unknown>[]
+  readonly push: (frame: Record<string, unknown>) => void
+} {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const frames: Record<string, unknown>[] = []
+  const send = (frame: Record<string, unknown>): void => {
+    stdout.write(`${JSON.stringify(frame)}\n`)
+  }
+  const reply = (id: unknown, result: Record<string, unknown>): void => {
+    send({ id, result })
+  }
+  stdin.on('data', chunk => {
+    for (const line of chunk.toString('utf8').split('\n')) {
+      if (line.trim() === '') continue
+      let frame: Record<string, unknown>
+      try {
+        frame = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      frames.push(frame)
+      const method = frame.method
+      if (method === 'session/create') {
+        send({
+          id: 'server-1',
+          method: 'session/requestRuntimePreferences',
+          params: { sessionId: script.sessionId ?? 'sess_turn_1', scope: 'runtime-materialization' },
+        })
+        return
+      }
+      if (method === 'session/requestRuntimePreferences' || frame.result !== undefined) {
+        // The client's runtime-prefs answer completes session/create.
+        if (frames.some(earlier => earlier.method === 'session/create')) {
+          reply(1, { session: { sessionId: script.sessionId ?? 'sess_turn_1' } })
+        }
+        return
+      }
+      if (method === 'session/subscribe') {
+        reply(2, { eventSeq: 0, events: [] })
+        return
+      }
+      if (method === 'session/send') {
+        reply(3, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
+        if (script.permission !== undefined) {
+          send({
+            id: 'server-2',
+            method: 'interaction/requestPermission',
+            params: {
+              sessionId: script.sessionId ?? 'sess_turn_1',
+              requestId: 'perm_1',
+              toolCallId: 'call_1',
+              toolName: 'Write',
+              input: { file_path: '/w/a' },
+              riskLevel: 'medium',
+              options: [
+                { kind: 'allow_once', optionId: 'allow_once' },
+                { kind: 'deny', optionId: 'deny' },
+              ],
+            },
+          })
+        }
+        send({
+          method: 'session/event',
+          params: {
+            sessionId: script.sessionId ?? 'sess_turn_1',
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false },
+          },
+        })
+        send({
+          method: 'session/event',
+          params: {
+            sessionId: script.sessionId ?? 'sess_turn_1',
+            type: 'turn.completed',
+            payload: {
+              response: 'done',
+              resultType: 'success',
+              usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+            },
+          },
+        })
+        return
+      }
+      if (method === 'session/resume') {
+        reply(1, { messages: [] })
+        return
+      }
+    }
+  })
   return {
-    stdin: undefined,
-    stdout: Readable.from([stdout]),
-    stderr: undefined,
-    control: undefined,
-    collected: {
-      stderr: { readFrom: () => ({ text: collected, nextOffset: collected.length, lossy: false }) },
-    },
-    done: Promise.resolve({
-      exitCode: 0,
-      signal: null,
-      startedAt: 0,
-      settledAt: 0,
-      terminated,
-      ...options.outcome,
-    } as SubprocessOutcome),
-    terminate: () => { terminated = true },
-    waitForExit: () => Promise.resolve(true),
-  } as unknown as SubprocessHandle
+    handle: {
+      stdin,
+      stdout,
+      stderr: undefined,
+      control: undefined,
+      collected: {},
+      done: new Promise(() => {}),
+      terminate: () => {},
+      waitForExit: () => Promise.resolve(true),
+    } as unknown as SubprocessHandle,
+    written: () => frames,
+    push: send,
+  }
 }
 
-describe('ZcodeManagedProvider.runTurn', () => {
-  it('runs one headless turn through the subprocess seam and projects the settled result', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-turn-'))
-    roots.push(root)
-    const binary = join(root, 'zcode-core.cjs')
-    await writeFile(binary, '')
-    let spawnSpec: SubprocessSpawnSpec | undefined
-    const provider = new ZcodeManagedProvider(
-      {
-        logger: { warn: () => {}, info: () => {} },
-        subprocess: {
-          spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
-            spawnSpec = spec
-            return fakeHandle(JSON.stringify({
-              sessionId: 'sess_turn_1',
-              turnId: 'turn_1',
-              response: 'done',
-              usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
-            }), { stderr: 'a warning line' })
-          },
-        },
-      } as never,
-      {
-        models: [],
-        env: {},
-        disposeGraceMs: 3_000,
-        binary,
-        // A database path that does not exist keeps this test off the machine's
-        // real ZCode installation: the projection falls back to the result text.
-        dbPath: join(root, 'missing.sqlite'),
-      },
-    )
-    const events: HarnessEvent[] = []
-    const request = {
-      dshSessionId: 'sess-dsh',
-      cwd: root,
-      mode: 'default',
-      permission: permission(),
-      prompt: 'do it',
-      images: [],
-      currentMessages: [],
-      signal: new AbortController().signal,
-      interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
-      emit: (event: HarnessEvent) => { events.push(event) },
-      steering: () => {},
-    } as unknown as HarnessTurnRequest
-    const result = await provider.runTurn(request)
+function turnRequest(overrides: Partial<Record<string, unknown>> = {}): HarnessTurnRequest {
+  return {
+    dshSessionId: 'sess-dsh',
+    cwd: '/w',
+    mode: 'default',
+    permission: permission(),
+    prompt: 'do it',
+    images: [],
+    currentMessages: [],
+    signal: new AbortController().signal,
+    interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+    emit: () => {},
+    steering: () => {},
+    ...overrides,
+  } as unknown as HarnessTurnRequest
+}
 
-    expect(spawnSpec?.argv).toEqual([
-      process.execPath,
-      binary,
-      '--prompt',
-      'do it',
-      '--json',
-      '--cwd',
-      root,
-      '--mode',
-      'build',
+function providerWith(
+  handleReturn: SubprocessHandle,
+  config: Partial<Parameters<typeof Object.getPrototypeOf>[never]> & Record<string, unknown> = {},
+): ZcodeManagedProvider {
+  return new ZcodeManagedProvider(
+    {
+      logger: { warn: () => {}, info: () => {} },
+      subprocess: { spawn: () => handleReturn },
+    } as never,
+    {
+      models: [], env: {}, disposeGraceMs: 3_000,
+      binary: existingFile,
+      dbPath: '/nonexistent/zcode-db.sqlite',
+      ...config,
+    },
+  )
+}
+
+
+describe('ZcodeManagedProvider.runTurn', () => {
+  it('runs one app-server turn: create, subscribe, send, stream, settle, project', async () => {
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({})
+    const provider = providerWith(server.handle)
+    const result = await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+    }))
+
+    const methods = server.written().map(frame => frame.method).filter(Boolean)
+    expect(methods).toEqual([
+      'session/create',
+      'session/subscribe',
+      'session/send',
     ])
+    // The runtime-preferences answer carries the client's fixed preferences.
+    const prefsAnswer = server.written().find(frame => frame.result !== undefined && frame.id === 'server-1')
+    expect(prefsAnswer).toMatchObject({ id: 'server-1', result: { memoryEnabled: false } })
+    // An ask-approving Session runs the product's ask mode.
+    expect(server.written().find(frame => frame.method === 'session/create')).toMatchObject({
+      params: { mode: 'build', workspace: { workspacePath: '/w', workspaceKey: '/w' } },
+    })
     expect(result).toEqual({
       binding: { nativeSessionId: 'sess_turn_1', cursor: 0, updatedAt: expect.any(String) },
       status: 'completed',
     })
-    expect(events).toEqual([{
+    expect(events.map(event => event.type)).toEqual(['assistant-delta', 'assistant'])
+    expect(events[0]).toMatchObject({ type: 'assistant-delta', text: 'he' })
+    expect(events[1]).toMatchObject({
       type: 'assistant',
-      id: 'turn_1',
-      phase: 'final',
       content: [{ type: 'text', text: 'done' }],
       usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
-    }])
+    })
+    await provider.dispose()
   })
 
-  it('resumes the bound session and carries the exit diagnostics of a failed process', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-turn-'))
-    roots.push(root)
-    const binary = join(root, 'zcode-core.cjs')
-    await writeFile(binary, '')
-    const arguments_: readonly string[][] = []
-    let calls = 0
-    let provider: ZcodeManagedProvider | undefined
-    const spawning = {
-      logger: { warn: () => {}, info: () => {} },
-      subprocess: {
-        spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
-          calls += 1
-          arguments_.push([...spec.argv])
-          if (calls === 1) {
-            return fakeHandle(JSON.stringify({
-              sessionId: 'sess_turn_2', turnId: 'turn_2', response: 'first',
-            }))
-          }
-          return fakeHandle('', { stderr: 'boom: model refused', outcome: { exitCode: 1 } })
+  it('bridges a permission ask through the DSH approval chain and marks the call visible', async () => {
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({ permission: { allowed: false } })
+    const provider = providerWith(server.handle)
+    const approve = async (input: { readonly nativeCallId: string; readonly toolName: string }) => {
+      expect(input).toMatchObject({ nativeCallId: 'call_1', toolName: 'Write' })
+      return false
+    }
+    await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+      interaction: { approve, ask: async () => ({ selected: [] }) },
+    }))
+    const answer = server.written().find(frame => frame.id === 'server-2')
+    expect(answer).toMatchObject({
+      id: 'server-2',
+      result: { decision: 'deny', reason: 'Rejected by the DeepSeek Harness approval policy.' },
+    })
+    expect(events.some(event => event.type === 'tool-started' && event.id === 'call_1')).toBe(true)
+    await provider.dispose()
+  })
+
+  it('resumes the bound session instead of creating one', async () => {
+    const server = scriptedAppServer({ sessionId: 'sess_bound' })
+    const provider = providerWith(server.handle)
+    const result = await provider.runTurn(turnRequest({
+      binding: { nativeSessionId: 'sess_bound', cursor: 3, updatedAt: 'x' },
+    }))
+    const methods = server.written().map(frame => frame.method).filter(Boolean)
+    expect(methods).toEqual(['session/resume', 'session/subscribe', 'session/send'])
+    expect(result.binding).toMatchObject({ nativeSessionId: 'sess_bound' })
+    await provider.dispose()
+  })
+
+  it('sends the selected model and effort as the protocol modelSelection', async () => {
+    const registryRoot = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-home-'))
+    roots.push(registryRoot)
+    const endpoint = join(registryRoot, 'v2', 'runtime', 'provider', 'darwin-arm64', '1.0.0', 'endpoint-x')
+    await mkdir(endpoint, { recursive: true })
+    await writeFile(join(endpoint, 'zcode-builtin.json'), JSON.stringify(REGISTRY))
+    await writeFile(join(registryRoot, 'v2', 'provider_config.json'), JSON.stringify(PERSONAL_CONFIG))
+    const server = scriptedAppServer({})
+    const provider = providerWith(server.handle, { home: registryRoot })
+    await provider.runTurn(turnRequest({ model: 'sub2api/glm-5.3', effort: 'high' }))
+    const send = server.written().find(frame => frame.method === 'session/send')
+    expect(send).toMatchObject({
+      params: {
+        content: 'do it',
+        modelSelection: {
+          providerId: '14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
+          modelId: 'glm-5.3',
+          options: { reasoningLevel: 'high' },
         },
       },
-    } as never
-    provider = new ZcodeManagedProvider(spawning, {
-      models: [], env: {}, disposeGraceMs: 3_000, binary, dbPath: join(root, 'missing.sqlite'),
     })
-    const turnRequest = (binding?: { nativeSessionId: string; cursor: number }): HarnessTurnRequest => ({
-      dshSessionId: 'sess-dsh',
-      cwd: root,
-      mode: 'default',
-      permission: permission({ approval: 'never' }),
-      prompt: 'go',
-      images: [],
-      currentMessages: [],
-      ...(binding === undefined ? {} : { binding: { ...binding, updatedAt: 'x' } }),
-      signal: new AbortController().signal,
-      interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
-      emit: () => {},
-      steering: () => {},
-    }) as unknown as HarnessTurnRequest
-
-    const first = await provider.runTurn(turnRequest())
-    expect(first.binding.nativeSessionId).toBe('sess_turn_2')
-    // A never-asking Session maps to the editing mode, and the bound session
-    // rides the argv as --resume.
-    expect(arguments_[0]).toContain('--mode')
-    expect(arguments_[0]).toContain('edit')
-    await expect(provider.runTurn(turnRequest({ nativeSessionId: 'sess_turn_2', cursor: 7 })))
-      .rejects.toThrow(/exited with code 1: boom: model refused/u)
-    expect(arguments_[1]).toContain('--resume')
-    expect(arguments_[1]).toContain('sess_turn_2')
+    await provider.dispose()
   })
 })
-
 /** Endpoint-registry fixture trimmed from a real installation, credentials removed. */
 const REGISTRY = {
   schemaVersion: 1,
@@ -413,7 +504,7 @@ const REGISTRY = {
           config: { builtinModelIds: ['GLM-5.3', 'GLM-5.3-Flash'] },
         },
         {
-          providerId: 'account:bigmodel-team-coding-plan',
+          providerId: 'account:bigmodel-individual-coding-plan',
           providerName: 'BigModel Team Coding Plan',
           config: { builtinModelIds: ['GLM-5.3', 'GLM-5.3-Flash'] },
         },
@@ -525,6 +616,7 @@ describe('zcodeModelsFromEndpointRegistry', () => {
       {
         id: 'GLM-5.3',
         name: 'GLM-5.3',
+        providerId: 'account:bigmodel-individual-coding-plan',
         reasoningEfforts: [
           { id: 'low', name: 'low' },
           { id: 'high', name: 'high' },
@@ -534,6 +626,7 @@ describe('zcodeModelsFromEndpointRegistry', () => {
       {
         id: 'GLM-5.3-Flash',
         name: 'GLM-5.3-Flash',
+        providerId: 'account:bigmodel-individual-coding-plan',
         reasoningEfforts: [
           { id: 'low', name: 'low' },
           { id: 'high', name: 'high' },
@@ -543,6 +636,7 @@ describe('zcodeModelsFromEndpointRegistry', () => {
         id: 'sub2api/deepseek-v4.1-flash',
         name: 'deepseek-v4.1-flash',
         description: 'Sub2API',
+        providerId: '14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
         reasoningEfforts: [
           { id: 'low', name: 'low' },
           { id: 'medium', name: 'medium' },
@@ -553,6 +647,7 @@ describe('zcodeModelsFromEndpointRegistry', () => {
         id: 'sub2api/glm-5.3',
         name: 'glm-5.3',
         description: 'Sub2API',
+        providerId: '14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
         reasoningEfforts: [
           { id: 'low', name: 'low' },
           { id: 'high', name: 'high' },
@@ -563,6 +658,7 @@ describe('zcodeModelsFromEndpointRegistry', () => {
         id: 'sub2api/glm-5.3-flash',
         name: 'glm-5.3-flash',
         description: 'Sub2API',
+        providerId: '14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
         reasoningEfforts: [
           { id: 'low', name: 'low' },
           { id: 'high', name: 'high' },
@@ -627,4 +723,42 @@ describe('zcodeModelsFromEndpointRegistry', () => {
     }).map(model => model.id)).toEqual(['GLM-5.3-Flash'])
     expect(zcodeModelsFromEndpointRegistry({ builtin: {}, planCache: undefined, personal: [] })).toEqual([])
   })
+})
+
+describe('zcode app-server protocol reducers', () => {
+  const events: HarnessEvent[] = []
+  const seen: string[] = []
+  const recorder: ZcodeAppServerEvents = {
+    onDelta: (sessionId, text, messageId) => {
+      seen.push(`delta:${sessionId}:${text}:${messageId ?? ''}`)
+    },
+    onPermission: async request => {
+      seen.push(`permission:${request.toolName}`)
+      return { decision: 'deny' }
+    },
+    onUserInput: async () => undefined,
+    onTurnCompleted: (sessionId, payload) => {
+      seen.push(`completed:${sessionId}:${String(payload.response)}`)
+    },
+  }
+
+  it('routes streamed deltas and turn completion by session', () => {
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1' },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'reasoning_delta', delta: 'quiet' },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_b',
+      type: 'turn.completed',
+      payload: { response: 'done', resultType: 'success' },
+    })
+    expect(seen).toEqual(['delta:sess_a:he:msg_1', 'completed:sess_b:done'])
+  })
+
 })

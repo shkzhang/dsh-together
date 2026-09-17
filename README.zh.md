@@ -59,10 +59,10 @@ dsh --profile web
 Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行会把预览中的 Harness、模式和该模型一起提交；释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
-外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 读取桌面应用缓存的端点注册表——账号选中的套餐贡献其模型行，在 ZCode 内配置的个人 provider 的模型随后加入，使用限定 id（`sub2api/glm-5.3`）并以 provider 名作为行描述。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 仍然没有按会话的模型接口：它在账号层面选择模型，因此选中的 ZCode 行只会随路由记录、不会作用于产品。
+外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 读取桌面应用缓存的端点注册表——账号选中的套餐贡献其模型行，在 ZCode 内配置的个人 provider 的模型随后加入，使用限定 id（`sub2api/glm-5.3`）并以 provider 名作为行描述。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 会把选中的行作为协议的 `modelSelection` 随轮次发送，个人 provider 的行同样生效。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
-用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其 headless 轮次完全不接收同轮输入）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
+用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其协议拒绝在轮次运行期间注入第二个提示词）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
 
@@ -266,9 +266,8 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
-- **ZCode 在轮次结束后落定**——headless CLI 运行期间不输出任何内容，因此 ZCode 轮次没有实时文本，其工具活动在轮次结束时一起出现；中途被打断的轮次会报告中断，而没有落定的 ZCode 结果。
-- **ZCode 审批无法往返**——headless CLI 没有权限通道，因此 DSH 的询问永远不会在轮次中途到达用户：需要询问的 Session 以拒绝收场，模型自己的拒绝文本会解释被拒绝了什么。
-- **ZCode 模型是账号级**——选择器列出端点注册表的套餐模型与每个个人 provider 的模型行，但选中的行只会随选择记录并在 Host 日志中给出警告；实际运行什么由已登录账号自身的设置决定。
+- **ZCode 工具在轮次结束时落定**——assistant 文本实时流式，但工具卡片来自轮次落定后的会话时间线，因此工具活动在其步骤结束后出现。
+- **ZCode 无同轮引导**——协议拒绝在轮次仍在运行时向同一会话注入第二个提示词，因此同轮消息回到 inbox 并作为独立轮次运行。
 - **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变 headless 参数、结果 JSON 或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。
 
 <a id="dev-note"></a>

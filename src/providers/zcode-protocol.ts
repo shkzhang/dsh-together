@@ -430,6 +430,9 @@ export function zcodeModelsFromEndpointRegistry(input: {
       official.set(modelId, {
         id: modelId,
         name: modelId,
+        // The contributing provider makes the row addressable per turn through
+        // the protocol's modelSelection.
+        providerId,
         ...(efforts.length === 0 ? {} : { reasoningEfforts: efforts }),
       })
     }
@@ -444,6 +447,7 @@ export function zcodeModelsFromEndpointRegistry(input: {
         id: `${slug}/${modelId}`,
         name: modelId,
         description: label,
+        providerId: provider.providerId,
         ...(efforts.length === 0 ? {} : { reasoningEfforts: efforts }),
       })
     }

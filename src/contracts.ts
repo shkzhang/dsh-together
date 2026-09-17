@@ -103,6 +103,12 @@ export interface HarnessModelInfo {
   readonly description?: string
   /** Wire model this alias resolves to when the product reports one; absent for direct ids. */
   readonly resolvedModel?: string
+  /**
+   * Native provider this row selects inside the product, when its model
+   * interface is addressable per turn (ZCode's `modelSelection`). Absent when
+   * the product takes the bare model id alone.
+   */
+  readonly providerId?: string
   /** Effort levels this model accepts; absent when the product exposes none. */
   readonly reasoningEfforts?: readonly HarnessReasoningEffort[]
   /** Effort selected when the user chooses no explicit level. */

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
@@ -14,16 +14,22 @@ import type {
 import { zcodePermissionModeFor } from '../permissions.ts'
 import {
   attachTurnUsage,
-  parseZcodeTurnResult,
   timelineHasText,
   zcodeFallbackEvent,
   zcodeFamilySelection,
   zcodeModelsFromEndpointRegistry,
   zcodePersonalProviders,
   zcodeTimelineEvents,
+  zcodeUsage,
   type ZcodeTimelineRow,
-  type ZcodeTurnResultPayload,
 } from './zcode-protocol.ts'
+import {
+  ZcodeAppServerClient,
+  type ZcodeAppServerEvents,
+  type ZcodePermissionDecision,
+  type ZcodePermissionRequest,
+  type ZcodeUserInputRequest,
+} from './zcode-appserver.ts'
 
 /**
  * Deployment-owned ZCode process and selection settings. ZCode has no
@@ -135,46 +141,17 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
     name: 'ZCode',
     transport: 'managed-cli',
     capabilities: [
-      { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are persisted by the CLI and resumed with --resume on later DSH turns.' },
+      { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are resumed through the app-server protocol on later DSH turns.' },
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },
-      { id: 'approvals', availability: 'conditional', detail: 'The headless CLI has no permission channel: a Session whose approvals ask runs fail-closed (writes are denied inside ZCode), an auto-approving or never-asking Session edits inside the workspace.' },
-      { id: 'mid-turn-steering', availability: 'unavailable', detail: 'A message sent while a headless turn runs waits for the next DSH step.' },
+      { id: 'approvals', availability: 'bridged', detail: 'The app server asks for permission decisions and DSH answers them through its approval UI, audit log, and auto-approve reviewer.' },
+      { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
+      { id: 'live-text-stream', availability: 'native', detail: 'Assistant text deltas stream from the app server while the turn runs; tool activity is projected when it settles.' },
+      { id: 'mid-turn-steering', availability: 'unavailable', detail: 'The protocol rejects a second prompt for the same session while a turn runs, so a mid-turn message waits for the next DSH step.' },
       { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels are read from the endpoint registry the ZCode app caches, including models of personal providers configured inside ZCode.' },
-      { id: 'per-session-model', availability: 'unavailable', detail: 'ZCode selects its model at the account level; a model chosen in the Harness selector is recorded but not applied.' },
-      { id: 'live-text-stream', availability: 'unavailable', detail: 'The headless CLI prints its result when the turn settles, so assistant text and tool activity appear together after the turn.' },
+      { id: 'per-session-model', availability: 'native', detail: 'A model chosen in the Harness selector is sent to the turn as the protocol modelSelection, personal provider rows included.' },
     ],
     models,
   }
-}
-
-/** Extension each supported image media type is attached with. */
-const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-}
-
-async function readStream(stream: SubprocessHandle['stdout']): Promise<string> {
-  if (stream === undefined) {
-    throw new Error('federated-harness: ZCode subprocess opened without its output pipe')
-  }
-  const chunks: Buffer[] = []
-  for await (const chunk of stream) {
-    chunks.push(Buffer.from(chunk as Uint8Array))
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-/**
- * Read the collected stderr tail of a settled ZCode process. Collect-mode
- * output stays readable after exit, and `readFrom(0)` once the outcome
- * settled is the whole bounded stream.
- * @param child - settled subprocess handle spawned with a collected stderr.
- * @returns the captured stderr text, empty when none was captured.
- */
-function readCollectedStderr(child: SubprocessHandle): string {
-  return child.collected.stderr?.readFrom(0).text ?? ''
 }
 
 interface ZcodeSqlite {
@@ -252,6 +229,12 @@ export async function readZcodeTimeline(
   }
 }
 
+/** One in-flight turn the app server's live events route to. */
+interface ActiveZcodeTurn {
+  readonly request: HarnessTurnRequest
+  settle: (payload: Record<string, unknown>) => void
+}
+
 /**
  * Read the newest endpoint registry the installed app cached. Every app
  * version writes its own copy, so the newest `zcode-builtin.json` under the
@@ -297,11 +280,22 @@ async function readJsonOptional(path: string): Promise<unknown> {
   }
 }
 
-/** Headless ZCode provider: one CLI process per external turn. */
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+/**
+ * ZCode provider over the product's own app-server protocol: one long-lived
+ * `app-server --stdio` process serves every session, assistant text streams
+ * live, permission questions round-trip through DSH, and each settled turn is
+ * projected from the session's persisted timeline.
+ */
 export class ZcodeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
   private readonly binary: string
-  private readonly children = new Set<SubprocessHandle>()
+  private client: ZcodeAppServerClient | undefined
+  private clientChild: SubprocessHandle | undefined
+  private readonly active = new Map<string, ActiveZcodeTurn>()
 
   constructor(
     private readonly ctx: Context,
@@ -347,100 +341,215 @@ export class ZcodeManagedProvider implements HarnessProvider {
     })
   }
 
-  async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
-    if (request.model !== undefined) {
-      this.ctx.logger.warn(
-        'federated-harness: ZCode selects its model at the account level; the requested model %s was recorded but not applied',
-        request.model,
-      )
-    }
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-zcode-'))
-    try {
-      const argv: string[] = [
-        process.execPath,
-        this.binary,
-        '--prompt',
-        request.prompt,
-        '--json',
-        '--cwd',
-        request.cwd,
-        '--mode',
-        zcodePermissionModeFor(request.permission, request.mode),
-      ]
-      if (request.binding !== undefined) {
-        argv.push('--resume', request.binding.nativeSessionId)
-      }
-      for (const [index, image] of request.images.entries()) {
-        const extension = IMAGE_EXTENSIONS[image.mediaType]
-        if (extension === undefined) {
-          throw new Error(`federated-harness: ZCode cannot attach ${image.mediaType}`)
-        }
-        const path = join(directory, `attach-${index}.${extension}`)
-        await writeFile(path, image.data)
-        argv.push('--attach', path)
-      }
-      // A DSH Desktop host runs inside Electron, whose execPath only executes
-      // a plain Node script in Node mode.
-      const env = process.versions.electron === undefined
-        ? this.config.env
-        : { ...this.config.env, ELECTRON_RUN_AS_NODE: '1' }
-      const child = this.ctx.subprocess.spawn({
-        argv,
-        cwd: request.cwd,
-        stdio: {
-          stdin: 'ignore',
-          stdout: 'pipe',
-          stderr: { maxBytes: 64 * 1024 },
-        },
-        graceMs: this.config.disposeGraceMs,
-        signal: request.signal,
-        env,
+  private readonly clientEvents: ZcodeAppServerEvents = {
+    onDelta: (sessionId, delta, assistantMessageId) => {
+      this.active.get(sessionId)?.request.emit({
+        type: 'assistant-delta',
+        id: assistantMessageId ?? `zcode-delta-${sessionId}`,
+        text: delta,
       })
-      this.children.add(child)
-      try {
-        const stdout = await readStream(child.stdout)
-        const outcome = await child.done
-        if (request.signal.aborted) {
-          throw new Error('federated-harness: ZCode turn was interrupted before it settled')
-        }
-        if (outcome.exitCode !== 0) {
-          throw new Error(`federated-harness: ZCode exited with code ${String(outcome.exitCode)}: ${
-            readCollectedStderr(child).trim().slice(-2_000)
-          }`)
-        }
-        const payload = parseZcodeTurnResult(stdout)
-        const previous = request.binding?.nativeSessionId
-        if (previous !== undefined && previous !== payload.sessionId) {
-          throw new Error(`federated-harness: ZCode resumed a different session: expected ${previous}, got ${payload.sessionId}`)
-        }
-        return await this.project(request, payload)
-      } finally {
-        this.children.delete(child)
+    },
+    onPermission: async request => await this.answerPermission(request),
+    onUserInput: async request => await this.answerUserInput(request),
+    onTurnCompleted: (sessionId, payload) => {
+      this.active.get(sessionId)?.settle(payload)
+    },
+  }
+
+  private async answerPermission(request: ZcodePermissionRequest): Promise<ZcodePermissionDecision> {
+    const turn = this.active.get(request.sessionId)
+    if (turn === undefined) {
+      return {
+        decision: 'deny',
+        reason: 'Rejected: this turn is no longer watched by DeepSeek Harness.',
       }
+    }
+    // The call becomes visible before the ask, exactly as the streaming
+    // products show it; the settled projection from the timeline answers it.
+    if (request.toolCallId !== undefined) {
+      turn.request.emit({
+        type: 'tool-started',
+        id: request.toolCallId,
+        name: request.toolName,
+        arguments: request.input ?? {},
+      })
+    }
+    const allowed = await turn.request.interaction.approve({
+      nativeCallId: request.toolCallId ?? request.requestId,
+      toolName: request.toolName,
+      ...(request.reason === undefined ? {} : { reason: request.reason }),
+      arguments: request.input,
+      signal: turn.request.signal,
+    })
+    if (allowed) return { decision: 'allow' }
+    return {
+      decision: 'deny',
+      reason: 'Rejected by the DeepSeek Harness approval policy.',
+    }
+  }
+
+  private async answerUserInput(
+    request: ZcodeUserInputRequest,
+  ): Promise<{ readonly answer: string } | undefined> {
+    const turn = this.active.get(request.sessionId)
+    if (turn === undefined) return undefined
+    const answer = await turn.request.interaction.ask({
+      id: request.requestId,
+      question: request.question,
+      ...(request.header === undefined ? {} : { header: request.header }),
+      ...(request.options === undefined ? {} : { options: [...request.options] }),
+      signal: turn.request.signal,
+    })
+    const custom = answer.custom ?? answer.selected.join(', ')
+    return custom === '' ? undefined : { answer: custom }
+  }
+
+  /** The long-lived app server, started on the first turn that needs it. */
+  private ensureClient(cwd: string): ZcodeAppServerClient {
+    if (this.client !== undefined) return this.client
+    // A DSH Desktop host runs inside Electron, whose execPath only executes
+    // a plain Node script in Node mode.
+    const env = process.versions.electron === undefined
+      ? this.config.env
+      : { ...this.config.env, ELECTRON_RUN_AS_NODE: '1' }
+    const child = this.ctx.subprocess.spawn({
+      argv: [process.execPath, this.binary, 'app-server', '--stdio'],
+      cwd,
+      stdio: {
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: { maxBytes: 64 * 1024 },
+      },
+      graceMs: this.config.disposeGraceMs,
+      env,
+    })
+    const client = new ZcodeAppServerClient(child, this.clientEvents)
+    this.client = client
+    this.clientChild = child
+    void child.done.finally(() => {
+      if (this.client === client) {
+        client.close()
+        this.client = undefined
+        this.clientChild = undefined
+      }
+    })
+    return client
+  }
+
+  /**
+   * Resolve the model selection one turn asked for into the protocol's
+   * provider/model pair, using the same catalog the selector reads.
+   * @param model - selected model row id, when one was chosen.
+   * @param effort - selected reasoning level, when one was chosen.
+   * @returns the modelSelection params, or undefined to keep the product's own default.
+   */
+  private async modelSelection(
+    model: string | undefined,
+    effort: string | undefined,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (model === undefined) return undefined
+    const rows = await this.listModels().catch(() => [] as readonly HarnessModelInfo[])
+    const row = rows.find(candidate => candidate.id === model)
+    if (row?.providerId === undefined) {
+      this.ctx.logger.warn(
+        'federated-harness: ZCode model %s has no addressable provider; the product default runs instead',
+        model,
+      )
+      return undefined
+    }
+    const modelId = row.id.includes('/') ? row.id.slice(row.id.indexOf('/') + 1) : row.id
+    return {
+      providerId: row.providerId,
+      modelId,
+      ...(effort === undefined ? {} : { options: { reasoningLevel: effort } }),
+    }
+  }
+
+  async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    const client = this.ensureClient(request.cwd)
+    const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
+    let sessionId = request.binding?.nativeSessionId
+    if (sessionId !== undefined) {
+      await client.request('session/resume', { sessionId, workspace })
+    } else {
+      const created = await client.request('session/create', {
+        workspace,
+        mode: zcodePermissionModeFor(request.permission, request.mode),
+      })
+      const session = created.session as Record<string, unknown> | undefined
+      sessionId = text(session?.sessionId) ?? text(created.sessionId)
+      if (sessionId === undefined) {
+        throw new Error('federated-harness: ZCode session/create reported no session id')
+      }
+    }
+    await client.request('session/subscribe', { sessionId, deliveryKind: 'desktop-continuous' })
+
+    let settleCompletion: (payload: Record<string, unknown>) => void = () => {}
+    const completion = new Promise<Record<string, unknown>>(resolve => {
+      settleCompletion = resolve
+    })
+    const onAbort = (): void => {
+      void client.request('session/stop', { sessionId: sessionId! }).catch(() => {})
+    }
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    this.active.set(sessionId, { request, settle: settleCompletion })
+    try {
+      const selection = await this.modelSelection(request.model, request.effort)
+      const sendResponse = await client.request('session/send', {
+        sessionId,
+        content: request.prompt,
+        attachments: request.images.map((image, index) => ({
+          kind: 'file',
+          filename: image.name ?? `attachment-${index}`,
+          mimeType: image.mediaType,
+          sizeBytes: image.data.byteLength,
+          dataBase64: Buffer.from(image.data).toString('base64'),
+        })),
+        ...(selection === undefined ? {} : { modelSelection: selection }),
+      })
+      if (sendResponse.accepted !== true) {
+        throw new Error(`federated-harness: ZCode refused the turn: ${JSON.stringify(sendResponse).slice(0, 300)}`)
+      }
+      const payload = await completion
+      return await this.project(request, sessionId!, payload)
     } finally {
-      await rm(directory, { recursive: true, force: true }).catch(() => {})
+      request.signal.removeEventListener('abort', onAbort)
+      this.active.delete(sessionId!)
     }
   }
 
   /**
-   * Project the settled turn: the session timeline past the binding cursor
-   * when its database is readable, otherwise the turn's own result text.
+   * Project the settled turn: streamed deltas already rendered live, so the
+   * durable projection comes from the session timeline past the binding
+   * cursor — tool cards, reasoning, settled text — with the completion's own
+   * response as the fallback.
    */
   private async project(
     request: HarnessTurnRequest,
-    payload: ZcodeTurnResultPayload,
+    sessionId: string,
+    completion: Record<string, unknown>,
   ): Promise<HarnessTurnResult> {
-    const dbPath = this.dbPath()
-    const rows = await readZcodeTimeline(dbPath, payload.sessionId, request.binding?.cursor ?? 0)
-    const timeline = rows === undefined ? [] : attachTurnUsage(zcodeTimelineEvents(rows), payload.usage)
+    const rows = await readZcodeTimeline(this.dbPath(), sessionId, request.binding?.cursor ?? 0)
+    const timeline = rows === undefined
+      ? []
+      : attachTurnUsage(zcodeTimelineEvents(rows), zcodeUsage(completion.usage))
     if (timeline.length > 0 && timelineHasText(timeline)) {
       for (const event of timeline) request.emit(event)
     } else {
-      request.emit(zcodeFallbackEvent(payload))
+      const response = typeof completion.response === 'string' ? completion.response : ''
+      if (response === '') {
+        throw new Error(`federated-harness: ZCode turn settled without a response: ${JSON.stringify(completion).slice(0, 300)}`)
+      }
+      request.emit(zcodeFallbackEvent({
+        sessionId,
+        turnId: text(completion.turnId) ?? sessionId,
+        response,
+        ...(zcodeUsage(completion.usage) === undefined ? {} : { usage: zcodeUsage(completion.usage)! }),
+      }))
     }
     return {
       binding: {
-        nativeSessionId: payload.sessionId,
+        nativeSessionId: sessionId,
         cursor: rows === undefined || rows.length === 0
           ? (request.binding?.cursor ?? 0)
           : Math.max(...rows.map(row => row.rowid)),
@@ -450,9 +559,11 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
   }
 
-  /** Stop every turn this provider still drives, called on registration disposal. */
-  dispose(): void {
-    for (const child of this.children) child.terminate()
-    this.children.clear()
+  /** Stop the app server and every turn it still drives, called on disposal. */
+  async dispose(): Promise<void> {
+    this.client?.close()
+    this.client = undefined
+    this.clientChild?.terminate()
+    this.clientChild = undefined
   }
 }

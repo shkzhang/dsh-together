@@ -10,7 +10,13 @@ Bundle 此前只在 Codex 与 Claude Code 之间路由轮次。ZCode（Z.ai 的 
 
 ## 方案
 
-驱动 CLI 自带的 headless 模式，每个被路由的轮次一个进程。该轮的提示词、权限模式（`build`/`edit`/`plan`/`yolo`）、恢复身份与附加图片都通过 argv 传递；进程在轮次结束时以 JSON 打印落定结果（`sessionId`、`turnId`、`response`、汇总 `usage`）。由于运行期间不流式输出，provider 从 CLI 自身的 SQLite 数据库（`~/.zcode/cli/db/db.sqlite`，WAL，只读）读取该会话持久化的时间线——从上一个已投影行之后开始——并把 assistant 的 `text`、`reasoning`、`tool` part 映射为 Codex 与 Claude 适配器发出的同一组 `HarnessEvent`；数据库不可读时只投影落定的响应文本。binding 记录原生 `sess_…` id 与时间线 cursor，后续轮次用 `--resume` 恢复并从 cursor 追赶。
+> 2026-09-18 更新：适配器已改为驱动产品的 `app-server --stdio` 协议，不再使用 headless 一次性模式；以下同时记录两份契约。
+
+适配器现在直接说 ZCode Protocol：一个长驻的 `app-server --stdio` 进程（与桌面端驱动的相同）服务所有会话。线格式是无 JSON-RPC 壳的按行 JSON——请求 `{id, method, params}`、响应 `{id, result}`、裸 `{method, params}` 通知，以及必须回显其字符串 id 的服务端→客户端请求。一个轮次是 `session/create`（或 `session/resume`）→ `session/subscribe {deliveryKind: "desktop-continuous"}` → `session/send`；assistant 文本经 `session/event` 的 `model.streaming` 增量流式到达，权限询问以 `interaction/requestPermission` 服务端请求到达并以 `{decision: "allow"|"deny", reason?}` 应答（桌面 UI 内部使用的选项对象形状会被 strict schema 拒绝），结构化提问走 `interaction/requestUserInput`，`turn.completed` 落定轮次。选中的模型作为 `modelSelection {providerId, modelId, options.reasoningLevel}` 随 `session/send` 发送，因此选择器的行——包括个人 provider——按轮生效。持久投影仍从 CLI 数据库按 binding cursor 之后的会话时间线读取，落定响应作为回退。`session/send` 拒绝向运行中的轮次注入第二个提示词（-32010），因此 steering 保持关闭。
+
+最初的 headless 契约留档：每轮一个 `--prompt --json` 进程，提示词、权限模式、恢复身份与附加图片都走 argv。它仍可用，但不流式、也不应答任何权限询问——正是这两个限制促成了协议迁移。
+
+第一版驱动 CLI 自带的 headless 模式，每个被路由的轮次一个进程。该轮的提示词、权限模式（`build`/`edit`/`plan`/`yolo`）、恢复身份与附加图片都通过 argv 传递；进程在轮次结束时以 JSON 打印落定结果（`sessionId`、`turnId`、`response`、汇总 `usage`）。由于运行期间不流式输出，provider 从 CLI 自身的 SQLite 数据库（`~/.zcode/cli/db/db.sqlite`，WAL，只读）读取该会话持久化的时间线——从上一个已投影行之后开始——并把 assistant 的 `text`、`reasoning`、`tool` part 映射为 Codex 与 Claude 适配器发出的同一组 `HarnessEvent`；数据库不可读时只投影落定的响应文本。binding 记录原生 `sess_…` id 与时间线 cursor，后续轮次用 `--resume` 恢复并从 cursor 追赶。
 
 ## 决策细节
 

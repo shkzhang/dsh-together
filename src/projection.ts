@@ -54,6 +54,7 @@ const modelSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1).optional(),
   resolvedModel: z.string().min(1).optional(),
+  providerId: z.string().min(1).optional(),
   reasoningEfforts: z.array(effortSchema).optional(),
   defaultReasoningEffort: z.string().min(1).optional(),
 }).strict()
