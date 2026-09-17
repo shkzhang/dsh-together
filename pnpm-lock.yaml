@@ -81,6 +81,9 @@ importers:
       '@deepseek-ai/dsh-plan-mode':
         specifier: link:../../packages/plan/plan-mode
         version: link:../../packages/plan/plan-mode
+      '@deepseek-ai/dsh-sandbox-policy':
+        specifier: link:../../packages/sandbox/sandbox-policy
+        version: link:../../packages/sandbox/sandbox-policy
       '@deepseek-ai/dsh-sdk-protocol':
         specifier: link:../../packages/sdk/protocol
         version: link:../../packages/sdk/protocol
@@ -102,6 +105,9 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: link:../../packages/typert/protocol
         version: link:../../packages/typert/protocol
+      '@deepseek-ai/dsh-typert-registry':
+        specifier: link:../../packages/typert/registry
+        version: link:../../packages/typert/registry
       '@deepseek-ai/dsh-user-approval':
         specifier: link:../../packages/interaction/user-approval
         version: link:../../packages/interaction/user-approval

@@ -160,6 +160,8 @@
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.8",
-    "@deepseek-ai/dsh-tools": "link:../../packages/core/tools"
+    "@deepseek-ai/dsh-tools": "link:../../packages/core/tools",
+    "@deepseek-ai/dsh-typert-registry": "link:../../packages/typert/registry",
+    "@deepseek-ai/dsh-sandbox-policy": "link:../../packages/sandbox/sandbox-policy"
   }
 }
