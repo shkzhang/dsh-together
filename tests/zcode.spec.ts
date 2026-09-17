@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   attachTurnUsage,
@@ -14,7 +15,9 @@ import {
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
-import { probeZcodeBinary } from '../src/providers/zcode.ts'
+import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeDbPath } from '../src/providers/zcode.ts'
+import type { HarnessTurnRequest } from '../src/contracts.ts'
+import type { SubprocessHandle, SubprocessSpawnSpec, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { parseFederatedState } from '../src/state.ts'
 import { zcodePermissionModeFor, type HarnessPermission } from '../src/permissions.ts'
 
@@ -204,6 +207,15 @@ describe('probeZcodeBinary', () => {
   })
 })
 
+describe('zcode home resolution', () => {
+  it('prefers the configured root, then the environment, then the user default', () => {
+    expect(resolveZcodeHome({ home: '/opt/zcode' })).toBe('/opt/zcode')
+    expect(resolveZcodeHome({ home: '~/z-alt' })).toBe(join(homedir(), 'z-alt'))
+    expect(resolveZcodeHome({}, { ZCODE_HOME: '/env/zcode' })).toBe('/env/zcode')
+    expect(zcodeDbPath('/opt/zcode')).toBe(join('/opt/zcode', 'cli', 'db', 'db.sqlite'))
+  })
+})
+
 describe('zcode sidecar state', () => {
   it('round-trips a ZCode selection and binding through the state schema', () => {
     const state = parseFederatedState({
@@ -226,6 +238,166 @@ describe('zcode sidecar state', () => {
       bindings: { zcode: { nativeSessionId: '', cursor: 1, updatedAt: 'x' } },
       updatedAt: 'x',
     }, 'sess-dsh')).toThrow(/invalid ZCode binding/u)
+  })
+})
+
+/**
+ * Fake subprocess handle shaped exactly as the service contract promises for
+ * this provider's spec: piped stdout as a Readable, collected stderr behind
+ * `collected.stderr`, and a settled outcome. The raw `stderr` field stays
+ * undefined — collect mode never populates it — which is the exact contract
+ * detail a real run must not get wrong.
+ */
+function fakeHandle(stdout: string, options: {
+  readonly stderr?: string
+  readonly outcome?: Partial<SubprocessOutcome>
+} = {}): SubprocessHandle {
+  const collected = options.stderr ?? ''
+  let terminated = false
+  return {
+    stdin: undefined,
+    stdout: Readable.from([stdout]),
+    stderr: undefined,
+    control: undefined,
+    collected: {
+      stderr: { readFrom: () => ({ text: collected, nextOffset: collected.length, lossy: false }) },
+    },
+    done: Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      startedAt: 0,
+      settledAt: 0,
+      terminated,
+      ...options.outcome,
+    } as SubprocessOutcome),
+    terminate: () => { terminated = true },
+    waitForExit: () => Promise.resolve(true),
+  } as unknown as SubprocessHandle
+}
+
+describe('ZcodeManagedProvider.runTurn', () => {
+  it('runs one headless turn through the subprocess seam and projects the settled result', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-turn-'))
+    roots.push(root)
+    const binary = join(root, 'zcode-core.cjs')
+    await writeFile(binary, '')
+    let spawnSpec: SubprocessSpawnSpec | undefined
+    const provider = new ZcodeManagedProvider(
+      {
+        logger: { warn: () => {}, info: () => {} },
+        subprocess: {
+          spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
+            spawnSpec = spec
+            return fakeHandle(JSON.stringify({
+              sessionId: 'sess_turn_1',
+              turnId: 'turn_1',
+              response: 'done',
+              usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+            }), { stderr: 'a warning line' })
+          },
+        },
+      } as never,
+      {
+        models: [],
+        env: {},
+        disposeGraceMs: 3_000,
+        binary,
+        // A database path that does not exist keeps this test off the machine's
+        // real ZCode installation: the projection falls back to the result text.
+        dbPath: join(root, 'missing.sqlite'),
+      },
+    )
+    const events: HarnessEvent[] = []
+    const request = {
+      dshSessionId: 'sess-dsh',
+      cwd: root,
+      mode: 'default',
+      permission: permission(),
+      prompt: 'do it',
+      images: [],
+      currentMessages: [],
+      signal: new AbortController().signal,
+      interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
+      emit: (event: HarnessEvent) => { events.push(event) },
+      steering: () => {},
+    } as unknown as HarnessTurnRequest
+    const result = await provider.runTurn(request)
+
+    expect(spawnSpec?.argv).toEqual([
+      process.execPath,
+      binary,
+      '--prompt',
+      'do it',
+      '--json',
+      '--cwd',
+      root,
+      '--mode',
+      'build',
+    ])
+    expect(result).toEqual({
+      binding: { nativeSessionId: 'sess_turn_1', cursor: 0, updatedAt: expect.any(String) },
+      status: 'completed',
+    })
+    expect(events).toEqual([{
+      type: 'assistant',
+      id: 'turn_1',
+      phase: 'final',
+      content: [{ type: 'text', text: 'done' }],
+      usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+    }])
+  })
+
+  it('resumes the bound session and carries the exit diagnostics of a failed process', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-turn-'))
+    roots.push(root)
+    const binary = join(root, 'zcode-core.cjs')
+    await writeFile(binary, '')
+    const arguments_: readonly string[][] = []
+    let calls = 0
+    let provider: ZcodeManagedProvider | undefined
+    const spawning = {
+      logger: { warn: () => {}, info: () => {} },
+      subprocess: {
+        spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
+          calls += 1
+          arguments_.push([...spec.argv])
+          if (calls === 1) {
+            return fakeHandle(JSON.stringify({
+              sessionId: 'sess_turn_2', turnId: 'turn_2', response: 'first',
+            }))
+          }
+          return fakeHandle('', { stderr: 'boom: model refused', outcome: { exitCode: 1 } })
+        },
+      },
+    } as never
+    provider = new ZcodeManagedProvider(spawning, {
+      models: [], env: {}, disposeGraceMs: 3_000, binary, dbPath: join(root, 'missing.sqlite'),
+    })
+    const turnRequest = (binding?: { nativeSessionId: string; cursor: number }): HarnessTurnRequest => ({
+      dshSessionId: 'sess-dsh',
+      cwd: root,
+      mode: 'default',
+      permission: permission({ approval: 'never' }),
+      prompt: 'go',
+      images: [],
+      currentMessages: [],
+      ...(binding === undefined ? {} : { binding: { ...binding, updatedAt: 'x' } }),
+      signal: new AbortController().signal,
+      interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
+      emit: () => {},
+      steering: () => {},
+    }) as unknown as HarnessTurnRequest
+
+    const first = await provider.runTurn(turnRequest())
+    expect(first.binding.nativeSessionId).toBe('sess_turn_2')
+    // A never-asking Session maps to the editing mode, and the bound session
+    // rides the argv as --resume.
+    expect(arguments_[0]).toContain('--mode')
+    expect(arguments_[0]).toContain('edit')
+    await expect(provider.runTurn(turnRequest({ nativeSessionId: 'sess_turn_2', cursor: 7 })))
+      .rejects.toThrow(/exited with code 1: boom: model refused/u)
+    expect(arguments_[1]).toContain('--resume')
+    expect(arguments_[1]).toContain('sess_turn_2')
   })
 })
 

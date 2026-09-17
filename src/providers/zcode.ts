@@ -61,11 +61,15 @@ export function zcodeDbPath(home: string): string {
  * Resolve the root of the ZCode installation this provider reads: an explicit
  * config value, then `ZCODE_HOME`, then the user's default `~/.zcode`.
  * @param config - provider configuration carrying an explicit override.
+ * @param env - environment the `ZCODE_HOME` override is read from.
  * @returns the installation root holding `v2/` and `cli/`.
  */
-export function resolveZcodeHome(config: Pick<ZcodeProviderConfig, 'home'> = {}): string {
+export function resolveZcodeHome(
+  config: Pick<ZcodeProviderConfig, 'home'> = {},
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   if (config.home !== undefined) return expand(config.home)
-  const fromEnv = process.env['ZCODE_HOME']
+  const fromEnv = env['ZCODE_HOME']
   return typeof fromEnv === 'string' && fromEnv.length > 0 ? fromEnv : join(homedir(), '.zcode')
 }
 
@@ -160,6 +164,17 @@ async function readStream(stream: SubprocessHandle['stdout']): Promise<string> {
     chunks.push(Buffer.from(chunk as Uint8Array))
   }
   return Buffer.concat(chunks).toString('utf8')
+}
+
+/**
+ * Read the collected stderr tail of a settled ZCode process. Collect-mode
+ * output stays readable after exit, and `readFrom(0)` once the outcome
+ * settled is the whole bounded stream.
+ * @param child - settled subprocess handle spawned with a collected stderr.
+ * @returns the captured stderr text, empty when none was captured.
+ */
+function readCollectedStderr(child: SubprocessHandle): string {
+  return child.collected.stderr?.readFrom(0).text ?? ''
 }
 
 interface ZcodeSqlite {
@@ -384,14 +399,13 @@ export class ZcodeManagedProvider implements HarnessProvider {
       this.children.add(child)
       try {
         const stdout = await readStream(child.stdout)
-        const stderr = await readStream(child.stderr)
         const outcome = await child.done
         if (request.signal.aborted) {
           throw new Error('federated-harness: ZCode turn was interrupted before it settled')
         }
         if (outcome.exitCode !== 0) {
           throw new Error(`federated-harness: ZCode exited with code ${String(outcome.exitCode)}: ${
-            stderr.trim().slice(-2_000)
+            readCollectedStderr(child).trim().slice(-2_000)
           }`)
         }
         const payload = parseZcodeTurnResult(stdout)
