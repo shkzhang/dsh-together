@@ -237,6 +237,35 @@ export function claudeDisallowedToolsFor(permission: HarnessPermission): readonl
   return writeTools
 }
 
+/** ZCode headless permission modes. */
+export type ZcodePermissionMode = 'build' | 'edit' | 'plan' | 'yolo'
+
+/**
+ * ZCode `--mode` value for one headless turn. The headless CLI has no
+ * permission client, so `build` auto-denies every mutating tool instead of
+ * asking: a Session whose DSH approval would ask runs fail-closed rather than
+ * wider, while a Session that already answers approvals itself (or never asks)
+ * may let ZCode edit inside the workspace, and only an explicit full-access
+ * Session reaches `yolo`.
+ * @param permission - snapshot the turn runs under.
+ * @param mode - DSH collaboration mode of the turn.
+ * @returns the ZCode permission mode.
+ */
+export function zcodePermissionModeFor(
+  permission: HarnessPermission,
+  mode: HarnessMode,
+): ZcodePermissionMode {
+  if (mode === 'plan') return 'plan'
+  switch (permission.sandbox) {
+    case 'danger-full-access':
+      return 'yolo'
+    case 'workspace-write':
+      return permission.approval === 'never' || permission.autoApprove ? 'edit' : 'build'
+    case 'read-only':
+      return 'build'
+  }
+}
+
 /**
  * Whether the plugin's own reviewer answers approvals for this turn.
  * @param permission - snapshot the turn runs under.

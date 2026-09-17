@@ -21,7 +21,7 @@ import openai from './icons/openai.svg'
 import qwen from './icons/qwen-color.svg'
 import type { HarnessId } from '../contracts.ts'
 
-const BY_HARNESS: Record<HarnessId, string> = { dsh: deepseek, codex: openai, claude }
+const BY_HARNESS: Record<HarnessId, string> = { dsh: deepseek, codex: openai, claude, zcode: zhipu }
 
 /**
  * Model-id fragments mapped to the mark of the family they belong to. Order

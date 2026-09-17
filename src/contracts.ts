@@ -4,9 +4,9 @@ import type { SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-sessio
 import type { HarnessPermission } from './permissions.ts'
 
 /** Harnesses selectable for the next DSH turn. */
-export type HarnessId = 'dsh' | 'codex' | 'claude'
+export type HarnessId = 'dsh' | 'codex' | 'claude' | 'zcode'
 
-/** Collaboration modes shared by the first Codex and Claude Code adapters. */
+/** Collaboration modes shared by the Codex, Claude Code, and ZCode adapters. */
 export type HarnessMode = 'default' | 'plan'
 
 /** Unified Harness and mode defaults applied to a Session without sidecar state. */

@@ -12,6 +12,7 @@ import { HarnessCatalog } from './catalog.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
+import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
@@ -143,6 +144,25 @@ export interface ClaudeConfig {
   readonly disposeGraceMs?: number
 }
 
+/** ZCode adapter configuration. */
+export interface ZcodeConfig {
+  /** Whether this profile exposes ZCode as a selectable Harness. */
+  readonly enabled?: boolean
+  /**
+   * Models displayed by the DSH Harness selector. ZCode picks the model it
+   * runs at the account level, so these rows are advisory labels only.
+   */
+  readonly models?: HarnessModelInfo[]
+  /** Explicit environment values added after DSH credential scrubbing. */
+  readonly env?: Record<string, string>
+  /** Absolute path of the bundled `zcode.cjs`; defaults probe the installed app. */
+  readonly binary?: string
+  /** ZCode session database, when it is not under the user's default home. */
+  readonly dbPath?: string
+  /** Grace between managed process termination tiers. */
+  readonly disposeGraceMs?: number
+}
+
 /** Deployment configuration for Session routing and both product adapters. */
 export interface Config {
   /** Unified Harness and mode defaults for Sessions created without sidecar state. */
@@ -179,6 +199,8 @@ export interface Config {
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
   readonly claude?: ClaudeConfig
+  /** ZCode product settings. */
+  readonly zcode?: ZcodeConfig
 }
 
 const codexSchema: z<CodexConfig> = z.object({
@@ -207,12 +229,22 @@ const claudeSchema: z<ClaudeConfig> = z.object({
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
 
+const zcodeSchema: z<ZcodeConfig> = z.object({
+  enabled: z.boolean().default(true),
+  models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
+  env: z.dict(z.string()).default({}),
+  binary: z.string().min(1),
+  dbPath: z.string().min(1),
+  disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
+    .default(DEFAULT_DISPOSE_GRACE_MS),
+})
+
 export const Config: z<Config> = z.object({
   newConversation: z.object({
-    harness: z.union(['dsh', 'codex', 'claude'] as const),
+    harness: z.union(['dsh', 'codex', 'claude', 'zcode'] as const),
     mode: z.union(['default', 'plan'] as const),
   }),
-  defaultHarness: z.union(['dsh', 'codex', 'claude'] as const).default('dsh'),
+  defaultHarness: z.union(['dsh', 'codex', 'claude', 'zcode'] as const).default('dsh'),
   defaultMode: z.union(['default', 'plan'] as const).default('default'),
   handoffRoot: z.string().min(1).default(DEFAULT_HANDOFF_ROOT),
   maxHistoryMessages: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)
@@ -225,6 +257,7 @@ export const Config: z<Config> = z.object({
   network: z.boolean().default(false),
   codex: codexSchema,
   claude: claudeSchema,
+  zcode: zcodeSchema,
 })
 
 interface ResolvedConfig {
@@ -238,11 +271,13 @@ interface ResolvedConfig {
   readonly network: boolean
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
+  readonly zcode: { readonly enabled: boolean; readonly provider: ZcodeProviderConfig }
 }
 
 function resolveConfig(config: Config): ResolvedConfig {
   const codex = config.codex
   const claude = config.claude
+  const zcode = config.zcode
   const newConversationDefaults: NewConversationDefaults = {
     harness: config.newConversation?.harness ?? config.defaultHarness ?? 'dsh',
     mode: config.newConversation?.mode ?? config.defaultMode ?? 'default',
@@ -282,6 +317,16 @@ function resolveConfig(config: Config): ResolvedConfig {
         ...(claude?.effort === undefined ? {} : { effort: claude.effort }),
       },
     },
+    zcode: {
+      enabled: zcode?.enabled ?? true,
+      provider: {
+        models: zcode?.models ?? [],
+        env: zcode?.env ?? {},
+        disposeGraceMs: zcode?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
+        ...(zcode?.binary === undefined ? {} : { binary: zcode.binary }),
+        ...(zcode?.dbPath === undefined ? {} : { dbPath: zcode.dbPath }),
+      },
+    },
   }
 }
 
@@ -299,6 +344,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   if (resolved.newConversationDefaults.harness === 'claude' && !resolved.claude.enabled) {
     throw new Error('federated-harness: defaultHarness claude requires claude.enabled')
+  }
+  if (resolved.newConversationDefaults.harness === 'zcode' && !resolved.zcode.enabled) {
+    throw new Error('federated-harness: defaultHarness zcode requires zcode.enabled')
   }
   const catalog = new HarnessCatalog(resolved.modelProbeTtlMs)
   const autoApproveStore = new AutoApproveSettingsStore()
@@ -405,6 +453,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const projectionProviders = [
     ...(resolved.codex.enabled ? [codexProviderInfo(resolved.codex.provider.models, resolved.codex.provider.model)] : []),
     ...(resolved.claude.enabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
+    ...(resolved.zcode.enabled ? [zcodeProviderInfo(resolved.zcode.provider.models)] : []),
   ]
   installFederatedHarnessProjection(ctx, {
     selected: {
@@ -416,7 +465,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         ? { model: resolved.claude.provider.model } : {}),
     },
   }, projectionProviders)
-  if (!resolved.codex.enabled && !resolved.claude.enabled) return
+  if (!resolved.codex.enabled && !resolved.claude.enabled && !resolved.zcode.enabled) return
   ctx.inject(['subprocess'], (providerCtx) => {
     const providers = []
     if (resolved.codex.enabled) {
@@ -435,8 +484,31 @@ export function apply(ctx: Context, config: Config = {}): void {
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }
+    if (resolved.zcode.enabled) {
+      // Registration follows the installed product, not just the config row:
+      // a machine without the ZCode app keeps the Bundle usable and names the
+      // missing core once, instead of failing every Session the router serves.
+      const core = probeZcodeBinary(resolved.zcode.provider)
+      if (core === undefined) {
+        providerCtx.logger.warn(
+          'federated-harness: ZCode stays unregistered — no agent core found. '
+          + 'Install the ZCode desktop app or set zcode.binary (or GLM_BINARY_PATH) '
+          + 'to the bundled zcode.cjs',
+        )
+      } else {
+        const provider = new ZcodeManagedProvider(
+          providerCtx,
+          resolved.zcode.provider,
+        )
+        providerCtx.federatedHarness.register(provider)
+        providers.push(provider)
+      }
+    }
     if (resolved.modelProbeWarmup) {
       for (const provider of providers) {
+        // ZCode has no product interface to enumerate models, so its rows stay
+        // what the profile configured; probing would relabel them as native.
+        if (!('listModels' in provider)) continue
         void catalog
           .models(
             provider.info.id,

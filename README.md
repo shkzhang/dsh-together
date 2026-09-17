@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Install `dsh-federated-harness` when one DeepSeek Harness Session must switch between DSH, Codex, and Claude Code without reducing every product to a third-party model API. The `/harness` command selects the Harness and `default` or `plan` mode for the next turn. Codex and Claude Code retain native sessions, settings, tools, MCP integrations, approvals, and questions, while their assistant and tool activity becomes standard DSH Session events. Connected DSH clients therefore share one durable chat timeline and interaction UI.
+Install `dsh-federated-harness` when one DeepSeek Harness Session must switch between DSH, Codex, Claude Code, and ZCode without reducing every product to a third-party model API. The `/harness` command selects the Harness and `default` or `plan` mode for the next turn. Codex, Claude Code, and ZCode retain native sessions, settings, tools, MCP integrations, approvals, and questions, while their assistant and tool activity becomes standard DSH Session events. Connected DSH clients therefore share one durable chat timeline and interaction UI.
 
 ## Table of Contents
 
@@ -37,7 +37,7 @@ dsh --profile web --dump-config
 dsh --profile web
 ```
 
-Remove it with `dsh plugin --profile web remove dsh-federated-harness`. The package pins `@openai/codex@0.153.4` and `@anthropic-ai/claude-agent-sdk@0.3.263`; the official packages select their matching native platform payloads.
+Remove it with `dsh plugin --profile web remove dsh-federated-harness`. The package pins `@openai/codex@0.153.4` and `@anthropic-ai/claude-agent-sdk@0.3.263`; the official packages select their matching native platform payloads. ZCode has no standalone CLI distribution: the provider drives the `zcode.cjs` agent core bundled inside the installed ZCode desktop app, so routing ZCode turns requires that app installed and signed in, and the provider probes the standard bundle locations (`GLM_BINARY_PATH` or `zcode.binary` names another copy).
 
 ### Select a Harness and mode
 
@@ -47,6 +47,7 @@ Run one of these commands from the DSH composer. The selection applies to the ne
 /harness
 /harness codex default
 /harness claude plan
+/harness zcode plan
 /harness codex default gpt-5-codex
 /harness claude plan claude-sonnet-4
 /harness codex default gpt-6-astra high
@@ -58,10 +59,10 @@ Use `@native` as the model argument to clear an explicit external override and r
 The Web client replaces the composer model seat with a federated selector: one chip carries the active Harness mark, model, and reasoning effort, and the card it opens holds one brand-marked button per Harness, a Default/Plan switch, and that Harness's models below. Every model row shows its own brand mark, its display name, the level its slider currently points at, and an inline slider over the effort levels that model advertises. Clicking a Harness or mode changes only the card's local preview; it does not submit a route change. Clicking a model row commits the previewed Harness and mode with that model, while releasing or confirming an effort slider commits the previewed Harness, mode, model, and effort together. Closing the card or pressing Escape discards an uncommitted preview. The selector submits the same `/harness` command, so command and UI changes converge through the Session projection.
 When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
 
-External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again.
+External model rows come from the product interface: Codex models are read from `model/list` on its app server, and Claude models from the Agent SDK `supportedModels()` call. Every row carries the reasoning effort levels that model advertises, and `/harness <harness> <mode> <model> <effort>` sets one explicitly. The catalog caches for five minutes, and the card's refresh action probes it again. ZCode has no per-session model interface: it selects its model at the account level, so its selector rows stay what the profile configured, a chosen row is recorded with the route but not applied to the product, and the selector's native-default entry is the honest choice.
 
 A Session hands off to a product only when the route changed or that product has no native session yet, and only when the Session already holds conversation worth carrying: the first message of a brand-new Session is forwarded like any other. Later turns are forwarded as the user's own message, so the product keeps its own conversation instead of re-reading a handoff document every time. Images attached in the composer travel with the turn: Codex receives inline image input, and Claude Code receives base64 image blocks.
-A message sent while an external turn is still running reaches the product's own same-turn input rather than waiting for the next step: Codex takes it through `turn/steer` on the active turn and Claude Code through the streaming query input. That message leaves the DSH inbox and appears in the transcript where it was sent, and one turn stays one turn. When the product refuses it — the turn settled first, or the turn kind takes no same-turn input — the message returns to the inbox and runs as its own turn, so no input is lost.
+A message sent while an external turn is still running reaches the product's own same-turn input rather than waiting for the next step: Codex takes it through `turn/steer` on the active turn and Claude Code through the streaming query input. That message leaves the DSH inbox and appears in the transcript where it was sent, and one turn stays one turn. When the product refuses it — the turn settled first, the turn kind takes no same-turn input, or the Harness is ZCode, whose headless turn takes no mid-turn input at all — the message returns to the inbox and runs as its own turn, so no input is lost.
 
 `/harness` or `/harness status` reports the active selection, enabled providers, native session bindings, handoff path, and advertised capabilities. DSH plan mode requires the Profile's plan-mode plugin; Codex and Claude Code use their native plan controls.
 
@@ -98,13 +99,20 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
       models:
         - id: claude-sonnet-4
           name: Claude Sonnet 4
-          description: Claude Code model exposed by the configured account
+          description: Coding model exposed by the configured Claude Code account
+      disposeGraceMs: 3000
+    zcode:
+      enabled: true
+      models:
+        - id: GLM-5.3
+          name: GLM-5.3
+          description: Account-level model of the signed-in ZCode installation
       disposeGraceMs: 3000
 ```
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `newConversation.harness` | `dsh` | Initial Session route: `dsh`, `codex`, or `claude` |
+| `newConversation.harness` | `dsh` | Initial Session route: `dsh`, `codex`, `claude`, or `zcode` |
 | `newConversation.mode` | `default` | Initial collaboration mode: `default` or `plan` |
 | `defaultHarness` | — | Accepted alias for `newConversation.harness` |
 | `defaultMode` | — | Accepted alias for `newConversation.mode` |
@@ -128,6 +136,11 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `claude.effort` | native setting | Optional native reasoning effort override |
 | `claude.models` | `[]` | Models shown by the Web Harness selector |
 | `claude.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
+| `zcode.enabled` | `true` | Register ZCode when its agent core is found on this machine |
+| `zcode.models` | `[]` | Advisory model rows for the Web Harness selector; ZCode picks its model at the account level |
+| `zcode.env` | `{}` | Explicit environment overlay after DSH credential scrubbing |
+| `zcode.binary` | probed | Absolute path of the bundled `zcode.cjs` when the installed app is elsewhere |
+| `zcode.dbPath` | `~/.zcode/cli/db/db.sqlite` | ZCode session database, when the installation keeps it elsewhere |
 | `*.disposeGraceMs` | `3000` | Grace between managed process termination tiers |
 
 Use `newConversation` as the unified default object. When both forms provide a value, the corresponding `newConversation` field takes precedence.
@@ -164,7 +177,8 @@ The DSH Session is the shared durable transcript and client synchronization sour
 DSH root Session
 ├── DSH turns and standard Session events
 ├── Codex native thread binding
-└── Claude Code native session binding
+├── Claude Code native session binding
+└── ZCode native session binding
 ```
 
 ### Turn routing
@@ -176,6 +190,8 @@ The router joins `agent/pre-step` after downstream listeners accept or rewrite i
 Codex starts the pinned package wrapper as `app-server --stdio` for each routed turn, then creates or resumes a persistent thread. Its mapper handles assistant, reasoning, plan, command, file, MCP, dynamic-tool, Web-search, image, and collaboration items. Native approvals and structured questions use the DSH interaction bridge; unsupported host-supplied dynamic tools fail closed. A later user message reaches the live turn through `turn/steer`, and an interrupt settles that turn locally after a grace period so stopping never waits on a silent app server. When another Codex client already owns the thread, the provider asks that client to run the turn over the desktop IPC router instead, because one thread admits only one app-server writer.
 
 Claude Code uses the official Agent SDK with `persistSession: true`, resumes the retained native session id, and routes every SDK-spawned CLI process through DSH subprocess ownership. Its mapper handles assistant text, thinking, tool use, tool results, terminal results, usage, permission denials, and selected status messages. `canUseTool` and MCP elicitation use DSH approval and question services. Its prompt is a streaming input, so a later user message joins the running query and the input closes once the product reports its result.
+
+ZCode runs one headless CLI process per routed turn: the turn's prompt, permission mode, resume identity, and attached images ride the argv, and the process prints its settled result as JSON when the turn ends. The provider then reads the session's persisted timeline from the CLI's own database — past the row the previous turn projected — and maps its text, reasoning, and tool parts into the same DSH events the streaming products emit, so tool cards and usage still arrive; when the database is unreadable the settled response text alone is projected. ZCode keeps its own skills, plugins, hooks, and MCP configuration, and its shared sign-in credentials; the headless CLI has no permission channel, so a Session whose approvals ask runs fail-closed inside ZCode (writes are denied there), an auto-approving or never-asking Session edits inside the workspace, and only an explicit full-access Session reaches the product's loosest mode.
 
 ### Projection and process lifetime
 
@@ -194,6 +210,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 - [Defaults and approval-settings decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md) — unified new-conversation defaults and explicit approval-settings persistence.
 - [Stream-recovery decision](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md) — why a quiet Codex stream is read from its own turn record, how a lost one reconnects, and what stopping DSH does to bound conversations.
 - [Message-edit removal decision](.agents/notes/implemented/architecture/2026-09-15-federated-harness-drop-message-edit.md) — why the plugin stopped editing messages and what the retained DSH-owned edit seam still does.
+- [ZCode adapter decision](.agents/notes/implemented/architecture/2026-09-17-federated-harness-zcode.md) — the headless per-turn contract, its timeline projection, and the fail-closed permission ceiling.
 - [Source entry](src/index.ts) — configuration schema and provider composition.
 - [Runtime router](src/runtime.ts) — Session selection, handoff, interactions, and pre-step interception.
 - [Projector](src/projector.ts) — standard DSH assistant and tool event generation.
@@ -207,7 +224,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 
 #### What the model sees
 
-Codex or Claude Code receives a short continuation prompt that points to `dsh.handoff.v1.json`. The product reads bounded DSH history and complete current input from that document, then continues inside its retained native Session and the current workspace. The selected mode also uses a native product option where supported.
+Codex, Claude Code, or ZCode receives a short continuation prompt that points to `dsh.handoff.v1.json`. The product reads bounded DSH history and complete current input from that document, then continues inside its retained native Session and the current workspace. The selected mode also uses a native product option where supported.
 
 #### Token effect
 
@@ -249,6 +266,10 @@ These limits describe the current managed-provider implementation.
 - **No side-effect rollback** — cancellation or failure does not restore files or external systems changed by native tools.
 - **No native transcript repair** — the cursor records observed traffic but does not rescan native logs after Host process loss.
 - **Pinned compatibility baseline** — upgrades from Codex 0.153.4 or Claude Agent SDK 0.3.263 require protocol and process-lifecycle verification.
+- **ZCode settles after the turn** — the headless CLI prints nothing while it runs, so ZCode turns show no live text and their tool activity appears when the turn ends; a turn interrupted mid-flight reports the interruption without a settled ZCode result.
+- **ZCode approvals cannot round-trip** — the headless CLI has no permission channel, so a DSH ask never reaches the person mid-turn: ask-approving Sessions run fail-closed, and the model's own refusal text explains what was denied.
+- **ZCode model is account-level** — a model chosen for a ZCode route is recorded with the selection and warned about in the Host log, but the signed-in account's own setting decides what runs.
+- **ZCode compatibility follows the installed app** — the provider drives the bundled agent core of the installed ZCode version; an app update that changes the headless flags, result JSON, or session database needs adapter verification, with `zcode.binary` pinning one copy against drift.
 
 <a id="dev-note"></a>
 ### Dev Note

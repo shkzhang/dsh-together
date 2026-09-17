@@ -60,7 +60,7 @@ interface PreStepPayload {
 }
 
 function isHarness(value: string): value is HarnessId {
-  return value === 'dsh' || value === 'codex' || value === 'claude'
+  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
 }
 
 function isMode(value: string): value is HarnessMode {
@@ -140,11 +140,11 @@ function parseSelection(rawInput: string):
   if (trimmed === '' || trimmed === 'status') return { kind: 'show' }
   const parts = trimmed.split(/\s+/u)
   if (parts.length > 4) {
-    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude] [default|plan] [model|@native] [effort|@native]' }
+    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude|zcode] [default|plan] [model|@native] [effort|@native]' }
   }
   const harness = parts[0]
   if (harness === undefined || !isHarness(harness)) {
-    return { kind: 'error', message: 'Harness must be one of dsh, codex, or claude.' }
+    return { kind: 'error', message: 'Harness must be one of dsh, codex, claude, or zcode.' }
   }
   const rawMode = parts[1]
   if (rawMode !== undefined && !isMode(rawMode)) {
@@ -190,7 +190,7 @@ export class FederatedHarnessRuntime extends Service {
       commandCtx.commands.register({
         name: 'harness',
         description: 'Show or select the Harness and mode',
-        input: { hint: '[dsh|codex|claude] [default|plan] [model|@native] [effort|@native]' },
+        input: { hint: '[dsh|codex|claude|zcode] [default|plan] [model|@native] [effort|@native]' },
         handler: async ({ agent, rawInput }) => {
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
@@ -248,7 +248,7 @@ export class FederatedHarnessRuntime extends Service {
 
   /** Return immutable provider metadata in stable Harness order. */
   list(): readonly HarnessProviderInfo[] {
-    return ['codex', 'claude']
+    return ['codex', 'claude', 'zcode']
       .flatMap(id => {
         const provider = this.providers.get(id as ExternalHarnessId)
         return provider === undefined ? [] : [provider.info]
@@ -339,6 +339,7 @@ export class FederatedHarnessRuntime extends Service {
       'Native sessions:',
       bindingLine('codex', state),
       bindingLine('claude', state),
+      bindingLine('zcode', state),
     ]
     const cwd = agent.session.header.cwd
     if (cwd !== undefined) {

@@ -27,8 +27,9 @@
 | DSH | `deepseek-v4.1-flash` |
 | Codex | `gpt-5.6-luna` |
 | Claude Code | `deepseek-v4.1-flash` |
+| ZCode | 账号级原生默认（无按会话模型选择） |
 
-每条 Harness 路由都要先切到对应模型再跑；探针输出需带会话日志或 DOM 证据。
+每条 Harness 路由都要先切到对应模型再跑；探针输出需带会话日志或 DOM 证据。ZCode 在账号层面选模型，验证它时保持登录账号的默认模型，并在证据中记录结果 JSON 的 usage 与模型。
 
 ## 版本控制
 

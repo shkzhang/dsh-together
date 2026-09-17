@@ -87,26 +87,40 @@ async function boot(pluginConfig: readonly string[]): Promise<Context> {
 }
 
 describe('real Loader composition', () => {
-  it('loads both providers and exposes the Session-scoped /harness command', async () => {
-    const ctx = await boot([
-      '    defaultHarness: dsh',
-      '    defaultMode: default',
-      '    handoffRoot: .federated',
-      '    codex:',
-      '      enabled: true',
-      '    claude:',
-      '      enabled: true',
-    ])
+  it('loads all three providers and exposes the Session-scoped /harness command', async () => {
+    // ZCode registers by probing the installed product, so the composition pins
+    // the probe to a fixture core instead of the host machine's app bundle.
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-federated-loader-core-'))
+    const core = join(fixtureRoot, 'zcode-core.cjs')
+    await writeFile(core, '')
+    const previous = process.env.GLM_BINARY_PATH
+    process.env.GLM_BINARY_PATH = core
+    let ctx: Context | undefined
+    try {
+      ctx = await boot([
+        '    defaultHarness: dsh',
+        '    defaultMode: default',
+        '    handoffRoot: .federated',
+        '    codex:',
+        '      enabled: true',
+        '    claude:',
+        '      enabled: true',
+      ])
 
-    const unloaded = [...ctx.loader.entries()]
-      .filter(entry => entry.fiber === undefined && !entry.disabled)
-      .map(entry => entry.options.name)
-    expect(unloaded).toEqual([])
-    expect(ctx.federatedHarness.list().map(provider => provider.id)).toEqual(['codex', 'claude'])
+      const unloaded = [...ctx.loader.entries()]
+        .filter(entry => entry.fiber === undefined && !entry.disabled)
+        .map(entry => entry.options.name)
+      expect(unloaded).toEqual([])
+      expect(ctx.federatedHarness.list().map(provider => provider.id)).toEqual(['codex', 'claude', 'zcode'])
+    } finally {
+      if (previous === undefined) delete process.env.GLM_BINARY_PATH
+      else process.env.GLM_BINARY_PATH = previous
+      await rm(fixtureRoot, { recursive: true, force: true })
+    }
 
     const session = testSession(root!, 'loader-command')
-    const agent = testAgent(ctx, session)
-    const execution = await ctx.commands.execute(
+    const agent = testAgent(ctx!, session)
+    const execution = await ctx!.commands.execute(
       agent,
       '/harness codex plan',
       [],

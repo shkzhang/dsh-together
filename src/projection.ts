@@ -65,7 +65,7 @@ const capabilitySchema = z.object({
 }).strict()
 
 const providerSchema = z.object({
-  id: z.enum(['codex', 'claude']),
+  id: z.enum(['codex', 'claude', 'zcode']),
   name: z.string().min(1),
   transport: z.enum(['managed-cli', 'managed-sdk', 'attached-native-host']),
   capabilities: z.array(capabilitySchema),
@@ -74,18 +74,18 @@ const providerSchema = z.object({
 }).strict()
 
 const selectionSchema = z.object({
-  harness: z.enum(['dsh', 'codex', 'claude']),
+  harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
   mode: z.enum(['default', 'plan']),
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
-  previousHarness: z.enum(['dsh', 'codex', 'claude']).optional(),
+  previousHarness: z.enum(['dsh', 'codex', 'claude', 'zcode']).optional(),
 }).strict()
 
 const projectionSchema = z.object({
   selected: selectionSchema,
   providers: z.array(providerSchema),
   answers: z.record(z.string(), z.object({
-    harness: z.enum(['dsh', 'codex', 'claude']),
+    harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
     model: z.string().min(1),
   }).strict()),
 }).strict() as unknown as ZodType<FederatedHarnessProjection>
@@ -100,7 +100,7 @@ function parseArgs(raw: string | undefined): {
 } | undefined {
   const parts = (raw ?? '').trim().split(/\s+/u).filter(Boolean)
   const harness = parts[0]
-  if (harness !== 'dsh' && harness !== 'codex' && harness !== 'claude') return undefined
+  if (harness !== 'dsh' && harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') return undefined
   const mode = parts[1] ?? 'default'
   if (mode !== 'default' && mode !== 'plan') return undefined
   const model = parts[2]
@@ -169,7 +169,7 @@ export function createFederatedHarnessProjectionDefinition(
         const message = event.data.message
         const provider = message.source.provider
         const routed = provider.startsWith('federated/') ? provider.slice('federated/'.length) : undefined
-        const harness: HarnessId = routed === 'codex' || routed === 'claude' ? routed : 'dsh'
+        const harness: HarnessId = routed === 'codex' || routed === 'claude' || routed === 'zcode' ? routed : 'dsh'
         if (message.source.model === '') return state
         return {
           ...state,

@@ -9,7 +9,7 @@ kind: "package-bundle"
 
 ## 概述
 
-当一个 DeepSeek Harness Session 需要在 DSH、Codex 与 Claude Code 之间切换，且不能把所有产品压平为第三方模型 API 时，安装 `dsh-federated-harness`。`/harness` 命令为下一轮选择 Harness，以及 `default` 或 `plan` 模式。Codex 与 Claude Code 保留原生会话、设置、工具、MCP 集成、审批和提问能力，同时把 assistant 与工具活动转为标准 DSH Session 事件。连接到 DSH 的客户端因此共享同一条持久聊天时间线与交互 UI。
+当一个 DeepSeek Harness Session 需要在 DSH、Codex、Claude Code 与 ZCode 之间切换，且不能把所有产品压平为第三方模型 API 时，安装 `dsh-federated-harness`。`/harness` 命令为下一轮选择 Harness，以及 `default` 或 `plan` 模式。Codex、Claude Code 与 ZCode 保留原生会话、设置、工具、MCP 集成、审批和提问能力，同时把 assistant 与工具活动转为标准 DSH Session 事件。连接到 DSH 的客户端因此共享同一条持久聊天时间线与交互 UI。
 
 ## 目录
 
@@ -37,7 +37,7 @@ dsh --profile web --dump-config
 dsh --profile web
 ```
 
-使用 `dsh plugin --profile web remove dsh-federated-harness` 移除它。包锁定 `@openai/codex@0.153.4` 与 `@anthropic-ai/claude-agent-sdk@0.3.263`；官方包会选择匹配的原生平台载荷。
+使用 `dsh plugin --profile web remove dsh-federated-harness` 移除它。包锁定 `@openai/codex@0.153.4` 与 `@anthropic-ai/claude-agent-sdk@0.3.263`；官方包会选择匹配的原生平台载荷。ZCode 没有独立的 CLI 分发渠道：provider 驱动的是已安装 ZCode 桌面应用内置的 `zcode.cjs` agent 核心，因此路由 ZCode 轮次需要先安装并登录该应用；provider 会探测标准安装位置（`GLM_BINARY_PATH` 或 `zcode.binary` 可指定其他副本）。
 
 ### 选择 Harness 和模式
 
@@ -47,6 +47,7 @@ dsh --profile web
 /harness
 /harness codex default
 /harness claude plan
+/harness zcode plan
 /harness codex default gpt-5-codex
 /harness claude plan claude-sonnet-4
 /harness codex default gpt-6-astra high
@@ -58,10 +59,10 @@ dsh --profile web
 Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行会把预览中的 Harness、模式和该模型一起提交；释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
-外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。
+外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 没有按会话的模型接口：它在账号层面选择模型，因此其选择器行保持 Profile 配置的内容，选中的行只会随路由记录、不会作用于产品，选择器的“原生默认”才是如实的选择。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
-用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，或该轮类型不接受同轮输入——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
+用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其 headless 轮次完全不接收同轮输入）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
 
@@ -100,11 +101,18 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
           name: Claude Sonnet 4
           description: Claude Code model exposed by the configured account
       disposeGraceMs: 3000
+    zcode:
+      enabled: true
+      models:
+        - id: GLM-5.3
+          name: GLM-5.3
+          description: 已登录 ZCode 安装的账号级模型
+      disposeGraceMs: 3000
 ```
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
-| `newConversation.harness` | `dsh` | Session 初始路由：`dsh`、`codex` 或 `claude` |
+| `newConversation.harness` | `dsh` | Session 初始路由：`dsh`、`codex`、`claude` 或 `zcode` |
 | `newConversation.mode` | `default` | 初始协作模式：`default` 或 `plan` |
 | `defaultHarness` | — | `newConversation.harness` 的兼容别名 |
 | `defaultMode` | — | `newConversation.mode` 的兼容别名 |
@@ -128,6 +136,11 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `claude.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
 | `claude.models` | `[]` | Web Harness 选择器显示的模型 |
 | `claude.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
+| `zcode.enabled` | `true` | 在本机找到 agent 核心时注册 ZCode |
+| `zcode.models` | `[]` | Web Harness 选择器的参考模型行；ZCode 在账号层面选择模型 |
+| `zcode.env` | `{}` | DSH 凭据清洗后应用的显式环境覆盖项 |
+| `zcode.binary` | 探测 | 应用安装在别处时，内置 `zcode.cjs` 的绝对路径 |
+| `zcode.dbPath` | `~/.zcode/cli/db/db.sqlite` | ZCode 会话数据库，安装位置不同时指定 |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
 
 统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
@@ -158,13 +171,14 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 ### 联邦 Session 归属
 
-DSH Session 是共享的持久聊天记录与客户端同步来源。Codex 和 Claude Code 保留彼此独立的原生 Session 标识，因为各产品的上下文、设置、工具和恢复行为继续由产品自身负责。工作区与 Git 状态是文件权威。两个 sidecar 文档连接这些责任方，同时不改变已发布的 DSH Session JSONL 格式。
+DSH Session 是共享的持久聊天记录与客户端同步来源。Codex、Claude Code 和 ZCode 保留彼此独立的原生 Session 标识，因为各产品的上下文、设置、工具和恢复行为继续由产品自身负责。工作区与 Git 状态是文件权威。两个 sidecar 文档连接这些责任方，同时不改变已发布的 DSH Session JSONL 格式。
 
 ```text
 DSH root Session
 ├── DSH turns and standard Session events
 ├── Codex native thread binding
-└── Claude Code native session binding
+├── Claude Code native session binding
+└── ZCode native session binding
 ```
 
 ### 轮次路由
@@ -177,9 +191,11 @@ Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
+ZCode 为每个被路由的轮次运行一个 headless CLI 进程：该轮的提示词、权限模式、恢复身份和附加图片都通过 argv 传递，进程在轮次结束时以 JSON 打印落定结果。随后 provider 从 CLI 自身的会话数据库读取该会话的时间线——从上一个已投影行之后开始——并把其中的文本、reasoning 与工具 part 映射为流式产品发出的同一组 DSH 事件，因此工具卡片和 usage 仍会到达；数据库不可读时只投影落定的响应文本。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据；headless CLI 没有权限通道，因此审批需要人工确认的 Session 会在 ZCode 内部以拒绝收场（写入在那里被拒绝），自动审批或从不询问的 Session 在工作区内编辑，只有显式完全信任的 Session 才进入产品最宽松的模式。
+
 ### 投影与进程生命周期
 
-Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>` 或 `claude:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，这正是 DSH 自身循环产生的形态，也是其聊天界面保留的形态。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
+Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>`、`claude:<native-id>` 或 `zcode:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，这正是 DSH 自身循环产生的形态，也是其聊天界面保留的形态。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
 
 </details>
 
@@ -207,7 +223,7 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 
 #### 模型看到什么
 
-Codex 或 Claude Code 会收到一个简短续接提示词，其中指向 `dsh.handoff.v1.json`。产品从该文档读取有界 DSH 历史与完整当前输入，再在保留的原生 Session 和当前工作区中继续。受支持时，所选模式还会使用产品原生选项。
+Codex、Claude Code 或 ZCode 会收到一个简短续接提示词，其中指向 `dsh.handoff.v1.json`。产品从该文档读取有界 DSH 历史与完整当前输入，再在保留的原生 Session 和当前工作区中继续。受支持时，所选模式还会使用产品原生选项。
 
 #### Token 影响
 
@@ -249,6 +265,10 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
+- **ZCode 在轮次结束后落定**——headless CLI 运行期间不输出任何内容，因此 ZCode 轮次没有实时文本，其工具活动在轮次结束时一起出现；中途被打断的轮次会报告中断，而没有落定的 ZCode 结果。
+- **ZCode 审批无法往返**——headless CLI 没有权限通道，因此 DSH 的询问永远不会在轮次中途到达用户：需要询问的 Session 以拒绝收场，模型自己的拒绝文本会解释被拒绝了什么。
+- **ZCode 模型是账号级**——为 ZCode 路由选择的模型会随选择记录并在 Host 日志中给出警告，但实际运行什么由已登录账号自身的设置决定。
+- **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变 headless 参数、结果 JSON 或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。
 
 <a id="dev-note"></a>
 ### 开发备注

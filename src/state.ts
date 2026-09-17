@@ -54,7 +54,7 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
 }
 
 function isHarness(value: unknown): value is HarnessId {
-  return value === 'dsh' || value === 'codex' || value === 'claude'
+  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
 }
 
 function isMode(value: unknown): value is HarnessMode {
@@ -62,7 +62,7 @@ function isMode(value: unknown): value is HarnessMode {
 }
 
 function isExternalHarness(value: unknown): value is ExternalHarnessId {
-  return value === 'codex' || value === 'claude'
+  return value === 'codex' || value === 'claude' || value === 'zcode'
 }
 
 function binding(value: unknown): HarnessBinding | undefined {
@@ -130,11 +130,15 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   const bindingsInput = input.bindings as Record<string, unknown>
   const codex = binding(bindingsInput.codex)
   const claude = binding(bindingsInput.claude)
+  const zcode = binding(bindingsInput.zcode)
   if (bindingsInput.codex !== undefined && codex === undefined) {
     throw new Error('federated-harness: invalid Codex binding')
   }
   if (bindingsInput.claude !== undefined && claude === undefined) {
     throw new Error('federated-harness: invalid Claude binding')
+  }
+  if (bindingsInput.zcode !== undefined && zcode === undefined) {
+    throw new Error('federated-harness: invalid ZCode binding')
   }
   if (typeof input.updatedAt !== 'string') {
     throw new Error('federated-harness: state updatedAt must be a string')
@@ -158,6 +162,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     bindings: {
       ...(codex === undefined ? {} : { codex }),
       ...(claude === undefined ? {} : { claude }),
+      ...(zcode === undefined ? {} : { zcode }),
     },
     ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
     ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),

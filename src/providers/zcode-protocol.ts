@@ -1,0 +1,256 @@
+/**
+ * Normalization of the ZCode headless CLI's two factual sources: the final
+ * JSON one `--prompt --json` turn prints, and the assistant timeline rows the
+ * CLI persists for that session. The headless CLI streams nothing while the
+ * turn runs, so the timeline is read after the process exits and mapped to the
+ * same ordered events the streaming products emit.
+ * @module dsh-federated-harness/providers/zcode-protocol
+ */
+
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { HarnessEvent } from '../contracts.ts'
+
+type JsonObject = Record<string, unknown>
+
+function object(value: unknown): JsonObject | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as JsonObject
+    : undefined
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+/** Settled facts one completed headless turn reports on stdout. */
+export interface ZcodeTurnResultPayload {
+  readonly sessionId: string
+  readonly turnId: string
+  readonly response: string
+  readonly usage?: TokenUsage
+}
+
+/**
+ * Convert one ZCode usage object into DSH's token accounting. The CLI's own
+ * numbers are kept verbatim — its `inputTokens` and `totalTokens` fields are
+ * the product's accounting, not parts DSH should re-derive.
+ * @param value - `usage` member of the final JSON.
+ * @returns the mapped usage, or undefined when the numbers are unusable.
+ */
+export function zcodeUsage(value: unknown): TokenUsage | undefined {
+  const entry = object(value)
+  if (entry === undefined) return
+  const input = Number(entry.inputTokens)
+  const output = Number(entry.outputTokens)
+  const total = Number(entry.totalTokens)
+  if (![input, output, total].every(Number.isFinite)) return
+  const cacheRead = Number(entry.cacheReadTokens)
+  const cacheWrite = Number(entry.cacheWriteTokens)
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: total,
+    ...(Number.isFinite(cacheRead) && cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+    ...(Number.isFinite(cacheWrite) && cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+  }
+}
+
+/**
+ * Parse the final JSON one headless turn printed.
+ * @param stdout - the process's complete stdout.
+ * @returns the settled turn's session, turn, response, and usage.
+ * @throws when stdout holds no complete turn result.
+ */
+export function parseZcodeTurnResult(stdout: string): ZcodeTurnResultPayload {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout)
+  } catch (error: unknown) {
+    throw new Error(`federated-harness: ZCode printed no turn result: ${
+      error instanceof Error ? error.message : String(error)
+    }`)
+  }
+  const entry = object(parsed)
+  if (entry === undefined) {
+    throw new Error('federated-harness: ZCode turn result is not an object')
+  }
+  const sessionId = text(entry.sessionId)
+  const turnId = text(entry.turnId)
+  const response = typeof entry.response === 'string' ? entry.response : undefined
+  if (sessionId === undefined || turnId === undefined || response === undefined) {
+    throw new Error('federated-harness: ZCode turn result lacks its session, turn, or response')
+  }
+  const usage = zcodeUsage(entry.usage)
+  return {
+    sessionId,
+    turnId,
+    response,
+    ...(usage === undefined ? {} : { usage }),
+  }
+}
+
+/** One assistant timeline row read from the CLI's session database. */
+export interface ZcodeTimelineRow {
+  readonly rowid: number
+  /** Native part id, used as the assistant message's native identity. */
+  readonly partId: string
+  /** Message role; only assistant rows belong on the DSH transcript. */
+  readonly role: string
+  /** Parsed `part.data` value. */
+  readonly data: unknown
+}
+
+function toolText(value: unknown): string {
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2) ?? 'null'
+  } catch {
+    return String(value)
+  }
+}
+
+/**
+ * Map one session's assistant timeline rows, in row order, to DSH events. The
+ * user's own prompt is a `user`-role row DSH already appended, so it never
+ * projects twice; unknown part kinds are skipped, which keeps a CLI that adds
+ * one from breaking the turn.
+ * @param rows - assistant and user rows past the binding cursor, in row order.
+ * @returns the ordered events, with each tool part expanded into its
+ * started/completed pair and text or reasoning parts grouped into one
+ * assistant event per step boundary.
+ */
+export function zcodeTimelineEvents(rows: readonly ZcodeTimelineRow[]): readonly HarnessEvent[] {
+  const events: HarnessEvent[] = []
+  let blocks: ContentBlock[] = []
+  let stepUsage: TokenUsage | undefined
+  let nativeId: string | undefined
+  const flush = (): void => {
+    if (blocks.length > 0) {
+      events.push({
+        type: 'assistant',
+        id: nativeId ?? `zcode-timeline-${events.length}`,
+        phase: 'final',
+        content: blocks,
+        ...(stepUsage === undefined ? {} : { usage: stepUsage }),
+      })
+    }
+    // A step's tokens belong to that step even when its text already flushed
+    // at a tool, so the boundary always consumes them.
+    blocks = []
+    stepUsage = undefined
+    nativeId = undefined
+  }
+  for (const row of rows) {
+    if (row.role !== 'assistant') continue
+    const entry = object(row.data)
+    if (entry === undefined) continue
+    switch (entry.type) {
+      case 'text': {
+        const value = text(entry.text)
+        if (value !== undefined) {
+          blocks.push({ type: 'text', text: value })
+          nativeId ??= row.partId
+        }
+        break
+      }
+      case 'reasoning': {
+        const value = text(entry.text)
+        if (value !== undefined) {
+          blocks.push({ type: 'reasoning', text: value })
+          nativeId ??= row.partId
+        }
+        break
+      }
+      case 'tool': {
+        const id = text(entry.callID)
+        const name = text(entry.tool)
+        if (id === undefined || name === undefined) break
+        const state = object(entry.state)
+        flush()
+        events.push({
+          type: 'tool-started',
+          id,
+          name,
+          arguments: state?.input ?? {},
+        })
+        events.push({
+          type: 'tool-completed',
+          id,
+          output: state === undefined ? '' : toolText(state.output),
+          isError: state?.status !== 'completed',
+        })
+        break
+      }
+      case 'step-finish': {
+        const tokens = object(entry.tokens)
+        if (tokens !== undefined) {
+          const cache = object(tokens.cache)
+          stepUsage = zcodeUsage({
+            inputTokens: tokens.input,
+            outputTokens: tokens.output,
+            totalTokens: tokens.total,
+            cacheReadTokens: cache?.read,
+            cacheWriteTokens: cache?.write,
+          })
+        }
+        flush()
+        break
+      }
+      default:
+        break
+    }
+  }
+  flush()
+  return events
+}
+
+/**
+ * Whether a timeline projection already carries the turn's final text.
+ * @param events - events produced by {@link zcodeTimelineEvents}.
+ * @returns true when at least one assistant text block was projected.
+ */
+export function timelineHasText(events: readonly HarnessEvent[]): boolean {
+  return events.some(event => event.type === 'assistant'
+    && event.content.some(block => block.type === 'text' && block.text.trim() !== ''))
+}
+
+/**
+ * Build the fallback projection for a turn whose timeline could not be read:
+ * the settled response text with the turn's aggregate usage.
+ * @param payload - the turn's final JSON.
+ * @returns one assistant event carrying the whole response.
+ */
+export function zcodeFallbackEvent(payload: ZcodeTurnResultPayload): HarnessEvent {
+  return {
+    type: 'assistant',
+    id: payload.turnId,
+    phase: 'final',
+    content: [{ type: 'text', text: payload.response }],
+    ...(payload.usage === undefined ? {} : { usage: payload.usage }),
+  }
+}
+
+/**
+ * Put the turn's aggregate usage on the last assistant event when no step
+ * reported its own. A step that ran tools flushes its text before its tokens
+ * are known, so those steps carry no usage of their own and the aggregate the
+ * final JSON reports is the only accounting this turn has.
+ * @param events - timeline projection, unchanged when a step already reported.
+ * @param usage - the turn's aggregate usage, when the final JSON carried one.
+ * @returns the events with the aggregate attached, or the input unchanged.
+ */
+export function attachTurnUsage(
+  events: readonly HarnessEvent[],
+  usage: TokenUsage | undefined,
+): readonly HarnessEvent[] {
+  if (usage === undefined || events.length === 0) return events
+  if (events.some(event => event.type === 'assistant' && event.usage !== undefined)) return events
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event: HarnessEvent | undefined = events[index]
+    if (event === undefined || event.type !== 'assistant') continue
+    const withUsage: HarnessEvent = { ...event, usage }
+    return [...events.slice(0, index), withUsage, ...events.slice(index + 1)]
+  }
+  return events
+}
