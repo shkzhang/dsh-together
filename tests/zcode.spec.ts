@@ -17,6 +17,7 @@ import {
 } from '../src/providers/zcode-protocol.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeDbPath } from '../src/providers/zcode.ts'
 import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
+import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
 import type { SubprocessHandle, SubprocessSpawnSpec, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { parseFederatedState } from '../src/state.ts'
@@ -31,14 +32,14 @@ describe('zcodePermissionModeFor', () => {
     expect(zcodePermissionModeFor(permission({ sandbox: 'danger-full-access' }), 'plan')).toBe('plan')
   })
 
-  it('routes every asking Session through the bridged ask mode', () => {
-    expect(zcodePermissionModeFor(permission(), 'default')).toBe('build')
-    expect(zcodePermissionModeFor(permission({ autoApprove: true }), 'default')).toBe('build')
-    expect(zcodePermissionModeFor(permission({ sandbox: 'read-only' }), 'default')).toBe('build')
+  it('runs a workspace-write Session in the edit mode so routine work asks nothing', () => {
+    expect(zcodePermissionModeFor(permission(), 'default')).toBe('edit')
+    expect(zcodePermissionModeFor(permission({ autoApprove: true }), 'default')).toBe('edit')
+    expect(zcodePermissionModeFor(permission({ approval: 'never' }), 'default')).toBe('edit')
   })
 
-  it('lets the workspace edit once the Session never asks', () => {
-    expect(zcodePermissionModeFor(permission({ approval: 'never' }), 'default')).toBe('edit')
+  it('keeps a read-only Session on the bridged ask mode, where DSH decides writes', () => {
+    expect(zcodePermissionModeFor(permission({ sandbox: 'read-only' }), 'default')).toBe('build')
   })
 
   it('reaches full access only from an explicit full-access Session', () => {
@@ -107,7 +108,7 @@ describe('zcodeTimelineEvents', () => {
         type: 'assistant', id: 'p-2', phase: 'final',
         content: [{ type: 'reasoning', text: 'thinking' }],
       },
-      { type: 'tool-started', id: 'call_1', name: 'Write', arguments: { file_path: '/w/a' } },
+      { type: 'tool-started', id: 'call_1', name: 'write', arguments: { file_path: '/w/a' } },
       { type: 'tool-completed', id: 'call_1', output: 'created', isError: false },
       { type: 'assistant', id: 'p-5', phase: 'final', content: [{ type: 'text', text: 'done' }] },
     ])
@@ -121,7 +122,7 @@ describe('zcodeTimelineEvents', () => {
       }),
     ])
     expect(events).toEqual([
-      { type: 'tool-started', id: 'call_9', name: 'Bash', arguments: {} },
+      { type: 'tool-started', id: 'call_9', name: 'bash', arguments: {} },
       {
         type: 'tool-completed', id: 'call_9',
         output: expect.stringContaining('"note"'), isError: true,
@@ -255,6 +256,14 @@ function scriptedAppServer(script: {
   readonly sessionId?: string
   readonly modelSelectionExpected?: boolean
   readonly permission?: { readonly allowed: boolean }
+  /** Stream a tool round live: one Bash call, its result, and the final text. */
+  readonly liveTools?: boolean
+  /** Deliver no deltas: only the settled completion reaches the client. */
+  readonly silentStream?: boolean
+  /** Fail the turn instead of completing it. */
+  readonly turnFailed?: boolean
+  /** Re-ask the permission once, the way the server does after a slow answer. */
+  readonly duplicateAsk?: boolean
 }): {
   readonly handle: SubprocessHandle
   readonly written: () => readonly Record<string, unknown>[]
@@ -302,42 +311,65 @@ function scriptedAppServer(script: {
       if (method === 'session/send') {
         reply(3, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
         if (script.permission !== undefined) {
-          send({
-            id: 'server-2',
-            method: 'interaction/requestPermission',
-            params: {
-              sessionId: script.sessionId ?? 'sess_turn_1',
-              requestId: 'perm_1',
-              toolCallId: 'call_1',
-              toolName: 'Write',
-              input: { file_path: '/w/a' },
-              riskLevel: 'medium',
-              options: [
-                { kind: 'allow_once', optionId: 'allow_once' },
-                { kind: 'deny', optionId: 'deny' },
-              ],
+          const ask = (id: string): void => {
+            send({
+              id,
+              method: 'interaction/requestPermission',
+              params: {
+                sessionId: script.sessionId ?? 'sess_turn_1',
+                requestId: `perm_${id}`,
+                toolCallId: 'call_1',
+                toolName: 'Write',
+                input: { file_path: '/w/a' },
+                riskLevel: 'medium',
+                options: [
+                  { kind: 'allow_once', optionId: 'allow_once' },
+                  { kind: 'deny', optionId: 'deny' },
+                ],
+              },
+            })
+          }
+          ask('server-2')
+          if (script.duplicateAsk === true) ask('server-3')
+        }
+        const session = script.sessionId ?? 'sess_turn_1'
+        const event = (type: string, payload: Record<string, unknown>): void => {
+          send({ method: 'session/event', params: { sessionId: session, type, payload } })
+        }
+        if (script.silentStream !== true) {
+          event('model.streaming', { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false })
+        }
+        if (script.liveTools === true) {
+          event('model.streaming', {
+            kind: 'tool_call',
+            toolCallId: 'call_1',
+            toolName: 'Bash',
+            input: { command: 'ls' },
+            assistantMessageId: 'msg_1',
+          })
+          event('tool.updated', {
+            kind: 'result',
+            toolCallId: 'call_1',
+            result: {
+              success: true,
+              content: 'listed',
+              perf: { totalMs: 5, detail: { kind: 'command', command: { exitCode: 0 } } },
             },
           })
+          event('model.streaming', { kind: 'text_delta', delta: 'do', assistantMessageId: 'msg_2', done: false })
+          event('model.streaming', { kind: 'text_delta', delta: 'ne', assistantMessageId: 'msg_2', done: false })
         }
-        send({
-          method: 'session/event',
-          params: {
-            sessionId: script.sessionId ?? 'sess_turn_1',
-            type: 'model.streaming',
-            payload: { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false },
-          },
-        })
-        send({
-          method: 'session/event',
-          params: {
-            sessionId: script.sessionId ?? 'sess_turn_1',
-            type: 'turn.completed',
-            payload: {
-              response: 'done',
-              resultType: 'success',
-              usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
-            },
-          },
+        if (script.turnFailed === true) {
+          event('turn.failed', {
+            error: { type: 'unknown_error', code: 'invalid_model_request', message: 'Reasoning level is required' },
+            turnPhase: 'model_creation',
+          })
+          return
+        }
+        event('turn.completed', {
+          response: 'done',
+          resultType: 'success',
+          usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
         })
         return
       }
@@ -400,9 +432,9 @@ function providerWith(
 
 
 describe('ZcodeManagedProvider.runTurn', () => {
-  it('runs one app-server turn: create, subscribe, send, stream, settle, project', async () => {
+  it('drives one app-server turn from its live events: stream, tool cards, settle', async () => {
     const events: HarnessEvent[] = []
-    const server = scriptedAppServer({})
+    const server = scriptedAppServer({ liveTools: true })
     const provider = providerWith(server.handle)
     const result = await provider.runTurn(turnRequest({
       emit: (event: HarnessEvent) => { events.push(event) },
@@ -417,21 +449,54 @@ describe('ZcodeManagedProvider.runTurn', () => {
     // The runtime-preferences answer carries the client's fixed preferences.
     const prefsAnswer = server.written().find(frame => frame.result !== undefined && frame.id === 'server-1')
     expect(prefsAnswer).toMatchObject({ id: 'server-1', result: { memoryEnabled: false } })
-    // An ask-approving Session runs the product's ask mode.
+    // A workspace-write Session runs the product's edit mode: routine work
+    // asks nothing, and the asks that remain bridge to DSH.
     expect(server.written().find(frame => frame.method === 'session/create')).toMatchObject({
-      params: { mode: 'build', workspace: { workspacePath: '/w', workspaceKey: '/w' } },
+      params: { mode: 'edit', workspace: { workspacePath: '/w', workspaceKey: '/w' } },
     })
     expect(result).toEqual({
       binding: { nativeSessionId: 'sess_turn_1', cursor: 0, updatedAt: expect.any(String) },
       status: 'completed',
     })
-    expect(events.map(event => event.type)).toEqual(['assistant-delta', 'assistant'])
-    expect(events[0]).toMatchObject({ type: 'assistant-delta', text: 'he' })
-    expect(events[1]).toMatchObject({
-      type: 'assistant',
-      content: [{ type: 'text', text: 'done' }],
-      usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
-    })
+    // Live order: the first message's text settles when its tool schedules,
+    // the call publishes through the DSH bash card, and the trailing streamed
+    // message carries the aggregate usage. No timeline replay follows.
+    expect(events).toEqual([
+      { type: 'assistant-delta', id: 'msg_1', text: 'he' },
+      {
+        type: 'assistant', id: 'msg_1', phase: 'final',
+        content: [{ type: 'text', text: 'he' }],
+      },
+      { type: 'tool-started', id: 'call_1', name: 'bash', arguments: { command: 'ls' } },
+      {
+        type: 'tool-completed', id: 'call_1', output: 'listed', isError: false,
+        meta: { federatedHarness: { harness: 'zcode', durationMs: 5, exitCode: 0 } },
+      },
+      { type: 'assistant-delta', id: 'msg_2', text: 'do' },
+      { type: 'assistant-delta', id: 'msg_2', text: 'ne' },
+      {
+        type: 'assistant', id: 'msg_2', phase: 'final',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      },
+    ])
+    await provider.dispose()
+  })
+
+  it('publishes the completion response when nothing streamed', async () => {
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({ silentStream: true })
+    const provider = providerWith(server.handle)
+    await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+    }))
+    expect(events).toEqual([
+      {
+        type: 'assistant', id: 'zcode-final', phase: 'final',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      },
+    ])
     await provider.dispose()
   })
 
@@ -453,6 +518,36 @@ describe('ZcodeManagedProvider.runTurn', () => {
       result: { decision: 'deny', reason: 'Rejected by the DeepSeek Harness approval policy.' },
     })
     expect(events.some(event => event.type === 'tool-started' && event.id === 'call_1')).toBe(true)
+    await provider.dispose()
+  })
+
+  it('answers a re-asked permission with the decision already on its way', async () => {
+    const server = scriptedAppServer({ permission: { allowed: true }, duplicateAsk: true })
+    const provider = providerWith(server.handle)
+    let asked = 0
+    await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => {
+          asked += 1
+          return true
+        },
+        ask: async () => ({ selected: [] }),
+      },
+    }))
+    expect(asked).toBe(1)
+    const answers = server.written().filter(frame => frame.result !== undefined
+      && (frame.id === 'server-2' || frame.id === 'server-3'))
+    expect(answers).toHaveLength(2)
+    for (const answer of answers) {
+      expect(answer).toMatchObject({ result: { decision: 'allow' } })
+    }
+    await provider.dispose()
+  })
+
+  it('fails the turn with the product own error instead of hanging on it', async () => {
+    const server = scriptedAppServer({ turnFailed: true })
+    const provider = providerWith(server.handle)
+    await expect(provider.runTurn(turnRequest())).rejects.toThrow(/ZCode turn failed: Reasoning level is required/u)
     await provider.dispose()
   })
 
@@ -725,12 +820,47 @@ describe('zcodeModelsFromEndpointRegistry', () => {
   })
 })
 
+describe('zcodeToolDisplay', () => {
+  it('presents native file, command, and web tools through the DSH cards', () => {
+    expect(zcodeToolDisplay('Bash', { command: 'ls', timeout: 5000, unknown: 1 }))
+      .toEqual({ name: 'bash', arguments: { command: 'ls' } })
+    expect(zcodeToolDisplay('Write', { file_path: '/w/a', content: 'x' }))
+      .toEqual({ name: 'write', arguments: { file_path: '/w/a', content: 'x' } })
+    expect(zcodeToolDisplay('Edit', { file_path: '/w/a', old_string: 'x', new_string: 'y', replace_all: false }))
+      .toEqual({ name: 'edit', arguments: { file_path: '/w/a', old_string: 'x', new_string: 'y', replace_all: false } })
+    expect(zcodeToolDisplay('Read', { file_path: '/w/a', offset: 2, limit: 4 }))
+      .toEqual({ name: 'read', arguments: { file_path: '/w/a', offset: 2, limit: 4 } })
+    expect(zcodeToolDisplay('Glob', { pattern: '*.ts', path: '/w' }))
+      .toEqual({ name: 'glob', arguments: { pattern: '*.ts', path: '/w' } })
+    expect(zcodeToolDisplay('WebFetch', { url: 'https://example.com', prompt: 'summarize' }))
+      .toEqual({ name: 'web_fetch', arguments: { url: 'https://example.com', prompt: 'summarize' } })
+    expect(zcodeToolDisplay('WebSearch', { query: 'zcode' }))
+      .toEqual({ name: 'web_search', arguments: { queries: ['zcode'] } })
+    expect(zcodeToolDisplay('TodoWrite', { todos: [{ content: 'a', status: 'pending' }] }))
+      .toEqual({ name: 'todo_write', arguments: { todos: [{ content: 'a', status: 'pending' }] } })
+  })
+
+  it('passes tools with no DSH card through unchanged', () => {
+    const args = { server: 'search', q: 'x' }
+    expect(zcodeToolDisplay('mcp__search__find', args)).toEqual({ name: 'mcp__search__find', arguments: args })
+    expect(zcodeToolDisplay('automation_list', undefined)).toEqual({ name: 'automation_list', arguments: {} })
+  })
+})
+
 describe('zcode app-server protocol reducers', () => {
-  const events: HarnessEvent[] = []
   const seen: string[] = []
   const recorder: ZcodeAppServerEvents = {
     onDelta: (sessionId, text, messageId) => {
       seen.push(`delta:${sessionId}:${text}:${messageId ?? ''}`)
+    },
+    onReasoningDelta: (sessionId, text, messageId) => {
+      seen.push(`reasoning:${sessionId}:${text}:${messageId ?? ''}`)
+    },
+    onToolCall: event => {
+      seen.push(`tool-call:${event.sessionId}:${event.toolCallId}:${event.toolName}:${JSON.stringify(event.input)}`)
+    },
+    onToolResult: event => {
+      seen.push(`tool-result:${event.sessionId}:${event.toolCallId}:${event.output}:${String(event.isError)}:${String(event.exitCode ?? '')}`)
     },
     onPermission: async request => {
       seen.push(`permission:${request.toolName}`)
@@ -740,9 +870,13 @@ describe('zcode app-server protocol reducers', () => {
     onTurnCompleted: (sessionId, payload) => {
       seen.push(`completed:${sessionId}:${String(payload.response)}`)
     },
+    onTurnFailed: (sessionId, payload) => {
+      seen.push(`failed:${sessionId}:${String((payload.error as { message?: string }).message)}`)
+    },
   }
 
   it('routes streamed deltas and turn completion by session', () => {
+    seen.length = 0
     applySessionEvent(recorder, {
       sessionId: 'sess_a',
       type: 'model.streaming',
@@ -751,14 +885,77 @@ describe('zcode app-server protocol reducers', () => {
     applySessionEvent(recorder, {
       sessionId: 'sess_a',
       type: 'model.streaming',
-      payload: { kind: 'reasoning_delta', delta: 'quiet' },
+      payload: { kind: 'reasoning_delta', delta: 'quiet', assistantMessageId: 'msg_1' },
     })
     applySessionEvent(recorder, {
       sessionId: 'sess_b',
       type: 'turn.completed',
       payload: { response: 'done', resultType: 'success' },
     })
-    expect(seen).toEqual(['delta:sess_a:he:msg_1', 'completed:sess_b:done'])
+    expect(seen).toEqual([
+      'delta:sess_a:he:msg_1',
+      'reasoning:sess_a:quiet:msg_1',
+      'completed:sess_b:done',
+    ])
+  })
+
+  it('reports a streamed tool call and its settled result with the product own facts', () => {
+    seen.length = 0
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: {
+        kind: 'tool_call',
+        toolCallId: 'call_1',
+        toolName: 'Bash',
+        input: { command: 'ls' },
+        assistantMessageId: 'msg_1',
+      },
+    })
+    // The scheduled row alone names no input; it re-reports the same call.
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'tool.updated',
+      payload: { kind: 'scheduled', toolCallId: 'call_1', toolName: 'Bash' },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'tool.updated',
+      payload: {
+        kind: 'result',
+        toolCallId: 'call_1',
+        result: {
+          success: true,
+          content: 'listed',
+          perf: { totalMs: 12, detail: { kind: 'command', command: { exitCode: 0 } } },
+        },
+      },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'tool.updated',
+      payload: {
+        kind: 'error',
+        toolCallId: 'call_2',
+        error: { type: 'tool_execution_failed', message: 'not found' },
+      },
+    })
+    expect(seen).toEqual([
+      'tool-call:sess_a:call_1:Bash:{"command":"ls"}',
+      'tool-call:sess_a:call_1:Bash:{}',
+      'tool-result:sess_a:call_1:listed:false:0',
+      'tool-result:sess_a:call_2:not found:true:',
+    ])
+  })
+
+  it('carries a failed turn to its own callback instead of a completion', () => {
+    seen.length = 0
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'turn.failed',
+      payload: { error: { type: 'unknown_error', message: 'model unreachable' }, turnPhase: 'model_creation' },
+    })
+    expect(seen).toEqual(['failed:sess_a:model unreachable'])
   })
 
 })

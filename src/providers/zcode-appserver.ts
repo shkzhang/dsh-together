@@ -53,16 +53,49 @@ export interface ZcodeUserInputRequest {
   readonly options?: readonly string[]
 }
 
+/** One native call the app server reported as scheduled, with its complete input. */
+export interface ZcodeToolCallEvent {
+  readonly sessionId: string
+  readonly toolCallId: string
+  readonly toolName: string
+  /** Complete parsed input when the model stream carried it; the scheduled row alone names no input. */
+  readonly input: unknown
+}
+
+/** One native call the app server settled, with its display output. */
+export interface ZcodeToolResultEvent {
+  readonly sessionId: string
+  readonly toolCallId: string
+  /** Output text the product itself would display for the call. */
+  readonly output: string
+  readonly isError: boolean
+  /** Wall-clock duration the product measured for the call, when it reports one. */
+  readonly durationMs?: number
+  /** Process exit status of a command call, when the product reports one. */
+  readonly exitCode?: number
+}
+
 /** Live facts the app server reports while its sessions run. */
 export interface ZcodeAppServerEvents {
   /** One streamed assistant text delta (`model.streaming`, `text_delta`). */
   onDelta(sessionId: string, text: string, assistantMessageId: string | undefined): void
+  /** One streamed reasoning delta (`model.streaming`, `reasoning_delta`). */
+  onReasoningDelta(sessionId: string, text: string, assistantMessageId: string | undefined): void
+  /**
+   * The model scheduled one native call (`model.streaming` `tool_call`, or the
+   * `tool.updated` scheduled row when the stream carried no input).
+   */
+  onToolCall(event: ZcodeToolCallEvent): void
+  /** One native call settled (`tool.updated` `result` or `error`). */
+  onToolResult(event: ZcodeToolResultEvent): void
   /** The product asked for a permission decision. */
   onPermission(request: ZcodePermissionRequest): Promise<ZcodePermissionDecision>
   /** The product asked the user a structured question. */
   onUserInput(request: ZcodeUserInputRequest): Promise<{ readonly answer: string } | undefined>
   /** One turn settled; the payload is the `turn.completed` event. */
   onTurnCompleted(sessionId: string, payload: Record<string, unknown>): void
+  /** One turn failed; the payload is the `turn.failed` event. */
+  onTurnFailed(sessionId: string, payload: Record<string, unknown>): void
 }
 
 /** Preferences the client hands the app server when it materializes a session. */
@@ -83,6 +116,12 @@ function parseLine(value: string): Record<string, unknown> | undefined {
   }
 }
 
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
@@ -100,15 +139,62 @@ export function applySessionEvent(
   notification: unknown,
 ): void {
   const entry = parseLine(typeof notification === 'string' ? notification : JSON.stringify(notification ?? {}))
-  const payload = entry === undefined ? undefined : parseLine(JSON.stringify(entry.payload ?? {}))
-  if (entry === undefined || payload === undefined) return
+  if (entry === undefined) return
+  const payload = record(entry.payload)
+  if (payload === undefined) return
   const sessionId = text(entry.sessionId) ?? 'unknown'
   switch (entry.type) {
     case 'model.streaming': {
-      if (payload.kind !== 'text_delta') return
-      const delta = text(payload.delta)
-      if (delta !== undefined) {
-        events.onDelta(sessionId, delta, text(payload.assistantMessageId))
+      const kind = payload.kind
+      if (kind === 'text_delta' || kind === 'reasoning_delta') {
+        const delta = text(payload.delta)
+        const messageId = text(payload.assistantMessageId)
+        if (delta !== undefined) {
+          if (kind === 'text_delta') events.onDelta(sessionId, delta, messageId)
+          else events.onReasoningDelta(sessionId, delta, messageId)
+        }
+        return
+      }
+      if (kind === 'tool_call') {
+        const toolCallId = text(payload.toolCallId)
+        const toolName = text(payload.toolName)
+        if (toolCallId !== undefined && toolName !== undefined) {
+          events.onToolCall({ sessionId, toolCallId, toolName, input: payload.input })
+        }
+      }
+      return
+    }
+    case 'tool.updated': {
+      const kind = payload.kind
+      const toolCallId = text(payload.toolCallId)
+      if (toolCallId === undefined) return
+      if (kind === 'scheduled') {
+        const toolName = text(payload.toolName)
+        if (toolName !== undefined) {
+          events.onToolCall({
+            sessionId,
+            toolCallId,
+            toolName,
+            input: payload.input ?? {},
+          })
+        }
+        return
+      }
+      if (kind === 'result' || kind === 'error') {
+        const result = record(payload.result)
+        const error = record(payload.error)
+        const perf = record(result?.perf)
+        const command = record(record(perf?.detail)?.command)
+        events.onToolResult({
+          sessionId,
+          toolCallId,
+          output: kind === 'error'
+            ? text(error?.message) ?? text(error?.type) ?? 'tool failed'
+            : text(result?.content) ?? '',
+          isError: kind === 'error' || result?.success === false,
+          ...(typeof perf?.totalMs === 'number' ? { durationMs: perf.totalMs } : {}),
+          ...(typeof command?.exitCode === 'number' ? { exitCode: command.exitCode } : {}),
+        })
       }
       return
     }
@@ -116,13 +202,16 @@ export function applySessionEvent(
       events.onTurnCompleted(sessionId, payload)
       return
     }
+    case 'turn.failed': {
+      events.onTurnFailed(sessionId, payload)
+      return
+    }
     default:
       return
   }
 }
 
-/**
- * App-server client over one managed subprocess. One client serves many
+/** App-server client over one managed subprocess. One client serves many
  * sessions; each DSH turn addresses its own `sessionId` through it.
  */
 export class ZcodeAppServerClient {
@@ -131,6 +220,13 @@ export class ZcodeAppServerClient {
     resolve: (value: Record<string, unknown>) => void
     reject: (error: ZcodeAppServerError) => void
   }>()
+  /**
+   * Permission decisions still being answered, keyed by the call they govern.
+   * The app server re-sends an ask after roughly one second of silence, so a
+   * slow decision would otherwise answer twice — and the duplicate answer walks
+   * the approval chain a second time.
+   */
+  private readonly answeringPermissions = new Map<string, Promise<ZcodePermissionDecision>>()
   private buffer = ''
   private closed = false
   private readonly dead: Promise<never>
@@ -224,6 +320,18 @@ export class ZcodeAppServerClient {
     // computer-use operation events carry no turn fact this client needs.
   }
 
+  /** Answer one ask, folding a re-ask for the same call into the decision already on its way. */
+  private permissionDecision(request: ZcodePermissionRequest): Promise<ZcodePermissionDecision> {
+    const key = request.toolCallId ?? request.requestId
+    const inFlight = this.answeringPermissions.get(key)
+    if (inFlight !== undefined) return inFlight
+    const decision = this.events.onPermission(request).finally(() => {
+      this.answeringPermissions.delete(key)
+    })
+    this.answeringPermissions.set(key, decision)
+    return decision
+  }
+
   private async answerServerRequest(
     id: unknown,
     method: string,
@@ -270,7 +378,7 @@ export class ZcodeAppServerClient {
           ...(riskLevel === undefined ? {} : { riskLevel }),
           options: [...options],
         }
-        const decision = await this.events.onPermission(request)
+        const decision = await this.permissionDecision(request)
         reply({ result: { decision: decision.decision, ...(decision.reason === undefined ? {} : { reason: decision.reason }) } })
         return
       }

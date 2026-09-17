@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-18-federated-harness-zcode-live-events.md: a7dc0b09becced114c306c09a1a8754960f7626f
+2026-09-18-federated-harness-zcode-live-events.zh.md: 003e13d448370290f805cdb65c9d2b62aed1404c

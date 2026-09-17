@@ -192,7 +192,7 @@ Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
-ZCode 为每个被路由的轮次运行一个 headless CLI 进程：该轮的提示词、权限模式、恢复身份和附加图片都通过 argv 传递，进程在轮次结束时以 JSON 打印落定结果。随后 provider 从 CLI 自身的会话数据库读取该会话的时间线——从上一个已投影行之后开始——并把其中的文本、reasoning 与工具 part 映射为流式产品发出的同一组 DSH 事件，因此工具卡片和 usage 仍会到达；数据库不可读时只投影落定的响应文本。模型目录来自应用缓存的端点注册表：family 选择器选中的套餐贡献其模型行，账号可用但未选中的其他套餐不进入列表，在 ZCode 内配置的个人 provider 以限定 id 加入。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据；headless CLI 没有权限通道，因此审批需要人工确认的 Session 会在 ZCode 内部以拒绝收场（写入在那里被拒绝），自动审批或从不询问的 Session 在工作区内编辑，只有显式完全信任的 Session 才进入产品最宽松的模式。
+ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理边写边流式输出，每条模型消息在其工具排期时落定，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。模型目录来自应用缓存的端点注册表：family 选择器选中的套餐贡献其模型行，账号可用但未选中的其他套餐不进入列表，在 ZCode 内配置的个人 provider 以限定 id 加入。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。
 
 ### 投影与进程生命周期
 
@@ -211,6 +211,8 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 - [默认值与审批设置决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md)——统一新对话默认值与审批设置的显式持久化。
 - [流恢复决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md)——为什么安静的 Codex 流要读它自己的轮次记录、丢失的流如何重连，以及停止 DSH 对已绑定对话做了什么。
 - [移除消息编辑决策](.agents/notes/implemented/architecture/2026-09-15-federated-harness-drop-message-edit.md)——为什么插件不再编辑消息，以及保留的 DSH 侧编辑接缝仍负责什么。
+- [ZCode 适配器决策](.agents/notes/implemented/architecture/2026-09-17-federated-harness-zcode.md)——app-server 契约、实时事件投影与权限映射。
+- [ZCode 实时投影决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-live-events.md)——以 `session/event` 通知驱动整轮、edit 模式权限映射与 DSH 工具卡呈现。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
@@ -266,9 +268,9 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
 - **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
-- **ZCode 工具在轮次结束时落定**——assistant 文本实时流式，但工具卡片来自轮次落定后的会话时间线，因此工具活动在其步骤结束后出现。
+- **ZCode 工具卡在调用排期时打开**——产品在模型书写参数时即流式输出工具参数，而 DSH 卡片在调用排期时以完整参数打开，不随参数流式增长。
 - **ZCode 无同轮引导**——协议拒绝在轮次仍在运行时向同一会话注入第二个提示词，因此同轮消息回到 inbox 并作为独立轮次运行。
-- **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变 headless 参数、结果 JSON 或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。
+- **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变协议通知、权限请求或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。
 
 <a id="dev-note"></a>
 ### 开发备注

@@ -241,12 +241,14 @@ export function claudeDisallowedToolsFor(permission: HarnessPermission): readonl
 export type ZcodePermissionMode = 'build' | 'edit' | 'plan' | 'yolo'
 
 /**
- * ZCode `--mode`/session mode for one turn. Over the app-server protocol the
- * product asks permission decisions interactively, so `build` maps every
- * ask-approving DSH Session to the product's ask mode and the bridge answers
- * through DSH's approval chain; a Session that already answers approvals
- * itself or never asks may edit inside the workspace without the round-trip,
- * and only an explicit full-access Session reaches `yolo`.
+ * ZCode `--mode`/session mode for one turn. `edit` runs the workspace the way
+ * a workspace-write DSH Session does — file edits and ordinary commands
+ * proceed without a per-call round-trip, and the asks that remain (genuinely
+ * risky operations the product still flags) bridge to DSH's approval chain.
+ * `build` asks on every side effect, which a workspace-write Session must not
+ * do; only a read-only Session keeps it, so a write there is a DSH decision
+ * rather than a silent pass. Only an explicit full-access Session reaches
+ * `yolo`.
  * @param permission - snapshot the turn runs under.
  * @param mode - DSH collaboration mode of the turn.
  * @returns the ZCode permission mode.
@@ -260,7 +262,7 @@ export function zcodePermissionModeFor(
     case 'danger-full-access':
       return 'yolo'
     case 'workspace-write':
-      return permission.approval === 'never' ? 'edit' : 'build'
+      return 'edit'
     case 'read-only':
       return 'build'
   }

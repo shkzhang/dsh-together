@@ -10,6 +10,7 @@
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { HarnessEvent, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
+import { zcodeToolDisplay } from './zcode-tools.ts'
 
 type JsonObject = Record<string, unknown>
 
@@ -29,6 +30,24 @@ export interface ZcodeTurnResultPayload {
   readonly turnId: string
   readonly response: string
   readonly usage?: TokenUsage
+}
+
+/**
+ * Read one `turn.failed` payload into the error this provider raises.
+ * @param payload - `turn.failed` event payload.
+ * @returns the error naming the product's own message and detail.
+ */
+export function zcodeTurnFailure(payload: Record<string, unknown>): Error {
+  const error = typeof payload.error === 'object' && payload.error !== null
+    ? payload.error as Record<string, unknown>
+    : {}
+  const message = typeof error.message === 'string' && error.message !== ''
+    ? error.message
+    : typeof error.type === 'string' && error.type !== ''
+      ? error.type
+      : 'unknown error'
+  const detail = typeof error.detail === 'string' && error.detail !== '' ? ` (${error.detail})` : ''
+  return new Error(`federated-harness: ZCode turn failed: ${message}${detail}`)
 }
 
 /**
@@ -167,12 +186,13 @@ export function zcodeTimelineEvents(rows: readonly ZcodeTimelineRow[]): readonly
         const name = text(entry.tool)
         if (id === undefined || name === undefined) break
         const state = object(entry.state)
+        const display = zcodeToolDisplay(name, state?.input ?? {})
         flush()
         events.push({
           type: 'tool-started',
           id,
-          name,
-          arguments: state?.input ?? {},
+          name: display.name,
+          arguments: display.arguments,
         })
         events.push({
           type: 'tool-completed',

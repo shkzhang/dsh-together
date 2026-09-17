@@ -10,7 +10,7 @@ Bundle 此前只在 Codex 与 Claude Code 之间路由轮次。ZCode（Z.ai 的 
 
 ## 方案
 
-> 2026-09-18 更新：适配器已改为驱动产品的 `app-server --stdio` 协议，不再使用 headless 一次性模式；以下同时记录两份契约。
+> 2026-09-18 更新：适配器已改为驱动产品的 `app-server --stdio` 协议，不再使用 headless 一次性模式；以下同时记录两份契约。同日的后续改动把整个投影迁到协议的实时通知上——见 [ZCode 实时投影](2026-09-18-federated-harness-zcode-live-events.zh.md)。
 
 适配器现在直接说 ZCode Protocol：一个长驻的 `app-server --stdio` 进程（与桌面端驱动的相同）服务所有会话。线格式是无 JSON-RPC 壳的按行 JSON——请求 `{id, method, params}`、响应 `{id, result}`、裸 `{method, params}` 通知，以及必须回显其字符串 id 的服务端→客户端请求。一个轮次是 `session/create`（或 `session/resume`）→ `session/subscribe {deliveryKind: "desktop-continuous"}` → `session/send`；assistant 文本经 `session/event` 的 `model.streaming` 增量流式到达，权限询问以 `interaction/requestPermission` 服务端请求到达并以 `{decision: "allow"|"deny", reason?}` 应答（桌面 UI 内部使用的选项对象形状会被 strict schema 拒绝），结构化提问走 `interaction/requestUserInput`，`turn.completed` 落定轮次。选中的模型作为 `modelSelection {providerId, modelId, options.reasoningLevel}` 随 `session/send` 发送，因此选择器的行——包括个人 provider——按轮生效。持久投影仍从 CLI 数据库按 binding cursor 之后的会话时间线读取，落定响应作为回退。`session/send` 拒绝向运行中的轮次注入第二个提示词（-32010），因此 steering 保持关闭。
 
