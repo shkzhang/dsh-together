@@ -14,7 +14,7 @@ import { zcodeToolDisplay } from './zcode-tools.ts'
 
 type JsonObject = Record<string, unknown>
 
-function object(value: unknown): JsonObject | undefined {
+export function object(value: unknown): JsonObject | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as JsonObject
     : undefined

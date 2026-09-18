@@ -3,6 +3,7 @@
 Status: implemented
 
 [English](2026-09-18-federated-harness-zcode-official-models.md) | 中文
+> 2026-09-19 被[套餐桥接](2026-09-19-federated-harness-zcode-plan-bridge.zh.md)取代：已认证套餐已桥接为个人 provider 行；本 note 保留为账号推送调查记录。
 
 ## 问题
 

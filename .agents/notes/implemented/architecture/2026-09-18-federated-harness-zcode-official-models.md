@@ -3,6 +3,7 @@
 Status: implemented
 
 English | [中文](2026-09-18-federated-harness-zcode-official-models.zh.md)
+> Superseded 2026-09-19 by the [plan bridge](2026-09-19-federated-harness-zcode-plan-bridge.md): authenticated plans are bridged as personal-provider rows; this note remains the account-push investigation record.
 
 ## Problem
 

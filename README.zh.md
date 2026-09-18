@@ -192,7 +192,7 @@ Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
-ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。模型目录来自应用缓存的端点注册表与个人 provider 配置；官方套餐模型经产品的账号 provider 管理服务、第三方宿主无法复制，因此目录只提供在 ZCode 内配置的个人 provider 模型。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。
+ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。
 
 ### 投影与进程生命周期
 
@@ -215,6 +215,7 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 - [ZCode 实时投影决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-live-events.md)——以 `session/event` 通知驱动整轮、edit 模式权限映射与 DSH 工具卡呈现。
 - [live attempt 生命周期决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-live-attempt-lifecycle.md)——每条流式消息一个 live attempt、推理与工具参数通道，以及客户端折叠层为何强制这一配对。
 - [ZCode 官方模型决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-official-models.md)——目录为何只提供个人 provider 行，以及账号推送调查的发现。
+- [ZCode 套餐桥接决策](.agents/notes/implemented/architecture/2026-09-19-federated-harness-zcode-plan-bridge.md)——把已认证套餐桥接为个人 provider 行的机制、范围与边界。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。

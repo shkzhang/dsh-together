@@ -23,9 +23,19 @@ import {
   zcodeTimelineEvents,
   zcodeTurnFailure,
   zcodeUsage,
+  object,
   type ZcodeTimelineRow,
 } from './zcode-protocol.ts'
 import { zcodeToolDisplay } from './zcode-tools.ts'
+import {
+  readZcodeUserProviderConfig,
+  writeZcodeManagedProviderConfig,
+  zcodeDesktopAppVersion,
+  zcodeDshHome,
+  zcodeManagedProviderConfigPath,
+  zcodeManagedProviderConfig,
+  zcodePlanRules,
+} from './zcode-plans.ts'
 import {
   ZcodeAppServerClient,
   describeServerExit,
@@ -574,13 +584,37 @@ export class ZcodeManagedProvider implements HarnessProvider {
   }
 
   /**
+   * The personal provider config the child should see: the user's own rules
+   * plus one synthesized rule per authenticated ZCode plan (endpoint and key
+   * read live from the product's active config). A plan the picker currently
+   * points at sorts first. Unreadable sources degrade to the user config
+   * alone — the bridge never fails a turn.
+   * @returns the merged personal provider config, or undefined when the user
+   * has none and no plan qualifies.
+   */
+  private async managedPersonalConfig(): Promise<unknown | undefined> {
+    const home = this.home()
+    const userConfig = await readZcodeUserProviderConfig(home)
+    const [activeConfig, planCache, setting] = await Promise.all([
+      readJsonOptional(join(home, 'v2', 'config.json')),
+      readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
+      readJsonOptional(join(home, 'v2', 'setting.json')),
+    ])
+    if (activeConfig === undefined) return userConfig
+    const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys)
+    if (planRules.length === 0) return userConfig
+    return zcodeManagedProviderConfig(userConfig, planRules)
+  }
+
+  /**
    * Read the model catalog out of the product's own local caches: the
-   * endpoint registry the app refreshes, the plan authentication cache, the
-   * provider-family selections, and the personal providers configured inside
-   * ZCode. Reading credentials is structurally impossible here — the personal
-   * reader keeps a field whitelist — and any unreadable cache leaves the
-   * catalog to the profile.
-   * @returns the models the installed ZCode offers, plan models first.
+   * endpoint registry the app refreshes (reasoning-effort metadata), the
+   * personal providers configured inside ZCode, and the plan bridge — every
+   * authenticated plan becomes a selectable provider row with its own
+   * endpoint and key. Reading credentials is structurally impossible for
+   * outside parties — the personal reader keeps a field whitelist — and any
+   * unreadable cache leaves the catalog to the profile.
+   * @returns the models the installed ZCode offers, current plan first.
    * @throws when no endpoint registry exists because the app never ran.
    */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
@@ -592,9 +626,10 @@ export class ZcodeManagedProvider implements HarnessProvider {
         + '— open the ZCode desktop app once so it caches its registry',
       )
     }
+    const personal = zcodePersonalProviders(await this.managedPersonalConfig())
     return zcodeModelsFromEndpointRegistry({
       builtin,
-      personal: zcodePersonalProviders(await readJsonOptional(join(home, 'v2', 'provider_config.json'))),
+      personal,
     })
   }
 
@@ -686,8 +721,10 @@ export class ZcodeManagedProvider implements HarnessProvider {
    * The long-lived app server, started on the first turn that needs it. The
    * child inherits this process's environment — which carries the provider
    * config variables when the host itself runs under the ZCode desktop app —
-   * and this provider adds them when they are missing, because the CLI's own
-   * config probe cannot find the installed bundle's provider seed.
+   * and this provider adds what is missing: the provider config files (the
+   * personal one being the DSH-managed merge that carries the plan bridge),
+   * and the app version the installed bundle provides, so the runtime's
+   * request metadata reports its factual provenance.
    */
   /**
    * Fallback provider config from the app-cached runtime copy — the same file
@@ -704,15 +741,47 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
   }
 
+  /**
+   * Materialize the DSH-managed personal provider config (user rules plus the
+   * plan bridge) and return its path. When the bridge has nothing to add the
+   * user's own file is used directly and nothing is written.
+   * @param fallbackPath - the personal config path the env already carries.
+   * @returns the managed file path, or undefined to keep the fallback.
+   */
+  private async writeManagedPersonalConfig(fallbackPath: string | undefined): Promise<string | undefined> {
+    if (fallbackPath === undefined) return undefined
+    const home = this.home()
+    const userConfig = await readZcodeUserProviderConfig(home)
+    const [activeConfig, planCache, setting] = await Promise.all([
+      readJsonOptional(join(home, 'v2', 'config.json')),
+      readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
+      readJsonOptional(join(home, 'v2', 'setting.json')),
+    ])
+    if (activeConfig === undefined) return undefined
+    const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys)
+    if (planRules.length === 0) return undefined
+    const managed = zcodeManagedProviderConfig(userConfig, planRules)
+    if (managed === undefined) return undefined
+    const path = zcodeManagedProviderConfigPath(zcodeDshHome())
+    await writeZcodeManagedProviderConfig(path, managed)
+    return path
+  }
+
   private async ensureClient(cwd: string): Promise<ZcodeAppServerClient> {
     if (this.client !== undefined) return this.client
     // A DSH Desktop host runs inside Electron, whose execPath only executes
     // a plain Node script in Node mode.
     const configEnv = zcodeProviderConfigEnv(this.binary, this.home())
       ?? await this.runtimeConfigEnv()
-    const env = process.versions.electron === undefined
-      ? { ...this.config.env, ...configEnv }
-      : { ...this.config.env, ...configEnv, ELECTRON_RUN_AS_NODE: '1' }
+    const personalPath = await this.writeManagedPersonalConfig(configEnv.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE)
+    const appVersion = process.env.ZCODE_APP_VERSION ?? zcodeDesktopAppVersion(this.binary)
+    const env: Record<string, string> = {
+      ...this.config.env,
+      ...configEnv,
+      ...(appVersion === undefined ? {} : { ZCODE_APP_VERSION: appVersion }),
+      ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
+    }
+    if (personalPath !== undefined) env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = personalPath
     const child = this.ctx.subprocess.spawn({
       argv: [process.execPath, this.binary, 'app-server', '--stdio'],
       cwd,
