@@ -263,6 +263,8 @@ class ZcodeLiveTurn {
   private sawFacts = false
   /** Calls already published; the stream and the scheduler row both report one call. */
   private readonly scheduled = new Set<string>()
+  /** Native tool name per call, recorded when its arguments begin streaming. */
+  private readonly toolNames = new Map<string, string>()
 
   constructor(private readonly emit: (event: HarnessEvent) => void) {}
 
@@ -285,14 +287,32 @@ class ZcodeLiveTurn {
     }
   }
 
-  /** One streamed reasoning delta, published live the way Codex summaries stream. */
+  /** One streamed reasoning delta, published on the live reasoning channel. */
   reasoning(delta: string, messageId: string | undefined): void {
     this.open(messageId)
     this.message!.reasoning += delta
     if (delta !== '') {
       this.sawFacts = true
-      this.emit({ type: 'assistant-delta', id: messageId ?? 'zcode-delta', text: delta })
+      this.emit({ type: 'assistant-delta', id: messageId ?? 'zcode-delta', text: delta, channel: 'reasoning' })
     }
+  }
+
+  /** The model began writing one call's arguments; its fragments name it. */
+  toolInputStart(toolCallId: string, toolName: string): void {
+    this.toolNames.set(toolCallId, toolName)
+  }
+
+  /** One streamed fragment of a call's arguments, presented through its DSH card. */
+  toolInputDelta(toolCallId: string, delta: string): void {
+    const nativeName = this.toolNames.get(toolCallId)
+    if (nativeName === undefined) return
+    this.sawFacts = true
+    this.emit({
+      type: 'tool-args-delta',
+      id: toolCallId,
+      name: zcodeToolDisplay(nativeName, undefined).name,
+      delta,
+    })
   }
 
   /** Start accumulating into the message the stream is writing, settling any earlier one. */
@@ -512,6 +532,12 @@ export class ZcodeManagedProvider implements HarnessProvider {
     },
     onReasoningDelta: (sessionId, delta, assistantMessageId) => {
       this.active.get(sessionId)?.live.reasoning(delta, assistantMessageId)
+    },
+    onToolInputStart: (sessionId, toolCallId, toolName) => {
+      this.active.get(sessionId)?.live.toolInputStart(toolCallId, toolName)
+    },
+    onToolInputDelta: (sessionId, toolCallId, delta) => {
+      this.active.get(sessionId)?.live.toolInputDelta(toolCallId, delta)
     },
     onToolCall: event => {
       this.active.get(event.sessionId)?.live.toolCall(event)

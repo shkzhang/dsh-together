@@ -5,6 +5,7 @@ import {
   createUserMessage,
   expandAssistantStream,
 } from '@deepseek-ai/dsh-llm'
+import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
@@ -468,6 +469,126 @@ describe('streamForContent', () => {
 
     expect(expandAssistantStream(records).map(record => record.chunk.type)).toEqual([
       'block-start', 'text-delta', 'block-end', 'usage', 'finish',
+    ])
+  })
+})
+
+/** Frames one projector published, reduced to the facts the client fold pairs on. */
+function frameOutline(frames: readonly AssistantStreamFrame[]): unknown[] {
+  return frames.map(frame => {
+    switch (frame.type) {
+      case 'start':
+        return { type: 'start', turn: frame.turn, step: frame.step }
+      case 'chunk':
+        return { type: 'chunk', index: frame.index, chunk: frame.chunk }
+      case 'end':
+        return { type: 'end', index: frame.index, outcome: frame.outcome }
+    }
+  })
+}
+
+describe('DshTurnProjector live attempts', () => {
+  /** One scripted streaming turn: reasoning, text, a tool's args, then a tail message. */
+  function streamedTurn() {
+    const session = testSession('/tmp/federated-projector', 'projector-live')
+    session.append('turn/start', { turn: 1 })
+    const frames: AssistantStreamFrame[] = []
+    const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
+      emitFrame: frame => { frames.push(frame) },
+    })
+    projector.begin([user('stream it')])
+    projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Plan. ', channel: 'reasoning' })
+    projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Listing.' })
+    projector.accept({ type: 'tool-args-delta', id: 'call-9', name: 'bash', delta: '{"command":"ls"' })
+    projector.accept({ type: 'tool-args-delta', id: 'call-9', name: 'bash', delta: '}' })
+    projector.accept({
+      type: 'assistant',
+      id: 'm1',
+      phase: 'final',
+      content: [
+        { type: 'reasoning', text: 'Plan. ' },
+        { type: 'text', text: 'Listing.' },
+      ],
+    })
+    projector.accept({ type: 'tool-started', id: 'call-9', name: 'bash', arguments: { command: 'ls' } })
+    projector.accept({ type: 'tool-completed', id: 'call-9', output: 'listed', isError: false })
+    projector.accept({ type: 'assistant-delta', id: 'm2', text: 'Done.' })
+    projector.accept({
+      type: 'assistant',
+      id: 'm2',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Done.' }],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const messages = session.snapshotEvents().filter(event => event.type === 'assistant/message')
+    return { frames, firstSeq: messages[0]?.seq, secondSeq: messages[1]?.seq }
+  }
+
+  it('gives each streamed message its own attempt, committed to its own message', () => {
+    const { frames, firstSeq, secondSeq } = streamedTurn()
+    expect(frameOutline(frames)).toEqual([
+      { type: 'start', turn: 1, step: 1 },
+      { type: 'chunk', index: 0, chunk: { type: 'reasoning-delta', index: 0, text: 'Plan. ' } },
+      { type: 'chunk', index: 1, chunk: { type: 'text-delta', index: 1, text: 'Listing.' } },
+      {
+        type: 'chunk', index: 2,
+        chunk: { type: 'tool-call-delta', index: 2, id: 'zcode:call-9', name: 'bash', argumentsDelta: '{"command":"ls"' },
+      },
+      { type: 'chunk', index: 3, chunk: { type: 'tool-call-delta', index: 2, id: 'zcode:call-9', name: 'bash', argumentsDelta: '}' } },
+      { type: 'end', index: 4, outcome: { kind: 'committed', eventType: 'assistant/message', seq: firstSeq } },
+      { type: 'start', turn: 1, step: 2 },
+      { type: 'chunk', index: 0, chunk: { type: 'text-delta', index: 0, text: 'Done.' } },
+      { type: 'end', index: 1, outcome: { kind: 'committed', eventType: 'assistant/message', seq: secondSeq } },
+    ])
+    expect(firstSeq).toBeDefined()
+    expect(secondSeq).toBeDefined()
+  })
+
+  it('abandons an attempt whose message never published when the turn fails', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-live-fail')
+    session.append('turn/start', { turn: 1 })
+    const frames: AssistantStreamFrame[] = []
+    const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
+      emitFrame: frame => { frames.push(frame) },
+    })
+    projector.begin([user('stream it')])
+    projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Partial narration' })
+    projector.fail(new Error('product died'))
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    expect(frameOutline(frames)).toEqual([
+      { type: 'start', turn: 1, step: 1 },
+      { type: 'chunk', index: 0, chunk: { type: 'text-delta', index: 0, text: 'Partial narration' } },
+      { type: 'end', index: 1, outcome: { kind: 'abandoned' } },
+    ])
+  })
+
+  it('streams fragments that arrived behind an open call into the step they settle in', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-live-queued')
+    session.append('turn/start', { turn: 1 })
+    const frames: AssistantStreamFrame[] = []
+    const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
+      emitFrame: frame => { frames.push(frame) },
+    })
+    projector.begin([user('parallel turn')])
+    projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Intro.' })
+    projector.accept({ type: 'assistant', id: 'm1', phase: 'final', content: [{ type: 'text', text: 'Intro.' }] })
+    projector.accept({ type: 'tool-started', id: 'call-1', name: 'bash', arguments: { command: 'ls' } })
+    // The next message streams while the call still owes its result.
+    projector.accept({ type: 'assistant-delta', id: 'm2', text: 'Queued.' })
+    projector.accept({ type: 'tool-completed', id: 'call-1', output: 'listed', isError: false })
+    projector.accept({ type: 'assistant', id: 'm2', phase: 'final', content: [{ type: 'text', text: 'Queued.' }] })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const messages = session.snapshotEvents().filter(event => event.type === 'assistant/message')
+    const outline = frameOutline(frames)
+    expect(outline).toEqual([
+      { type: 'start', turn: 1, step: 1 },
+      { type: 'chunk', index: 0, chunk: { type: 'text-delta', index: 0, text: 'Intro.' } },
+      { type: 'end', index: 1, outcome: { kind: 'committed', eventType: 'assistant/message', seq: messages[0]?.seq } },
+      { type: 'start', turn: 1, step: 2 },
+      { type: 'chunk', index: 0, chunk: { type: 'text-delta', index: 0, text: 'Queued.' } },
+      { type: 'end', index: 1, outcome: { kind: 'committed', eventType: 'assistant/message', seq: messages[1]?.seq } },
     ])
   })
 })

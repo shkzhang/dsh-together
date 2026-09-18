@@ -126,14 +126,30 @@ export interface HarnessAssistantEvent {
 }
 
 /**
- * One assistant text delta from the product's own stream, published as a
- * transient DSH live chunk and later replaced by the assembled message.
+ * One assistant delta from the product's own stream, published as a transient
+ * DSH live chunk and later replaced by the assembled message.
  */
 export interface HarnessAssistantDeltaEvent {
   readonly type: 'assistant-delta'
   /** Product-issued item id the delta belongs to. */
   readonly id: string
   readonly text: string
+  /** Output channel the delta writes; absent means assistant text. */
+  readonly channel?: 'reasoning'
+}
+
+/**
+ * One streamed fragment of a native tool call's arguments. The fragments
+ * concatenate into the arguments the settled tool-call block carries, so the
+ * live surface shows the call forming while the model writes it.
+ */
+export interface HarnessToolArgsDeltaEvent {
+  readonly type: 'tool-args-delta'
+  /** Product-issued call id the fragment belongs to. */
+  readonly id: string
+  /** Card-facing tool name, as the settled call will carry it. */
+  readonly name: string
+  readonly delta: string
 }
 
 /** A native tool became visible before or as it started. */
@@ -200,6 +216,7 @@ export type HarnessModelRetryEvent =
 export type HarnessEvent =
   | HarnessAssistantEvent
   | HarnessAssistantDeltaEvent
+  | HarnessToolArgsDeltaEvent
   | HarnessToolStartedEvent
   | HarnessToolCompletedEvent
   | HarnessStatusEvent

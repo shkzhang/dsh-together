@@ -81,6 +81,10 @@ export interface ZcodeAppServerEvents {
   onDelta(sessionId: string, text: string, assistantMessageId: string | undefined): void
   /** One streamed reasoning delta (`model.streaming`, `reasoning_delta`). */
   onReasoningDelta(sessionId: string, text: string, assistantMessageId: string | undefined): void
+  /** The model began writing one native call's arguments (`tool_input_start`). */
+  onToolInputStart(sessionId: string, toolCallId: string, toolName: string): void
+  /** One streamed fragment of a native call's arguments (`tool_input_delta`). */
+  onToolInputDelta(sessionId: string, toolCallId: string, delta: string): void
   /**
    * The model scheduled one native call (`model.streaming` `tool_call`, or the
    * `tool.updated` scheduled row when the stream carried no input).
@@ -153,6 +157,18 @@ export function applySessionEvent(
           if (kind === 'text_delta') events.onDelta(sessionId, delta, messageId)
           else events.onReasoningDelta(sessionId, delta, messageId)
         }
+        return
+      }
+      if (kind === 'tool_input_start' || kind === 'tool_input_delta') {
+        const toolCallId = text(payload.toolCallId)
+        if (toolCallId === undefined) return
+        if (kind === 'tool_input_start') {
+          const toolName = text(payload.toolName)
+          if (toolName !== undefined) events.onToolInputStart(sessionId, toolCallId, toolName)
+          return
+        }
+        const delta = text(payload.delta)
+        if (delta !== undefined && delta !== '') events.onToolInputDelta(sessionId, toolCallId, delta)
         return
       }
       if (kind === 'tool_call') {

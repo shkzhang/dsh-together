@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-18-federated-harness-live-attempt-lifecycle.md: bef8b45e445579ad024a771aeb5f002b3f70f30a
+2026-09-18-federated-harness-live-attempt-lifecycle.zh.md: 4b2ec005033437e730cac79ec89513c5283ad8fb

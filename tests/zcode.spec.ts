@@ -337,9 +337,22 @@ function scriptedAppServer(script: {
           send({ method: 'session/event', params: { sessionId: session, type, payload } })
         }
         if (script.silentStream !== true) {
+          event('model.streaming', { kind: 'reasoning_delta', delta: 'think ', assistantMessageId: 'msg_1', done: false })
           event('model.streaming', { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false })
         }
         if (script.liveTools === true) {
+          event('model.streaming', {
+            kind: 'tool_input_start',
+            toolCallId: 'call_1',
+            toolName: 'Bash',
+            assistantMessageId: 'msg_1',
+          })
+          event('model.streaming', {
+            kind: 'tool_input_delta',
+            toolCallId: 'call_1',
+            delta: '{"command":"ls"}',
+            assistantMessageId: 'msg_1',
+          })
           event('model.streaming', {
             kind: 'tool_call',
             toolCallId: 'call_1',
@@ -458,14 +471,17 @@ describe('ZcodeManagedProvider.runTurn', () => {
       binding: { nativeSessionId: 'sess_turn_1', cursor: 0, updatedAt: expect.any(String) },
       status: 'completed',
     })
-    // Live order: the first message's text settles when its tool schedules,
-    // the call publishes through the DSH bash card, and the trailing streamed
-    // message carries the aggregate usage. No timeline replay follows.
+    // Live order: reasoning and text stream on their channels, the call's
+    // arguments stream through the DSH bash card, the message settles when its
+    // tool schedules, and the trailing streamed message carries the aggregate
+    // usage. No timeline replay follows.
     expect(events).toEqual([
+      { type: 'assistant-delta', id: 'msg_1', text: 'think ', channel: 'reasoning' },
       { type: 'assistant-delta', id: 'msg_1', text: 'he' },
+      { type: 'tool-args-delta', id: 'call_1', name: 'bash', delta: '{"command":"ls"}' },
       {
         type: 'assistant', id: 'msg_1', phase: 'final',
-        content: [{ type: 'text', text: 'he' }],
+        content: [{ type: 'reasoning', text: 'think ' }, { type: 'text', text: 'he' }],
       },
       { type: 'tool-started', id: 'call_1', name: 'bash', arguments: { command: 'ls' } },
       {
@@ -856,6 +872,12 @@ describe('zcode app-server protocol reducers', () => {
     onReasoningDelta: (sessionId, text, messageId) => {
       seen.push(`reasoning:${sessionId}:${text}:${messageId ?? ''}`)
     },
+    onToolInputStart: (sessionId, toolCallId, toolName) => {
+      seen.push(`tool-input-start:${sessionId}:${toolCallId}:${toolName}`)
+    },
+    onToolInputDelta: (sessionId, toolCallId, delta) => {
+      seen.push(`tool-input-delta:${sessionId}:${toolCallId}:${delta}`)
+    },
     onToolCall: event => {
       seen.push(`tool-call:${event.sessionId}:${event.toolCallId}:${event.toolName}:${JSON.stringify(event.input)}`)
     },
@@ -945,6 +967,36 @@ describe('zcode app-server protocol reducers', () => {
       'tool-call:sess_a:call_1:Bash:{}',
       'tool-result:sess_a:call_1:listed:false:0',
       'tool-result:sess_a:call_2:not found:true:',
+    ])
+  })
+
+  it('streams a call\'s argument fragments as they arrive', () => {
+    seen.length = 0
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'tool_input_start', toolCallId: 'call_7', toolName: 'Edit', assistantMessageId: 'msg_1' },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'tool_input_delta', toolCallId: 'call_7', delta: '{"file_path"', assistantMessageId: 'msg_1' },
+    })
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'tool_input_delta', toolCallId: 'call_7', delta: ':"/w/a"}', assistantMessageId: 'msg_1' },
+    })
+    // The end marker carries no fragment of its own.
+    applySessionEvent(recorder, {
+      sessionId: 'sess_a',
+      type: 'model.streaming',
+      payload: { kind: 'tool_input_end', toolCallId: 'call_7', assistantMessageId: 'msg_1' },
+    })
+    expect(seen).toEqual([
+      'tool-input-start:sess_a:call_7:Edit',
+      'tool-input-delta:sess_a:call_7:{"file_path"',
+      'tool-input-delta:sess_a:call_7::"/w/a"}',
     ])
   })
 

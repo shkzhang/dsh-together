@@ -14,9 +14,11 @@ import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
   ExternalHarnessId,
+  HarnessAssistantDeltaEvent,
   HarnessAssistantEvent,
   HarnessEvent,
   HarnessModelRetryEvent,
+  HarnessToolArgsDeltaEvent,
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
@@ -154,6 +156,20 @@ export class DshTurnProjector {
   private liveAttempt: LlmAttemptId | undefined
   private liveRevision = 0
   private liveIndex = 0
+  /**
+   * Seq of the assistant message this live attempt streamed into, set when
+   * {@link publishStep} appends it. The client's stream fold withholds that
+   * durable row until the `end` frame names it, so the pair must stay joined.
+   */
+  private liveCommittedSeq: SessionSeq | undefined
+  /** Block index per live output key; reasoning, text, and each streaming call. */
+  private readonly liveBlockIndexes = new Map<string, number>()
+  /**
+   * Live fragments that arrived while a native call still owed its result.
+   * They belong to a message the withhold queue will publish in a later step,
+   * so they wait for that step to open and then stream there.
+   */
+  private readonly queuedLive: (HarnessAssistantDeltaEvent | HarnessToolArgsDeltaEvent)[] = []
   private lastAssistantSeq: SessionSeq | undefined
   /** Grace for a call the product never answered; see {@link releaseStalledCalls}. */
   private readonly stalledCallMs: number
@@ -175,20 +191,65 @@ export class DshTurnProjector {
   }
 
   /**
-   * Publish one streamed assistant text delta as a transient live chunk. The
-   * frame group starts lazily and is replaced by the assembled
-   * `assistant/message` once the product settles its message.
+   * Publish one streamed assistant fragment as a transient live chunk. The
+   * frame group belongs to the step the message will settle into and is
+   * replaced by the assembled `assistant/message` once the product settles it.
+   * @param event - streamed text or reasoning fragment.
    */
-  delta(text: string): void {
-    if (text.length === 0) return
-    const attemptId = this.openLive()
+  delta(event: HarnessAssistantDeltaEvent): void {
+    if (event.text.length === 0) return
+    if (this.tools.size > 0) {
+      this.queuedLive.push(event)
+      return
+    }
+    this.emitLiveChunk(() => event.channel === 'reasoning'
+      ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
+      : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text })
+  }
+
+  /**
+   * Publish one streamed fragment of a native call's arguments as a transient
+   * live chunk. The fragments join the same frame group as the message's
+   * text, in the block order the settled message will carry.
+   * @param event - streamed arguments fragment of one native call.
+   */
+  toolArgsDelta(event: HarnessToolArgsDeltaEvent): void {
+    if (event.delta.length === 0) return
+    if (this.tools.size > 0) {
+      this.queuedLive.push(event)
+      return
+    }
+    const id = event.id
+    const name = event.name
+    this.emitLiveChunk(() => ({
+      type: 'tool-call-delta',
+      index: this.liveBlockIndex(`tool:${id}`),
+      id: this.callIdFor(id),
+      name,
+      argumentsDelta: event.delta,
+    }))
+  }
+
+  /** Block index of one live output key, assigned in first-write order. */
+  private liveBlockIndex(key: string): number {
+    const existing = this.liveBlockIndexes.get(key)
+    if (existing !== undefined) return existing
+    const index = this.liveBlockIndexes.size
+    this.liveBlockIndexes.set(key, index)
+    return index
+  }
+
+  private emitLiveChunk(build: () => StreamChunk): void {
+    // The attempt opens first: opening resets the block indexes, and the
+    // fragment that opened it assigns the first one.
+    this.openLive()
     this.options.emitFrame?.({
       type: 'chunk',
-      attemptId,
+      attemptId: this.liveAttempt!,
       revision: this.liveRevision,
       index: this.liveIndex++,
       time: Date.now(),
-      chunk: { type: 'text-delta', index: 0, text },
+      chunk: build(),
     })
   }
 
@@ -196,6 +257,8 @@ export class DshTurnProjector {
     if (this.liveAttempt !== undefined) return this.liveAttempt
     this.liveRevision = Date.now()
     this.liveIndex = 0
+    this.liveCommittedSeq = undefined
+    this.liveBlockIndexes.clear()
     const attemptId = LlmAttemptId(
       `federated-${String(this.session.id)}-${this.turn}-${this.step}-${this.liveRevision}`,
     )
@@ -210,20 +273,33 @@ export class DshTurnProjector {
     return attemptId
   }
 
+  /**
+   * Close the open live attempt. A message the attempt streamed into commits
+   * to its durable seq; an attempt whose message never landed is abandoned,
+   * which lets the client keep its fragments as interrupted narration.
+   */
   private closeLive(): void {
     const attemptId = this.liveAttempt
     if (attemptId === undefined) return
     this.liveAttempt = undefined
-    const seq = this.lastAssistantSeq
+    const committed = this.liveCommittedSeq
     this.options.emitFrame?.({
       type: 'end',
       attemptId,
       revision: this.liveRevision,
       index: this.liveIndex,
-      outcome: seq === undefined
+      outcome: committed === undefined
         ? { kind: 'abandoned' }
-        : { kind: 'committed', eventType: 'assistant/message', seq },
+        : { kind: 'committed', eventType: 'assistant/message', seq: committed },
     })
+  }
+
+  /** Stream the fragments that waited for the step they settle into. */
+  private flushQueuedLive(): void {
+    if (this.queuedLive.length === 0 || this.tools.size > 0) return
+    for (const event of this.queuedLive.splice(0, this.queuedLive.length)) {
+      this.apply(event)
+    }
   }
 
   /** Open the first synthetic step and append the already accepted user batch. */
@@ -282,6 +358,7 @@ export class DshTurnProjector {
     if (this.tools.size > 0) return
     this.publishStep()
     this.closeStep()
+    this.flushQueuedLive()
     this.drainWithheld()
   }
 
@@ -305,9 +382,10 @@ export class DshTurnProjector {
    */
   private withhold(event: HarnessEvent): boolean {
     if (this.tools.size === 0) return false
-    // Live deltas, status, and retry rows never join the model surface, so they
-    // keep the order the product reported them in.
-    if (event.type === 'assistant-delta' || event.type === 'status' || event.type === 'model-retry') return false
+    // Live fragments, status, and retry rows never join the model surface, so
+    // they keep the order the product reported them in.
+    if (event.type === 'assistant-delta' || event.type === 'tool-args-delta'
+      || event.type === 'status' || event.type === 'model-retry') return false
     // A product that keeps reporting while a call stays unanswered has moved on
     // past it; that is what a dropped result looks like, and it is what lets the
     // call be released instead of holding the rest of the turn back forever.
@@ -336,7 +414,10 @@ export class DshTurnProjector {
         this.assistant(event)
         return
       case 'assistant-delta':
-        this.delta(event.text)
+        this.delta(event)
+        return
+      case 'tool-args-delta':
+        this.toolArgsDelta(event)
         return
       case 'tool-started':
         this.toolStarted(event)
@@ -384,6 +465,7 @@ export class DshTurnProjector {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
     this.publishStep()
+    this.flushQueuedLive()
     this.closeLive()
     this.closeStep()
   }
@@ -510,6 +592,13 @@ export class DshTurnProjector {
       stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage),
       ...(this.stepUsage === undefined ? {} : { usage: this.stepUsage }),
     }, { surfaceOp: 'append' }).seq
+    // The message this live attempt streamed just became durable; the client's
+    // fold is holding that row for exactly this commit, so the attempt ends
+    // here and the next streamed message opens one for its own step.
+    if (this.liveAttempt !== undefined) {
+      this.liveCommittedSeq = this.lastAssistantSeq
+      this.closeLive()
+    }
   }
 
   /**
@@ -598,6 +687,10 @@ export class DshTurnProjector {
     if (this.tools.size === 0) {
       this.publishStep()
       this.closeStep()
+      // The step advanced, so the fragments that waited behind the call now
+      // know the step their message settles into; they stream before the
+      // withhold queue publishes that message into the same step.
+      this.flushQueuedLive()
       // The calls this Step declared are all answered, so the facts that queued
       // behind them open the next Step in the order the product reported them.
       this.drainWithheld()
