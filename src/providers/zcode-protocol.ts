@@ -341,123 +341,26 @@ function zcodeEfforts(modelId: string, siteRules: readonly unknown[]): readonly 
 }
 
 /**
- * The plan-status key one builtin account provider belongs to, as
- * `coding-plan-cache.json` names it: `account:bigmodel-individual-coding-plan`
- * resolves to `builtin:bigmodel-coding-plan`, a start plan to its family's
- * start key, and an unknown shape stays unlisted.
- */
-function planKeyFor(providerId: string): { readonly key: string; readonly family: string } | undefined {
-  if (!providerId.startsWith('account:')) return undefined
-  const id = providerId.slice('account:'.length)
-  const family = id.startsWith('zai') ? 'zai' : id.startsWith('bigmodel') ? 'bigmodel' : undefined
-  if (family === undefined) return undefined
-  if (id.includes('offpeak-idle-plan')) return { key: `builtin:${family}-offpeak-idle-plan`, family }
-  if (id.includes('coding-plan')) return { key: `builtin:${family}-coding-plan`, family }
-  if (id.includes('start-plan')) return { key: `builtin:${family}-start-plan`, family }
-  return undefined
-}
-
-/**
- * Reduce the installation's provider-family selections to family → selected
- * plan key. A selection like `coding-plan:builtin:bigmodel-coding-plan` names
- * the cache key the family runs on; any other shape means the family points
- * somewhere other than a builtin plan.
- * @param setting - parsed `setting.json` of the ZCode installation.
- * @returns family name to the `builtin:` plan key it selected, where it did.
- */
-export function zcodeFamilySelection(setting: unknown): Readonly<Record<string, string>> {
-  const selected = object(object(setting)?.modelProviderFamilySelectedKeys)
-  if (selected === undefined) return {}
-  const result: Record<string, string> = {}
-  for (const [family, value] of Object.entries(selected)) {
-    if (typeof value !== 'string') continue
-    const key = value.slice(value.indexOf(':') + 1)
-    if (key.startsWith('builtin:')) result[family] = key
-  }
-  return result
-}
-
-/**
  * Assemble the ZCode model catalog from the product's own local caches: the
- * endpoint registry the app refreshes (`zcode-builtin.json`), the plan
- * authentication cache, the provider-family selections (`setting.json`), and
- * the personal providers the user configured. A plan family contributes its
- * models only when the account can use it and the picker selected it — an
- * available but unselected start plan stays off the list. Model ids of
- * personal providers are qualified (`sub2api/glm-5.3`) so a model both a plan
- * and a personal provider offer stays two distinguishable rows.
- * @param input - parsed registry, plan cache, family selection, and reduced
- * personal providers.
- * @returns official plan models first, then each personal provider's rows.
+ * endpoint registry the app refreshes (`zcode-builtin.json`) and the personal
+ * providers the user configured. Only personal-provider rows are offered: the
+ * official plan models are served through the product's own account-provider
+ * management, which the desktop app pushes into each CLI child and a
+ * third-party host cannot replicate, so a plan row would be selectable and
+ * then fail at model creation. Model ids of personal providers are qualified
+ * (`sub2api/glm-5.3`) so a model both a plan and a personal provider offers
+ * stays one unambiguous row.
+ * @param input - parsed registry and reduced personal providers.
+ * @returns the personal provider rows, in configuration order.
  */
 export function zcodeModelsFromEndpointRegistry(input: {
   readonly builtin: unknown
-  readonly planCache: unknown
-  readonly familySelection?: Readonly<Record<string, string>>
   readonly personal: readonly ZcodePersonalProvider[]
 }): readonly HarnessModelInfo[] {
   const config = object(object(input.builtin)?.config)
-  const registryRules = object(config?.modelConfigRules)
-  const siteRules = Array.isArray(registryRules?.providerSiteRules) ? registryRules.providerSiteRules : []
-  const builtinModelRules = Array.isArray(registryRules?.builtinProviderModelRules)
-    ? registryRules.builtinProviderModelRules
-    : []
-  const disabled = new Set<string>()
-  for (const entry of builtinModelRules) {
-    const rule = object(entry)
-    if (typeof rule?.modelId !== 'string' || typeof rule?.providerId !== 'string') continue
-    if (object(rule.config)?.enabled === false) {
-      // Sibling providers of one plan key are interchangeable here, so the
-      // exclusion lands on the plan's row rather than one sibling's.
-      disabled.add(`${planKeyFor(rule.providerId)?.key ?? rule.providerId}:${rule.modelId}`)
-    }
-  }
-  const cacheItems = object(object(object(input.planCache)?.entryStatus)?.items)
-  const available = (key: string): boolean => object(cacheItems?.[key])?.status === 'available'
-  const providerRules = object(config?.providerConfigRules)?.providerRules
-  if (!Array.isArray(providerRules)) return []
-  const selection = input.familySelection ?? {}
-  const official = new Map<string, HarnessModelInfo>()
-  for (const entry of providerRules) {
-    const rule = object(entry)
-    if (rule === undefined || typeof rule.providerId !== 'string') continue
-    const providerId = rule.providerId
-    const plan = planKeyFor(providerId)
-    if (plan === undefined) continue
-    const selected = selection[plan.family]
-    let effective: string
-    if (selected === undefined) {
-      // No recorded selection: the coding plan is the family's default shape,
-      // and an account without one falls back to whatever it can use.
-      effective = available(`builtin:${plan.family}-coding-plan`)
-        ? `builtin:${plan.family}-coding-plan`
-        : plan.key
-    } else if (selected !== plan.key) {
-      // The picker pointed this family at another plan — or away from the
-      // builtin plans entirely — so this provider contributes nothing.
-      continue
-    } else {
-      effective = selected
-    }
-    if (effective !== plan.key || !available(effective)) continue
-    const ids = object(rule.config)?.builtinModelIds
-    if (!Array.isArray(ids)) continue
-    for (const value of ids) {
-      const modelId = text(value)
-      if (modelId === undefined || disabled.has(`${plan.key}:${modelId}`)) continue
-      if (official.has(modelId)) continue
-      const efforts = zcodeEfforts(modelId, siteRules)
-      official.set(modelId, {
-        id: modelId,
-        name: modelId,
-        // The contributing provider makes the row addressable per turn through
-        // the protocol's modelSelection.
-        providerId,
-        ...(efforts.length === 0 ? {} : { reasoningEfforts: efforts }),
-      })
-    }
-  }
-  const rows: HarnessModelInfo[] = [...official.values()]
+  const rules = object(config?.modelConfigRules)
+  const siteRules = Array.isArray(rules?.providerSiteRules) ? rules.providerSiteRules : []
+  const rows: HarnessModelInfo[] = []
   for (const provider of input.personal) {
     const label = provider.providerName ?? provider.providerId
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '')

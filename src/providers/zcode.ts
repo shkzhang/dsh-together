@@ -18,7 +18,6 @@ import {
   attachTurnUsage,
   timelineHasText,
   zcodeFallbackEvent,
-  zcodeFamilySelection,
   zcodeModelsFromEndpointRegistry,
   zcodePersonalProviders,
   zcodeTimelineEvents,
@@ -228,7 +227,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
       { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
       { id: 'live-text-stream', availability: 'native', detail: 'Assistant text and reasoning stream while the turn runs, and tool calls publish their cards and results as the product reports them.' },
       { id: 'mid-turn-steering', availability: 'unavailable', detail: 'The protocol rejects a second prompt for the same session while a turn runs, so a mid-turn message waits for the next DSH step.' },
-      { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels are read from the endpoint registry the ZCode app caches, including models of personal providers configured inside ZCode.' },
+      { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels are read from the endpoint registry the ZCode app caches and the personal providers configured inside ZCode. Official plan models stay unoffered: the product serves them through its own account-provider management, which a third-party host cannot replicate.' },
       { id: 'per-session-model', availability: 'native', detail: 'A model chosen in the Harness selector is sent to the turn as the protocol modelSelection, personal provider rows included.' },
     ],
     models,
@@ -595,8 +594,6 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
     return zcodeModelsFromEndpointRegistry({
       builtin,
-      planCache: await readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
-      familySelection: zcodeFamilySelection(await readJsonOptional(join(home, 'v2', 'setting.json'))),
       personal: zcodePersonalProviders(await readJsonOptional(join(home, 'v2', 'provider_config.json'))),
     })
   }

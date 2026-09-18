@@ -678,20 +678,6 @@ const REGISTRY = {
   },
 }
 
-const PLAN_CACHE = {
-  version: 1,
-  entryStatus: {
-    items: {
-      'builtin:bigmodel-coding-plan': { status: 'available' },
-      'builtin:bigmodel-start-plan': { status: 'available' },
-      'builtin:zai-coding-plan': { status: 'unavailable', reason: 'coding_plan_not_authenticated' },
-    },
-  },
-}
-
-/** Family selection in the extracted form {@link zcodeFamilySelection} returns. */
-const FAMILY_SELECTION = { bigmodel: 'builtin:bigmodel-coding-plan' }
-
 /** Personal provider fixture carrying a credential field the reader must ignore. */
 const PERSONAL_CONFIG = {
   schemaVersion: 1,
@@ -732,47 +718,13 @@ describe('zcodePersonalProviders', () => {
   })
 })
 
-describe('zcodeFamilySelection', () => {
-  it('reads the selected builtin plan key per family and ignores other shapes', () => {
-    expect(zcodeFamilySelection({
-      modelProviderFamilySelectedKeys: {
-        bigmodel: 'coding-plan:builtin:bigmodel-coding-plan',
-        zai: 'api:14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
-        broken: 7,
-      },
-    })).toEqual({ bigmodel: 'builtin:bigmodel-coding-plan' })
-    expect(zcodeFamilySelection(undefined)).toEqual({})
-  })
-})
-
 describe('zcodeModelsFromEndpointRegistry', () => {
-  it('lists available plan models, their reasoning levels, and personal provider rows', () => {
+  it('lists personal provider rows with their reasoning levels and qualified ids', () => {
     const models = zcodeModelsFromEndpointRegistry({
       builtin: REGISTRY,
-      planCache: PLAN_CACHE,
-      familySelection: FAMILY_SELECTION,
       personal: zcodePersonalProviders(PERSONAL_CONFIG),
     })
     expect(models).toEqual([
-      {
-        id: 'GLM-5.3',
-        name: 'GLM-5.3',
-        providerId: 'account:bigmodel-individual-coding-plan',
-        reasoningEfforts: [
-          { id: 'low', name: 'low' },
-          { id: 'high', name: 'high' },
-          { id: 'max', name: 'max' },
-        ],
-      },
-      {
-        id: 'GLM-5.3-Flash',
-        name: 'GLM-5.3-Flash',
-        providerId: 'account:bigmodel-individual-coding-plan',
-        reasoningEfforts: [
-          { id: 'low', name: 'low' },
-          { id: 'high', name: 'high' },
-        ],
-      },
       {
         id: 'sub2api/deepseek-v4.1-flash',
         name: 'deepseek-v4.1-flash',
@@ -808,61 +760,13 @@ describe('zcodeModelsFromEndpointRegistry', () => {
     ])
   })
 
-  it('drops unselected and unusable plans even when their models differ', () => {
-    // The start plan is authenticated and offers GLM-5.2/GLM-5-Turbo, but the
-    // family selected the coding plan, and the signed-out zai family
-    // contributes nothing — exactly the rows the product's picker shows.
-    const models = zcodeModelsFromEndpointRegistry({
-      builtin: REGISTRY,
-      planCache: PLAN_CACHE,
-      familySelection: FAMILY_SELECTION,
-      personal: [],
-    })
-    expect(models.map(model => model.id)).toEqual(['GLM-5.3', 'GLM-5.3-Flash'])
-  })
-
-  it('excludes every builtin plan when the picker pointed the family elsewhere', () => {
-    expect(zcodeModelsFromEndpointRegistry({
-      builtin: REGISTRY,
-      planCache: PLAN_CACHE,
-      familySelection: { bigmodel: 'api:personal-provider' },
-      personal: [],
-    }).map(model => model.id)).toEqual([])
-  })
-
-  it('falls back to the coding plan, then to any usable plan, without a recorded selection', () => {
-    expect(zcodeModelsFromEndpointRegistry({ builtin: REGISTRY, planCache: PLAN_CACHE, personal: [] })
-      .map(model => model.id)).toEqual(['GLM-5.3', 'GLM-5.3-Flash'])
-    expect(zcodeModelsFromEndpointRegistry({
-      builtin: REGISTRY,
-      planCache: { version: 1, entryStatus: { items: {
-        'builtin:bigmodel-start-plan': { status: 'available' },
-      } } },
-      personal: [],
-    }).map(model => model.id)).toEqual(['GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'])
-  })
-
-  it('excludes a model the registry disabled and returns nothing without an available plan', () => {
-    const disabled = {
-      ...REGISTRY,
-      config: {
-        ...REGISTRY.config,
-        modelConfigRules: {
-          ...REGISTRY.config.modelConfigRules,
-          builtinProviderModelRules: [
-            ...REGISTRY.config.modelConfigRules.builtinProviderModelRules,
-            { providerId: 'account:bigmodel-individual-coding-plan', modelId: 'GLM-5.3', config: { enabled: false } },
-          ],
-        },
-      },
-    }
-    expect(zcodeModelsFromEndpointRegistry({
-      builtin: disabled,
-      planCache: PLAN_CACHE,
-      familySelection: FAMILY_SELECTION,
-      personal: [],
-    }).map(model => model.id)).toEqual(['GLM-5.3-Flash'])
-    expect(zcodeModelsFromEndpointRegistry({ builtin: {}, planCache: undefined, personal: [] })).toEqual([])
+  it('never offers official plan models — the adapter cannot serve them', () => {
+    // Official plan models ride the product's account-provider management,
+    // which a third-party host cannot replicate; a selectable plan row would
+    // fail at model creation. Only personal providers are offered.
+    const models = zcodeModelsFromEndpointRegistry({ builtin: REGISTRY, personal: [] })
+    expect(models).toEqual([])
+    expect(JSON.stringify(models)).not.toContain('GLM-5.3')
   })
 })
 
