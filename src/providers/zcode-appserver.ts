@@ -331,7 +331,7 @@ export class ZcodeAppServerClient {
     this.closed = true
     const message = reason?.message ?? 'federated-harness: ZCode app server client closed'
     for (const [, pending] of this.pending) {
-      pending.reject({ code: -32000, message })
+      pending.reject(Object.assign(new Error(message), { code: -32000 }))
     }
     this.pending.clear()
   }

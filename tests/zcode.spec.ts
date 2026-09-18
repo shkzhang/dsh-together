@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -15,7 +16,7 @@ import {
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
-import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeDbPath } from '../src/providers/zcode.ts'
+import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeBundledProviderSeed, zcodeProviderConfigEnv, zcodeDbPath } from '../src/providers/zcode.ts'
 import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
@@ -889,6 +890,57 @@ describe('zcodeToolDisplay', () => {
     const args = { server: 'search', q: 'x' }
     expect(zcodeToolDisplay('mcp__search__find', args)).toEqual({ name: 'mcp__search__find', arguments: args })
     expect(zcodeToolDisplay('automation_list', undefined)).toEqual({ name: 'automation_list', arguments: {} })
+  })
+})
+
+describe('zcode provider config env', () => {
+  /** A fake installed-app layout: seed file where the bundle ships it. */
+  async function seededBundle(): Promise<{ root: string; core: string; seed: string }> {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-seed-'))
+    roots.push(root)
+    const core = join(root, 'ZCode.app', 'Contents', 'Resources', 'glm', 'zcode.cjs')
+    const seed = join(root, 'ZCode.app', 'Contents', 'Resources', 'config', 'provider', 'zcode-builtin.json')
+    await mkdir(dirname(seed), { recursive: true })
+    await writeFile(seed, '{}')
+    return { root, core, seed }
+  }
+
+  it('finds the installed bundle seed one level above the agent core', async () => {
+    const { core, seed } = await seededBundle()
+    // The CLI's own probe paths both miss this layout; the seed lookup is what
+    // the provider passes through the environment instead.
+    expect(existsSync(join(core, '..', 'provider', 'zcode-builtin.json'))).toBe(false)
+    expect(zcodeBundledProviderSeed(core)).toBe(seed)
+  })
+
+  it('reports no seed when the bundle carries none', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-noseed-'))
+    roots.push(root)
+    expect(zcodeBundledProviderSeed(join(root, 'glm', 'zcode.cjs'))).toBeUndefined()
+  })
+
+  it('injects both provider config files and never overrides inherited values', async () => {
+    const { core, seed } = await seededBundle()
+    const home = '/home-test/.zcode'
+    const originalBuiltin = process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
+    const originalPersonal = process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
+    delete process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
+    delete process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
+    try {
+      expect(zcodeProviderConfigEnv(core, home)).toEqual({
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: seed,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(home, 'v2', 'provider_config.json'),
+      })
+      // With either variable inherited — the ZCode-desktop-hosted case — the
+      // provider adds nothing and no fallback runs.
+      process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'] = seed
+      expect(zcodeProviderConfigEnv(core, home)).toEqual({})
+    } finally {
+      if (originalBuiltin === undefined) delete process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
+      else process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'] = originalBuiltin
+      if (originalPersonal === undefined) delete process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
+      else process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE'] = originalPersonal
+    }
   })
 })
 

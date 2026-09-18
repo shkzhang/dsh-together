@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -89,6 +89,79 @@ export function resolveZcodeHome(
 
 function expand(path: string): string {
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+}
+
+/**
+ * The provider config seed the installed app ships beside its agent core:
+ * `<bundle>/Resources/config/provider/zcode-builtin.json`. The CLI's own probe
+ * (`<entrypoint dir>/provider/…`, then five `..` up) never reaches this path —
+ * it assumes a checkout layout one level deeper — so a host that is not the
+ * ZCode desktop app has to pass the file through the environment instead.
+ * @param binary - absolute path of the `zcode.cjs` entrypoint.
+ * @returns the seed path, or undefined when this bundle carries none.
+ */
+export function zcodeBundledProviderSeed(binary: string): string | undefined {
+  const resources = dirname(dirname(binary))
+  const candidates = [
+    join(resources, 'config', 'provider', 'zcode-builtin.json'),
+    join(dirname(binary), 'provider', 'zcode-builtin.json'),
+  ]
+  return candidates.find(candidate => existsSync(candidate))
+}
+
+/**
+ * Newest app-cached provider registry under `<home>/v2/runtime/provider` — the
+ * copy the desktop app itself hands its CLI children when the bundle carries
+ * no seed. Same scan as the catalog reader; this returns the path.
+ * @param home - root of the ZCode installation.
+ * @returns the newest cached `zcode-builtin.json`, or undefined when none.
+ */
+export async function newestZcodeRuntimeConfig(home: string): Promise<string | undefined> {
+  const root = join(home, 'v2', 'runtime', 'provider')
+  if (!existsSync(root)) return undefined
+  let files: readonly string[]
+  try {
+    files = (await readdir(root, { recursive: true }))
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map(entry => join(root, entry))
+      .filter(path => path.endsWith('/zcode-builtin.json'))
+  } catch {
+    return undefined
+  }
+  let newest: { readonly path: string; readonly mtime: number } | undefined
+  for (const path of files) {
+    try {
+      const mtime = (await stat(path)).mtimeMs
+      if (newest === undefined || mtime > newest.mtime) newest = { path, mtime }
+    } catch {
+      continue
+    }
+  }
+  return newest?.path
+}
+
+/**
+ * Environment the app-server child needs to pass its provider-runtime setup
+ * when this process is not the ZCode desktop app: the desktop app injects
+ * `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` and `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`
+ * into its own children, and without them the CLI's config probe fails on the
+ * installed layout and the process exits before serving a session.
+ * @param binary - absolute path of the `zcode.cjs` entrypoint.
+ * @param home - root of the ZCode installation holding `v2/`.
+ * @returns the variables to add; `{}` when the environment already carries
+ * them, or undefined when this bundle carries no seed and the caller should
+ * fall back to the app-cached runtime copy.
+ */
+export function zcodeProviderConfigEnv(binary: string, home: string): Record<string, string> | undefined {
+  const builtin = 'ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'
+  const personal = 'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE'
+  if (process.env[builtin] !== undefined || process.env[personal] !== undefined) return {}
+  const seed = zcodeBundledProviderSeed(binary)
+  if (seed === undefined) return undefined
+  return {
+    [builtin]: seed,
+    [personal]: join(home, 'v2', 'provider_config.json'),
+  }
 }
 
 /**
@@ -612,14 +685,37 @@ export class ZcodeManagedProvider implements HarnessProvider {
     return custom === '' ? undefined : { answer: custom }
   }
 
-  /** The long-lived app server, started on the first turn that needs it. */
-  private ensureClient(cwd: string): ZcodeAppServerClient {
+  /**
+   * The long-lived app server, started on the first turn that needs it. The
+   * child inherits this process's environment — which carries the provider
+   * config variables when the host itself runs under the ZCode desktop app —
+   * and this provider adds them when they are missing, because the CLI's own
+   * config probe cannot find the installed bundle's provider seed.
+   */
+  /**
+   * Fallback provider config from the app-cached runtime copy — the same file
+   * the desktop app hands its own CLI children when it runs. Used when this
+   * bundle carries no seed file.
+   */
+  private async runtimeConfigEnv(): Promise<Record<string, string>> {
+    const home = this.home()
+    const builtin = await newestZcodeRuntimeConfig(home)
+    if (builtin === undefined) return {}
+    return {
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin,
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(home, 'v2', 'provider_config.json'),
+    }
+  }
+
+  private async ensureClient(cwd: string): Promise<ZcodeAppServerClient> {
     if (this.client !== undefined) return this.client
     // A DSH Desktop host runs inside Electron, whose execPath only executes
     // a plain Node script in Node mode.
+    const configEnv = zcodeProviderConfigEnv(this.binary, this.home())
+      ?? await this.runtimeConfigEnv()
     const env = process.versions.electron === undefined
-      ? this.config.env
-      : { ...this.config.env, ELECTRON_RUN_AS_NODE: '1' }
+      ? { ...this.config.env, ...configEnv }
+      : { ...this.config.env, ...configEnv, ELECTRON_RUN_AS_NODE: '1' }
     const child = this.ctx.subprocess.spawn({
       argv: [process.execPath, this.binary, 'app-server', '--stdio'],
       cwd,
@@ -683,7 +779,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
-    const client = this.ensureClient(request.cwd)
+    const client = await this.ensureClient(request.cwd)
     const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
     let sessionId = request.binding?.nativeSessionId
     if (sessionId !== undefined) {
