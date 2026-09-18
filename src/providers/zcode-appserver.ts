@@ -126,6 +126,40 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+/**
+ * Read the bounded stderr a collected-stdio child kept, whole, from offset 0.
+ * Called once at child exit, so one read covers everything the process printed.
+ * @param handle - the exited child's handle.
+ * @returns the retained stderr tail, or '' when the stream never existed.
+ */
+export function readCollectedStderr(handle: SubprocessHandle): string {
+  const reader = handle.collected?.stderr
+  if (reader === undefined) return ''
+  try {
+    return reader.readFrom(0).text.slice(-2_000)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Describe one app-server exit for the error a waiting turn reports: the exit
+ * facts first, then the product's own stderr lines — the account of why the
+ * process died that a bare "closed" would swallow.
+ * @param outcome - the child's exit code and signal.
+ * @param stderr - the child's collected stderr tail.
+ * @returns the failure message.
+ */
+export function describeServerExit(outcome: { readonly exitCode?: number | null; readonly signal?: string | null }, stderr: string): string {
+  const exit = outcome.signal !== undefined && outcome.signal !== null
+    ? `killed by ${outcome.signal}`
+    : `exited with code ${String(outcome.exitCode ?? 'unknown')}`
+  const detail = stderr.trim()
+  return detail === ''
+    ? `federated-harness: ZCode app server ${exit}`
+    : `federated-harness: ZCode app server ${exit}; stderr: ${detail}`
+}
+
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
@@ -253,9 +287,7 @@ export class ZcodeAppServerClient {
   ) {
     this.dead = new Promise((_resolve, reject) => {
       handle.done.then(
-        outcome => reject(new Error(
-          `federated-harness: ZCode app server exited with code ${String(outcome.exitCode)}`,
-        )),
+        outcome => reject(new Error(describeServerExit(outcome, readCollectedStderr(handle)))),
         (error: unknown) => reject(error instanceof Error ? error : new Error(String(error))),
       )
     })
@@ -289,11 +321,17 @@ export class ZcodeAppServerClient {
     return await settled
   }
 
-  /** Stop reading; later requests fail. The process owner terminates the child. */
-  close(): void {
+  /**
+   * Stop reading; later requests fail. The process owner terminates the child.
+   * @param reason - why the client is closing, when the closing side knows it
+   * (a child exit, say); in-flight requests reject with it instead of a bare
+   * "closed" that hides the failure the turn actually hit.
+   */
+  close(reason?: Error): void {
     this.closed = true
+    const message = reason?.message ?? 'federated-harness: ZCode app server client closed'
     for (const [, pending] of this.pending) {
-      pending.reject({ code: -32000, message: 'federated-harness: ZCode app server client closed' })
+      pending.reject({ code: -32000, message })
     }
     this.pending.clear()
   }

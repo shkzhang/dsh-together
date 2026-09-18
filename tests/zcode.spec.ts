@@ -264,6 +264,8 @@ function scriptedAppServer(script: {
   readonly turnFailed?: boolean
   /** Re-ask the permission once, the way the server does after a slow answer. */
   readonly duplicateAsk?: boolean
+  /** Exit the app-server process right after session/send, with this stderr. */
+  readonly crashAfterSend?: string
 }): {
   readonly handle: SubprocessHandle
   readonly written: () => readonly Record<string, unknown>[]
@@ -272,6 +274,20 @@ function scriptedAppServer(script: {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const frames: Record<string, unknown>[] = []
+  const doneHandle: {
+    done: Promise<{ exitCode: number | null; signal: string | null }>
+    collected?: { stderr?: { readFrom(offset: number): { nextOffset: number; text: string } } }
+  } = { done: new Promise(() => {}) }
+  let crash: (() => void) | undefined
+  if (script.crashAfterSend !== undefined) {
+    const stderrText = script.crashAfterSend
+    doneHandle.done = new Promise(resolve => {
+      crash = () => resolve({ exitCode: 1, signal: null })
+    })
+    doneHandle.collected = {
+      stderr: { readFrom: () => ({ nextOffset: stderrText.length, text: stderrText }) },
+    }
+  }
   const send = (frame: Record<string, unknown>): void => {
     stdout.write(`${JSON.stringify(frame)}\n`)
   }
@@ -379,6 +395,10 @@ function scriptedAppServer(script: {
           })
           return
         }
+        if (script.crashAfterSend !== undefined) {
+          crash?.()
+          return
+        }
         event('turn.completed', {
           response: 'done',
           resultType: 'success',
@@ -398,8 +418,8 @@ function scriptedAppServer(script: {
       stdout,
       stderr: undefined,
       control: undefined,
-      collected: {},
-      done: new Promise(() => {}),
+      collected: doneHandle.collected ?? {},
+      done: doneHandle.done,
       terminate: () => {},
       waitForExit: () => Promise.resolve(true),
     } as unknown as SubprocessHandle,
@@ -564,6 +584,15 @@ describe('ZcodeManagedProvider.runTurn', () => {
     const server = scriptedAppServer({ turnFailed: true })
     const provider = providerWith(server.handle)
     await expect(provider.runTurn(turnRequest())).rejects.toThrow(/ZCode turn failed: Reasoning level is required/u)
+    await provider.dispose()
+  })
+
+  it('names the server exit and its stderr when the process dies mid-turn', async () => {
+    const server = scriptedAppServer({ crashAfterSend: 'Error: missing auth cache at ~/.zcode' })
+    const provider = providerWith(server.handle)
+    await expect(provider.runTurn(turnRequest())).rejects.toThrow(
+      /app server exited with code 1; stderr: Error: missing auth cache/u,
+    )
     await provider.dispose()
   })
 

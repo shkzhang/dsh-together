@@ -29,6 +29,8 @@ import {
 import { zcodeToolDisplay } from './zcode-tools.ts'
 import {
   ZcodeAppServerClient,
+  describeServerExit,
+  readCollectedStderr,
   type ZcodeAppServerEvents,
   type ZcodePermissionDecision,
   type ZcodePermissionRequest,
@@ -632,13 +634,22 @@ export class ZcodeManagedProvider implements HarnessProvider {
     const client = new ZcodeAppServerClient(child, this.clientEvents)
     this.client = client
     this.clientChild = child
-    void child.done.finally(() => {
-      if (this.client === client) {
-        client.close()
+    // When the server process dies, in-flight and later turns must learn why:
+    // the close reason carries the exit facts and the product's own stderr.
+    void child.done.then(
+      outcome => {
+        if (this.client !== client) return
+        client.close(new Error(describeServerExit(outcome, readCollectedStderr(child))))
         this.client = undefined
         this.clientChild = undefined
-      }
-    })
+      },
+      () => {
+        if (this.client !== client) return
+        client.close(new Error('federated-harness: ZCode app server failed before it could run'))
+        this.client = undefined
+        this.clientChild = undefined
+      },
+    )
     return client
   }
 
