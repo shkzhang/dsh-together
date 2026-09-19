@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer'
+import { realpathSync } from 'node:fs'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -299,8 +301,97 @@ export function codexToolStarted(item: JsonObject): HarnessEvent | undefined {
   }
 }
 
+/**
+ * Facts a completed item's card cannot state itself. Codex's `fileChange` item
+ * is exactly `{type,id,changes,status}` — the app-server sends no failure text
+ * — so the reason behind an approval and the workspace bound that made the
+ * write need one are supplied by the connection that saw them.
+ */
+export interface CodexItemContext {
+  /** Session workspace root; a change resolving outside it explains a sandbox refusal. */
+  readonly cwd?: string
+  /** Reason Codex recorded with this item's approval request, when it asked for one. */
+  readonly approvalReason?: string
+}
+
+/** Resolve one path through its nearest existing ancestor, so a new leaf still resolves. */
+function resolveRealPath(path: string): string | undefined {
+  const missing: string[] = []
+  let current = resolve(path)
+  for (;;) {
+    try {
+      const real = realpathSync(current)
+      return missing.length === 0 ? real : join(real, ...missing)
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return undefined
+      missing.unshift(basename(current))
+      current = parent
+    }
+  }
+}
+
+/** Whether one resolved path is the workspace root or lies inside it. */
+function insideWorkspace(root: string, path: string): boolean {
+  return path === root || path.startsWith(`${root}${sep}`)
+}
+
+/**
+ * Name every changed path whose real location is outside the Session
+ * workspace. The sandbox resolves symlinks, so a path that reads like a
+ * workspace file can still be a write outside it.
+ * @param changes - `changes` array of one Codex file-change item.
+ * @param cwd - Session workspace root, when the connection knows it.
+ * @returns one line per escaping change, naming the real target when a symlink moved it.
+ */
+export function fileChangesOutsideWorkspace(changes: unknown, cwd: string | undefined): string[] {
+  if (cwd === undefined || !Array.isArray(changes)) return []
+  const root = resolveRealPath(cwd)
+  if (root === undefined) return []
+  const outside: string[] = []
+  for (const change of changes) {
+    if (typeof change !== 'object' || change === null || Array.isArray(change)) continue
+    const path = optionalString((change as JsonObject).path)
+    if (path === undefined) continue
+    const real = resolveRealPath(path)
+    if (real === undefined || insideWorkspace(root, real)) continue
+    // A symlink is what makes the escape non-obvious, so name the real target
+    // only when it differs from the path Codex edited.
+    outside.push(path === real ? path : `${path} -> ${real}`)
+  }
+  return outside
+}
+
+/** Changed paths one card explains before it summarizes the rest. */
+const MAX_OUTSIDE_PATHS = 5
+
+/**
+ * Explanation lines a Codex file-change card cannot carry itself: what Codex
+ * reported, why it asked to write, and every target that resolves outside the
+ * Session workspace.
+ * @param item - completed Codex file-change item.
+ * @param context - workspace root and the item's recorded approval reason.
+ * @returns lines to print above the change list, empty when nothing needs explaining.
+ */
+function fileChangeNotes(item: JsonObject, context: CodexItemContext | undefined): string[] {
+  const notes: string[] = []
+  if (item.status === 'failed' || item.status === 'declined') {
+    notes.push(`Codex reported this file change as ${item.status}.`)
+  }
+  if (context?.approvalReason !== undefined) {
+    notes.push(`Codex asked to retry outside its sandbox: ${context.approvalReason}`)
+  }
+  const outside = fileChangesOutsideWorkspace(item.changes, context?.cwd)
+  if (outside.length > 0) {
+    const shown = outside.slice(0, MAX_OUTSIDE_PATHS)
+    const rest = outside.length - shown.length
+    notes.push(`Outside the Session workspace: ${shown.join('; ')}${rest === 0 ? '' : `; and ${rest} more`}`)
+  }
+  return notes
+}
+
 /** Map a completed Codex tool item to one DSH result card. */
-export function codexToolCompleted(item: JsonObject): HarnessEvent | undefined {
+export function codexToolCompleted(item: JsonObject, context?: CodexItemContext): HarnessEvent | undefined {
   if (typeof item.id !== 'string') return
   let output: string
   let isError = false
@@ -319,7 +410,10 @@ export function codexToolCompleted(item: JsonObject): HarnessEvent | undefined {
       }
       break
     case 'fileChange': {
-      output = json(item.changes ?? [])
+      const notes = fileChangeNotes(item, context)
+      output = notes.length === 0
+        ? json(item.changes ?? [])
+        : `${notes.join('\n')}\n\n${json(item.changes ?? [])}`
       isError = item.status === 'failed' || item.status === 'declined'
       const diffs = (Array.isArray(item.changes) ? item.changes : [])
         .map(fileChangeHunk)
@@ -405,7 +499,7 @@ export function isActiveWriterConflict(error: unknown): boolean {
  * @param item - Item as `thread/turns/list` returned it.
  * @returns Ordered events for that item; empty when it carries no content.
  */
-export function codexItemEvents(item: JsonObject): readonly HarnessEvent[] {
+export function codexItemEvents(item: JsonObject, context?: CodexItemContext): readonly HarnessEvent[] {
   const id = optionalString(item.id)
   if (id === undefined || item.type === 'userMessage') return []
   const content = assistantContent(item)
@@ -415,7 +509,7 @@ export function codexItemEvents(item: JsonObject): readonly HarnessEvent[] {
   const started = codexToolStarted(item)
   const events = started === undefined ? [] : [started]
   if (item.status === 'inProgress') return events
-  const completed = codexToolCompleted(item)
+  const completed = codexToolCompleted(item, context)
   return completed === undefined ? events : [...events, completed]
 }
 
@@ -511,6 +605,12 @@ export class CodexAppServerProtocol {
   private interruptTimer: NodeJS.Timeout | undefined
   private readonly accumulated = new Map<string, string>()
   private readonly startedTools = new Set<string>()
+  /**
+   * Reason Codex gave for each file-change approval, keyed by native item id.
+   * The completed item repeats no failure text, so this is the only account of
+   * why a write needed approval at all.
+   */
+  private readonly fileChangeReasons = new Map<string, string>()
   /** Retries this turn has reported so far, so each one numbers its own row. */
   private retryCount = 0
   /** Last failure notification Codex sent, kept for the turn's own failure text. */
@@ -790,7 +890,7 @@ export class CodexAppServerProtocol {
    */
   publishRecordedItems(turn: CodexTurnSnapshot): void {
     for (const item of turn.items) {
-      for (const event of codexItemEvents(item)) {
+      for (const event of codexItemEvents(item, { cwd: this.config.cwd })) {
         const key = deliveredKey(event)
         if (key === undefined || this.delivered.has(key)) continue
         this.delivered.add(key)
@@ -949,6 +1049,11 @@ export class CodexAppServerProtocol {
         return { decision: allowed ? 'accept' : 'decline' }
       }
       case 'item/fileChange/requestApproval': {
+        // Codex asks only after its own sandboxed attempt failed, and the
+        // completed item repeats none of that; keep the reason for its card.
+        const itemId = optionalString(params.itemId)
+        const reason = optionalString(params.reason)
+        if (itemId !== undefined && reason !== undefined) this.fileChangeReasons.set(itemId, reason)
         const allowed = await this.approval(params, 'codex.file_change', { grantRoot: params.grantRoot })
         return { decision: allowed ? 'accept' : 'decline' }
       }
@@ -1021,6 +1126,21 @@ export class CodexAppServerProtocol {
     this.config.emit({ type: 'assistant-delta', id: itemId, text: delta })
   }
 
+  /**
+   * Facts a completed item's card cannot state itself: the Session workspace
+   * the sandbox is bounded by, and the reason recorded with this item's
+   * approval request.
+   * @param nativeId - the item's own protocol id.
+   * @returns the projection context for this item.
+   */
+  private itemContext(nativeId: string): CodexItemContext {
+    const approvalReason = this.fileChangeReasons.get(nativeId)
+    return {
+      cwd: this.config.cwd,
+      ...(approvalReason === undefined ? {} : { approvalReason }),
+    }
+  }
+
   private emitStarted(item: JsonObject): void {
     const mapped = codexToolStarted(item)
     if (mapped?.type !== 'tool-started') return
@@ -1046,7 +1166,7 @@ export class CodexAppServerProtocol {
       this.accumulated.delete(id)
       return
     }
-    const mapped = codexToolCompleted(item)
+    const mapped = codexToolCompleted(item, this.itemContext(id))
     if (mapped?.type === 'tool-completed') {
       this.delivered.add(`${mapped.id}:done`)
       this.config.emit(mapped)

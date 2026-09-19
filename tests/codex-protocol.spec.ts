@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
@@ -6,6 +9,7 @@ import {
   CodexAppServerProtocol,
   codexToolCompleted,
   codexToolStarted,
+  fileChangesOutsideWorkspace,
 } from '../src/providers/codex-protocol.ts'
 
 describe('Codex item mapping', () => {
@@ -447,5 +451,122 @@ describe('CodexAppServerProtocol recovery', () => {
       connection.clientInput.destroy()
       connection.clientOutput.destroy()
     }
+  })
+
+  it('shows the recorded approval reason on the completed file-change card', async () => {
+    const connection = connect(async (method) => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', model: 'gpt-test' } }
+      if (method === 'turn/start') {
+        void (async () => {
+          // Codex asks only after its own sandboxed attempt failed; the reason
+          // is the sole failure account it never repeats on the item.
+          const decision = await connection.server.request('item/fileChange/requestApproval', {
+            threadId: 'thread-1',
+            turnId: 'turn-1',
+            itemId: 'patch-1',
+            startedAtMs: 1,
+            reason: 'command failed; retry without sandbox?',
+          })
+          expect(decision).toEqual({ decision: 'accept' })
+          connection.server.notify('item/completed', {
+            threadId: 'thread-1',
+            turnId: 'turn-1',
+            item: {
+              id: 'patch-1',
+              type: 'fileChange',
+              status: 'completed',
+              changes: [{
+                path: '/workspace/main.tex',
+                kind: { type: 'update', move_path: null },
+                diff: '@@ -1,1 +1,1 @@\n-old\n+new\n',
+              }],
+            },
+          })
+          connection.server.notify('turn/completed', {
+            threadId: 'thread-1',
+            turn: { id: 'turn-1', status: 'completed' },
+          })
+        })()
+        return { turn: { id: 'turn-1' } }
+      }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      await connection.protocol.run('edit the file')
+      const card = connection.events.find(event => event.type === 'tool-completed')
+      const output = card?.type === 'tool-completed' ? card.output : ''
+      expect(output).toContain('Codex asked to retry outside its sandbox: command failed; retry without sandbox?')
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+})
+
+describe('Codex file-change cards explain a sandbox refusal', () => {
+  it('names every changed path whose real location escapes the workspace', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-root-'))
+    const outside = await mkdtemp(join(tmpdir(), 'dsh-codex-outside-'))
+    try {
+      await mkdir(join(outside, 'sections'), { recursive: true })
+      await writeFile(join(outside, 'sections', '03_method.tex'), 'body\n', 'utf8')
+      // The workspace holds only a symlink to the real directory, which is how
+      // an in-workspace path becomes a write outside the sandbox bound.
+      await symlink(outside, join(root, 'paper'), 'dir')
+      const target = join(root, 'paper', 'sections', '03_method.tex')
+      expect(fileChangesOutsideWorkspace([{ path: target }], root)).toEqual([
+        `${target} -> ${await realpath(join(outside, 'sections', '03_method.tex'))}`,
+      ])
+      const refused = codexToolCompleted({
+        id: 'c-1',
+        type: 'fileChange',
+        status: 'declined',
+        changes: [{ path: target, kind: { type: 'update', move_path: null }, diff: '@@ -1,1 +1,1 @@\n-body\n+changed\n' }],
+      }, { cwd: root, approvalReason: 'command failed; retry without sandbox?' })
+      const output = refused?.type === 'tool-completed' ? refused.output : ''
+      expect(output).toContain('Codex reported this file change as declined.')
+      expect(output).toContain('Codex asked to retry outside its sandbox: command failed; retry without sandbox?')
+      expect(output).toContain('Outside the Session workspace:')
+      expect(refused?.type === 'tool-completed' ? refused.isError : false).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves an in-workspace change as the plain change list', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-root-'))
+    try {
+      const changes = [{
+        path: join(root, 'main.tex'),
+        kind: { type: 'update', move_path: null },
+        diff: '@@ -1,1 +1,1 @@\n-old\n+new\n',
+      }]
+      const completed = codexToolCompleted({
+        id: 'c-2',
+        type: 'fileChange',
+        status: 'completed',
+        changes,
+      }, { cwd: root })
+      expect(completed?.type === 'tool-completed' ? completed.output : '').toBe(JSON.stringify(changes, null, 2))
+      expect(completed?.type === 'tool-completed' ? completed.isError : true).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not guess a workspace when the connection has none', () => {
+    expect(fileChangesOutsideWorkspace([{ path: '/anywhere/main.tex' }], undefined)).toEqual([])
+    const completed = codexToolCompleted({
+      id: 'c-3',
+      type: 'fileChange',
+      status: 'completed',
+      changes: [{ path: '/anywhere/main.tex', kind: { type: 'update' }, diff: '@@ -1,1 +1,1 @@\n-a\n+b\n' }],
+    })
+    expect(completed?.type === 'tool-completed' ? completed.output.startsWith('[') : false).toBe(true)
   })
 })

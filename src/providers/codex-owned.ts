@@ -108,7 +108,7 @@ export async function runOwnedTurn(
     for (const item of candidate.items) {
       const id = typeof item.id === 'string' ? item.id : undefined
       if (id === undefined) continue
-      for (const event of codexItemEvents(item)) {
+      for (const event of codexItemEvents(item, { cwd: options.cwd })) {
         const key = `${id}:${event.type}`
         if (emitted.has(key)) continue
         emitted.add(key)
