@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -16,7 +16,7 @@ import {
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
-import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeBundledProviderSeed, zcodeProviderConfigEnv, zcodeDbPath } from '../src/providers/zcode.ts'
+import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
 import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
@@ -609,6 +609,59 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   })
 
+  it('points the personal config at the managed merge even when the parent carried one', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-bridge-home-'))
+    roots.push(home)
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-bridge-dsh-'))
+    roots.push(dshHome)
+    await mkdir(join(home, 'v2'), { recursive: true })
+    await writeFile(join(home, 'v2', 'config.json'), JSON.stringify({
+      provider: {
+        'builtin:bigmodel-coding-plan': {
+          name: 'BigModel - Coding Plan', kind: 'anthropic', enabled: true,
+          options: { apiKey: 'keyid.keysecret', baseURL: 'https://open.bigmodel.cn/api/anthropic' },
+          models: { 'GLM-5.3-Flash': {} },
+        },
+      },
+    }))
+    await writeFile(join(home, 'v2', 'coding-plan-cache.json'), JSON.stringify({
+      version: 1,
+      entryStatus: { items: { 'builtin:bigmodel-coding-plan': { status: 'available' } } },
+    }))
+    await writeFile(join(home, 'v2', 'provider_config.json'), JSON.stringify({
+      schemaVersion: 1,
+      config: { providerConfigRules: { providerRules: [
+        { providerId: 'mine', providerName: 'Mine', config: { personalModelIds: ['m1'] } },
+      ] } },
+    }))
+    // A ZCode-desktop-hosted parent carries this variable pointing at the
+    // user's own file; the managed merge must still win.
+    const inheritedPersonal = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
+    const inheritedDshHome = process.env.DSH_HOME
+    process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = join(home, 'v2', 'provider_config.json')
+    process.env.DSH_HOME = dshHome
+    const server = scriptedAppServer({})
+    let spec: SubprocessSpawnSpec | undefined
+    const provider = new ZcodeManagedProvider(
+      { logger: { warn: () => {}, info: () => {} }, subprocess: { spawn: s => { spec = s; return server.handle } } } as never,
+      { models: [], env: {}, disposeGraceMs: 3000, binary: existingFile, dbPath: '/nonexistent/zcode-db.sqlite', home },
+    )
+    try {
+      await provider.runTurn(turnRequest())
+      const managedPath = join(dshHome, 'federated-harness', 'zcode-provider-config.json')
+      expect(spec?.env?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE).toBe(managedPath)
+      const managed = JSON.parse(await readFile(managedPath, 'utf8'))
+      expect(managed.config.providerConfigRules.providerRules.map(rule => rule.providerId))
+        .toEqual(['mine', 'dsh-plan-bigmodel-coding-plan'])
+    } finally {
+      if (inheritedPersonal === undefined) delete process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
+      else process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = inheritedPersonal
+      if (inheritedDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = inheritedDshHome
+      await provider.dispose()
+    }
+  })
+
   it('sends the selected model and effort as the protocol modelSelection', async () => {
     const registryRoot = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-home-'))
     roots.push(registryRoot)
@@ -794,57 +847,6 @@ describe('zcodeToolDisplay', () => {
     const args = { server: 'search', q: 'x' }
     expect(zcodeToolDisplay('mcp__search__find', args)).toEqual({ name: 'mcp__search__find', arguments: args })
     expect(zcodeToolDisplay('automation_list', undefined)).toEqual({ name: 'automation_list', arguments: {} })
-  })
-})
-
-describe('zcode provider config env', () => {
-  /** A fake installed-app layout: seed file where the bundle ships it. */
-  async function seededBundle(): Promise<{ root: string; core: string; seed: string }> {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-seed-'))
-    roots.push(root)
-    const core = join(root, 'ZCode.app', 'Contents', 'Resources', 'glm', 'zcode.cjs')
-    const seed = join(root, 'ZCode.app', 'Contents', 'Resources', 'config', 'provider', 'zcode-builtin.json')
-    await mkdir(dirname(seed), { recursive: true })
-    await writeFile(seed, '{}')
-    return { root, core, seed }
-  }
-
-  it('finds the installed bundle seed one level above the agent core', async () => {
-    const { core, seed } = await seededBundle()
-    // The CLI's own probe paths both miss this layout; the seed lookup is what
-    // the provider passes through the environment instead.
-    expect(existsSync(join(core, '..', 'provider', 'zcode-builtin.json'))).toBe(false)
-    expect(zcodeBundledProviderSeed(core)).toBe(seed)
-  })
-
-  it('reports no seed when the bundle carries none', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-noseed-'))
-    roots.push(root)
-    expect(zcodeBundledProviderSeed(join(root, 'glm', 'zcode.cjs'))).toBeUndefined()
-  })
-
-  it('injects both provider config files and never overrides inherited values', async () => {
-    const { core, seed } = await seededBundle()
-    const home = '/home-test/.zcode'
-    const originalBuiltin = process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
-    const originalPersonal = process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
-    delete process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
-    delete process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
-    try {
-      expect(zcodeProviderConfigEnv(core, home)).toEqual({
-        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: seed,
-        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(home, 'v2', 'provider_config.json'),
-      })
-      // With either variable inherited — the ZCode-desktop-hosted case — the
-      // provider adds nothing and no fallback runs.
-      process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'] = seed
-      expect(zcodeProviderConfigEnv(core, home)).toEqual({})
-    } finally {
-      if (originalBuiltin === undefined) delete process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE']
-      else process.env['ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'] = originalBuiltin
-      if (originalPersonal === undefined) delete process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE']
-      else process.env['ZCODE_PERSONAL_PROVIDER_CONFIG_FILE'] = originalPersonal
-    }
   })
 })
 

@@ -150,30 +150,6 @@ export async function newestZcodeRuntimeConfig(home: string): Promise<string | u
 }
 
 /**
- * Environment the app-server child needs to pass its provider-runtime setup
- * when this process is not the ZCode desktop app: the desktop app injects
- * `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` and `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`
- * into its own children, and without them the CLI's config probe fails on the
- * installed layout and the process exits before serving a session.
- * @param binary - absolute path of the `zcode.cjs` entrypoint.
- * @param home - root of the ZCode installation holding `v2/`.
- * @returns the variables to add; `{}` when the environment already carries
- * them, or undefined when this bundle carries no seed and the caller should
- * fall back to the app-cached runtime copy.
- */
-export function zcodeProviderConfigEnv(binary: string, home: string): Record<string, string> | undefined {
-  const builtin = 'ZCODE_BUILTIN_PROVIDER_CONFIG_FILE'
-  const personal = 'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE'
-  if (process.env[builtin] !== undefined || process.env[personal] !== undefined) return {}
-  const seed = zcodeBundledProviderSeed(binary)
-  if (seed === undefined) return undefined
-  return {
-    [builtin]: seed,
-    [personal]: join(home, 'v2', 'provider_config.json'),
-  }
-}
-
-/**
  * Probe for the bundled agent core this provider drives.
  * @param config - provider configuration carrying an explicit override.
  * @param env - environment the probe reads `GLM_BINARY_PATH` from.
@@ -718,38 +694,34 @@ export class ZcodeManagedProvider implements HarnessProvider {
   }
 
   /**
-   * The long-lived app server, started on the first turn that needs it. The
-   * child inherits this process's environment — which carries the provider
-   * config variables when the host itself runs under the ZCode desktop app —
-   * and this provider adds what is missing: the provider config files (the
-   * personal one being the DSH-managed merge that carries the plan bridge),
-   * and the app version the installed bundle provides, so the runtime's
-   * request metadata reports its factual provenance.
+   * The provider config files the child reads. The builtin seed keeps honest
+   * inheritance — a ZCode-desktop-hosted parent carries the runtime copy the
+   * desktop itself uses. The personal path is always the DSH-managed merge
+   * when the plan bridge has rows: it is a superset of the user's own file,
+   * and an inherited personal path (a desktop-hosted parent carries one)
+   * would point past the bridge rows entirely.
    */
-  /**
-   * Fallback provider config from the app-cached runtime copy — the same file
-   * the desktop app hands its own CLI children when it runs. Used when this
-   * bundle carries no seed file.
-   */
-  private async runtimeConfigEnv(): Promise<Record<string, string>> {
+  private async providerConfigEnv(): Promise<Record<string, string>> {
     const home = this.home()
-    const builtin = await newestZcodeRuntimeConfig(home)
-    if (builtin === undefined) return {}
+    const builtin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim()
+      || zcodeBundledProviderSeed(this.binary)
+      || await newestZcodeRuntimeConfig(home)
+    const managedPersonal = await this.buildManagedPersonalConfig()
     return {
-      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin,
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: join(home, 'v2', 'provider_config.json'),
+      ...(builtin === undefined ? {} : { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin }),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: managedPersonal
+        ?? process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
+        ?? join(home, 'v2', 'provider_config.json'),
     }
   }
 
   /**
    * Materialize the DSH-managed personal provider config (user rules plus the
-   * plan bridge) and return its path. When the bridge has nothing to add the
-   * user's own file is used directly and nothing is written.
-   * @param fallbackPath - the personal config path the env already carries.
-   * @returns the managed file path, or undefined to keep the fallback.
+   * plan bridge) and return its path. When the bridge has nothing to add —
+   * no active config, no qualifying plan — nothing is written and undefined
+   * tells the caller to fall back to the user's own file.
    */
-  private async writeManagedPersonalConfig(fallbackPath: string | undefined): Promise<string | undefined> {
-    if (fallbackPath === undefined) return undefined
+  private async buildManagedPersonalConfig(): Promise<string | undefined> {
     const home = this.home()
     const userConfig = await readZcodeUserProviderConfig(home)
     const [activeConfig, planCache, setting] = await Promise.all([
@@ -771,9 +743,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     if (this.client !== undefined) return this.client
     // A DSH Desktop host runs inside Electron, whose execPath only executes
     // a plain Node script in Node mode.
-    const configEnv = zcodeProviderConfigEnv(this.binary, this.home())
-      ?? await this.runtimeConfigEnv()
-    const personalPath = await this.writeManagedPersonalConfig(configEnv.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE)
+    const configEnv = await this.providerConfigEnv()
     const appVersion = process.env.ZCODE_APP_VERSION ?? zcodeDesktopAppVersion(this.binary)
     const env: Record<string, string> = {
       ...this.config.env,
@@ -781,7 +751,6 @@ export class ZcodeManagedProvider implements HarnessProvider {
       ...(appVersion === undefined ? {} : { ZCODE_APP_VERSION: appVersion }),
       ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
     }
-    if (personalPath !== undefined) env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = personalPath
     const child = this.ctx.subprocess.spawn({
       argv: [process.execPath, this.binary, 'app-server', '--stdio'],
       cwd,
