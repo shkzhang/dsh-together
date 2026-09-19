@@ -159,6 +159,7 @@ describe('CodexAppServerProtocol', () => {
       cwd: '/workspace',
       model: 'gpt-test',
       effort: 'high',
+      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'plan',
       binding: {
@@ -184,6 +185,11 @@ describe('CodexAppServerProtocol', () => {
         .toEqual({ threadId: 'thread-1', beforeTurnId: 'turn-1' })
 
       expect(notifications).toContain('initialized')
+      // The app-server copies clientInfo into the process originator and
+      // User-Agent it sends upstream, so the identity stays the official
+      // CLI's own rather than a host-specific one.
+      expect(requests.find(request => request.method === 'initialize')?.params)
+        .toMatchObject({ clientInfo: { name: 'codex-tui', version: 'test-cli' } })
       expect(requests.find(request => request.method === 'thread/resume')?.params)
         .toMatchObject({
           threadId: 'thread-1',
@@ -283,6 +289,7 @@ describe('CodexAppServerProtocol', () => {
 
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
       cwd: '/workspace',
+      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
@@ -335,6 +342,7 @@ describe('CodexAppServerProtocol recovery', () => {
     server.onRequest(async (method, params) => respond(method, params))
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
       cwd: '/workspace',
+      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       binding: { nativeSessionId: 'thread-1', cursor: 0, updatedAt: '2026-09-14T00:00:00.000Z' },

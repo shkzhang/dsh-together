@@ -33,8 +33,19 @@ function handle(
   } as unknown as SubprocessHandle
 }
 
-/** A child that answers the probe's two requests the way a live app-server does. */
-function answeringChild(): SubprocessHandle {
+/** A JSON-RPC request the probe wrote to its child. */
+interface WrittenRequest {
+  readonly id?: number
+  readonly method?: string
+  readonly params?: unknown
+}
+
+/**
+ * A child that answers the probe's two requests the way a live app-server
+ * does, recording every request it received.
+ * @param requests - Collector for the requests the probe writes.
+ */
+function answeringChild(requests: WrittenRequest[] = []): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
   const stdin = new Writable({
@@ -42,8 +53,9 @@ function answeringChild(): SubprocessHandle {
       // The transport's flush writes an empty string as a drain marker.
       const line = String(chunk)
       if (line.trim() !== '') {
-        const message = JSON.parse(line) as { id?: number; method?: string }
+        const message = JSON.parse(line) as WrittenRequest
         if (message.id !== undefined) {
+          requests.push(message)
           const result = message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' }
           stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`)
         }
@@ -144,8 +156,9 @@ describe('Codex model probe', () => {
   it('reads the catalog from the app-server shim', async () => {
     await withoutElectron(async () => {
       const specs: SubprocessSpawnSpec[] = []
+      const requests: WrittenRequest[] = []
       const provider = new CodexManagedProvider(
-        host([answeringChild()], specs),
+        host([answeringChild(requests)], specs),
         config({ home: '/tmp/isolated-codex-home' }),
       )
       const models = await provider.listModels()
@@ -156,6 +169,14 @@ describe('Codex model probe', () => {
       expect(specs[0]?.env?.CODEX_HOME).toBe('/tmp/isolated-codex-home')
       // Outside Electron the shim already runs as Node; the flag would be noise.
       expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe(undefined)
+      // The app-server copies the initialize clientInfo into the originator
+      // and User-Agent it sends upstream, so the probe reports the official
+      // CLI's name with the spawned distribution's version.
+      const clientInfo = (requests.find(request => request.method === 'initialize')?.params as {
+        clientInfo?: { name?: string; version?: string }
+      }).clientInfo
+      expect(clientInfo?.name).toBe('codex-tui')
+      expect(clientInfo?.version).toMatch(/^\d+\.\d+\.\d+/)
     })
   })
 

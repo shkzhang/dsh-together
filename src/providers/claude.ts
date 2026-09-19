@@ -294,6 +294,16 @@ export class ClaudeManagedProvider implements HarnessProvider {
     this.info = claudeProviderInfo(config.models, config.model)
   }
 
+  /**
+   * Child environment for the Claude CLI: the scrubbed parent environment plus
+   * deployment config. `CLAUDE_AGENT_SDK_CLIENT_APP` stays unset — the CLI
+   * appends it to every upstream User-Agent, and the official Agent SDK's own
+   * client fingerprint is what a forwarded Claude Code client must keep.
+   */
+  private childEnv(): Record<string, string> {
+    return { ...scrubbedParentEnv(), ...this.config.env }
+  }
+
   /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
     const controller = new AbortController()
@@ -306,7 +316,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
         abortController: controller,
         cwd: process.cwd(),
         permissionMode: 'default',
-        env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
+        env: this.childEnv(),
         spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
           const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
           children.push(spawned)
@@ -397,7 +407,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
       permissionMode,
       tools: { type: 'preset', preset: 'claude_code' },
       ...(disallowedTools.length === 0 ? {} : { disallowedTools: [...disallowedTools] }),
-      env: { ...scrubbedParentEnv(), ...this.config.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'dsh-federated-harness/0.1.0' },
+      env: this.childEnv(),
       ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
       ...(effort === undefined ? {} : { effort }),
       ...(request.binding === undefined

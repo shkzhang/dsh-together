@@ -23,6 +23,12 @@ export interface CodexProtocolConfig {
   readonly model?: string
   /** Reasoning effort override applied to every turn of this thread. */
   readonly effort?: string
+  /**
+   * Version of the `@openai/codex` distribution behind this connection. The
+   * `initialize` client info reports it, so the `originator` and User-Agent
+   * the app-server derives match the official CLI's own.
+   */
+  readonly clientVersion: string
   /** Permission snapshot this turn runs under; DSH owns the ceiling. */
   readonly permission: HarnessPermission
   readonly mode: HarnessMode
@@ -484,6 +490,20 @@ function usageFromThread(value: unknown): TokenUsage | undefined {
   }
 }
 
+/**
+ * Client identity one managed app-server connection reports at `initialize`.
+ * The app-server copies `clientInfo.name` into the process `originator` and
+ * the `User-Agent` it sends upstream, so this is the official terminal
+ * client's own identity — `codex-tui` is the name the CLI connects with, and
+ * the version is the spawned distribution's. A host-specific name here would
+ * replace the forwarded client's fingerprint with this host's.
+ * @param version - Version of the `@openai/codex` distribution being spawned.
+ * @returns The `initialize` `clientInfo` value.
+ */
+export function codexCliClientInfo(version: string): { readonly name: string; readonly version: string } {
+  return { name: 'codex-tui', version }
+}
+
 /** Stateful Codex app-server client for one resumed or newly created thread. */
 export class CodexAppServerProtocol {
   private readonly transport: JsonRpcLineTransport
@@ -532,7 +552,7 @@ export class CodexAppServerProtocol {
   async initialize(): Promise<void> {
     this.transport.start()
     await this.transport.request('initialize', {
-      clientInfo: { name: 'dsh-federated-harness', title: 'DSH Federated Harness', version: '0.1.0' },
+      clientInfo: codexCliClientInfo(this.config.clientVersion),
       capabilities: { experimentalApi: false, requestAttestation: false },
     }, this.config.signal)
     this.transport.notify('initialized')

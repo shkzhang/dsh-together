@@ -14,11 +14,20 @@ import type {
 } from '../contracts.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
-import { CodexAppServerProtocol, CodexStreamLostError, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
+import { CodexAppServerProtocol, CodexStreamLostError, codexCliClientInfo, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
 import type { CodexProtocolResult } from './codex-protocol.ts'
 
 interface CodexManifest {
   readonly bin: { readonly codex: string }
+  readonly version: string
+}
+
+/** The spawned `@openai/codex` distribution: its shim path and version. */
+interface CodexDistribution {
+  /** Absolute path of the package's `codex` shim. */
+  readonly bin: string
+  /** Package version, the value the official CLI reports for itself. */
+  readonly version: string
 }
 
 /** Deployment-owned Codex process and thread settings. */
@@ -74,7 +83,24 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
   }
 }
 
-let bin: string | undefined
+let distribution: CodexDistribution | undefined
+
+/**
+ * Resolve the `@openai/codex` distribution this provider spawns, once. The
+ * version feeds the `initialize` client info, so the `originator` and
+ * User-Agent the app-server derives upstream match the official CLI's own.
+ */
+function codexDistribution(): CodexDistribution {
+  if (distribution === undefined) {
+    const packageJson = createRequire(import.meta.url).resolve('@openai/codex/package.json')
+    const manifest = JSON.parse(readFileSync(packageJson, 'utf8')) as CodexManifest
+    distribution = {
+      bin: resolve(dirname(packageJson), manifest.bin.codex),
+      version: manifest.version,
+    }
+  }
+  return distribution
+}
 
 /**
  * Turn one provider-level home setting into the child process environment.
@@ -111,12 +137,7 @@ function describeStartFailure(error: unknown, binding: HarnessTurnRequest['bindi
 }
 
 function codexArgv(): string[] {
-  if (bin === undefined) {
-    const packageJson = createRequire(import.meta.url).resolve('@openai/codex/package.json')
-    const manifest = JSON.parse(readFileSync(packageJson, 'utf8')) as CodexManifest
-    bin = resolve(dirname(packageJson), manifest.bin.codex)
-  }
-  return [process.execPath, bin, 'app-server', '--stdio']
+  return [process.execPath, codexDistribution().bin, 'app-server', '--stdio']
 }
 
 async function stopAppServer(protocol: CodexAppServerProtocol, child: SubprocessHandle): Promise<void> {
@@ -223,7 +244,7 @@ export class CodexManagedProvider implements HarnessProvider {
     try {
       transport.start()
       await transport.request('initialize', {
-        clientInfo: { name: 'dsh-federated-harness', title: 'DSH Federated Harness', version: '0.1.0' },
+        clientInfo: codexCliClientInfo(codexDistribution().version),
         capabilities: { experimentalApi: false, requestAttestation: false },
       })
       transport.notify('initialized')
@@ -262,6 +283,7 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
+        clientVersion: codexDistribution().version,
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         ...(request.binding === undefined ? {} : { binding: request.binding }),
@@ -381,6 +403,7 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
+        clientVersion: codexDistribution().version,
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         binding,
