@@ -17,6 +17,7 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
 import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
+import { HarnessManagePanel } from './HarnessManagePanel.tsx'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
@@ -180,6 +181,7 @@ export function apply(ctx: ClientContext): void {
 function SettingsSection({ t }: PropsLocale<'federatedHarness'>) {
   return (
     <>
+      <HarnessManagePanel t={t} />
       <RemoteBridgePanel t={t} />
       <AutoApprovePanel t={t} />
     </>

@@ -18,10 +18,20 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+/** Default model/effort a harness starts with when a session picks it. */
+export interface HarnessDefaults {
+  readonly model?: string
+  readonly effort?: string
+}
+
 /** The stored settings shape; unknown fields survive a round-trip. */
 export interface RemoteBridgeSettings {
   /** How DSH's own sessions operate remote workspaces. */
   dshRemoteMode: 'native' | 'mcp'
+  /** Product adapters the runtime should leave unregistered (host reload applies). */
+  readonly disabled?: Readonly<Record<string, boolean>>
+  /** Per-harness starting model/effort (host reload applies). */
+  readonly defaults?: Readonly<Record<string, HarnessDefaults>>
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
@@ -49,7 +59,15 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
     if (parsed === null || typeof parsed !== 'object') return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
     const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
-    return { dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native' }
+    return {
+      dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
+      ...(typeof (parsed as { disabled?: unknown }).disabled === 'object' && (parsed as { disabled: object }).disabled !== null
+        ? { disabled: (parsed as { disabled: Record<string, boolean> }).disabled }
+        : {}),
+      ...(typeof (parsed as { defaults?: unknown }).defaults === 'object' && (parsed as { defaults: object }).defaults !== null
+        ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
+        : {}),
+    }
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }

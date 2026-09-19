@@ -176,14 +176,21 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
         return
       }
       try {
-        const body = await readBody(request) as { dshRemoteMode?: unknown } | undefined
-        const mode = body?.dshRemoteMode
-        if (mode !== undefined && mode !== 'native' && mode !== 'mcp') {
+        const body = await readBody(request) as RemoteBridgeSettings | undefined
+        if (body === undefined) {
+          json(response, 400, { error: 'JSON body required' })
+          return
+        }
+        if (body.dshRemoteMode !== undefined && body.dshRemoteMode !== 'native' && body.dshRemoteMode !== 'mcp') {
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
         }
         const current = readRemoteBridgeSettings()
-        const saved: RemoteBridgeSettings = mode === undefined ? current : { dshRemoteMode: mode }
+        const saved: RemoteBridgeSettings = {
+          dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
+          ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: body.disabled ?? current.disabled }),
+          ...(body.defaults === undefined && current.defaults === undefined ? {} : { defaults: body.defaults ?? current.defaults }),
+        }
         writeRemoteBridgeSettings(saved)
         json(response, 200, saved)
       } catch (error: unknown) {
