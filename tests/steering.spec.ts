@@ -71,24 +71,61 @@ function deferred<T>(): Deferred<T> {
 }
 
 /**
- * Agent whose next-step inbox behaves like the loop's own, so a test can steer
- * exactly as the composer does: queue the message, then publish its insertion.
+ * Agent whose next-step inbox behaves like the loop's own: the pending view
+ * replays the durable splice history, so a claim splice the runtime logs
+ * directly — without calling an Inbox method — still moves the message out of
+ * the pending list, exactly as the real projection-driven inbox does.
  */
 function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(message: UserMessage): void } {
   const scope = ctx.plugin(() => {})
-  const nextStep: UserMessage[] = []
+  const pending = (target: 'next-turn' | 'next-step'): UserMessage[] => {
+    const inbox = { 'next-turn': [] as UserMessage[], 'next-step': [] as UserMessage[] }
+    for (const event of session.snapshotEvents()) {
+      if (event.type !== 'agent/inbox/spliced') continue
+      inbox[event.data.target].splice(event.data.start, event.data.removedCount ?? 0, ...event.data.inserted)
+    }
+    return inbox[target]
+  }
   const inbox: Inbox = {
-    get nextTurn(): readonly UserMessage[] { return [] },
-    get nextStep(): readonly UserMessage[] { return nextStep },
-    clear(): void { nextStep.length = 0 },
-    append(target, message): void { if (target === 'next-step') nextStep.push(message) },
-    prepend(target, message): void { if (target === 'next-step') nextStep.unshift(message) },
+    get nextTurn(): readonly UserMessage[] { return pending('next-turn') },
+    get nextStep(): readonly UserMessage[] { return pending('next-step') },
+    clear(): void {
+      for (const target of ['next-step', 'next-turn'] as const) {
+        const list = pending(target)
+        if (list.length > 0) {
+          session.append('agent/inbox/spliced', {
+            target,
+            start: 0,
+            removedCount: list.length,
+            inserted: [],
+            outcome: 'canceled',
+          })
+        }
+      }
+    },
+    append(target, message): void {
+      session.append('agent/inbox/spliced', { target, start: pending(target).length, inserted: [message] })
+      scope.ctx.emit('agent/inbox/inserted', { agent, message })
+    },
+    prepend(target, message): void {
+      session.append('agent/inbox/spliced', { target, start: 0, inserted: [message] })
+      scope.ctx.emit('agent/inbox/inserted', { agent, message })
+    },
     replace: () => false,
     remove: (messageId) => {
-      const index = nextStep.findIndex(candidate => candidate.id === messageId)
-      if (index < 0) return false
-      nextStep.splice(index, 1)
-      return true
+      for (const target of ['next-step', 'next-turn'] as const) {
+        const index = pending(target).findIndex(candidate => candidate.id === messageId)
+        if (index < 0) continue
+        session.append('agent/inbox/spliced', {
+          target,
+          start: index,
+          removedCount: 1,
+          inserted: [],
+          outcome: 'canceled',
+        })
+        return true
+      }
+      return false
     },
     splice: () => [],
   }
@@ -104,10 +141,7 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(m
     runMaintenance: task => task(new AbortController().signal),
     send() {},
     followup() {},
-    steer: (message) => {
-      nextStep.push(message)
-      scope.ctx.emit('agent/inbox/inserted', { agent, message })
-    },
+    steer: (message) => { inbox.append('next-step', message) },
     inject() {},
   }
   return { agent, steer: message => { agent.steer(message) } }
@@ -122,6 +156,27 @@ async function runStep(ctx: Context, agent: Agent, message: UserMessage) {
     step: 1,
     signal: new AbortController().signal,
   }, async () => ({ kind: 'enter' as const, messages: [message] }))
+}
+
+/** The nearest `agent/inbox/spliced` event at or before `rowIndex`, with its position. */
+function claimBefore(events: ReturnType<SessionType['snapshotEvents']>, rowIndex: number) {
+  for (let index = rowIndex - 1; index >= 0; index--) {
+    const event = events[index]
+    if (event !== undefined && event.type === 'agent/inbox/spliced') return { event, index }
+  }
+  return undefined
+}
+
+/** Replay the durable next-step splice history up to (excluding) `upto`. */
+function nextStepBefore(events: ReturnType<SessionType['snapshotEvents']>, upto: number): UserMessage[] {
+  const list: UserMessage[] = []
+  for (let index = 0; index < upto; index++) {
+    const event = events[index]
+    if (event === undefined || event.type !== 'agent/inbox/spliced') continue
+    if (event.data.target !== 'next-step') continue
+    list.splice(event.data.start, event.data.removedCount ?? 0, ...event.data.inserted)
+  }
+  return list
 }
 
 describe('mid-turn steering', () => {
@@ -161,7 +216,8 @@ describe('mid-turn steering', () => {
     steer(input('also update the docs'))
 
     await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
-    // The product took the message, so it left the inbox…
+    // The product took the message, so its claim splice removed it from the
+    // inbox…
     expect(agent.inbox.nextStep).toEqual([])
     // …and the transcript carries it between the two native answers.
     expect(session.snapshotEvents().flatMap(event =>
@@ -169,6 +225,20 @@ describe('mid-turn steering', () => {
       'start the refactor',
       'also update the docs',
     ])
+    // The client classifies the row as steering only through this evidence:
+    // the claim splice ahead of it names the row's own message and carries no
+    // `canceled` outcome — a plain removal would never classify as steering.
+    const events = session.snapshotEvents()
+    const rowIndex = events.findIndex(event =>
+      event.type === 'user/message' && textOf(event.data) === 'also update the docs')
+    expect(rowIndex).toBeGreaterThan(0)
+    const claim = claimBefore(events, rowIndex)
+    expect(claim?.event.data).toMatchObject({ target: 'next-step', removedCount: 1, inserted: [] })
+    expect(claim?.event.data.outcome).toBeUndefined()
+    const claimed = claim === undefined ? undefined : nextStepBefore(events, claim.index)[claim.event.data.start]
+    const row = events[rowIndex]
+    expect(row?.type).toBe('user/message')
+    expect(claimed?.id).toBe(row !== undefined && row.type === 'user/message' ? row.data.id : undefined)
     // Both native messages landed in the Step that was still open, so the Step
     // carries them as its own ordered text blocks.
     expect(session.snapshotEvents().flatMap(event =>
@@ -247,5 +317,64 @@ describe('mid-turn steering', () => {
     expect(agent.inbox.nextStep).toEqual([guidance])
     expect(session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [textOf(event.data)] : [])).toEqual(['start the refactor'])
+  })
+
+  it('claims each withheld steering message right before its own row lands', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const registered = deferred<void>()
+    const bothSteered = deferred<void>()
+    const steered: string[] = []
+    ctx.federatedHarness.register(provider(async (request) => {
+      // The call stays open across both steers, so both rows wait withheld
+      // behind it — the state where claiming at forward time would let the
+      // second claim unclaim the first.
+      request.emit({ type: 'tool-started', id: 'call-1', name: 'codex.command_execution', arguments: { command: 'make' } })
+      request.steering(async (message) => {
+        steered.push(message.text)
+        if (steered.length === 2) bothSteered.resolve()
+      })
+      registered.resolve()
+      await bothSteered.promise
+      request.emit({ type: 'tool-completed', id: 'call-1', output: 'made', isError: false })
+      request.emit({
+        type: 'assistant',
+        id: 'final',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Both notes applied.' }],
+      })
+      return {
+        status: 'completed',
+        binding: { nativeSessionId: 'thread-4', cursor: 2, updatedAt: '2026-09-11T00:00:00.000Z' },
+      }
+    }))
+
+    const session = testSession(cwd, 'runtime-steer-withheld-pair')
+    const { agent, steer } = inboxAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    session.append('turn/start', { turn: 1 })
+    const running = runStep(ctx, agent, input('start the refactor'))
+    await registered.promise
+    steer(input('first mid-turn note'))
+    steer(input('second mid-turn note'))
+
+    await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
+    expect(agent.inbox.nextStep).toEqual([])
+    const events = session.snapshotEvents()
+    const rowIndex = (text: string): number =>
+      events.findIndex(event => event.type === 'user/message' && textOf(event.data) === text)
+    for (const text of ['first mid-turn note', 'second mid-turn note']) {
+      const at = rowIndex(text)
+      expect(at).toBeGreaterThan(0)
+      const row = events[at]
+      const claim = claimBefore(events, at)
+      expect(claim?.event.data).toMatchObject({ target: 'next-step', removedCount: 1, inserted: [] })
+      expect(claim?.event.data.outcome).toBeUndefined()
+      const claimed = claim === undefined ? undefined : nextStepBefore(events, claim.index)[claim.event.data.start]
+      expect(claimed?.id).toBe(row !== undefined && row.type === 'user/message' ? row.data.id : undefined)
+    }
+    // Rows land in submission order, both before the step's final answer.
+    expect(rowIndex('first mid-turn note')).toBeLessThan(rowIndex('second mid-turn note'))
+    expect(events.slice(rowIndex('second mid-turn note')).some(event => event.type === 'assistant/message')).toBe(true)
   })
 })

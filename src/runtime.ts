@@ -502,12 +502,28 @@ export class FederatedHarnessRuntime extends Service {
         emitFrame: frame => {
           this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
         },
+        // The client classifies a mid-turn `user/message` as steering only when
+        // the durable log claims it for the running turn — an inbox splice
+        // without the `canceled` outcome. Log that claim here, at the live
+        // pending index, immediately before the projector writes the row.
+        claimSteer: (message) => {
+          const index = payload.agent.inbox.nextStep.findIndex(pending => pending.id === message.id)
+          if (index < 0) return
+          payload.agent.session.append('agent/inbox/spliced', {
+            target: 'next-step',
+            start: index,
+            removedCount: 1,
+            inserted: [],
+          })
+        },
       },
     )
     // A message the user sends while this turn runs arrives as next-step
     // inbox input. A product that accepts steering takes it inside the same
-    // turn, so the message leaves the inbox and the transcript owns it;
-    // otherwise it stays queued and the next step runs it as its own turn.
+    // turn: the message stays pending until the projector lands its row, where
+    // the claim splice above removes it from the inbox and classifies the row
+    // as steering. A product that refuses it stays queued and the next step
+    // runs it as its own turn.
     let steer: HarnessSteerSink | undefined
     const forwardSteer = (sink: HarnessSteerSink): void => { steer = sink }
     const watchSteer = this.ctx.on('agent/inbox/inserted', (event) => {
@@ -516,7 +532,6 @@ export class FederatedHarnessRuntime extends Service {
       if (sink === undefined) return
       const message = event.message
       if (!payload.agent.inbox.nextStep.some(pending => pending.id === message.id)) return
-      payload.agent.inbox.remove(message.id)
       void (async () => {
         try {
           const images = await this.collectImages([message], payload.signal)
@@ -524,8 +539,8 @@ export class FederatedHarnessRuntime extends Service {
           projector.steer(message)
         } catch (error: unknown) {
           // A refused or already finished native turn must not swallow input:
-          // the message returns to the inbox and runs as its own turn.
-          payload.agent.inbox.prepend('next-step', message)
+          // the message was never taken out of the inbox, so it stays queued
+          // and runs as its own turn.
           this.ctx.logger.warn(
             'federated-harness: %s did not accept mid-turn input: %s',
             harness,

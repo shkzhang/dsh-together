@@ -47,6 +47,15 @@ export interface DshTurnProjectorOptions {
    * {@link DEFAULT_STALLED_CALL_MS}.
    */
   readonly stalledCallMs?: number
+  /**
+   * Record the durable evidence that this Session's inbox claimed the message
+   * for the running turn. Called immediately before each steering row lands, so
+   * the claim splice and the `user/message` it classifies land as one pair — the
+   * client reads the claim state at the row's own log position, and a later
+   * claim replaces the claimed set, so claiming at forward time would let a
+   * second steering message unclaim a first one that is still withheld.
+   */
+  readonly claimSteer?: (message: UserMessage) => void
 }
 
 function json(value: unknown): string {
@@ -435,8 +444,9 @@ export class DshTurnProjector {
 
   /**
    * Append one user message that the product accepted inside the running turn.
-   * The message is already away from the inbox, so the transcript owns it; a row
-   * that would split an open call from its result waits for it.
+   * The message is still inbox-pending until this row lands, so the claim
+   * evidence and the row land as one pair; a row that would split an open call
+   * from its result waits for it.
    * @param message - identified user content the product accepted as steering.
    */
   steer(message: UserMessage): void {
@@ -450,6 +460,7 @@ export class DshTurnProjector {
   /** Append one accepted user row at the current surface tail. */
   private appendSteer(message: UserMessage): void {
     if (!this.began) throw new Error('federated-harness: projector cannot steer before it began')
+    this.options.claimSteer?.(message)
     this.openStep()
     this.session.append('user/message', message, { surfaceOp: 'append' })
   }
