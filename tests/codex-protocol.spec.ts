@@ -570,3 +570,59 @@ describe('Codex file-change cards explain a sandbox refusal', () => {
     expect(completed?.type === 'tool-completed' ? completed.output.startsWith('[') : false).toBe(true)
   })
 })
+
+describe('Codex command titles', () => {
+  it('summarizes the actions Codex parsed out of the command', () => {
+    expect(codexToolStarted({
+      id: 'c-1',
+      type: 'commandExecution',
+      command: '/bin/zsh -lc "cat a.tex; ls sections; rg TODO sections"',
+      cwd: '/workspace',
+      commandActions: [
+        { type: 'read', command: 'cat a.tex', name: 'a.tex', path: '/workspace/a.tex' },
+        { type: 'listFiles', command: 'ls sections', path: 'sections' },
+        { type: 'search', command: 'rg TODO sections', query: 'TODO', path: 'sections' },
+      ],
+    })).toMatchObject({
+      type: 'tool-started',
+      name: 'bash',
+      arguments: { description: 'Read a.tex; List files in sections; Search "TODO" in sections' },
+    })
+  })
+
+  it('reads an unparsed command as itself, without the shell wrapper', () => {
+    expect(codexToolStarted({
+      id: 'c-2',
+      type: 'commandExecution',
+      command: `/bin/zsh -lc "python3 - <<'PY'"`,
+      commandActions: [{ type: 'unknown', command: 'python3' }],
+    })).toMatchObject({ arguments: { description: `python3 - <<'PY'` } })
+  })
+
+  it('keeps a command Codex did not parse and did not wrap', () => {
+    expect(codexToolStarted({
+      id: 'c-3',
+      type: 'commandExecution',
+      command: 'pnpm test',
+      commandActions: [],
+    })).toMatchObject({ arguments: { description: 'pnpm test' } })
+  })
+
+  it('bounds a long title and names an absent command', () => {
+    const long = codexToolStarted({
+      id: 'c-4',
+      type: 'commandExecution',
+      command: '/bin/zsh -lc "x"',
+      commandActions: Array.from({ length: 12 }, (_, index) => ({
+        type: 'read',
+        name: `file-${index}.tex`,
+        path: `/workspace/file-${index}.tex`,
+      })),
+    })
+    const title = long?.type === 'tool-started' ? (long.arguments as { description?: string }) : {}
+    expect(title.description?.endsWith('…')).toBe(true)
+    expect((title.description ?? '').length).toBeLessThanOrEqual(120)
+    expect(codexToolStarted({ id: 'c-5', type: 'commandExecution', commandActions: [] }))
+      .toMatchObject({ arguments: { description: 'Codex command' } })
+  })
+})

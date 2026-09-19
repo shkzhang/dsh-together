@@ -204,19 +204,93 @@ function fileChangeTool(item: JsonObject): { name: string; arguments: unknown } 
       }
 }
 
+/** Longest command description one DSH card title carries. */
+const MAX_COMMAND_DESCRIPTION_CHARS = 120
+
+/** Fit one description into a card title. */
+function fitDescription(text: string): string {
+  const trimmed = text.trim()
+  return trimmed.length <= MAX_COMMAND_DESCRIPTION_CHARS
+    ? trimmed
+    : `${trimmed.slice(0, MAX_COMMAND_DESCRIPTION_CHARS - 1)}…`
+}
+
+/**
+ * Summarize Codex's own reading of a command. The `commandExecution` item
+ * carries no model-authored description — `commandActions`, its best-effort
+ * parse of what the command touches, is the only human-readable account the
+ * app-server sends — so the card title is built from those actions.
+ * @param actions - the item's `commandActions` array.
+ * @returns one summary per parsed action that names a target, in order.
+ */
+function commandActionSummaries(actions: unknown): string[] {
+  if (!Array.isArray(actions)) return []
+  const summaries: string[] = []
+  for (const action of actions) {
+    if (typeof action !== 'object' || action === null || Array.isArray(action)) continue
+    const entry = action as JsonObject
+    const type = optionalString(entry.type)
+    const path = optionalString(entry.path)
+    switch (type) {
+      case 'read':
+        summaries.push(`Read ${optionalString(entry.name) ?? path ?? 'a file'}`)
+        break
+      case 'listFiles':
+        summaries.push(path === undefined ? 'List files' : `List files in ${path}`)
+        break
+      case 'search': {
+        const query = optionalString(entry.query)
+        const where = path === undefined ? '' : ` in ${path}`
+        summaries.push(query === undefined ? `Search${where}` : `Search "${query}"${where}`)
+        break
+      }
+      case 'unknown':
+        // An unparsed command names no target; the command itself is the title.
+        break
+      default:
+        break
+    }
+  }
+  return summaries
+}
+
+/** Strip Codex's shell wrapper so an unparsed command reads as itself. */
+function unwrapShellCommand(command: string): string {
+  const body = /^\S*\/(?:zsh|bash|sh)\s+-\w*c\s+([\s\S]+)$/u.exec(command.trim())?.[1]
+  if (body === undefined) return command.trim()
+  const quote = body[0]
+  return body.length > 1 && (quote === '"' || quote === "'") && body.endsWith(quote)
+    ? body.slice(1, -1)
+    : body
+}
+
+/**
+ * Card title for one Codex command. Codex parses what a command touches and
+ * sends that as `commandActions`; when the parse names nothing, the command
+ * itself answers with its shell wrapper removed.
+ * @param item - Codex `commandExecution` item.
+ * @returns the title DSH's terminal card shows beside `Bash`.
+ */
+function codexCommandDescription(item: JsonObject): string {
+  const summaries = commandActionSummaries(item.commandActions)
+  if (summaries.length > 0) return fitDescription(summaries.join('; '))
+  const command = optionalString(item.command)
+  const title = command === undefined ? '' : fitDescription(unwrapShellCommand(command))
+  return title === '' ? 'Codex command' : title
+}
+
 function commandTool(item: JsonObject): { name: string; arguments: unknown } {
   switch (item.type) {
     case 'commandExecution':
       return {
         // DSH's own terminal card keys on `bash` and reads
         // `command`/`description`/`workdir`; matching that shape here is what
-        // makes an external command render as the native card.
+        // makes an external command render as the native card. The title has
+        // no model-authored text to read: Codex sends its own parse instead.
         name: 'bash',
         arguments: {
           command: item.command,
-          description: typeof item.description === 'string' && item.description.trim() !== ''
-            ? item.description
-            : `Codex: ${String(item.command ?? '').slice(0, 80)}`,
+          description: codexCommandDescription(item),
           workdir: item.cwd,
         },
       }
