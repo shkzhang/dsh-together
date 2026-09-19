@@ -125,3 +125,30 @@
   font-size: 13px;
   font-weight: 600;
 }
+
+/* Remote-bridge mode segmented control. */
+.segment,
+.segmentActive {
+  flex: 1;
+  padding: 8px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.segment:first-of-type {
+  border-radius: 8px 0 0 8px;
+}
+
+.segmentActive {
+  background: var(--dsw-alias-state-active-primary);
+  border-color: var(--dsw-alias-state-active-primary);
+  color: var(--dsw-alias-inverted-label, #fff);
+}
+
+.segment:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -57,7 +57,7 @@ const cssModules = {
 }
 
 await build({
-  entryPoints: [fileURLToPath(new URL('./src/client/index.ts', root))],
+  entryPoints: [fileURLToPath(new URL('./src/client/index.tsx', root))],
   outfile: fileURLToPath(new URL('./client.js', lib)),
   bundle: true,
   format: 'cjs',

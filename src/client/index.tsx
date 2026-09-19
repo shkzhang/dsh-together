@@ -16,6 +16,8 @@ import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
+import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
@@ -170,6 +172,16 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-    }, AutoApprovePanel))
+    }, SettingsSection))
   })
+}
+
+/** The federated settings section: remote-workspace surface first, then the reviewer panel. */
+function SettingsSection({ t }: PropsLocale<'federatedHarness'>) {
+  return (
+    <>
+      <RemoteBridgePanel t={t} />
+      <AutoApprovePanel t={t} />
+    </>
+  )
 }
