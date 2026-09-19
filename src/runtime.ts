@@ -465,6 +465,14 @@ export class FederatedHarnessRuntime extends Service {
     if (cwd === undefined) {
       throw new Error('federated-harness: external Harness turns require a Session workspace')
     }
+    // Remote-workspace turns always carry the dsh-remote-ssh MCP server (方案2):
+    // the bridge exists only while that plugin is loaded — which is also the
+    // only state in which mirror workspaces are operable at all. `ctx.get`
+    // (not property access) so an unloaded bridge reads as absence.
+    const bridge = (this.ctx.get as unknown as ((name: string) => unknown))('remoteSshBridge') as
+      | { mcpCommand(cwd: string): { command: string, args: readonly string[] } | undefined }
+      | undefined
+    const remoteMcp = bridge?.mcpCommand(cwd)
     const binding = state.bindings[harness]
     // Where this Session's transcript stopped in the native thread: a resumed
     // thread publishes everything after it, so a run that lost events — a
@@ -572,6 +580,7 @@ export class FederatedHarnessRuntime extends Service {
         cwd,
         mode: state.selected.mode,
         permission,
+        ...(remoteMcp === undefined ? {} : { remoteMcp }),
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         ...(rewrite?.turnId === undefined ? {} : { replacesTurnId: rewrite.turnId }),

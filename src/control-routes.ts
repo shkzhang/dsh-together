@@ -14,6 +14,10 @@ import {
 import {
   AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE,
 } from './invocations.ts'
+import {
+  DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
+  writeRemoteBridgeSettings, type RemoteBridgeSettings,
+} from './remote-bridge.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -149,6 +153,38 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       }
       try {
         const saved: AutoApproveSettings = await reviewer.saveSettings(await readBody(request))
+        json(response, 200, saved)
+      } catch (error: unknown) {
+        json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: '/federated-harness/api/remote-bridge/settings',
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method === 'GET' || method === 'HEAD') {
+        json(response, 200, {
+          settings: readRemoteBridgeSettings(),
+          defaults: DEFAULT_REMOTE_BRIDGE_SETTINGS,
+        })
+        return
+      }
+      if (method !== 'POST' && method !== 'PUT') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      try {
+        const body = await readBody(request) as { dshRemoteMode?: unknown } | undefined
+        const mode = body?.dshRemoteMode
+        if (mode !== undefined && mode !== 'native' && mode !== 'mcp') {
+          json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
+          return
+        }
+        const current = readRemoteBridgeSettings()
+        const saved: RemoteBridgeSettings = mode === undefined ? current : { dshRemoteMode: mode }
+        writeRemoteBridgeSettings(saved)
         json(response, 200, saved)
       } catch (error: unknown) {
         json(response, 400, { error: error instanceof Error ? error.message : String(error) })

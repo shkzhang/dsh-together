@@ -11,6 +11,7 @@ import type {
   HarnessModelInfo,
   HarnessTurnRequest,
   HarnessTurnResult,
+  RemoteMcpInjection,
 } from '../contracts.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
@@ -69,6 +70,7 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
   transport: 'managed-cli',
   capabilities: [
     { id: 'native-session-resume', availability: 'native', detail: 'Persistent Codex thread id is resumed on later DSH turns.' },
+    { id: 'remote-exec', availability: 'bridged', detail: 'Remote-SSH mirror workspaces register the dsh-remote-ssh MCP server through -c config overrides.' },
     { id: 'shell-and-file-tools', availability: 'native', detail: 'Codex executes its own CLI tools in the DSH workspace.' },
     { id: 'web-search', availability: 'native', detail: 'Codex app-server web search items are projected as DSH tools.' },
     { id: 'approvals', availability: 'bridged', detail: 'Codex approval requests use the DSH approval UI and audit log.' },
@@ -138,6 +140,19 @@ function describeStartFailure(error: unknown, binding: HarnessTurnRequest['bindi
 
 function codexArgv(): string[] {
   return [process.execPath, codexDistribution().bin, 'app-server', '--stdio']
+}
+
+/**
+ * Append `-c` config overrides that register the remote-workspace MCP server
+ * (方案2). Codex parses each override value as TOML on its dotted key path, so
+ * the server needs an underscore id and its argv rides as a TOML array string.
+ */
+export function codexMcpOverrides(mcp: RemoteMcpInjection): string[] {
+  const json = JSON.stringify([mcp.command, ...mcp.args])
+  return [
+    '-c', `mcp_servers.dsh_remote_ssh.command=${JSON.stringify(mcp.command)}`,
+    '-c', `mcp_servers.dsh_remote_ssh.args=${json}`,
+  ]
 }
 
 async function stopAppServer(protocol: CodexAppServerProtocol, child: SubprocessHandle): Promise<void> {
@@ -265,8 +280,9 @@ export class CodexManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    const mcpArgv = request.remoteMcp === undefined ? [] : codexMcpOverrides(request.remoteMcp)
     const child = this.ctx.subprocess.spawn({
-      argv: codexArgv(),
+      argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,

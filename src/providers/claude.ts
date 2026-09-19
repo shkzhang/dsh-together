@@ -55,6 +55,7 @@ export function claudeProviderInfo(models: readonly HarnessModelInfo[], defaultM
     { id: 'native-session-resume', availability: 'native', detail: 'Claude session ids are persisted and resumed by the official Agent SDK.' },
     { id: 'shell-and-file-tools', availability: 'native', detail: 'Claude Code keeps its built-in tools, hooks, skills, and project settings.' },
     { id: 'mcp', availability: 'native', detail: 'Claude Code loads its own MCP configuration from native settings.' },
+    { id: 'remote-exec', availability: 'bridged', detail: 'Remote-SSH mirror workspaces inject the dsh-remote-ssh MCP server per turn (--mcp-config).' },
     { id: 'approvals', availability: 'bridged', detail: 'canUseTool requests use the DSH approval UI and audit log.' },
     { id: 'mcp-elicitation', availability: 'bridged', detail: 'Form and URL elicitations are presented through DSH user questions.' },
     { id: 'subagents', availability: 'native', detail: 'Claude Task/subagent activity stays inside the native session and its tool lifecycle is projected.' },
@@ -431,6 +432,16 @@ export class ClaudeManagedProvider implements HarnessProvider {
         },
       }),
       onElicitation: (elicitation, details) => handleElicitation(elicitation, request, details.signal),
+      // Remote-workspace turns carry the dsh-remote-ssh MCP server (方案2);
+      // the SDK turns this into the process's --mcp-config.
+      ...(request.remoteMcp === undefined ? {} : {
+        mcpServers: {
+          'dsh-remote-ssh': {
+            command: request.remoteMcp.command,
+            args: [...request.remoteMcp.args],
+          },
+        },
+      }),
       spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
         const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
         children.push(spawned)

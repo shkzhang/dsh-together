@@ -264,6 +264,12 @@ export type HarnessSteerSink = (message: HarnessSteerMessage) => Promise<void>
 export type HarnessSteeringRegistrar = (sink: HarnessSteerSink) => void
 
 /** Inputs for one external turn. */
+/** Launch line of the dsh-remote-ssh MCP server for one mirror workspace. */
+export interface RemoteMcpInjection {
+  readonly command: string
+  readonly args: readonly string[]
+}
+
 export interface HarnessTurnRequest {
   readonly agent: Agent
   readonly dshSessionId: SessionId
@@ -277,6 +283,13 @@ export interface HarnessTurnRequest {
   readonly permission: HarnessPermission
   /** Explicit model selected in the Harness UI, if any. */
   readonly model?: string
+  /**
+   * Remote-workspace MCP server to inject into the product's tool surface
+   * this turn: present only when the cwd is a dsh-remote-ssh mirror
+   * workspace. Products without a per-turn MCP seam ignore it (and say so in
+   * their capability notes).
+   */
+  readonly remoteMcp?: RemoteMcpInjection
   /** Explicit reasoning effort selected in the Harness UI, if any. */
   readonly effort?: string
   /**

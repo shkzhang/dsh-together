@@ -13,7 +13,7 @@ import {
 import { createPortal } from 'react-dom'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
-import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelSelection, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
@@ -24,11 +24,18 @@ import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
+/** The alpha.2 selection contract returns failures in a result envelope;
+ * surface them through the same error strip thrown failures use. */
+function assertSelectionOk(result: RemoteResult<void>): void {
+  if (result.ok) return
+  throw new Error(result.error.message)
+}
+
 export interface HarnessSelectorInjected {
   readonly directory: {
     store: { getSnapshot(): ModelDirectoryState; subscribe(listener: () => void): () => void }
     load(): Promise<ModelDirectoryState>
-    select(selection: ModelSelection): Promise<void>
+    select(selection: ModelSelection): Promise<RemoteResult<void>>
   }
   readonly command: (line: string) => Promise<boolean>
   readonly loadModels: (harness: string, refresh: boolean) => Promise<FederatedModelsResult>
@@ -364,11 +371,11 @@ export function HarnessSelector(
         setError(null)
         try {
           if (group !== undefined) {
-            await directory.select({
+            assertSelectionOk(await directory.select({
               provider: group.id,
               model: model.id,
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
-            })
+            }))
           }
           if (!await command(`/harness dsh ${activeMode}`)) throw new Error(t('error.select'))
         } catch (reason: unknown) {
@@ -394,7 +401,7 @@ export function HarnessSelector(
         setError(null)
         try {
           if (group !== undefined) {
-            await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort })
+            assertSelectionOk(await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort }))
           }
           await command(`/harness dsh ${activeMode}`)
         } catch (reason: unknown) {

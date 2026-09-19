@@ -208,6 +208,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
     transport: 'managed-cli',
     capabilities: [
       { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are resumed through the app-server protocol on later DSH turns.' },
+      { id: 'remote-exec', availability: 'conditional', detail: 'ZCode loads MCP servers from its own configuration; add the dsh-remote-ssh server (node <plugin>/lib/mcp-server.js <mirror>) natively to reach remote workspaces.' },
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },
       { id: 'approvals', availability: 'bridged', detail: 'A workspace-write Session runs ZCode in its edit mode so routine workspace work asks nothing; the asks that remain — risky operations the product still flags — round-trip through the DSH approval UI, audit log, and auto-approve reviewer.' },
       { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
