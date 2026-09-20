@@ -129,6 +129,23 @@ describe('FederatedStateStore', () => {
     expect((await harnessOnly.read(session)).selected).toMatchObject({ harness: 'claude', mode: 'default' })
   })
 
+  it('seeds a fresh Session from the remembered-selection seed', async () => {
+    const cwd = await workspace()
+    const session = testSession(cwd, 'state-seeded')
+    const store = new FederatedStateStore(
+      '.federated',
+      { harness: 'dsh', mode: 'default' },
+      undefined,
+      () => ({ harness: 'codex', mode: 'plan', model: 'gpt-6-astra', effort: 'high' }),
+    )
+    expect((await store.read(session)).selected).toEqual({
+      harness: 'codex',
+      mode: 'plan',
+      model: 'gpt-6-astra',
+      effort: 'high',
+    })
+  })
+
   it('flags a handoff on route changes and clears it after a completed turn', async () => {
     const cwd = await workspace()
     const session = testSession(cwd, 'state-handoff-flag')

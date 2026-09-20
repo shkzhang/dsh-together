@@ -16,6 +16,7 @@ import css from './AutoApprovePanel.module.css'
 interface AutoApproveSettings {
   readonly enabled: boolean
   readonly network: boolean
+  readonly defaultSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   readonly provider: string
   readonly model: string
   readonly systemPrompt: string
@@ -30,6 +31,7 @@ interface AutoApproveSettings {
 interface Draft {
   enabled: boolean
   network: boolean
+  defaultSandbox: string
   provider: string
   model: string
   systemPrompt: string
@@ -44,6 +46,7 @@ function draftOf(settings: AutoApproveSettings): Draft {
   return {
     enabled: settings.enabled,
     network: settings.network,
+    defaultSandbox: settings.defaultSandbox ?? '',
     provider: settings.provider,
     model: settings.model,
     systemPrompt: settings.systemPrompt,
@@ -161,6 +164,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           body: JSON.stringify({
             enabled: draft.enabled,
             network: draft.network,
+            ...(draft.defaultSandbox === '' ? {} : { defaultSandbox: draft.defaultSandbox }),
             provider: draft.provider,
             model: draft.model,
             systemPrompt: draft.systemPrompt,
@@ -196,6 +200,24 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
     <div className={css.panel}>
       <section className={css.card}>
         <h3 className={css.cardTitle}>{t('perm.sandbox.title')}</h3>
+        <p className={css.hint}>{t('perm.sandbox.hint')}</p>
+        <div className={css.cardRow}>
+          <label className={css.fieldLabel} htmlFor="federated-default-sandbox">
+            {t('perm.sandbox.default')}
+          </label>
+          <select
+            id="federated-default-sandbox"
+            className={css.fieldSelect}
+            value={draft.defaultSandbox}
+            disabled={busy}
+            onChange={event => { update('defaultSandbox', event.target.value) }}
+          >
+            <option value="">{t('perm.sandbox.option.follow')}</option>
+            <option value="read-only">{t('perm.sandbox.option.readOnly')}</option>
+            <option value="workspace-write">{t('perm.sandbox.option.workspaceWrite')}</option>
+            <option value="danger-full-access">{t('perm.sandbox.option.fullAccess')}</option>
+          </select>
+        </div>
         <div className={css.toggle}>
           <Switch
             checked={draft.network}

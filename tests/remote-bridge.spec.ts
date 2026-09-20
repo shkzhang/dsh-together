@@ -7,6 +7,7 @@ import {
   readRemoteBridgeSettings,
   remoteBridgeSettingsPath,
   remoteWorkspaceBridge,
+  seedSelectionFrom,
   writeRemoteBridgeSettings,
 } from '../src/remote-bridge.ts'
 
@@ -78,5 +79,68 @@ describe('runtime remote detection', () => {
   it('passes remoteMcp into the provider request when the bridge service offers it', async () => {
     const runtime = await import('../src/runtime.ts')
     expect(typeof runtime.FederatedHarnessRuntime).toBe('function')
+  })
+})
+
+describe('seedSelectionFrom', () => {
+  const defaults = { harness: 'dsh' as const, mode: 'default' as const }
+
+  it('seeds from the remembered last selection over the static defaults', () => {
+    expect(seedSelectionFrom({
+      dshRemoteMode: 'native',
+      lastSelection: { harness: 'codex', mode: 'plan', model: 'gpt-6-astra', effort: 'high' },
+    }, defaults)).toEqual({ harness: 'codex', mode: 'plan', model: 'gpt-6-astra', effort: 'high' })
+  })
+
+  it('falls back to the static defaults when remembering is off', () => {
+    expect(seedSelectionFrom({
+      dshRemoteMode: 'native',
+      rememberSelection: false,
+      lastSelection: { harness: 'codex', mode: 'plan', model: 'gpt-6-astra' },
+    }, defaults)).toEqual(defaults)
+  })
+
+  it('fills a missing model from the per-harness panel default', () => {
+    expect(seedSelectionFrom({
+      dshRemoteMode: 'native',
+      lastSelection: { harness: 'claude', mode: 'default' },
+      defaults: { claude: { model: 'claude-first', effort: 'high' } },
+    }, defaults)).toEqual({ harness: 'claude', mode: 'default', model: 'claude-first', effort: 'high' })
+    expect(seedSelectionFrom({
+      dshRemoteMode: 'native',
+      defaults: { codex: { model: 'gpt-6-astra' } },
+    }, defaults)).toEqual({ harness: 'dsh', mode: 'default' })
+  })
+
+  it('keeps a last-selection effort when the panel default has none', () => {
+    expect(seedSelectionFrom({
+      dshRemoteMode: 'native',
+      lastSelection: { harness: 'claude', mode: 'default', effort: 'high' },
+      defaults: { claude: { model: 'claude-first' } },
+    }, defaults)).toEqual({ harness: 'claude', mode: 'default', model: 'claude-first', effort: 'high' })
+  })
+})
+
+describe('lastSelection persistence', () => {
+  it('round-trips a stored selection and drops a malformed one', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fh-bridge-'))
+    roots.push(root)
+    const path = join(root, 'federated-harness', 'settings.json')
+    mkdirSync(join(root, 'federated-harness'), { recursive: true })
+    writeFileSync(path, JSON.stringify({
+      dshRemoteMode: 'native',
+      rememberSelection: true,
+      lastSelection: { harness: 'zcode', mode: 'plan', model: 'glm-5.3' },
+    }), 'utf8')
+    expect(readRemoteBridgeSettings(path)).toEqual({
+      dshRemoteMode: 'native',
+      rememberSelection: true,
+      lastSelection: { harness: 'zcode', mode: 'plan', model: 'glm-5.3' },
+    })
+    writeFileSync(path, JSON.stringify({
+      dshRemoteMode: 'native',
+      lastSelection: { harness: 'not-a-harness', mode: 'plan' },
+    }), 'utf8')
+    expect(readRemoteBridgeSettings(path).lastSelection).toBeUndefined()
   })
 })

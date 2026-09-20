@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -12,6 +12,7 @@ import type {
   HarnessModelInfo,
   HarnessTurnRequest,
   HarnessTurnResult,
+  RemoteMcpInjection,
 } from '../contracts.ts'
 import { zcodePermissionModeFor } from '../permissions.ts'
 import {
@@ -201,6 +202,56 @@ export function resolveZcodeBinary(config: Pick<ZcodeProviderConfig, 'binary'> =
   )
 }
 
+/** Server id the remote-workspace MCP server is registered under. */
+export const ZCODE_REMOTE_MCP_ID = 'dsh-remote-ssh'
+
+/**
+ * Register the remote-workspace MCP server (方案2) in the workspace-scope
+ * config ZCode sessions auto-connect. ZCode exposes no per-turn MCP seam: each
+ * session reads `<cwd>/.zcode/config.json` (strict schema — unknown keys drop a
+ * server) when it starts, so the document is merged idempotently before
+ * `session/create`. Creating the `.zcode` file would shadow a same-scope
+ * `.agents/mcp.json`, so when nothing is registered yet those servers are
+ * carried over into the merged document.
+ * @param cwd - the mirror workspace the turn runs in.
+ * @param mcp - launch line of the dsh-remote-ssh MCP server.
+ */
+export async function writeZcodeWorkspaceMcp(cwd: string, mcp: RemoteMcpInjection): Promise<void> {
+  const dir = join(cwd, '.zcode')
+  const path = join(dir, 'config.json')
+  let document: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+    document = object(parsed) ?? {}
+  } catch {
+    // Absent or corrupt file: the merge below creates a fresh document.
+  }
+  const mcpNode = object(document['mcp'])
+  const servers: Record<string, unknown> = { ...(object(mcpNode?.['servers']) ?? {}) }
+  if (Object.keys(servers).length === 0 && !existsSync(path)) {
+    const agentsPath = join(cwd, '.agents', 'mcp.json')
+    if (existsSync(agentsPath)) {
+      try {
+        const agents = object(JSON.parse(await readFile(agentsPath, 'utf8')))
+        const carried = object(agents?.['mcpServers'])
+        if (carried !== undefined) Object.assign(servers, carried)
+      } catch {
+        // The fallback file is unreadable; leaving it out keeps the merge valid.
+      }
+    }
+  }
+  servers[ZCODE_REMOTE_MCP_ID] = { type: 'stdio', command: mcp.command, args: [...mcp.args] }
+  document['mcp'] = { ...mcpNode, servers }
+  const text = `${JSON.stringify(document, null, 2)}\n`
+  try {
+    if (await readFile(path, 'utf8') === text) return
+  } catch {
+    // Absent file: fall through and write it.
+  }
+  await mkdir(dir, { recursive: true })
+  await writeFile(path, text, 'utf8')
+}
+
 export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessProviderInfo {
   return {
     id: 'zcode',
@@ -208,7 +259,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
     transport: 'managed-cli',
     capabilities: [
       { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are resumed through the app-server protocol on later DSH turns.' },
-      { id: 'remote-exec', availability: 'conditional', detail: 'ZCode loads MCP servers from its own configuration; add the dsh-remote-ssh server (node <plugin>/lib/mcp-server.js <mirror>) natively to reach remote workspaces.' },
+      { id: 'remote-exec', availability: 'conditional', detail: 'A turn in a dsh-remote-ssh mirror workspace registers the remote MCP server in the workspace `.zcode/config.json` before the session starts, so ZCode auto-connects it (tools `mcp__dsh-remote-ssh__remote_*`). A session created before the registration picks it up on its next session in that workspace.' },
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },
       { id: 'approvals', availability: 'bridged', detail: 'A workspace-write Session runs ZCode in its edit mode so routine workspace work asks nothing; the asks that remain — risky operations the product still flags — round-trip through the DSH approval UI, audit log, and auto-approve reviewer.' },
       { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
@@ -815,6 +866,13 @@ export class ZcodeManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    // Remote-workspace turns register the dsh-remote-ssh MCP server (方案2) in
+    // the workspace config before the session starts: ZCode sessions read it
+    // at creation, so a resumed session only needs the file to already hold
+    // the entry, which the first turn in this workspace wrote.
+    if (request.remoteMcp !== undefined) {
+      await writeZcodeWorkspaceMcp(request.cwd, request.remoteMcp)
+    }
     const client = await this.ensureClient(request.cwd)
     const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
     let sessionId = request.binding?.nativeSessionId

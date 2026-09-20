@@ -24,6 +24,22 @@ export interface HarnessDefaults {
   readonly effort?: string
 }
 
+/** One user selection as it was last committed in any Session. */
+export interface LastHarnessSelection {
+  readonly harness: 'dsh' | 'codex' | 'claude' | 'zcode'
+  readonly mode: 'default' | 'plan'
+  readonly model?: string
+  readonly effort?: string
+}
+
+/** Selection a brand-new Session starts with. */
+export interface SeededSelection {
+  readonly harness: 'dsh' | 'codex' | 'claude' | 'zcode'
+  readonly mode: 'default' | 'plan'
+  readonly model?: string
+  readonly effort?: string
+}
+
 /** The stored settings shape; unknown fields survive a round-trip. */
 export interface RemoteBridgeSettings {
   /** How DSH's own sessions operate remote workspaces. */
@@ -32,6 +48,10 @@ export interface RemoteBridgeSettings {
   readonly disabled?: Readonly<Record<string, boolean>>
   /** Per-harness starting model/effort (host reload applies). */
   readonly defaults?: Readonly<Record<string, HarnessDefaults>>
+  /** Whether new conversations preselect the last committed selection. */
+  readonly rememberSelection?: boolean
+  /** Last selection any Session committed; seeds new conversations when remembered. */
+  readonly lastSelection?: Readonly<LastHarnessSelection>
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
@@ -59,17 +79,73 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
     if (parsed === null || typeof parsed !== 'object') return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
     const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
+    const remember = (parsed as { rememberSelection?: unknown }).rememberSelection
+    const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
+      ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
       ...(typeof (parsed as { disabled?: unknown }).disabled === 'object' && (parsed as { disabled: object }).disabled !== null
         ? { disabled: (parsed as { disabled: Record<string, boolean> }).disabled }
         : {}),
       ...(typeof (parsed as { defaults?: unknown }).defaults === 'object' && (parsed as { defaults: object }).defaults !== null
         ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
         : {}),
+      ...(lastSelection === undefined ? {} : { lastSelection }),
     }
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
+  }
+}
+
+function isHarnessId(value: unknown): value is LastHarnessSelection['harness'] {
+  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
+}
+
+function isMode(value: unknown): value is LastHarnessSelection['mode'] {
+  return value === 'default' || value === 'plan'
+}
+
+/** Validate one stored selection; a malformed record reads as absent. */
+function parseLastSelection(value: unknown): LastHarnessSelection | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  if (!isHarnessId(input.harness) || !isMode(input.mode)) return undefined
+  return {
+    harness: input.harness,
+    mode: input.mode,
+    ...(typeof input.model === 'string' && input.model.length > 0 ? { model: input.model } : {}),
+    ...(typeof input.effort === 'string' && input.effort.length > 0 ? { effort: input.effort } : {}),
+  }
+}
+
+/**
+ * Selection a brand-new Session starts with: the remembered last selection
+ * when remembering is on, else the Bundle's new-conversation default. A model
+ * or effort the chosen route does not carry itself falls back to the
+ * per-harness panel default before staying unset.
+ * @param settings - stored settings document.
+ * @param defaults - Bundle-configured new-conversation default.
+ * @returns the selection every fresh Session state and the projection seed with.
+ */
+export function seedSelectionFrom(
+  settings: RemoteBridgeSettings,
+  defaults: SeededSelection,
+): SeededSelection {
+  const last = settings.rememberSelection === false ? undefined : settings.lastSelection
+  const base: SeededSelection = last === undefined
+    ? defaults
+    : {
+        harness: last.harness,
+        mode: last.mode,
+        ...(last.model === undefined ? {} : { model: last.model }),
+        ...(last.effort === undefined ? {} : { effort: last.effort }),
+      }
+  if (base.model !== undefined) return base
+  const panel = settings.defaults?.[base.harness]
+  return {
+    ...base,
+    ...(panel?.model === undefined ? {} : { model: panel.model }),
+    ...(base.effort === undefined && panel?.effort !== undefined ? { effort: panel.effort } : {}),
   }
 }
 

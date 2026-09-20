@@ -190,6 +190,12 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
           ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: body.disabled ?? current.disabled }),
           ...(body.defaults === undefined && current.defaults === undefined ? {} : { defaults: body.defaults ?? current.defaults }),
+          ...(body.rememberSelection === undefined && current.rememberSelection === undefined
+            ? {}
+            : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
+          // `lastSelection` is written by the runtime when a selection commits;
+          // a panel save must not drop the recorded selection.
+          ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
         }
         writeRemoteBridgeSettings(saved)
         json(response, 200, saved)

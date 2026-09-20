@@ -401,8 +401,12 @@ export class CodexManagedProvider implements HarnessProvider {
       status: 'reconnect',
       detail: `Codex stream lost; resuming thread ${binding.nativeSessionId}`,
     })
+    // The reconnected app-server must keep the remote-workspace MCP server
+    // (方案2): without the same `-c` overrides the resumed thread would lose
+    // every remote tool mid-conversation.
+    const mcpArgv = request.remoteMcp === undefined ? [] : codexMcpOverrides(request.remoteMcp)
     const child = this.ctx.subprocess.spawn({
-      argv: codexArgv(),
+      argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,

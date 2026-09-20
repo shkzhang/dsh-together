@@ -16,7 +16,7 @@ import {
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
-import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
+import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, writeZcodeWorkspaceMcp, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
 import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
@@ -997,4 +997,65 @@ describe('zcode app-server protocol reducers', () => {
     expect(seen).toEqual(['failed:sess_a:model unreachable'])
   })
 
+})
+
+describe('writeZcodeWorkspaceMcp', () => {
+  it('creates the workspace .zcode/config.json with the remote server, idempotently', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'zcode-mcp-'))
+    try {
+      await writeZcodeWorkspaceMcp(cwd, { command: '/usr/bin/node', args: ['/srv/mcp-server.js', cwd] })
+      const first: unknown = JSON.parse(await readFile(join(cwd, '.zcode', 'config.json'), 'utf8'))
+      expect(first).toEqual({
+        mcp: { servers: { 'dsh-remote-ssh': { type: 'stdio', command: '/usr/bin/node', args: ['/srv/mcp-server.js', cwd] } } },
+      })
+      await writeZcodeWorkspaceMcp(cwd, { command: '/usr/bin/node', args: ['/srv/mcp-server.js', cwd] })
+      const second: unknown = JSON.parse(await readFile(join(cwd, '.zcode', 'config.json'), 'utf8'))
+      expect(second).toEqual(first)
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('merges into an existing document and carries a same-scope .agents/mcp.json forward', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'zcode-mcp-'))
+    try {
+      await mkdir(join(cwd, '.zcode'))
+      await writeFile(join(cwd, '.zcode', 'config.json'), JSON.stringify({
+        ui: { locale: 'zh-CN' },
+        mcp: { servers: { existing: { type: 'stdio', command: 'npx', args: ['-y', 'srv'] } } },
+      }))
+      await mkdir(join(cwd, '.agents'))
+      await writeFile(join(cwd, '.agents', 'mcp.json'), JSON.stringify({
+        mcpServers: { legacy: { command: 'node', args: ['legacy.js'] } },
+      }))
+      // The existing .zcode document already holds a server, so the fallback
+      // file stays where it was and only the remote entry is added.
+      await writeZcodeWorkspaceMcp(cwd, { command: 'node', args: ['mcp.js', cwd] })
+      const merged = JSON.parse(await readFile(join(cwd, '.zcode', 'config.json'), 'utf8')) as {
+        ui: unknown
+        mcp: { servers: Record<string, unknown> }
+      }
+      expect(Object.keys(merged.mcp.servers).sort()).toEqual(['dsh-remote-ssh', 'existing'])
+      expect(merged.ui).toEqual({ locale: 'zh-CN' })
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('carries a same-scope .agents/mcp.json forward when creating the .zcode document', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'zcode-mcp-'))
+    try {
+      await mkdir(join(cwd, '.agents'))
+      await writeFile(join(cwd, '.agents', 'mcp.json'), JSON.stringify({
+        mcpServers: { legacy: { command: 'node', args: ['legacy.js'] } },
+      }))
+      await writeZcodeWorkspaceMcp(cwd, { command: 'node', args: ['mcp.js', cwd] })
+      const merged = JSON.parse(await readFile(join(cwd, '.zcode', 'config.json'), 'utf8')) as {
+        mcp: { servers: Record<string, unknown> }
+      }
+      expect(Object.keys(merged.mcp.servers).sort()).toEqual(['dsh-remote-ssh', 'legacy'])
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
 })

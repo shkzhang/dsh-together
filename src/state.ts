@@ -8,6 +8,7 @@ import type {
   HarnessBinding,
   HarnessId,
   HarnessMode,
+  HarnessSelection,
   NewConversationDefaults,
 } from './contracts.ts'
 
@@ -175,15 +176,19 @@ export class FederatedStateStore {
   private readonly cache = new Map<string, FederatedSessionState>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly defaults: NewConversationDefaults
+  /** Selection a Session without sidecar state starts with, beyond the static defaults. */
+  private readonly seedSelection: (() => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>) | undefined
 
   constructor(
     private readonly root: string,
     defaultsOrHarness: NewConversationDefaults | HarnessId,
     legacyMode?: HarnessMode,
+    seedSelection?: () => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>,
   ) {
     this.defaults = typeof defaultsOrHarness === 'string'
       ? { harness: defaultsOrHarness, mode: legacyMode ?? 'default' }
       : defaultsOrHarness
+    this.seedSelection = seedSelection
   }
 
   /** Return the path of the resumable state document for a Session. */
@@ -198,10 +203,21 @@ export class FederatedStateStore {
 
   private fresh(id: SessionId): FederatedSessionState {
     const now = new Date().toISOString()
+    // A seeded fresh state carries the remembered last selection, so a new
+    // conversation starts on the Harness, mode, and model the user last chose
+    // instead of the deployment's static default.
+    const seeded = this.seedSelection?.()
     return {
       schema: 'dsh.federated.state.v1',
       dshSessionId: String(id),
-      selected: { ...this.defaults },
+      selected: seeded === undefined
+        ? { ...this.defaults }
+        : {
+            harness: seeded.harness,
+            mode: seeded.mode,
+            ...(seeded.model === undefined ? {} : { model: seeded.model }),
+            ...(seeded.effort === undefined ? {} : { effort: seeded.effort }),
+          },
       bindings: {},
       updatedAt: now,
     }

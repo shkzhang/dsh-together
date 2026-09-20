@@ -14,6 +14,7 @@ import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } 
 import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
+import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
@@ -353,6 +354,23 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (resolved.newConversationDefaults.harness === 'zcode' && !resolved.zcode.enabled) {
     throw new Error('federated-harness: defaultHarness zcode requires zcode.enabled')
   }
+  // The panel's harness management writes into the settings document; the host
+  // applies it on load. A settings-disabled adapter unregisters like a
+  // config-disabled one, and a new-conversation default pointing at a disabled
+  // adapter falls back to DSH instead of failing every Session.
+  const bridge = readRemoteBridgeSettings()
+  const disabled = bridge.disabled ?? {}
+  const codexEnabled = resolved.codex.enabled && disabled.codex !== true
+  const claudeEnabled = resolved.claude.enabled && disabled.claude !== true
+  const zcodeEnabled = resolved.zcode.enabled && disabled.zcode !== true
+  const newConversationDefaults: NewConversationDefaults = {
+    harness: resolved.newConversationDefaults.harness === 'codex' && !codexEnabled
+      || resolved.newConversationDefaults.harness === 'claude' && !claudeEnabled
+      || resolved.newConversationDefaults.harness === 'zcode' && !zcodeEnabled
+      ? 'dsh'
+      : resolved.newConversationDefaults.harness,
+    mode: resolved.newConversationDefaults.mode,
+  }
   const catalog = new HarnessCatalog(resolved.modelProbeTtlMs)
   const autoApproveStore = new AutoApproveSettingsStore()
   void autoApproveStore.read().catch((error: unknown) => {
@@ -360,10 +378,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
   const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
-    newConversationDefaults: resolved.newConversationDefaults,
+    newConversationDefaults,
     maxHistoryMessages: resolved.maxHistoryMessages,
     autoApprovePresets: resolved.autoApprovePresets,
     network: () => autoApproveStore.snapshot()?.network ?? resolved.network,
+    defaultSandbox: () => autoApproveStore.snapshot()?.defaultSandbox,
+    seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     catalog,
   })
   // One reviewer answers asks for every route: the preset that names it is a
@@ -456,24 +476,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     )
   })
   const projectionProviders = [
-    ...(resolved.codex.enabled ? [codexProviderInfo(resolved.codex.provider.models, resolved.codex.provider.model)] : []),
-    ...(resolved.claude.enabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
-    ...(resolved.zcode.enabled ? [zcodeProviderInfo(resolved.zcode.provider.models)] : []),
+    ...(codexEnabled ? [codexProviderInfo(resolved.codex.provider.models, resolved.codex.provider.model)] : []),
+    ...(claudeEnabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
+    ...(zcodeEnabled ? [zcodeProviderInfo(resolved.zcode.provider.models)] : []),
   ]
   installFederatedHarnessProjection(ctx, {
-    selected: {
-      harness: resolved.newConversationDefaults.harness,
-      mode: resolved.newConversationDefaults.mode,
-      ...(resolved.newConversationDefaults.harness === 'codex' && resolved.codex.provider.model !== undefined
-        ? { model: resolved.codex.provider.model } : {}),
-      ...(resolved.newConversationDefaults.harness === 'claude' && resolved.claude.provider.model !== undefined
-        ? { model: resolved.claude.provider.model } : {}),
-    },
+    // The client's initial chip shows the same selection a fresh Session state
+    // would seed — the remembered last selection when remembering is on.
+    selected: seedSelectionFrom(bridge, newConversationDefaults),
   }, projectionProviders)
-  if (!resolved.codex.enabled && !resolved.claude.enabled && !resolved.zcode.enabled) return
+  if (!codexEnabled && !claudeEnabled && !zcodeEnabled) return
   ctx.inject(['subprocess'], (providerCtx) => {
     const providers = []
-    if (resolved.codex.enabled) {
+    if (codexEnabled) {
       const provider = new CodexManagedProvider(
         providerCtx,
         resolved.codex.provider,
@@ -481,7 +496,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }
-    if (resolved.claude.enabled) {
+    if (claudeEnabled) {
       const provider = new ClaudeManagedProvider(
         providerCtx,
         resolved.claude.provider,
@@ -489,7 +504,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }
-    if (resolved.zcode.enabled) {
+    if (zcodeEnabled) {
       // Registration follows the installed product, not just the config row:
       // a machine without the ZCode app keeps the Bundle usable and names the
       // missing core once, instead of failing every Session the router serves.

@@ -1,9 +1,9 @@
 /**
  * Harness management panel: per-product enablement, starting model/effort,
- * and install facts. Shape follows cc-switch / CodexPlusPlus's client
- * managers (one card per product, inline model picker), rendered with the
- * host's theme tokens. Enablement and defaults are deployment settings —
- * they apply when the host reloads, which the copy states.
+ * new-conversation selection memory, and install facts. One card per product
+ * with the enable Switch on the card head follows the shipped plugin-manager
+ * card pattern; enablement and defaults are deployment settings — they apply
+ * when the host reloads, which the copy states.
  * @module dsh-federated-harness/client/HarnessManagePanel
  */
 
@@ -24,6 +24,13 @@ interface BridgeSettings {
   readonly dshRemoteMode: 'native' | 'mcp'
   readonly disabled?: Readonly<Record<string, boolean>>
   readonly defaults?: Readonly<Record<string, HarnessDefaults>>
+  readonly rememberSelection?: boolean
+  readonly lastSelection?: {
+    readonly harness: string
+    readonly mode: string
+    readonly model?: string
+    readonly effort?: string
+  }
 }
 
 interface ProviderInfo {
@@ -40,7 +47,8 @@ const HARNESS_LABELS: Readonly<Record<string, string>> = {
 }
 
 /**
- * One management card per external harness plus install/model facts.
+ * One management card per external harness, plus the new-conversation memory
+ * card and install/model facts.
  * @param props - locale seat from the settings section.
  * @returns the rendered management panel.
  */
@@ -95,9 +103,16 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
     persist({ ...settings, defaults: { ...current, [id]: next } })
   }
 
+  const toggleRemember = (value: boolean) => {
+    persist({ ...settings, rememberSelection: value })
+  }
+
   const harnesses = providers.length > 0
     ? providers
     : ['codex', 'claude', 'zcode'].map(id => ({ id, label: HARNESS_LABELS[id] ?? id, installed: true, models: [] }))
+
+  const remember = settings.rememberSelection !== false
+  const last = settings.lastSelection
 
   return (
     <section className={css.panel}>
@@ -107,17 +122,17 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
         const enabled = !(settings.disabled?.[harness.id] ?? false)
         const model = settings.defaults?.[harness.id]?.model ?? ''
         return (
-          <div key={harness.id} className={css.card}>
-            <div className={css.row}>
+          <div key={harness.id} className={css.card} data-disabled={!enabled}>
+            <div className={css.cardHead}>
               <span className={css.cardTitle}>{HARNESS_LABELS[harness.id] ?? harness.label}</span>
               <Switch checked={enabled} disabled={!loaded || busy} label={t('manage.heading')} onChange={value => { toggleHarness(harness.id, value) }} />
             </div>
-            <div className={css.row}>
-              <label className={css.fieldLabel} htmlFor={`federated-default-model-${harassmentKey(harness.id)}`}>
+            <div className={css.cardRow}>
+              <label className={css.fieldLabel} htmlFor={`federated-default-model-${domKey(harness.id)}`}>
                 {t('manage.defaultModel')}
               </label>
               <select
-                id={`federated-default-model-${harassmentKey(harness.id)}`}
+                id={`federated-default-model-${domKey(harness.id)}`}
                 className={css.fieldSelect}
                 value={model}
                 disabled={!loaded || busy}
@@ -136,13 +151,44 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
           </div>
         )
       })}
+      <div className={css.card}>
+        <div className={css.cardHead}>
+          <span className={css.cardTitle}>{t('manage.memory.title')}</span>
+          <Switch checked={remember} disabled={!loaded || busy} label={t('manage.memory.title')} onChange={toggleRemember} />
+        </div>
+        <p className={css.hint}>{t('manage.memory.hint')}</p>
+        {last === undefined
+          ? null
+          : (
+            <div className={css.cardRow}>
+              <span className={css.fieldLabel}>{t('manage.memory.last')}</span>
+              <span className={css.lastSelection}>
+                {harnessLabelOf(last.harness, t)} · {modeLabelOf(last.mode, t)}
+                {last.model === undefined ? '' : ` · ${last.model}`}
+                {last.effort === undefined ? '' : ` · ${last.effort}`}
+              </span>
+            </div>
+          )}
+      </div>
       <p className={css.hint}>{t('manage.reloadNote')}</p>
     </section>
   )
 }
 
+function harnessLabelOf(id: string, t: PropsLocale<'federatedHarness'>['t']): string {
+  const key = `harness.${id}` as Parameters<typeof t>[0]
+  const label = t(key)
+  return label === key ? (HARNESS_LABELS[id] ?? id) : label
+}
+
+function modeLabelOf(mode: string, t: PropsLocale<'federatedHarness'>['t']): string {
+  const key = `mode.${mode}` as Parameters<typeof t>[0]
+  const label = t(key)
+  return label === key ? mode : label
+}
+
 /** DOM id safe spelling of a harness id. */
-function harassmentKey(id: string): string {
+function domKey(id: string): string {
   return id.replace(/[^a-z0-9-]/giu, '-')
 }
 

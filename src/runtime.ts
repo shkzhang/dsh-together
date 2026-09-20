@@ -19,6 +19,7 @@ import type {
   HarnessMode,
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessSelection,
   HarnessSteerSink,
   HarnessTurnImage,
   NewConversationDefaults,
@@ -30,6 +31,7 @@ import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
   type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
+import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
 import { FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -47,6 +49,12 @@ export interface FederatedHarnessRuntimeConfig {
   readonly autoApprovePresets?: readonly string[]
   /** Deployment default for "a sandboxed turn may reach the network". */
   readonly network?: () => boolean
+  /** Sandbox a Session without its own override runs external turns under. */
+  readonly defaultSandbox?: () => 'read-only' | 'workspace-write' | 'danger-full-access' | undefined
+  /** Selection a Session without sidecar state starts with. */
+  readonly seedSelection?: () => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>
+  /** Settings document the last selection is recorded to; default resolves `$DSH_HOME`. */
+  readonly remoteSettingsPath?: string
   /** Native model catalog used to validate one model and effort pair when it is available. */
   readonly catalog?: HarnessCatalog
 }
@@ -184,6 +192,8 @@ export class FederatedHarnessRuntime extends Service {
     this.state = new FederatedStateStore(
       config.handoffRoot,
       config.newConversationDefaults,
+      undefined,
+      config.seedSelection,
     )
     ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next))
     ctx.inject(['commands'], (commandCtx) => {
@@ -304,10 +314,39 @@ export class FederatedHarnessRuntime extends Service {
       && current.selected.effort === selectedEffort
       ? current
       : await this.state.select(agent.session, harness, mode, selectedModel, selectedEffort)
+    this.recordLastSelection(selected.selected)
     if (harness === 'dsh' && planMode !== undefined) {
       planMode.set(agent, mode === 'plan')
     }
     return selected
+  }
+
+  /**
+   * Persist the committed selection as the settings document's `lastSelection`,
+   * so a new conversation preselects the Harness, mode, and model the user last
+   * chose. Remembering is a settings toggle; a write failure must not fail the
+   * selection that already landed in the Session state.
+   */
+  private recordLastSelection(selected: FederatedSessionState['selected']): void {
+    const path = this.config.remoteSettingsPath
+    try {
+      const settings = readRemoteBridgeSettings(path)
+      if (settings.rememberSelection === false) return
+      writeRemoteBridgeSettings({
+        dshRemoteMode: settings.dshRemoteMode,
+        lastSelection: {
+          harness: selected.harness,
+          mode: selected.mode,
+          ...(selected.model === undefined ? {} : { model: selected.model }),
+          ...(selected.effort === undefined ? {} : { effort: selected.effort }),
+        },
+      }, path)
+    } catch (error: unknown) {
+      this.ctx.logger.debug(
+        'federated-harness: could not record the last selection: %s',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 
   /**
@@ -364,9 +403,15 @@ export class FederatedHarnessRuntime extends Service {
    */
   private permission(session: Agent['session']): HarnessPermission {
     const lookup = this.ctx as unknown as ServiceLookup
+    const defaults = permissionDefaultsFrom(lookup)
+    const sandbox = this.config.defaultSandbox?.()
+    // The panel's sandbox default overrides the deployment service value: it is
+    // the explicit per-deployment choice for external turns (read-only makes
+    // every external write an approval ask), while the service value is the
+    // generic fallback. A Session's own logged knob still overrides both.
     return readPermission(
       session,
-      permissionDefaultsFrom(lookup),
+      sandbox === undefined ? defaults : { ...defaults, sandbox },
       permissionPresetReaderFrom(lookup),
       this.config.autoApprovePresets,
     )

@@ -25,6 +25,7 @@ async function workspace(): Promise<string> {
 }
 
 async function mount(): Promise<Context> {
+  const root = await workspace()
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin((pluginCtx) => {
@@ -32,6 +33,8 @@ async function mount(): Promise<Context> {
       handoffRoot: '.federated',
       newConversationDefaults: { harness: 'dsh', mode: 'default' },
       maxHistoryMessages: 20,
+      // Selections recorded by tests stay inside the per-test workspace.
+      remoteSettingsPath: join(root, 'settings.json'),
     })
   })
   return ctx

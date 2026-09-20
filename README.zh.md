@@ -146,7 +146,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
 
-外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills、hooks 和 MCP 配置继续由产品负责；此 Bundle 不会复制或改写它们。
+外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills 和 hooks 继续由产品负责；此 Bundle 不会复制或改写它们。唯一的 MCP 例外是远程桥接：dsh-remote-ssh 镜像工作区内的轮次恒定携带远程 MCP 服务器——Codex 在包括恢复在内的每次拉起都通过 `-c mcp_servers.*` argv 覆盖注入，Claude Code 通过 SDK 的 `mcpServers` 选项注入，ZCode 在会话启动前合并写入 workspace 级 `.zcode/config.json` 由产品自动连接。
 
 轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 

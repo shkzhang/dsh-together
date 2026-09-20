@@ -27,6 +27,12 @@ export interface AutoApproveSettings {
   readonly enabled: boolean
   /** Whether a sandboxed turn may reach the network without asking. */
   readonly network: boolean
+  /**
+   * Sandbox a Session without its own override runs external turns under.
+   * Absent keeps the deployment default; `read-only` makes every external
+   * write an approval ask the reviewer or the user answers.
+   */
+  readonly defaultSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   /** Registered LLM provider route the review call runs on. */
   readonly provider: string
   /** Model the review call runs on. */
@@ -107,6 +113,9 @@ export function parseAutoApproveSettings(value: unknown): AutoApproveSettings {
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_AUTO_APPROVE_SETTINGS.enabled,
     network: typeof input.network === 'boolean' ? input.network : DEFAULT_AUTO_APPROVE_SETTINGS.network,
+    ...(input.defaultSandbox === 'read-only' || input.defaultSandbox === 'workspace-write' || input.defaultSandbox === 'danger-full-access'
+      ? { defaultSandbox: input.defaultSandbox }
+      : {}),
     provider: typeof input.provider === 'string' && input.provider.trim() !== ''
       ? input.provider.trim()
       : DEFAULT_AUTO_APPROVE_SETTINGS.provider,
