@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the process permission catalog Remote namespace and its forwarded
 // catalog-changed event key.
@@ -17,6 +18,7 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
 import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
+import { HandoffPanel } from './HandoffPanel.tsx'
 import { HarnessManagePanel } from './HarnessManagePanel.tsx'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
@@ -136,7 +138,7 @@ export function apply(ctx: ClientContext): void {
   // exists for every open Session and adds nothing of its own. The preset
   // label comes from the process permission catalog: the Session projection
   // carries only the current value.
-  ctx.inject(['slots', 'locale', 'remote', 'remote.permissionPresets'], scope => {
+  ctx.inject(['slots', 'locale', 'remote', 'remote.permissionPresets', 'sidebarRight'], scope => {
     let autoApproveLabel = ''
     /** @returns the configured label of the auto-approval preset, or '' when it contributes none. */
     const presetLabel = (): string => autoApproveLabel
@@ -161,7 +163,12 @@ export function apply(ctx: ClientContext): void {
       id: 'federated-harness-layers',
       order: 50,
       locale: NS,
-      inject: () => ({ presetLabel }),
+      inject: () => ({
+        presetLabel,
+        // Shared DSH tools land as sidebar opens; the seat exists per open
+        // Session, so the opener rides the same layers entry.
+        openResource: (address: string) => { scope.sidebarRight.openResource(address) },
+      }),
     }, FederatedLayers))
   })
   // The reviewer's settings join the settings sections beside Models.
@@ -177,11 +184,12 @@ export function apply(ctx: ClientContext): void {
   })
 }
 
-/** The federated settings section: remote-workspace surface first, then the reviewer panel. */
+/** The federated settings section: harness management, handoff, remote surface, then the reviewer panel. */
 function SettingsSection({ t }: PropsLocale<'federatedHarness'>) {
   return (
     <>
       <HarnessManagePanel t={t} />
+      <HandoffPanel t={t} />
       <RemoteBridgePanel t={t} />
       <AutoApprovePanel t={t} />
     </>

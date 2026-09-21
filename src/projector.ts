@@ -58,12 +58,19 @@ export interface DshTurnProjectorOptions {
   /**
    * Record the durable evidence that this Session's inbox claimed the message
    * for the running turn. Called immediately before each steering row lands, so
-   * the claim splice and the `user/message` it classifies land as one pair — the
-   * client reads the claim state at the row's own log position, and a later
+   * the claim splice and the `user/message` it classifies land as one pair —
+   * the client reads the claim state at the row's own log position, and a later
    * claim replaces the claimed set, so claiming at forward time would let a
    * second steering message unclaim a first one that is still withheld.
    */
   readonly claimSteer?: (message: UserMessage) => void
+  /**
+   * Let {@link DshTurnProjector.finish} close a turn whose only visible
+   * response is a settled tool call. The handoff summarization turn maps the
+   * whole process into one synthetic tool card and no assistant text, so its
+   * projector opts in; an ordinary product turn keeps the text requirement.
+   */
+  readonly toolOnlyFinish?: boolean
 }
 
 function json(value: unknown): string {
@@ -485,11 +492,11 @@ export class DshTurnProjector {
   /** Close the last complete step after a successful provider turn. */
   finish(): void {
     // Facts held behind an open call still belong to this turn, and settling
-    // them can open further calls of its own.
+    // them can open further calls of their own.
     this.requireSettledCalls()
     this.drainWithheld()
     this.requireSettledCalls()
-    if (!this.visibleResponse) {
+    if (!this.visibleResponse && !this.options.toolOnlyFinish) {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
     this.publishStep()

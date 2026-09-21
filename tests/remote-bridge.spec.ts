@@ -73,7 +73,7 @@ describe('remoteWorkspaceBridge', () => {
 describe('codex MCP argv overrides', () => {
   it('renders the server as TOML -c overrides with a JSON array argv', async () => {
     const { codexMcpOverrides } = await import('../src/providers/codex.ts')
-    const overrides = codexMcpOverrides({ command: '/usr/bin/node', args: ['/p/lib/mcp-server.js', '/mirror'] })
+    const overrides = codexMcpOverrides('dsh_remote_ssh', { command: '/usr/bin/node', args: ['/p/lib/mcp-server.js', '/mirror'] })
     expect(overrides).toEqual([
       '-c', 'mcp_servers.dsh_remote_ssh.command="/usr/bin/node"',
       '-c', 'mcp_servers.dsh_remote_ssh.args=["/usr/bin/node","/p/lib/mcp-server.js","/mirror"]',
@@ -82,7 +82,7 @@ describe('codex MCP argv overrides', () => {
 
   it('carries Electron Node mode into the MCP server environment', async () => {
     const { codexMcpOverrides } = await import('../src/providers/codex.ts')
-    expect(codexMcpOverrides({
+    expect(codexMcpOverrides('dsh_remote_ssh', {
       command: '/Applications/DSH Desktop Beta Helper',
       args: ['/p/lib/mcp-server.js', '/mirror'],
       env: { ELECTRON_RUN_AS_NODE: '1' },

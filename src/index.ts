@@ -4,6 +4,8 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -13,6 +15,8 @@ import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults 
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
+import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
+import { materializeUnifiedSkill } from './federated-mcp.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
@@ -199,6 +203,21 @@ export interface Config {
    * Defaults to false: every route asks DSH before a network call.
    */
   readonly network?: boolean
+  /**
+   * Handoff strategy and bounds. `mode` picks the envelope carrier
+   * (`auto` walks notes → summary → digest); the numeric fields bound every
+   * carrier so a handoff cannot grow or stall with conversation length.
+   */
+  readonly handoff?: {
+    readonly mode?: HandoffMode
+    readonly summaryBudgetTokens?: number
+    readonly summaryTurnTimeoutMs?: number
+    readonly notesFreshnessMs?: number
+    readonly transcriptTailKiB?: number
+    readonly envelopeCapKiB?: number
+    /** Materialize the unified skill into each harness's skills directory. */
+    readonly injectUnifiedSkill?: boolean
+  }
   /** Codex product settings. */
   readonly codex?: CodexConfig
   /** Claude Code product settings. */
@@ -260,6 +279,15 @@ export const Config: z<Config> = z.object({
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   network: z.boolean().default(false),
+  handoff: z.object({
+    mode: z.union(['auto', 'summary', 'notes', 'minimal'] as const),
+    summaryBudgetTokens: z.number().step(1).min(256).max(65536),
+    summaryTurnTimeoutMs: z.number().step(1).min(1000).max(MAX_TIMER_DELAY_MS),
+    notesFreshnessMs: z.number().step(1).min(1000).max(MAX_TIMER_DELAY_MS),
+    transcriptTailKiB: z.number().step(1).min(16).max(4096),
+    envelopeCapKiB: z.number().step(1).min(32).max(2048),
+    injectUnifiedSkill: z.boolean(),
+  }),
   codex: codexSchema,
   claude: claudeSchema,
   zcode: zcodeSchema,
@@ -274,6 +302,11 @@ interface ResolvedConfig {
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
   readonly network: boolean
+  readonly handoff: {
+    readonly mode: HandoffMode
+    readonly limits: HandoffLimits
+    readonly injectUnifiedSkill: boolean
+  }
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
   readonly zcode: { readonly enabled: boolean; readonly provider: ZcodeProviderConfig }
@@ -296,6 +329,20 @@ function resolveConfig(config: Config): ResolvedConfig {
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     network: config.network ?? false,
+    handoff: {
+      mode: config.handoff?.mode ?? 'auto',
+      limits: {
+        summaryBudgetTokens: Math.min(
+          config.handoff?.summaryBudgetTokens ?? DEFAULT_HANDOFF_LIMITS.summaryBudgetTokens,
+          DEFAULT_HANDOFF_LIMITS.summaryBudgetTokens,
+        ),
+        summaryTurnTimeoutMs: config.handoff?.summaryTurnTimeoutMs ?? DEFAULT_HANDOFF_LIMITS.summaryTurnTimeoutMs,
+        notesFreshnessMs: config.handoff?.notesFreshnessMs ?? DEFAULT_HANDOFF_LIMITS.notesFreshnessMs,
+        transcriptTailKiB: config.handoff?.transcriptTailKiB ?? DEFAULT_HANDOFF_LIMITS.transcriptTailKiB,
+        envelopeCapKiB: config.handoff?.envelopeCapKiB ?? DEFAULT_HANDOFF_LIMITS.envelopeCapKiB,
+      },
+      injectUnifiedSkill: config.handoff?.injectUnifiedSkill ?? true,
+    },
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
@@ -380,12 +427,49 @@ export function apply(ctx: Context, config: Config = {}): void {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
     maxHistoryMessages: resolved.maxHistoryMessages,
+    handoffMode: resolved.handoff.mode,
+    handoffLimits: resolved.handoff.limits,
     autoApprovePresets: resolved.autoApprovePresets,
     network: () => autoApproveStore.snapshot()?.network ?? resolved.network,
     defaultSandbox: () => autoApproveStore.snapshot()?.defaultSandbox,
     seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     catalog,
   })
+  // The unified skill materializes into each enabled harness's own skills
+  // directory (never the workspace): managed-marker policy means a foreign
+  // file at the same path wins and the conflict is only logged. Homes follow
+  // each product's resolution, so an isolated CODEX_HOME / CLAUDE_CONFIG_DIR /
+  // HOME keeps the write inside that isolation.
+  if (resolved.handoff.injectUnifiedSkill && (codexEnabled || claudeEnabled || zcodeEnabled)) {
+    const skillRelative = join('dsh-federated-handoff', 'SKILL.md')
+    const skillTargets = [
+      ...(codexEnabled
+        ? [join(resolved.codex.provider.home ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'skills', skillRelative)]
+        : []),
+      ...(claudeEnabled
+        ? [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'skills', skillRelative)]
+        : []),
+      ...(zcodeEnabled ? [join(homedir(), '.agents', 'skills', skillRelative)] : []),
+    ]
+    for (const target of skillTargets) {
+      void materializeUnifiedSkill(target)
+        .then(outcome => {
+          if (outcome === 'foreign') {
+            ctx.logger.warn(
+              'federated-harness: a foreign skill occupies %s; the unified skill stays unwritten',
+              target,
+            )
+          }
+        })
+        .catch((error: unknown) => {
+          ctx.logger.warn(
+            'federated-harness: could not materialize the unified skill at %s: %s',
+            target,
+            error instanceof Error ? error.message : String(error),
+          )
+        })
+    }
+  }
   // One reviewer answers asks for every route: the preset that names it is a
   // DSH Session fact, not a product one, so selecting it turns the same
   // pipeline on for DSH, Codex, and Claude Code alike.

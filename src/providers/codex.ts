@@ -150,20 +150,29 @@ function codexArgv(): string[] {
 }
 
 /**
- * Append `-c` config overrides that register the remote-workspace MCP server
- * (方案2). Codex parses each override value as TOML on its dotted key path, so
- * the server needs an underscore id, its argv rides as a TOML array string, and
- * launch environment entries use a TOML inline table.
+ * Append `-c` config overrides that register one MCP server for this turn
+ * (方案2 for the remote bridge, the federated surface for the handoff). Codex
+ * parses each override value as TOML on its dotted key path, so a server needs
+ * an underscore id, its argv rides as a TOML array string, and launch
+ * environment entries use a TOML inline table.
  */
-export function codexMcpOverrides(mcp: RemoteMcpInjection): string[] {
+export function codexMcpOverrides(id: string, mcp: RemoteMcpInjection): string[] {
   const json = JSON.stringify([mcp.command, ...mcp.args])
   const env = mcp.env === undefined
     ? undefined
     : `{${Object.entries(mcp.env).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
   return [
-    '-c', `mcp_servers.dsh_remote_ssh.command=${JSON.stringify(mcp.command)}`,
-    '-c', `mcp_servers.dsh_remote_ssh.args=${json}`,
-    ...(env === undefined ? [] : ['-c', `mcp_servers.dsh_remote_ssh.env=${env}`]),
+    '-c', `mcp_servers.${id}.command=${JSON.stringify(mcp.command)}`,
+    '-c', `mcp_servers.${id}.args=${json}`,
+    ...(env === undefined ? [] : ['-c', `mcp_servers.${id}.env=${env}`]),
+  ]
+}
+
+/** argv fragments registering every MCP server one turn carries. */
+function codexMcpArgv(request: HarnessTurnRequest): string[] {
+  return [
+    ...(request.remoteMcp === undefined ? [] : codexMcpOverrides('dsh_remote_ssh', request.remoteMcp)),
+    ...(request.federatedMcp === undefined ? [] : codexMcpOverrides('dsh_federated', request.federatedMcp)),
   ]
 }
 
@@ -292,7 +301,7 @@ export class CodexManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
-    const mcpArgv = request.remoteMcp === undefined ? [] : codexMcpOverrides(request.remoteMcp)
+    const mcpArgv = codexMcpArgv(request)
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
@@ -312,6 +321,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         clientVersion: codexDistribution().version,
+        ...(request.unifiedPrompt === undefined ? {} : { developerInstructions: request.unifiedPrompt }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         ...(request.binding === undefined ? {} : { binding: request.binding }),
@@ -416,7 +426,7 @@ export class CodexManagedProvider implements HarnessProvider {
     // The reconnected app-server must keep the remote-workspace MCP server
     // (方案2): without the same `-c` overrides the resumed thread would lose
     // every remote tool mid-conversation.
-    const mcpArgv = request.remoteMcp === undefined ? [] : codexMcpOverrides(request.remoteMcp)
+    const mcpArgv = codexMcpArgv(request)
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
@@ -436,6 +446,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         clientVersion: codexDistribution().version,
+        ...(request.unifiedPrompt === undefined ? {} : { developerInstructions: request.unifiedPrompt }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         binding,

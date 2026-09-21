@@ -201,6 +201,11 @@ export class FederatedStateStore {
     return join(resolveHandoffDirectory(cwd, this.root, id), 'dsh.handoff.v1.json')
   }
 
+  /** Directory holding one Session's handoff envelope, transcript, and notes. */
+  handoffDirectoryFor(cwd: string, id: SessionId): string {
+    return resolveHandoffDirectory(cwd, this.root, id)
+  }
+
   private fresh(id: SessionId): FederatedSessionState {
     const now = new Date().toISOString()
     // A seeded fresh state carries the remembered last selection, so a new

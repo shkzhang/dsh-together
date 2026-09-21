@@ -266,6 +266,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
       { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are resumed through the app-server protocol on later DSH turns.' },
       { id: 'remote-exec', availability: 'conditional', detail: 'A turn in a dsh-remote-ssh mirror workspace registers the remote MCP server in the workspace `.zcode/config.json` before the session starts, so ZCode auto-connects it (tools `mcp__dsh-remote-ssh__remote_*`). A session created before the registration picks it up on its next session in that workspace.' },
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },
+      { id: 'handoff-import', availability: 'native', detail: 'A turn that takes over the conversation imports the bounded handoff brief and unified rules through ZCode\'s native imported history, and the federated MCP server (context read, notes, shared DSH tools) attaches per session with session isolation.' },
       { id: 'approvals', availability: 'bridged', detail: 'A workspace-write Session runs ZCode in its edit mode so routine workspace work asks nothing; the asks that remain — risky operations the product still flags — round-trip through the DSH approval UI, audit log, and auto-approve reviewer.' },
       { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
       { id: 'live-text-stream', availability: 'native', detail: 'Assistant text and reasoning stream while the turn runs, and tool calls publish their cards and results as the product reports them.' },
@@ -880,13 +881,42 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
     const client = await this.ensureClient(request.cwd)
     const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
+    // Session-scoped federated MCP server (context read, notes, shared DSH
+    // tools): the create/resume params accept stdio servers with `isolation:
+    // 'session'`, so no workspace file needs to exist for it and nothing leaks
+    // into sessions the user runs themselves.
+    const federatedServers = request.federatedMcp === undefined ? [] : [{
+      name: 'dsh_federated',
+      command: request.federatedMcp.command,
+      args: [...request.federatedMcp.args],
+      env: Object.entries(request.federatedMcp.env ?? {}).map(([name, value]) => ({ name, value })),
+      isolation: 'session',
+    }]
     let sessionId = request.binding?.nativeSessionId
     if (sessionId !== undefined) {
-      await client.request('session/resume', { sessionId, workspace })
+      await client.request('session/resume', {
+        sessionId,
+        workspace,
+        ...(federatedServers.length === 0 ? {} : { mcpServers: federatedServers }),
+      })
     } else {
       const created = await client.request('session/create', {
         workspace,
         mode: zcodePermissionModeFor(request.permission, request.mode),
+        ...(federatedServers.length === 0 ? {} : { mcpServers: federatedServers }),
+        // ZCode has no system-prompt seam: the unified rules and the bounded
+        // handoff brief ride the session's imported history instead, which the
+        // product renders as native conversation rows.
+        ...(request.importHistory === undefined ? {} : {
+          importedHistory: {
+            source: 'claudeCode',
+            title: request.importHistory.title,
+            messages: request.importHistory.messages.map(message => ({
+              role: message.role,
+              content: message.content,
+            })),
+          },
+        }),
       })
       const session = created.session as Record<string, unknown> | undefined
       sessionId = text(session?.sessionId) ?? text(created.sessionId)

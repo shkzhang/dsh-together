@@ -18,6 +18,7 @@ import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
   writeRemoteBridgeSettings, type RemoteBridgeSettings,
 } from './remote-bridge.ts'
+import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -186,6 +187,14 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
           return
         }
         const current = readRemoteBridgeSettings()
+        // Panel posts carry one knob at a time; each merges into the stored
+        // value so a partial save never drops the other handoff fields.
+        const handoff = body.handoff === undefined
+          ? current.handoff
+          : { ...(current.handoff ?? {}), ...body.handoff }
+        const sharedTools = body.sharedTools === undefined
+          ? current.sharedTools
+          : { ...(current.sharedTools ?? {}), ...body.sharedTools }
         const saved: RemoteBridgeSettings = {
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
           ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: body.disabled ?? current.disabled }),
@@ -193,6 +202,8 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
           ...(body.rememberSelection === undefined && current.rememberSelection === undefined
             ? {}
             : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
+          ...(handoff === undefined ? {} : { handoff }),
+          ...(sharedTools === undefined ? {} : { sharedTools }),
           // `lastSelection` is written by the runtime when a selection commits;
           // a panel save must not drop the recorded selection.
           ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
@@ -202,6 +213,49 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       } catch (error: unknown) {
         json(response, 400, { error: error instanceof Error ? error.message : String(error) })
       }
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: '/federated-harness/api/shared-tools/open-file',
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method !== 'POST' && method !== 'PUT') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      try {
+        const body = await readBody(request) as { sessionId?: unknown; path?: unknown } | undefined
+        const sessionId = typeof body?.sessionId === 'string' && body.sessionId.length > 0 ? body.sessionId : undefined
+        const path = typeof body?.path === 'string' && body.path.trim().length > 0 ? body.path.trim() : undefined
+        if (sessionId === undefined || path === undefined) {
+          json(response, 400, { error: 'sessionId and path are required' })
+          return
+        }
+        recordOpenFile(sessionId, path)
+        json(response, 200, { queued: true })
+      } catch (error: unknown) {
+        json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: '/federated-harness/api/shared-tools/requests',
+    handler: (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method !== 'GET' && method !== 'HEAD') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      const url = new URL(request.url ?? '/federated-harness/api/shared-tools/requests', 'http://localhost')
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10)
+      if (sessionId === '') {
+        json(response, 400, { error: 'sessionId is required' })
+        return
+      }
+      json(response, 200, { requests: drainOpenFiles(sessionId, Number.isFinite(since) ? since : 0) })
     },
   }))
   disposers.push(webServer.register({

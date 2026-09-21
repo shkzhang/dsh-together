@@ -10,16 +10,19 @@ import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-cli
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ToolReviewLayer } from './ToolReviewLayer.tsx'
 import { PresetGlyphLayer, type PresetGlyphLayerInjected } from './PresetGlyphLayer.tsx'
+import { SharedToolOpener } from './SharedToolOpener.tsx'
 
-/** Props of the layer pair: the composer seat's Session share, the injected preset label, and the dictionary. */
+/** Props of the layer pair: the composer seat's Session share, the injected preset label and sidebar opener, and the dictionary. */
 export type FederatedLayersProps =
   PropsRuntime<'conversation.input.left'>
   & InjectFace<PresetGlyphLayerInjected>
   & PropsLocale<'federatedHarness'>
+  & { readonly openResource?: (address: string) => void }
 
 /**
- * Render both decoration layers.
- * @param props - the composer seat's Session share, the injected preset label, and the plugin dictionary.
+ * Render both decoration layers plus the shared-tool opener.
+ * @param props - the composer seat's Session share, the injected preset label
+ * and sidebar opener, and the plugin dictionary.
  * @returns the layers, which draw only inside rows DSH already rendered.
  */
 export function FederatedLayers(props: FederatedLayersProps) {
@@ -27,6 +30,9 @@ export function FederatedLayers(props: FederatedLayersProps) {
     <>
       <ToolReviewLayer {...props} />
       <PresetGlyphLayer {...props} />
+      {props.openResource === undefined ? null : (
+        <SharedToolOpener {...props} openResource={props.openResource} />
+      )}
     </>
   )
 }

@@ -1,4 +1,4 @@
-import { rm, mkdir, readFile } from 'node:fs/promises'
+import { rm, mkdir, readFile, copyFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -8,6 +8,13 @@ const lib = new URL('./lib/', root)
 
 await rm(lib, { recursive: true, force: true })
 await mkdir(new URL('./types/', lib), { recursive: true })
+
+// The federated MCP server ships as plain zero-dependency Node: harnesses
+// launch it directly, so it must not depend on the bundled plugin output.
+await copyFile(
+  fileURLToPath(new URL('./mcp-server/federated-mcp.mjs', root)),
+  fileURLToPath(new URL('./federated-mcp.js', lib)),
+)
 
 await new Promise((resolve, reject) => {
   const child = spawn(process.execPath, [

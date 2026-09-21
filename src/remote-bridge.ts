@@ -52,6 +52,17 @@ export interface RemoteBridgeSettings {
   readonly rememberSelection?: boolean
   /** Last selection any Session committed; seeds new conversations when remembered. */
   readonly lastSelection?: Readonly<LastHarnessSelection>
+  /** Handoff mode override; absent follows the deployment default. */
+  readonly handoff?: {
+    readonly mode?: 'auto' | 'summary' | 'notes' | 'minimal'
+    readonly summaryBudgetTokens?: number
+    readonly summaryTurnTimeoutMs?: number
+    readonly notesFreshnessMs?: number
+    readonly transcriptTailKiB?: number
+    readonly envelopeCapKiB?: number
+  }
+  /** Shareable DSH tools enabled for third-party harnesses, by tool id. */
+  readonly sharedTools?: Readonly<Record<string, boolean>>
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
@@ -81,6 +92,8 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
     const remember = (parsed as { rememberSelection?: unknown }).rememberSelection
     const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
+    const handoff = parseHandoffSettings((parsed as { handoff?: unknown }).handoff)
+    const sharedTools = parseSharedTools((parsed as { sharedTools?: unknown }).sharedTools)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
       ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
@@ -91,10 +104,48 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
         ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
         : {}),
       ...(lastSelection === undefined ? {} : { lastSelection }),
+      ...(handoff === undefined ? {} : { handoff }),
+      ...(sharedTools === undefined ? {} : { sharedTools }),
     }
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }
+}
+
+/** Validate the handoff override; a malformed record reads as absent. */
+function parseHandoffSettings(value: unknown): NonNullable<RemoteBridgeSettings['handoff']> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  const mode = input.mode
+  if (mode !== undefined && mode !== 'auto' && mode !== 'summary' && mode !== 'notes' && mode !== 'minimal') {
+    return undefined
+  }
+  const positive = (candidate: unknown): number | undefined =>
+    typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 ? candidate : undefined
+  const budget = positive(input.summaryBudgetTokens)
+  const timeout = positive(input.summaryTurnTimeoutMs)
+  const freshness = positive(input.notesFreshnessMs)
+  const tail = positive(input.transcriptTailKiB)
+  const cap = positive(input.envelopeCapKiB)
+  const handoff: NonNullable<RemoteBridgeSettings['handoff']> = {
+    ...(mode === undefined ? {} : { mode }),
+    ...(budget === undefined ? {} : { summaryBudgetTokens: budget }),
+    ...(timeout === undefined ? {} : { summaryTurnTimeoutMs: timeout }),
+    ...(freshness === undefined ? {} : { notesFreshnessMs: freshness }),
+    ...(tail === undefined ? {} : { transcriptTailKiB: tail }),
+    ...(cap === undefined ? {} : { envelopeCapKiB: cap }),
+  }
+  return Object.keys(handoff).length === 0 ? undefined : handoff
+}
+
+/** Validate the shared-tools map; malformed entries read as absent. */
+function parseSharedTools(value: unknown): Readonly<Record<string, boolean>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const enabled: Record<string, boolean> = {}
+  for (const [id, enabledValue] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof enabledValue === 'boolean') enabled[id] = enabledValue
+  }
+  return Object.keys(enabled).length === 0 ? undefined : enabled
 }
 
 function isHarnessId(value: unknown): value is LastHarnessSelection['harness'] {

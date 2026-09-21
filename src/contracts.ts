@@ -292,6 +292,31 @@ export interface HarnessTurnRequest {
    * their capability notes).
    */
   readonly remoteMcp?: RemoteMcpInjection
+  /**
+   * Federated MCP server (context read, notes, shared DSH tools) to inject
+   * into the product's tool surface this turn. Injected whenever the handoff
+   * mode carries handoff tools or a shared tool is enabled.
+   */
+  readonly federatedMcp?: RemoteMcpInjection
+  /**
+   * Unified handoff prompt fragment for this conversation. Providers with a
+   * system-prompt seam (Codex developer instructions, Claude Code preset
+   * append) inject it there; products without one carry it through
+   * {@link HarnessTurnRequest.importHistory} instead.
+   */
+  readonly unifiedPrompt?: string
+  /**
+   * Bounded conversation context to import natively while the product creates
+   * a fresh session for this turn. Products without an import seam ignore it
+   * and consume the envelope from the prompt instead.
+   */
+  readonly importHistory?: {
+    readonly title: string
+    readonly messages: readonly {
+      readonly role: 'user' | 'assistant'
+      readonly content: string
+    }[]
+  }
   /** Explicit reasoning effort selected in the Harness UI, if any. */
   readonly effort?: string
   /**

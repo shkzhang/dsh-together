@@ -26,6 +26,13 @@ export interface CodexProtocolConfig {
   /** Reasoning effort override applied to every turn of this thread. */
   readonly effort?: string
   /**
+   * Unified handoff prompt fragment carried as this thread's developer
+   * instructions (`thread/start` / `thread/resume` `developerInstructions`).
+   * Codex renders it as a developer-role contextual fragment, so it joins the
+   * conversation context instead of replacing the base prompt.
+   */
+  readonly developerInstructions?: string
+  /**
    * Version of the `@openai/codex` distribution behind this connection. The
    * `initialize` client info reports it, so the `originator` and User-Agent
    * the app-server derives match the official CLI's own.
@@ -738,6 +745,9 @@ export class CodexAppServerProtocol {
     this.transport.notify('initialized')
     await this.transport.flush()
     const binding = this.config.binding
+    const instructions = this.config.developerInstructions === undefined
+      ? {}
+      : { developerInstructions: this.config.developerInstructions }
     const response = binding === undefined
       ? await this.transport.request('thread/start', {
           cwd: this.config.cwd,
@@ -746,6 +756,7 @@ export class CodexAppServerProtocol {
           approvalsReviewer: 'user',
           sandbox: this.config.permission.sandbox,
           ...(this.config.model === undefined ? {} : { model: this.config.model }),
+          ...instructions,
         }, this.config.signal)
       : await this.transport.request('thread/resume', {
           threadId: binding.nativeSessionId,
@@ -755,6 +766,7 @@ export class CodexAppServerProtocol {
           approvalsReviewer: 'user',
           sandbox: this.config.permission.sandbox,
           ...(this.config.model === undefined ? {} : { model: this.config.model }),
+          ...instructions,
         }, this.config.signal)
     const thread = object(object(response, 'thread response').thread, 'thread')
     this.threadId = string(thread.id, 'thread id')

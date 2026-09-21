@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest'
+import { spawn } from 'node:child_process'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** The plain-JS server source: identical to what the build copies into lib/. */
+const SERVER = fileURLToPath(new URL('../mcp-server/federated-mcp.mjs', import.meta.url))
+
+interface Frame {
+  readonly id?: number
+  readonly method?: string
+  readonly params?: Record<string, unknown>
+  readonly result?: {
+    readonly tools?: { name: string }[]
+    readonly content?: { type: string; text: string }[]
+    readonly isError?: boolean
+    readonly protocolVersion?: string
+  }
+  readonly error?: { readonly message: string }
+}
+
+class Server {
+  private buffer = ''
+  private nextId = 1
+  private readonly pending = new Map<number, (frame: Frame) => void>()
+  constructor(private readonly child: ReturnType<typeof spawn>) {
+    child.stdout!.setEncoding('utf8')
+    child.stdout!.on('data', (chunk: string) => {
+      this.buffer += chunk
+      for (;;) {
+        const newline = this.buffer.indexOf('\n')
+        if (newline < 0) return
+        const line = this.buffer.slice(0, newline).trim()
+        this.buffer = this.buffer.slice(newline + 1)
+        if (line === '') continue
+        const frame = JSON.parse(line) as Frame
+        if (frame.id !== undefined && this.pending.has(frame.id)) {
+          this.pending.get(frame.id)!(frame)
+          this.pending.delete(frame.id)
+        }
+      }
+    })
+  }
+
+  request(method: string, params: Record<string, unknown> = {}): Promise<Frame> {
+    const id = this.nextId
+    this.nextId += 1
+    const reply = new Promise<Frame>(resolve => { this.pending.set(id, resolve) })
+    this.child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    return reply
+  }
+
+  stop(): void {
+    this.child.kill()
+  }
+}
+
+function launch(handoff: string, tools: string, env: Record<string, string> = {}): Promise<Server> {
+  const child = spawn(process.execPath, [SERVER, '--handoff', handoff, '--session', 'sess-test', '--tools', tools], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  return new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.stdin!.on('error', reject)
+    resolve(new Server(child))
+  })
+}
+
+async function tempWorkspace(): Promise<string> {
+  const directory = `/tmp/fh-mcp-server-${crypto.randomUUID()}`
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  return directory
+}
+
+describe('federated MCP server', () => {
+  it('lists only the tools named on its command line', async () => {
+    const server = await launch(await tempWorkspace(), 'dsh_context_read,dsh_notes_read')
+    try {
+      const listed = await server.request('tools/list')
+      expect(listed.result?.tools?.map(tool => tool.name)).toEqual(['dsh_context_read', 'dsh_notes_read'])
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('pages the transcript and names the envelope facts', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'transcript.md'), 'A'.repeat(1024) + '\nEND OF TRANSCRIPT\n', 'utf8')
+    await writeFile(join(directory, 'dsh.handoff.v2.json'), JSON.stringify({
+      schema: 'dsh.handoff.v2',
+      route: { from: 'dsh', to: 'codex', mode: 'default' },
+      handoff: { mode: 'summary', requestedMode: 'auto' },
+      transcript: { path: join(directory, 'transcript.md'), bytes: 4, sha256: 'x', truncated: false, lastSeq: 1 },
+    }), 'utf8')
+    const server = await launch(directory, 'dsh_context_read')
+    try {
+      const page = await server.request('tools/call', { name: 'dsh_context_read', arguments: { offset: 0, limit: 128 } })
+      const text = page.result?.content?.[0]?.text ?? ''
+      expect(text).toContain('"mode":"summary"')
+      expect(text).toContain('continue with offset 128')
+      const tail = await server.request('tools/call', { name: 'dsh_context_read', arguments: { offset: 10_000 } })
+      expect(tail.result?.content?.[0]?.text).toContain('past the end of the export')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('maintains the notes file with a hard cap', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_notes_read,dsh_notes_write')
+    try {
+      const empty = await server.request('tools/call', { name: 'dsh_notes_read', arguments: {} })
+      expect(empty.result?.content?.[0]?.text).toContain('no notes exist yet')
+      const written = await server.request('tools/call', {
+        name: 'dsh_notes_write',
+        arguments: { content: '# Notes\n- goal: ship' },
+      })
+      expect(written.result?.isError).toBeFalsy()
+      const oversized = await server.request('tools/call', {
+        name: 'dsh_notes_write',
+        arguments: { content: 'x'.repeat(70_000) },
+      })
+      expect(oversized.result?.isError).toBe(true)
+      expect(oversized.result?.content?.[0]?.text).toContain('capped')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('refuses the open-file tool without a web origin and answers ping', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_open_file')
+    try {
+      const refused = await server.request('tools/call', { name: 'dsh_open_file', arguments: { path: 'a.ts' } })
+      expect(refused.result?.isError).toBe(true)
+      expect(refused.result?.content?.[0]?.text).toContain('web origin is not configured')
+      expect((await server.request('ping')).error).toBeUndefined()
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+})

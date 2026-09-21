@@ -4,10 +4,11 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { join } from 'node:path'
+import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -22,12 +23,24 @@ import type {
   HarnessProviderInfo,
   HarnessSelection,
   HarnessSteerSink,
+  HarnessBinding,
   HarnessTurnImage,
   NewConversationDefaults,
   RemoteMcpInjection,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
-import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
+import {
+  createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2Prompt,
+  NOTES_FILE, readNotes, replaceHandoffFiles,
+  TRANSCRIPT_FILE, writeTranscriptExport,
+  type HandoffEnvelope, type HandoffLimits, type HandoffMode, type HandoffStrategy,
+} from './handoff-v2.ts'
+import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME } from './handoff-projector.ts'
+import {
+  CONTEXT_TOOL, federatedMcpLaunch, modeInjectsHandoffTools, NOTES_READ_TOOL,
+  NOTES_WRITE_TOOL, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
+} from './federated-mcp.ts'
+import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { DshTurnProjector } from './projector.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
@@ -47,6 +60,10 @@ export interface FederatedHarnessRuntimeConfig {
   readonly handoffRoot: string
   readonly newConversationDefaults: NewConversationDefaults
   readonly maxHistoryMessages: number
+  /** Deployment default handoff mode; the settings document may override. */
+  readonly handoffMode?: HandoffMode
+  /** Deployment handoff limits; the settings document may tighten them. */
+  readonly handoffLimits?: HandoffLimits
   /** Preset keys whose approvals the plugin's own reviewer answers. */
   readonly autoApprovePresets?: readonly string[]
   /** Deployment default for "a sandboxed turn may reach the network". */
@@ -110,6 +127,9 @@ export function lastProjectedNativeItem(
     const event = events[index]
     if (event === undefined) continue
     if (event.type === 'tool/call') {
+      // The handoff summarization card is a DSH-synthesized row: it names no
+      // native item, so the resume scan must not mistake it for one.
+      if (event.data.name === HANDOFF_TOOL_NAME) continue
       const callId = String(event.data.callId)
       if (callId.startsWith(`${harness}:`)) return callId.slice(harness.length + 1)
       continue
@@ -189,6 +209,17 @@ export class FederatedHarnessRuntime extends Service {
   private readonly catalog: HarnessCatalog | undefined
   /** Next frame revision per Agent: the stream contract counts across the lifecycle. */
   private readonly streamFrameRevisions = new WeakMap<Agent, number>()
+  /**
+   * Last prepared handoff per Session. A handoff whose target turn failed
+   * leaves no target binding, so the retry would re-summarize on the source
+   * harness; the memo reuses the envelope until the user's input, target, or
+   * mode actually changes. One entry per Session keeps the map bounded.
+   */
+  private readonly handoffMemo = new Map<string, {
+    readonly inputKey: string
+    readonly envelope: HandoffEnvelope
+    readonly prompt: string
+  }>()
 
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
     super(ctx, 'federatedHarness')
@@ -546,7 +577,6 @@ export class FederatedHarnessRuntime extends Service {
     const freshOnEmptySession = binding === undefined && priorHistory === 0
     const needsHandoff = !freshOnEmptySession
       && (state.handoffRequired === true || binding === undefined)
-    const path = this.state.handoffPathFor(cwd, payload.agent.session.id)
     const images = await this.collectImages(decision.messages, payload.signal)
     // Live frames ride the agent's scoped dispatcher: the stream event is
     // scope-routed, and a plain ctx.emit never reaches the session controller's
@@ -555,20 +585,58 @@ export class FederatedHarnessRuntime extends Service {
     // continuity, so a per-turn restart would break the stream every turn.
     let frameRevision = this.streamFrameRevisions.get(payload.agent) ?? 0
     const agentDispatch = agentEvents(this.ctx, payload.agent)
+    const emitFrame = (frame: AssistantStreamFrame): void => {
+      agentDispatch.emit('agent/assistant-stream', { frame })
+    }
+    const nextRevision = (): number => ++frameRevision
+    const limits = this.resolveHandoffLimits()
+    const requestedMode = this.resolveHandoffMode()
+    const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
+    // The federated MCP server (context read, notes, shared DSH tools) and the
+    // unified rules ride every external turn of a carrying mode, not only
+    // handoffs: the notes stay fresh exactly because the tools are present
+    // while one harness keeps serving the conversation.
+    const webOrigin = this.webOrigin()
+    const federatedMcp = federatedMcpLaunch({
+      handoffDirectory,
+      sessionId: String(payload.agent.session.id),
+      tools: this.federatedToolIds(requestedMode),
+      ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
+      electron: process.versions.electron !== undefined,
+    })
+    const unifiedPrompt = unifiedHandoffPrompt(modeInjectsHandoffTools(requestedMode))
+    // Preparing a handoff may run a summarization turn on the source harness
+    // first; it consumes steps of this same DSH turn, so it runs before the
+    // target's own projector exists and reports the step offset.
+    let handoff: { readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number } | undefined
+    if (needsHandoff) {
+      handoff = await this.prepareHandoff({
+        agent: payload.agent,
+        turn: payload.turn,
+        parentSignal: payload.signal,
+        state,
+        target: harness,
+        currentMessages: decision.messages,
+        limits,
+        requestedMode,
+        directory: handoffDirectory,
+        emitFrame,
+        nextRevision,
+        contextTool: federatedMcp?.tools.includes(CONTEXT_TOOL) === true,
+      })
+    }
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
-      payload.step,
+      payload.step + (handoff?.steps ?? 0),
       harness,
       // A product message that names no model — a synthetic notice, say — still
       // records the model the turn was asked for, so the reply keeps its own
       // brand rather than falling back to the Harness.
       state.selected.model ?? `${harness}:native`,
       {
-        emitFrame: frame => {
-          agentDispatch.emit('agent/assistant-stream', { frame })
-        },
-        nextRevision: () => ++frameRevision,
+        emitFrame,
+        nextRevision,
         // The client classifies a mid-turn `user/message` as steering only when
         // the durable log claims it for the running turn — an inbox splice
         // without the `canceled` outcome. Log that claim here, at the live
@@ -618,21 +686,25 @@ export class FederatedHarnessRuntime extends Service {
     })
     try {
       projector.begin(decision.messages)
-      let prompt: string
-      if (needsHandoff) {
-        const document = createHandoffDocument({
-          session: payload.agent.session,
-          state,
-          target: harness,
-          currentMessages: decision.messages,
-          providers: this.list(),
-          maxHistoryMessages: this.config.maxHistoryMessages,
-        })
-        await writeHandoff(path, document)
-        prompt = handoffPrompt(path, harness, state.selected.mode)
-      } else {
-        prompt = userMessageText(decision.messages)
-      }
+      const prompt = handoff === undefined ? userMessageText(decision.messages) : handoff.prompt
+      // ZCode has no system-prompt seam: on a handoff that creates its session,
+      // the unified rules and the brief ride the native imported history.
+      const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
+        ? {
+          title: `DSH handoff to ZCode (${handoff.envelope.handoff.mode})`,
+          messages: [{
+            role: 'user' as const,
+            content: [
+              unifiedPrompt,
+              '',
+              handoff.envelope.brief === undefined
+                ? 'No handoff brief was carried: page the shared transcript with the dsh_context_read tool before acting.'
+                : 'Handoff brief from the previous assistant:',
+              handoff.envelope.brief ?? '',
+            ].join('\n'),
+          }],
+        }
+        : undefined
       const result = await provider.runTurn({
         agent: payload.agent,
         dshSessionId: payload.agent.session.id,
@@ -640,6 +712,9 @@ export class FederatedHarnessRuntime extends Service {
         mode: state.selected.mode,
         permission,
         ...(remoteMcp === undefined ? {} : { remoteMcp }),
+        ...(federatedMcp === undefined ? {} : { federatedMcp }),
+        ...(importHistory === undefined ? {} : { importHistory }),
+        unifiedPrompt,
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         ...(rewrite?.turnId === undefined ? {} : { replacesTurnId: rewrite.turnId }),
@@ -648,7 +723,7 @@ export class FederatedHarnessRuntime extends Service {
         prompt,
         images,
         currentMessages: decision.messages,
-        ...(needsHandoff ? { handoffPath: path } : {}),
+        ...(needsHandoff ? { handoffPath: join(handoffDirectory, ENVELOPE_FILE) } : {}),
         ...(binding === undefined ? {} : { binding }),
         ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
         signal: payload.signal,
@@ -677,6 +752,293 @@ export class FederatedHarnessRuntime extends Service {
       // The next turn continues this Agent's frame-revision sequence.
       this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
+    }
+  }
+
+  /** Deployment handoff mode folded with the settings document's override. */
+  private resolveHandoffMode(): HandoffMode {
+    const stored = readRemoteBridgeSettings(this.config.remoteSettingsPath).handoff?.mode
+    return stored ?? this.config.handoffMode ?? 'auto'
+  }
+
+  /** Deployment handoff limits tightened by the settings document. */
+  private resolveHandoffLimits(): HandoffLimits {
+    const deployment = this.config.handoffLimits ?? DEFAULT_HANDOFF_LIMITS
+    const stored = readRemoteBridgeSettings(this.config.remoteSettingsPath).handoff
+    return {
+      summaryBudgetTokens: Math.min(
+        stored?.summaryBudgetTokens ?? deployment.summaryBudgetTokens,
+        deployment.summaryBudgetTokens,
+      ),
+      summaryTurnTimeoutMs: Math.min(
+        stored?.summaryTurnTimeoutMs ?? deployment.summaryTurnTimeoutMs,
+        deployment.summaryTurnTimeoutMs,
+      ),
+      notesFreshnessMs: stored?.notesFreshnessMs ?? deployment.notesFreshnessMs,
+      transcriptTailKiB: Math.min(
+        stored?.transcriptTailKiB ?? deployment.transcriptTailKiB,
+        deployment.transcriptTailKiB,
+      ),
+      envelopeCapKiB: Math.min(
+        stored?.envelopeCapKiB ?? deployment.envelopeCapKiB,
+        deployment.envelopeCapKiB,
+      ),
+    }
+  }
+
+  /**
+   * Tool ids the federated MCP server exposes this turn: the handoff tools
+   * while the mode carries them, plus every shared DSH tool the settings
+   * enabled.
+   */
+  private federatedToolIds(mode: HandoffMode): string[] {
+    const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    const tools = modeInjectsHandoffTools(mode)
+      ? [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL]
+      : []
+    for (const shared of SHARED_DSH_TOOLS) {
+      if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
+    }
+    return tools
+  }
+
+  /** Loopback origin of this host's web server, when one is listening. */
+  private webOrigin(): string | undefined {
+    const webServer = (this.ctx.get as unknown as (name: string) => unknown)('webServer') as
+      | { readonly port?: number }
+      | undefined
+    return typeof webServer?.port === 'number' ? `http://127.0.0.1:${String(webServer.port)}` : undefined
+  }
+
+  /**
+   * Prepare one handoff: resolve the strategy, let the source harness write
+   * the summary when the strategy is `summary`, and fall back to the
+   * deterministic digest whenever that fails — a dead, quota-exhausted, or
+   * slow source harness can never block the target turn.
+   * @param input - Session facts, limits, and the live-frame hooks the
+   * summarization turn shares with the target turn.
+   * @returns The envelope, its transfer prompt, and the steps consumed.
+   */
+  private async prepareHandoff(input: {
+    readonly agent: Agent
+    readonly turn: number
+    readonly parentSignal: AbortSignal
+    readonly state: FederatedSessionState
+    readonly target: ExternalHarnessId
+    readonly currentMessages: readonly UserMessage[]
+    readonly limits: HandoffLimits
+    readonly requestedMode: HandoffMode
+    readonly directory: string
+    readonly emitFrame: (frame: AssistantStreamFrame) => void
+    readonly nextRevision: () => number
+    readonly contextTool: boolean
+  }): Promise<{ readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number }> {
+    const memoKey = [
+      input.target,
+      input.requestedMode,
+      userMessageText(input.currentMessages),
+    ].join('|')
+    const memo = this.handoffMemo.get(String(input.agent.session.id))
+    if (memo !== undefined && memo.inputKey === memoKey) {
+      return { envelope: memo.envelope, prompt: memo.prompt, steps: 0 }
+    }
+    const notes = await readNotes(join(input.directory, NOTES_FILE))
+    // Auto walks the ladder: fresh notes carry the handoff on their own;
+    // anything else routes through the source harness's summary, whose digest
+    // floor keeps the envelope bounded even when no harness can be asked.
+    const source = this.summarySource(input.state, input.target)
+    const strategy: HandoffStrategy = input.requestedMode === 'auto'
+      ? notes !== undefined && !this.notesStale(notes, input.limits)
+        ? 'notes'
+        : 'summary'
+      : input.requestedMode
+    let summary: string | undefined
+    let steps = 0
+    let fellBackFrom: HandoffStrategy | undefined
+    let fallbackReason: string | undefined
+    if (strategy === 'summary' && source !== undefined) {
+      const attempt = await this.runSummarizeTurn({
+        ...input,
+        source,
+      })
+      steps = attempt.steps
+      if (attempt.summary !== undefined) {
+        summary = attempt.summary
+      } else {
+        fellBackFrom = 'summary'
+        fallbackReason = attempt.reason
+      }
+    }
+    if (strategy === 'notes' && notes === undefined && input.requestedMode === 'notes') {
+      // Explicit notes mode with nothing to carry is not an error — the
+      // envelope just says the notes are absent and the prompt points at the
+      // transcript read channel.
+      fallbackReason = 'no notes exist yet; the target starts from the transcript'
+    }
+    const transcript = await writeTranscriptExport(
+      join(input.directory, TRANSCRIPT_FILE),
+      input.agent.session,
+      input.limits.transcriptTailKiB,
+    )
+    const envelope = createHandoffEnvelope({
+      session: input.agent.session,
+      state: input.state,
+      target: input.target,
+      currentMessages: input.currentMessages,
+      providers: this.list(),
+      limits: input.limits,
+      requestedMode: input.requestedMode,
+      strategy,
+      ...(summary === undefined ? {} : { summary }),
+      ...((strategy === 'notes' || input.requestedMode === 'auto') && notes !== undefined ? { notes } : {}),
+      transcript,
+      ...(fellBackFrom === undefined ? {} : { fellBackFrom }),
+      ...(fallbackReason === undefined ? {} : { fallbackReason }),
+    })
+    await replaceHandoffFiles(input.directory, envelope)
+    const prompt = handoffV2Prompt(input.directory, envelope, input.contextTool)
+    this.handoffMemo.set(String(input.agent.session.id), { inputKey: memoKey, envelope, prompt })
+    return { envelope, prompt, steps }
+  }
+
+  private notesStale(notes: { readonly updatedAt: string }, limits: HandoffLimits): boolean {
+    const at = Date.parse(notes.updatedAt)
+    return Number.isNaN(at) || Date.now() - at > limits.notesFreshnessMs
+  }
+
+  /**
+   * The harness that can author the summary: the external one that actually
+   * served the latest external turn, when it is still registered and bound and
+   * is not the turn's own target. Absent means the summary comes from the
+   * deterministic digest instead — the boundary rule that keeps a failed H1
+   * from failing H2.
+   */
+  private summarySource(
+    state: FederatedSessionState,
+    target: ExternalHarnessId,
+  ): { readonly harness: ExternalHarnessId; readonly provider: HarnessProvider; readonly binding: HarnessBinding } | undefined {
+    const last = state.lastRunHarness
+    if (last === undefined || last === target) return undefined
+    const binding = state.bindings[last]
+    const provider = this.providers.get(last)
+    if (binding === undefined || provider === undefined) return undefined
+    return { harness: last, provider, binding }
+  }
+
+  /**
+   * Run the source-side summarization turn: a short prompt on the source
+   * harness's own bound session, projected as one `federated_handoff` tool
+   * card whose arguments carry the prompt and whose result carries the
+   * summary. Bounded by a timeout; every failure returns a reason for the
+   * deterministic fallback instead of failing the target turn.
+   */
+  private async runSummarizeTurn(input: {
+    readonly agent: Agent
+    readonly turn: number
+    readonly parentSignal: AbortSignal
+    readonly currentMessages: readonly UserMessage[]
+    readonly limits: HandoffLimits
+    readonly requestedMode: HandoffMode
+    readonly directory: string
+    readonly emitFrame: (frame: AssistantStreamFrame) => void
+    readonly nextRevision: () => number
+    readonly source: {
+      readonly harness: ExternalHarnessId
+      readonly provider: HarnessProvider
+      readonly binding: HarnessBinding
+    }
+  }): Promise<{ readonly summary?: string; readonly reason?: string; readonly steps: number }> {
+    const summarizePrompt = summarizeHandoffPrompt(input.limits.summaryBudgetTokens, input.source.provider.info.name)
+    const projector = new DshTurnProjector(
+      input.agent.session,
+      // The summarization turn shares the target turn's turn number; its steps
+      // precede the target projector's, which offsets by `stepsConsumed`.
+      input.turn,
+      0,
+      input.source.harness,
+      input.source.binding.model ?? `${input.source.harness}:native`,
+      { emitFrame: input.emitFrame, nextRevision: input.nextRevision, toolOnlyFinish: true },
+    )
+    const card = new HandoffSummarizeProjector(projector, {
+      phase: 'summarize',
+      source: input.source.harness,
+      requestedMode: input.requestedMode,
+      strategy: 'summary',
+      prompt: summarizePrompt,
+    })
+    card.begin()
+    const controller = new AbortController()
+    const onParentAbort = (): void => {
+      controller.abort(input.parentSignal.reason)
+    }
+    input.parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    const timer = setTimeout(
+      () => { controller.abort(new Error(`handoff summarization timed out after ${String(input.limits.summaryTurnTimeoutMs)}ms`)) },
+      input.limits.summaryTurnTimeoutMs,
+    )
+    timer.unref?.()
+    try {
+      const result = await input.source.provider.runTurn({
+        agent: input.agent,
+        dshSessionId: input.agent.session.id,
+        cwd: input.agent.session.header.cwd ?? input.directory,
+        mode: 'default',
+        permission: this.permission(input.agent.session),
+        unifiedPrompt: unifiedHandoffPrompt(true),
+        prompt: summarizePrompt,
+        images: [],
+        currentMessages: [],
+        binding: input.source.binding,
+        ...((): { sync?: { lastItemId: string } } => {
+          const lastItem = lastProjectedNativeItem(input.agent.session, input.source.harness)
+          return lastItem === undefined ? {} : { sync: { lastItemId: lastItem } }
+        })(),
+        signal: controller.signal,
+        interaction: {
+          approve: async (ask) => {
+            const approval = this.ctx.get('approval')
+            if (approval === undefined) return false
+            const outcome = await approval.request({
+              agent: input.agent,
+              toolName: ask.toolName,
+              callId: ToolCallId(`${input.source.harness}:${ask.nativeCallId}`),
+              ...(ask.reason === undefined ? {} : { reason: ask.reason }),
+              signal: ask.signal,
+            })
+            return outcome === 'allowed-once'
+          },
+          ask: async () => ({ selected: [] }),
+        },
+        emit: event => { card.accept(event) },
+        steering: () => {},
+      })
+      card.finish()
+      // The source harness's binding advanced with the summarization turn;
+      // committing it keeps the next resume from replaying the summary.
+      await this.state.bind(input.agent.session, input.source.harness, result.binding)
+      const text = boundSummary(card.summaryText(), input.limits)
+      if (result.status === 'interrupted' || text.trim() === '') {
+        return {
+          reason: result.status === 'interrupted'
+            ? 'the source harness interrupted its summarization turn'
+            : 'the source harness returned an empty summary',
+          steps: card.stepsConsumed(),
+        }
+      }
+      return { summary: text, steps: card.stepsConsumed() }
+    } catch (error: unknown) {
+      try {
+        card.fail(error)
+      } catch {
+        // The card already explained the failure; the fallback continues.
+      }
+      return {
+        reason: error instanceof Error ? error.message : String(error),
+        steps: card.stepsConsumed(),
+      }
+    } finally {
+      clearTimeout(timer)
+      input.parentSignal.removeEventListener('abort', onParentAbort)
     }
   }
 }

@@ -156,7 +156,7 @@ describe('FederatedHarnessRuntime', () => {
       runTurn: vi.fn(async (request) => {
         expect(request.handoffPath).toBeDefined()
         handoff = JSON.parse(await readFile(request.handoffPath as string, 'utf8')) as unknown
-        expect(request.prompt).toContain(request.handoffPath as string)
+        expect(request.prompt).toContain('dsh.handoff.v2')
         expect(request.mode).toBe('plan')
         expect(request.effort).toBe('high')
         request.emit({
@@ -203,9 +203,12 @@ describe('FederatedHarnessRuntime', () => {
     expect(next).toHaveBeenCalledOnce()
     expect(provider.runTurn).toHaveBeenCalledOnce()
     expect(handoff).toMatchObject({
-      schema: 'dsh.handoff.v1',
+      schema: 'dsh.handoff.v2',
       dshSessionId: 'runtime-complete',
       route: { from: 'dsh', to: 'codex', mode: 'plan' },
+      handoff: { mode: 'summary', requestedMode: 'auto' },
+      // Auto with no bound source carries the deterministic digest floor.
+      briefSource: 'deterministic',
       currentInput: [{ content: [{ type: 'text', text: 'continue the implementation' }] }],
     })
     expect(session.snapshotEvents().map(event => event.type)).toEqual([
@@ -439,7 +442,7 @@ describe('FederatedHarnessRuntime', () => {
     // The first external turn has no native session yet, so it hands off…
     await runTurn('first message', 1)
     expect(handoffs[0]).toBeDefined()
-    expect(prompts[0]).toContain(handoffs[0] as string)
+    expect(prompts[0]).toContain('dsh.handoff.v2')
 
     // …while the next one continues inside the product session with the user's own text.
     await runTurn('second message', 2)

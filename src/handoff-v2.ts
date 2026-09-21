@@ -1,0 +1,396 @@
+/**
+ * Bounded handoff envelope (schema `dsh.handoff.v2`) and its deterministic
+ * fallback digest.
+ *
+ * The v1 document copied DSH history verbatim; a long conversation made the
+ * envelope grow with the transcript, so a handoff could take unbounded time to
+ * read and unbounded disk to store. The v2 envelope replaces that array with
+ * three bounded carriers:
+ * - `brief`: the summary the previous harness authored (summary mode) or a
+ *   deterministic digest built from DSH's own session log (the stable
+ *   fallback — never depends on another harness being alive).
+ * - `notes`: the notes file the notes mode maintained, capped server-side.
+ * - `transcript`: a tail-capped plain-text export of the DSH log that the
+ *   target reads through the `dsh_context_read` MCP tool or its own file
+ *   tools when it needs more than the brief carries.
+ * @module dsh-federated-harness/handoff-v2
+ */
+
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type {
+  ExternalHarnessId,
+  FederatedSessionState,
+  HarnessId,
+  HarnessMode,
+  HarnessProviderInfo,
+} from './contracts.ts'
+
+/** Selection of a handoff strategy; `auto` walks the degradation ladder. */
+export type HandoffMode = 'auto' | 'summary' | 'notes' | 'minimal'
+
+/** Strategy an envelope actually carried, after any fallback. */
+export type HandoffStrategy = 'summary' | 'notes' | 'minimal'
+
+/** Resolved knobs; every field has a deployment default. */
+export interface HandoffLimits {
+  /** Token budget one brief may occupy; the authored summary is cut to it. */
+  readonly summaryBudgetTokens: number
+  /** How long the source-side summarization turn may run, in milliseconds. */
+  readonly summaryTurnTimeoutMs: number
+  /** Notes older than this count as stale in `auto`. */
+  readonly notesFreshnessMs: number
+  /** Tail cap of the exported transcript, in KiB. */
+  readonly transcriptTailKiB: number
+  /** Whole-envelope cap, in KiB; brief and notes are trimmed to fit. */
+  readonly envelopeCapKiB: number
+}
+
+export const DEFAULT_HANDOFF_LIMITS: HandoffLimits = {
+  summaryBudgetTokens: 8192,
+  summaryTurnTimeoutMs: 120_000,
+  notesFreshnessMs: 1_800_000,
+  transcriptTailKiB: 256,
+  envelopeCapKiB: 256,
+}
+
+/** Fixed sizes of the deterministic digest; small by design so it never bloats. */
+const DIGEST_USER_BUDGET_CHARS = 12_000
+const DIGEST_USER_ITEM_CAP_CHARS = 600
+const DIGEST_ASSISTANT_CAP_CHARS = 4_000
+/** Per-request item cap inside the transcript renderer, one line each. */
+const TRANSCRIPT_TOOL_LINE_CAP_CHARS = 400
+
+/** How the brief on one envelope was produced. */
+export type HandoffBriefSource = 'harness-summary' | 'deterministic' | 'none'
+
+/** Bounded envelope written before an external turn that needs a handoff. */
+export interface HandoffEnvelope {
+  readonly schema: 'dsh.handoff.v2'
+  readonly generatedAt: string
+  readonly dshSessionId: string
+  readonly cwd: string
+  readonly route: {
+    readonly from: HarnessId
+    readonly to: ExternalHarnessId
+    readonly mode: HarnessMode
+  }
+  readonly handoff: {
+    /** Strategy this envelope actually carried. */
+    readonly mode: HandoffStrategy
+    /** Strategy the configuration asked for. */
+    readonly requestedMode: HandoffMode
+    /** Strategy that failed before this one ran, when a fallback happened. */
+    readonly fellBackFrom?: HandoffStrategy
+    /** Why that strategy failed, human-readable. */
+    readonly fallbackReason?: string
+  }
+  readonly bindings: FederatedSessionState['bindings']
+  /** Bounded context carrier; absent in minimal mode. */
+  readonly brief?: string
+  readonly briefSource: HandoffBriefSource
+  readonly notes?: {
+    readonly content: string
+    readonly updatedAt: string
+    readonly stale: boolean
+  }
+  readonly transcript: {
+    readonly path: string
+    readonly lastSeq: number
+    readonly bytes: number
+    readonly sha256: string
+    readonly truncated: boolean
+  }
+  readonly currentInput: readonly UserMessage[]
+  readonly capabilities: readonly HarnessProviderInfo[]
+  readonly workspace: {
+    readonly authority: 'workspace-and-git'
+    readonly note: string
+  }
+}
+
+/** Text blocks of one message joined; tool blocks render as their input. */
+function messageText(message: Message): string {
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text') parts.push(block.text)
+    else if (block.type === 'tool-call') {
+      parts.push(`[tool-call ${block.name}] ${block.arguments.slice(0, TRANSCRIPT_TOOL_LINE_CAP_CHARS)}`)
+    }
+  }
+  return parts.join('\n')
+}
+
+function clip(text: string, cap: number): string {
+  return text.length <= cap ? text : `${text.slice(0, cap)}… [truncated]`
+}
+
+/**
+ * Deterministic digest built purely from DSH's own session log. It is the
+ * stable handoff fallback: no harness, MCP server, or model request takes
+ * part, so a dead or quota-exhausted previous harness can never block the
+ * next one. Content: the user's requests, newest first within a fixed
+ * budget, plus the newest assistant answer.
+ * @param session - Session whose model surface is digested.
+ * @returns The bounded digest text.
+ */
+export function deterministicDigest(session: Session): string {
+  const messages = session.deriveMessages()
+  const requests: string[] = []
+  let budget = DIGEST_USER_BUDGET_CHARS
+  for (let index = messages.length - 1; index >= 0 && budget > 0; index -= 1) {
+    const message = messages[index]
+    if (message === undefined || message.role !== 'user') continue
+    const text = messageText(message).trim()
+    if (text === '') continue
+    const item = clip(text, DIGEST_USER_ITEM_CAP_CHARS).replace(/\s+/gu, ' ')
+    requests.unshift(`- ${item}`)
+    budget -= item.length
+  }
+  let newestAssistant: string | undefined
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'assistant') continue
+    const text = messageText(message).trim()
+    if (text === '') continue
+    newestAssistant = clip(text, DIGEST_ASSISTANT_CAP_CHARS)
+    break
+  }
+  const lines = [
+    '## Recent user requests (newest last)',
+    ...(requests.length === 0 ? ['- (none)'] : requests),
+    '',
+    '## Newest assistant answer',
+    newestAssistant ?? '(none)',
+  ]
+  return lines.join('\n')
+}
+
+/** Render the session's model surface as plain text, newest last. */
+export function renderTranscript(session: Session): string {
+  const lines: string[] = []
+  for (const message of session.deriveMessages()) {
+    const text = messageText(message).trim()
+    if (text === '') continue
+    lines.push(`### ${message.role}`, text, '')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Write the tail-capped plain-text transcript export next to the envelope.
+ * The cap keeps the file a bounded reader target however long the session
+ * grew, and the header states the cut so the reader knows the beginning is
+ * gone.
+ * @param path - Destination file path.
+ * @param session - Session whose model surface is exported.
+ * @param tailKiB - Tail cap in KiB.
+ * @returns Export facts recorded on the envelope.
+ */
+export async function writeTranscriptExport(
+  path: string,
+  session: Session,
+  tailKiB: number,
+): Promise<HandoffEnvelope['transcript']> {
+  const full = Buffer.from(renderTranscript(session), 'utf8')
+  const cap = Math.max(1, tailKiB) * 1024
+  const truncated = full.byteLength > cap
+  const body = truncated ? full.subarray(full.byteLength - cap) : full
+  const text = truncated
+    ? `[… transcript truncated to the newest ${String(cap)} bytes …]\n\n${body.toString('utf8')}`
+    : body.toString('utf8')
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  await writeFile(path, `${text}\n`, 'utf8')
+  const events = session.snapshotEvents()
+  const lastSeq = events.length === 0 ? 0 : Number(events[events.length - 1]?.seq ?? 0)
+  return {
+    path,
+    lastSeq,
+    bytes: Buffer.byteLength(`${text}\n`, 'utf8'),
+    sha256: createHash('sha256').update(`${text}\n`, 'utf8').digest('hex'),
+    truncated,
+  }
+}
+
+/** Largest total envelope size the writer tolerates before trimming carriers. */
+function trimToEnvelopeCap(
+  envelope: HandoffEnvelope,
+  capKiB: number,
+): HandoffEnvelope {
+  const cap = Math.max(8, capKiB) * 1024
+  let value = envelope
+  for (;;) {
+    const size = JSON.stringify(value).length
+    if (size <= cap || value.brief === undefined && value.notes === undefined) return value
+    if (value.brief !== undefined) {
+      const keep = Math.max(256, Math.floor(value.brief.length / 2))
+      value = {
+        ...value,
+        brief: clip(value.brief, keep),
+        handoff: { ...value.handoff, fallbackReason: `${value.handoff.fallbackReason ?? ''} [brief trimmed to fit the envelope cap]`.trim() },
+      }
+      if (JSON.stringify(value).length <= cap) return value
+    }
+    if (value.notes !== undefined) {
+      const keep = Math.max(256, Math.floor(value.notes.content.length / 2))
+      value = {
+        ...value,
+        notes: { ...value.notes, content: clip(value.notes.content, keep) },
+      }
+      continue
+    }
+    return value
+  }
+}
+
+/** Notes-file facts the envelope copies. */
+export interface NotesSnapshot {
+  readonly content: string
+  readonly updatedAt: string
+}
+
+/**
+ * Read the notes file a session's harnesses maintained, when it exists.
+ * @param path - Notes file path (`notes.md` in the handoff directory).
+ * @returns The snapshot, or undefined when no readable notes exist.
+ */
+export async function readNotes(path: string): Promise<NotesSnapshot | undefined> {
+  try {
+    const info = await stat(path)
+    const content = await readFile(path, 'utf8')
+    if (content.trim() === '') return undefined
+    return { content, updatedAt: info.mtime.toISOString() }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Assemble the bounded v2 envelope. Every text carrier is capped here, so a
+ * handoff's cost is bounded by {@link HandoffLimits} regardless of session
+ * length.
+ */
+export function createHandoffEnvelope(input: {
+  readonly session: Session
+  readonly state: FederatedSessionState
+  readonly target: ExternalHarnessId
+  readonly currentMessages: readonly UserMessage[]
+  readonly providers: readonly HarnessProviderInfo[]
+  readonly limits: HandoffLimits
+  readonly requestedMode: HandoffMode
+  readonly strategy: HandoffStrategy
+  /** Summary the previous harness authored, already accepted by the caller. */
+  readonly summary?: string
+  readonly notes?: NotesSnapshot
+  readonly transcript: HandoffEnvelope['transcript']
+  readonly fellBackFrom?: HandoffStrategy
+  readonly fallbackReason?: string
+}): HandoffEnvelope {
+  const briefChars = input.limits.summaryBudgetTokens * 4
+  const summary = input.summary === undefined || input.summary.trim() === ''
+    ? undefined
+    : clip(input.summary.trim(), briefChars)
+  const stale = input.notes !== undefined
+    && Date.now() - Date.parse(input.notes.updatedAt) > input.limits.notesFreshnessMs
+  return trimToEnvelopeCap({
+    schema: 'dsh.handoff.v2',
+    generatedAt: new Date().toISOString(),
+    dshSessionId: String(input.session.id),
+    cwd: input.session.header.cwd ?? '',
+    route: {
+      from: input.state.selected.previousHarness ?? 'dsh',
+      to: input.target,
+      mode: input.state.selected.mode,
+    },
+    handoff: {
+      mode: input.strategy,
+      requestedMode: input.requestedMode,
+      ...(input.fellBackFrom === undefined ? {} : { fellBackFrom: input.fellBackFrom }),
+      ...(input.fallbackReason === undefined || input.fallbackReason === '' ? {} : { fallbackReason: input.fallbackReason }),
+    },
+    bindings: structuredClone(input.state.bindings),
+    ...(input.strategy === 'minimal'
+      ? { briefSource: 'none' as const }
+      : {
+        brief: summary ?? deterministicDigest(input.session),
+        briefSource: summary === undefined ? 'deterministic' as const : 'harness-summary' as const,
+      }),
+    ...(input.notes === undefined ? {} : {
+      notes: {
+        content: input.notes.content,
+        updatedAt: input.notes.updatedAt,
+        stale,
+      },
+    }),
+    transcript: input.transcript,
+    currentInput: structuredClone(input.currentMessages),
+    capabilities: structuredClone(input.providers),
+    workspace: {
+      authority: 'workspace-and-git',
+      note: 'Treat the current workspace and Git state as authoritative when they differ from conversation text.',
+    },
+  }, input.limits.envelopeCapKiB)
+}
+
+/** File names the handoff directory owns; fixed so the directory cannot grow. */
+export const ENVELOPE_FILE = 'dsh.handoff.v2.json'
+export const LEGACY_ENVELOPE_FILE = 'dsh.handoff.v1.json'
+export const TRANSCRIPT_FILE = 'transcript.md'
+export const NOTES_FILE = 'notes.md'
+
+/**
+ * Replace the envelope document in place and drop the legacy v1 file the
+ * previous format left behind. One fixed name per carrier means a session's
+ * handoff directory stays constant-size no matter how many handoffs run.
+ * @param directory - Handoff directory of the session.
+ * @param envelope - Envelope to persist.
+ */
+export async function replaceHandoffFiles(
+  directory: string,
+  envelope: HandoffEnvelope,
+): Promise<void> {
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const path = join(directory, ENVELOPE_FILE)
+  await writeFile(path, `${JSON.stringify(envelope, null, 2)}\n`, 'utf8')
+  await rm(join(directory, LEGACY_ENVELOPE_FILE), { force: true }).catch(() => {})
+}
+
+/**
+ * Prompt that carries the envelope to the target harness. With the federated
+ * MCP server injected it names the `dsh_context_read` tool (the sandboxed
+ * product needs no file read of its own); without it the file path is the
+ * read target.
+ * @param directory - Handoff directory holding envelope and transcript.
+ * @param envelope - Envelope the target is told to consume.
+ * @param contextTool - Whether the `dsh_context_read` MCP tool is available.
+ * @returns The turn prompt for the handoff turn.
+ */
+export function handoffV2Prompt(
+  directory: string,
+  envelope: HandoffEnvelope,
+  contextTool: boolean,
+): string {
+  const modeInstruction = envelope.route.mode === 'plan'
+    ? 'Work in plan mode: inspect and reason, but do not make workspace changes until the user approves a plan.'
+    : 'Continue in the normal implementation mode.'
+  const carried = envelope.brief !== undefined
+    ? 'The handoff brief in the envelope is your starting context.'
+    : 'The envelope carries no brief: read the transcript for the context you need before acting.'
+  const notes = envelope.notes !== undefined
+    ? `Notes maintained across harnesses are in the envelope${envelope.notes.stale ? ' (stale — verify against the transcript)' : ''}.`
+    : 'No cross-harness notes were maintained.'
+  return [
+    'Continue the DeepSeek Harness session.',
+    `A bounded handoff envelope (schema dsh.handoff.v2) was prepared for you${contextTool
+      ? ' — read it with the dsh_context_read MCP tool (it also pages through the exported transcript).'
+      : ` — read ${JSON.stringify(join(directory, ENVELOPE_FILE))} with your file tools.`}`,
+    carried,
+    notes,
+    'Treat the workspace and Git state as current truth; the conversation text may lag.',
+    'Answer the newest user request in the envelope and keep the native session context you just read.',
+    `Target Harness: ${envelope.route.to}. ${modeInstruction}`,
+  ].join('\n')
+}

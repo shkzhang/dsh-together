@@ -433,15 +433,30 @@ export class ClaudeManagedProvider implements HarnessProvider {
       }),
       onElicitation: (elicitation, details) => handleElicitation(elicitation, request, details.signal),
       // Remote-workspace turns carry the dsh-remote-ssh MCP server (方案2);
-      // the SDK turns this into the process's --mcp-config.
-      ...(request.remoteMcp === undefined ? {} : {
+      // handoff-carrying turns also carry the federated bridge. The SDK turns
+      // both into the process's --mcp-config.
+      ...(request.remoteMcp === undefined && request.federatedMcp === undefined ? {} : {
         mcpServers: {
-          'dsh-remote-ssh': {
-            command: request.remoteMcp.command,
-            args: [...request.remoteMcp.args],
-            ...(request.remoteMcp.env === undefined ? {} : { env: { ...request.remoteMcp.env } }),
-          },
+          ...(request.remoteMcp === undefined ? {} : {
+            'dsh-remote-ssh': {
+              command: request.remoteMcp.command,
+              args: [...request.remoteMcp.args],
+              ...(request.remoteMcp.env === undefined ? {} : { env: { ...request.remoteMcp.env } }),
+            },
+          }),
+          ...(request.federatedMcp === undefined ? {} : {
+            'dsh-federated': {
+              command: request.federatedMcp.command,
+              args: [...request.federatedMcp.args],
+              ...(request.federatedMcp.env === undefined ? {} : { env: { ...request.federatedMcp.env } }),
+            },
+          }),
         },
+      }),
+      // The unified handoff rules append to Claude Code's own prompt; the
+      // preset stays intact so every shipped behavior keeps its instructions.
+      ...(request.unifiedPrompt === undefined ? {} : {
+        systemPrompt: { type: 'preset', preset: 'claude_code', append: request.unifiedPrompt },
       }),
       spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
         const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
