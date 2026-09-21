@@ -138,7 +138,7 @@ export function apply(ctx: ClientContext): void {
   // exists for every open Session and adds nothing of its own. The preset
   // label comes from the process permission catalog: the Session projection
   // carries only the current value.
-  ctx.inject(['slots', 'locale', 'remote', 'remote.permissionPresets', 'sidebarRight'], scope => {
+  ctx.inject(['slots', 'locale', 'remote', 'remote.permissionPresets'], scope => {
     let autoApproveLabel = ''
     /** @returns the configured label of the auto-approval preset, or '' when it contributes none. */
     const presetLabel = (): string => autoApproveLabel
@@ -166,8 +166,14 @@ export function apply(ctx: ClientContext): void {
       inject: () => ({
         presetLabel,
         // Shared DSH tools land as sidebar opens; the seat exists per open
-        // Session, so the opener rides the same layers entry.
-        openResource: (address: string) => { scope.sidebarRight.openResource(address) },
+        // Session, so the opener rides the same layers entry. The sidebar
+        // service resolves at call time — a build without the right sidebar
+        // keeps the layers mounted and only the open degrades.
+        openResource: (address: string) => {
+          const sidebar = (scope as unknown as { get?: (name: string) => unknown })
+            .get?.('sidebarRight') as { openResource(address: string): void } | undefined
+          sidebar?.openResource(address)
+        },
       }),
     }, FederatedLayers))
   })

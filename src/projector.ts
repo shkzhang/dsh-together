@@ -711,6 +711,11 @@ export class DshTurnProjector {
   }
 
   private toolCompleted(event: HarnessToolCompletedEvent): void {
+    // A call the transcript already answered may be completed again — the
+    // approval bridge and the product's own item stream both report an
+    // approved call, and a replayed completion that reopens the pair would
+    // hold every later fact back. Its first result stays the answer.
+    if (this.settledCalls.has(event.id)) return
     let tool = this.tools.get(event.id)
     if (tool === undefined) {
       this.toolStarted({ type: 'tool-started', id: event.id, name: `${this.harness}.unknown`, arguments: {} })

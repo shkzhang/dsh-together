@@ -419,7 +419,7 @@ export class FederatedHarnessRuntime extends Service {
     ]
     const cwd = agent.session.header.cwd
     if (cwd !== undefined) {
-      lines.push(`Handoff: ${this.state.handoffPathFor(cwd, agent.session.id)}`)
+      lines.push(`Handoff directory: ${this.state.handoffDirectoryFor(cwd, agent.session.id)}`)
     }
     for (const provider of this.list()) {
       lines.push(
@@ -934,6 +934,7 @@ export class FederatedHarnessRuntime extends Service {
    */
   private async runSummarizeTurn(input: {
     readonly agent: Agent
+    readonly target: ExternalHarnessId
     readonly turn: number
     readonly parentSignal: AbortSignal
     readonly currentMessages: readonly UserMessage[]
@@ -948,7 +949,10 @@ export class FederatedHarnessRuntime extends Service {
       readonly binding: HarnessBinding
     }
   }): Promise<{ readonly summary?: string; readonly reason?: string; readonly steps: number }> {
-    const summarizePrompt = summarizeHandoffPrompt(input.limits.summaryBudgetTokens, input.source.provider.info.name)
+    const summarizePrompt = summarizeHandoffPrompt(
+      input.limits.summaryBudgetTokens,
+      this.providers.get(input.target)?.info.name ?? input.target,
+    )
     const projector = new DshTurnProjector(
       input.agent.session,
       // The summarization turn shares the target turn's turn number; its steps
