@@ -23,6 +23,7 @@ import type {
   HarnessSteerSink,
   HarnessTurnImage,
   NewConversationDefaults,
+  RemoteMcpInjection,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
 import { createHandoffDocument, handoffPrompt, writeHandoff } from './handoff.ts'
@@ -289,7 +290,9 @@ export class FederatedHarnessRuntime extends Service {
     if (harness !== 'dsh' && !this.providers.has(harness)) {
       throw new Error(`federated-harness: ${harness} is not enabled in this profile`)
     }
-    const planMode = this.ctx.get('planMode')
+    // Plan mode is an Agent-scoped service. The Host context owns this
+    // router, while the selected Agent context owns the session controller.
+    const planMode = agent.ctx.get('planMode')
     if (harness === 'dsh' && mode === 'plan' && planMode === undefined) {
       throw new Error('federated-harness: DSH plan mode requires @deepseek-ai/dsh-plan-mode')
     }
@@ -515,7 +518,7 @@ export class FederatedHarnessRuntime extends Service {
     // only state in which mirror workspaces are operable at all. `ctx.get`
     // (not property access) so an unloaded bridge reads as absence.
     const bridge = (this.ctx.get as unknown as ((name: string) => unknown))('remoteSshBridge') as
-      | { mcpCommand(cwd: string): { command: string, args: readonly string[] } | undefined }
+      | { mcpCommand(cwd: string): RemoteMcpInjection | undefined }
       | undefined
     const remoteMcp = bridge?.mcpCommand(cwd)
     const binding = state.bindings[harness]

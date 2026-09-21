@@ -268,6 +268,8 @@ export type HarnessSteeringRegistrar = (sink: HarnessSteerSink) => void
 export interface RemoteMcpInjection {
   readonly command: string
   readonly args: readonly string[]
+  /** Environment entries required by the launch command, such as Electron Node mode. */
+  readonly env?: Readonly<Record<string, string>>
 }
 
 export interface HarnessTurnRequest {

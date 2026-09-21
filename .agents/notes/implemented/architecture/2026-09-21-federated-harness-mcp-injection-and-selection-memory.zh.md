@@ -8,7 +8,7 @@
 
 - **Codex**：`-c mcp_servers.dsh_remote_ssh.command/args` argv 覆盖。恢复重拉必须重复这些覆盖——最初的实现在重连时丢弃了覆盖项，会话中段悄然失去远程工具（`tests/codex-reconnect.spec.ts` 固定两次拉起都携带）。
 - **Claude Code**：Agent SDK 的 `mcpServers` 选项，SDK 会将其转为进程的 `--mcp-config`；SDK 自身的重拉也会重新应用。
-- **ZCode**：没有逐轮注入点。会话在启动时读取 workspace 级 MCP 配置（`<cwd>/.zcode/config.json`，严格 schema，自动连接），因此提供方在 `session/create` 之前把服务器条目合并进该文件（`writeZcodeWorkspaceMcp`），并携带同 scope 的 `.agents/mcp.json`——新建 `.zcode` 文件会遮蔽后者。合并前已创建的会话在该工作区的下一个会话获得工具。
+- **ZCode**：没有逐轮注入点。会话在启动时读取 workspace 级 MCP 配置（`<cwd>/.zcode/config.json`，严格 schema，自动连接），因此提供方在 `session/create` 之前把服务器条目合并进该文件（`writeZcodeWorkspaceMcp`），并携带同 scope 的 `.agents/mcp.json`——新建 `.zcode` 文件会遮蔽后者。合并前已创建的会话在该工作区的下一个会话获得工具。DSH Desktop 在 Electron 中承载插件时，条目会携带 `ELECTRON_RUN_AS_NODE=1`；没有它，外部 stdio 客户端会把 Electron helper 当桌面进程启动，而不是当作 Node 执行。
 
 "改写每个产品的用户级配置"的替代方案被否决：它把远程工具泄漏到镜像工作区之外的对话，并与用户自己的配置冲突。逐轮注入（Codex、Claude）与 workspace 级配置（ZCode）让工具只附着在镜像工作区上。
 

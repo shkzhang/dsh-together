@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS,
   readRemoteBridgeSettings,
+  remoteMcpEnvironment,
   remoteBridgeSettingsPath,
   remoteWorkspaceBridge,
   seedSelectionFrom,
@@ -43,6 +44,11 @@ describe('remote bridge settings document', () => {
 })
 
 describe('remoteWorkspaceBridge', () => {
+  it('only adds Electron Node mode when the host is Electron', () => {
+    expect(remoteMcpEnvironment(undefined)).toBeUndefined()
+    expect(remoteMcpEnvironment('40.0.0')).toEqual({ ELECTRON_RUN_AS_NODE: '1' })
+  })
+
   it('resolves the marker and the MCP launch line for a mirror cwd', () => {
     const root = mkdtempSync(join(tmpdir(), 'fh-mirror-'))
     roots.push(root)
@@ -72,6 +78,15 @@ describe('codex MCP argv overrides', () => {
       '-c', 'mcp_servers.dsh_remote_ssh.command="/usr/bin/node"',
       '-c', 'mcp_servers.dsh_remote_ssh.args=["/usr/bin/node","/p/lib/mcp-server.js","/mirror"]',
     ])
+  })
+
+  it('carries Electron Node mode into the MCP server environment', async () => {
+    const { codexMcpOverrides } = await import('../src/providers/codex.ts')
+    expect(codexMcpOverrides({
+      command: '/Applications/DSH Desktop Beta Helper',
+      args: ['/p/lib/mcp-server.js', '/mirror'],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    })).toContain('mcp_servers.dsh_remote_ssh.env={"ELECTRON_RUN_AS_NODE"="1"}')
   })
 })
 

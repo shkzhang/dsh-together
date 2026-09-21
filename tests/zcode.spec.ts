@@ -1016,6 +1016,23 @@ describe('writeZcodeWorkspaceMcp', () => {
     }
   })
 
+  it('writes launch environment entries for an Electron-hosted MCP server', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'zcode-mcp-'))
+    try {
+      await writeZcodeWorkspaceMcp(cwd, {
+        command: '/Applications/DSH Desktop Beta Helper',
+        args: ['/srv/mcp-server.js', cwd],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      })
+      const document = JSON.parse(await readFile(join(cwd, '.zcode', 'config.json'), 'utf8')) as {
+        mcp: { servers: Record<string, { env?: Record<string, string> }> }
+      }
+      expect(document.mcp.servers['dsh-remote-ssh']?.env).toEqual({ ELECTRON_RUN_AS_NODE: '1' })
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('merges into an existing document and carries a same-scope .agents/mcp.json forward', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'zcode-mcp-'))
     try {

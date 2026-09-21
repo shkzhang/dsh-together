@@ -15,7 +15,14 @@ import type {
 } from '../contracts.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
-import { CodexAppServerProtocol, CodexStreamLostError, codexCliClientInfo, codexTurnInput, isActiveWriterConflict } from './codex-protocol.ts'
+import {
+  CODEX_CLIENT_CAPABILITIES,
+  CodexAppServerProtocol,
+  CodexStreamLostError,
+  codexCliClientInfo,
+  codexTurnInput,
+  isActiveWriterConflict,
+} from './codex-protocol.ts'
 import type { CodexProtocolResult } from './codex-protocol.ts'
 
 interface CodexManifest {
@@ -145,13 +152,18 @@ function codexArgv(): string[] {
 /**
  * Append `-c` config overrides that register the remote-workspace MCP server
  * (方案2). Codex parses each override value as TOML on its dotted key path, so
- * the server needs an underscore id and its argv rides as a TOML array string.
+ * the server needs an underscore id, its argv rides as a TOML array string, and
+ * launch environment entries use a TOML inline table.
  */
 export function codexMcpOverrides(mcp: RemoteMcpInjection): string[] {
   const json = JSON.stringify([mcp.command, ...mcp.args])
+  const env = mcp.env === undefined
+    ? undefined
+    : `{${Object.entries(mcp.env).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
   return [
     '-c', `mcp_servers.dsh_remote_ssh.command=${JSON.stringify(mcp.command)}`,
     '-c', `mcp_servers.dsh_remote_ssh.args=${json}`,
+    ...(env === undefined ? [] : ['-c', `mcp_servers.dsh_remote_ssh.env=${env}`]),
   ]
 }
 
@@ -260,7 +272,7 @@ export class CodexManagedProvider implements HarnessProvider {
       transport.start()
       await transport.request('initialize', {
         clientInfo: codexCliClientInfo(codexDistribution().version),
-        capabilities: { experimentalApi: false, requestAttestation: false },
+        capabilities: CODEX_CLIENT_CAPABILITIES,
       })
       transport.notify('initialized')
       await transport.flush()

@@ -672,6 +672,12 @@ export function codexCliClientInfo(version: string): { readonly name: string; re
   return { name: 'codex-tui', version }
 }
 
+/** Capabilities the managed Codex client advertises during app-server initialization. */
+export const CODEX_CLIENT_CAPABILITIES = {
+  experimentalApi: true,
+  requestAttestation: false,
+} as const
+
 /** Stateful Codex app-server client for one resumed or newly created thread. */
 export class CodexAppServerProtocol {
   private readonly transport: JsonRpcLineTransport
@@ -727,7 +733,7 @@ export class CodexAppServerProtocol {
     this.transport.start()
     await this.transport.request('initialize', {
       clientInfo: codexCliClientInfo(this.config.clientVersion),
-      capabilities: { experimentalApi: false, requestAttestation: false },
+      capabilities: CODEX_CLIENT_CAPABILITIES,
     }, this.config.signal)
     this.transport.notify('initialized')
     await this.transport.flush()

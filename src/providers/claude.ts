@@ -439,6 +439,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
           'dsh-remote-ssh': {
             command: request.remoteMcp.command,
             args: [...request.remoteMcp.args],
+            ...(request.remoteMcp.env === undefined ? {} : { env: { ...request.remoteMcp.env } }),
           },
         },
       }),

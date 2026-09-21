@@ -240,7 +240,12 @@ export async function writeZcodeWorkspaceMcp(cwd: string, mcp: RemoteMcpInjectio
       }
     }
   }
-  servers[ZCODE_REMOTE_MCP_ID] = { type: 'stdio', command: mcp.command, args: [...mcp.args] }
+  servers[ZCODE_REMOTE_MCP_ID] = {
+    type: 'stdio',
+    command: mcp.command,
+    args: [...mcp.args],
+    ...(mcp.env === undefined ? {} : { env: { ...mcp.env } }),
+  }
   document['mcp'] = { ...mcpNode, servers }
   const text = `${JSON.stringify(document, null, 2)}\n`
   try {

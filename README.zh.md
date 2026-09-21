@@ -99,14 +99,14 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
       models:
         - id: claude-sonnet-4
           name: Claude Sonnet 4
-          description: Claude Code model exposed by the configured account
+          description: Coding model exposed by the configured Claude Code account
       disposeGraceMs: 3000
     zcode:
       enabled: true
       models:
         - id: GLM-5.3
           name: GLM-5.3
-          description: 已登录 ZCode 安装的账号级模型
+          description: Account-level model of the signed-in ZCode installation
       disposeGraceMs: 3000
 ```
 
@@ -146,7 +146,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
 
-外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills 和 hooks 继续由产品负责；此 Bundle 不会复制或改写它们。唯一的 MCP 例外是远程桥接：dsh-remote-ssh 镜像工作区内的轮次恒定携带远程 MCP 服务器——Codex 在包括恢复在内的每次拉起都通过 `-c mcp_servers.*` argv 覆盖注入，Claude Code 通过 SDK 的 `mcpServers` 选项注入，ZCode 在会话启动前合并写入 workspace 级 `.zcode/config.json` 由产品自动连接。
+外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills 和 hooks 继续由产品负责；此 Bundle 不会复制或改写它们。唯一的 MCP 例外是远程桥接：dsh-remote-ssh 镜像工作区内的轮次恒定携带远程 MCP 服务器——Codex 在包括恢复在内的每次拉起都通过 `-c mcp_servers.*` argv 覆盖注入，Claude Code 通过 SDK 的 `mcpServers` 选项注入，ZCode 在会话启动前合并写入 workspace 级 `.zcode/config.json` 由产品自动连接。DSH Desktop 在 Electron 中承载插件时，该 ZCode 条目还会携带 `ELECTRON_RUN_AS_NODE=1`，让外部 stdio 客户端能把 Electron helper 当作 Node 执行；终端中的 DSH 不写入该环境项。
 
 轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 
@@ -188,7 +188,7 @@ DSH root Session
 
 ### 产品适配器
 
-Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
+Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。app-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 

@@ -19,7 +19,9 @@ The three supported products expose no common tool-injection interface, so the
   `session/create` (`writeZcodeWorkspaceMcp`), carrying a same-scope
   `.agents/mcp.json` forward because creating the `.zcode` file shadows it.
   A session created before the merge picks the tools up on its next session
-  in that workspace.
+  in that workspace. When DSH Desktop hosts the plugin in Electron, the entry
+  carries `ELECTRON_RUN_AS_NODE=1`; without it, an external stdio client would
+  try to execute the Electron helper as a desktop process rather than as Node.
 
 A "write every product's user-level config" alternative was rejected: it leaks
 remote tools into conversations outside the mirror workspace and fights the

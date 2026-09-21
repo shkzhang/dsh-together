@@ -169,6 +169,18 @@ function readRawDocument(path: string): Record<string, unknown> {
 export interface RemoteMcpCommand {
   readonly command: string
   readonly args: readonly string[]
+  /** Environment entries required by the launch command, such as Electron Node mode. */
+  readonly env?: Readonly<Record<string, string>>
+}
+
+/**
+ * Resolve the environment needed to execute a Node-based MCP command from an
+ * Electron host.
+ * @param electronVersion - Electron version when the caller is Electron-hosted.
+ * @returns Environment entries for Electron Node mode, or undefined for Node hosts.
+ */
+export function remoteMcpEnvironment(electronVersion: string | undefined = process.versions.electron): Readonly<Record<string, string>> | undefined {
+  return electronVersion === undefined ? undefined : { ELECTRON_RUN_AS_NODE: '1' }
 }
 
 /** Resolve the marker + server command for a workspace cwd, or null when local. */
@@ -177,9 +189,14 @@ export function remoteWorkspaceBridge(cwd: string, pluginRoot: string): RemoteSs
     const markerPath = join(cwd, '.remote-ssh.json')
     if (!existsSync(markerPath)) return null
     const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as RemoteSshMarker
+    const env = remoteMcpEnvironment()
     return {
       ...marker,
-      mcp: { command: process.execPath, args: [join(pluginRoot, 'lib', 'mcp-server.js'), cwd] },
+      mcp: {
+        command: process.execPath,
+        args: [join(pluginRoot, 'lib', 'mcp-server.js'), cwd],
+        ...(env === undefined ? {} : { env }),
+      },
     }
   } catch {
     return null

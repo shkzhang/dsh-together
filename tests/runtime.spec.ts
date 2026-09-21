@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
@@ -67,6 +68,16 @@ function claudeInfo(): HarnessProvider['info'] {
   }
 }
 
+class TestPlanMode extends Service {
+  constructor(ctx: Context, private readonly selections: boolean[]) {
+    super(ctx, 'planMode')
+  }
+
+  set(_agent: Agent, active: boolean): void {
+    this.selections.push(active)
+  }
+}
+
 describe('FederatedHarnessRuntime', () => {
   it('validates a reasoning effort against the native catalog and stores the accepted pair', async () => {
     const catalog = new HarnessCatalog(60_000)
@@ -121,6 +132,19 @@ describe('FederatedHarnessRuntime', () => {
     await expect(ctx.federatedHarness.select(agent, 'claude', 'default', undefined, true)).resolves.toMatchObject({
       selected: { harness: 'claude' },
     })
+  })
+
+  it('uses the Agent-scoped plan mode controller for DSH plan selection', async () => {
+    const ctx = await mount()
+    const session = testSession(await workspace(), 'runtime-dsh-plan')
+    const agent = testAgent(ctx, session)
+    const selections: boolean[] = []
+    await agent.ctx.plugin(agentCtx => { new TestPlanMode(agentCtx, selections) })
+
+    await expect(ctx.federatedHarness.select(agent, 'dsh', 'plan')).resolves.toMatchObject({
+      selected: { harness: 'dsh', mode: 'plan' },
+    })
+    expect(selections).toEqual([true])
   })
 
   it('routes one accepted turn through the selected provider and persists its binding', async () => {

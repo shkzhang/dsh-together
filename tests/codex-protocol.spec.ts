@@ -193,7 +193,10 @@ describe('CodexAppServerProtocol', () => {
       // User-Agent it sends upstream, so the identity stays the official
       // CLI's own rather than a host-specific one.
       expect(requests.find(request => request.method === 'initialize')?.params)
-        .toMatchObject({ clientInfo: { name: 'codex-tui', version: 'test-cli' } })
+        .toMatchObject({
+          clientInfo: { name: 'codex-tui', version: 'test-cli' },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        })
       expect(requests.find(request => request.method === 'thread/resume')?.params)
         .toMatchObject({
           threadId: 'thread-1',
