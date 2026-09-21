@@ -83,6 +83,9 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
       mode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
+    handoff:
+      mode: auto
+      summaryBudgetTokens: 8192
     modelProbeTtlMs: 300000
     modelProbeWarmup: true
     codex:
@@ -120,6 +123,13 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `maxHistoryMessages` | `200` | 一个交接文件中最多复制的既有 DSH 模型历史消息数 |
 | `modelProbeTtlMs` | `300000` | 探测到的原生模型目录保持新鲜的毫秒数 |
 | `modelProbeWarmup` | `true` | 插件加载时对每个已启用的目录探测一次 |
+| `handoff.mode` | `auto` | 交接策略：`auto`、`summary`、`notes` 或 `minimal` |
+| `handoff.summaryBudgetTokens` | `8192` | 交接摘要占用的 token 预算 |
+| `handoff.summaryTurnTimeoutMs` | `120000` | 源侧摘要轮的最长运行时间（毫秒） |
+| `handoff.notesFreshnessMs` | `1800000` | 笔记超过该时长后不再单独承载 `auto` 交接 |
+| `handoff.transcriptTailKiB` | `256` | 导出纯文本 transcript 的尾部上限（KiB） |
+| `handoff.envelopeCapKiB` | `256` | 整个信封的上限；摘要与笔记按此裁剪 |
+| `handoff.injectUnifiedSkill` | `true` | 是否将统一 Skill 物化到各 Harness 的 skills 目录 |
 | `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
 | `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `codex.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
@@ -150,13 +160,30 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 
+### Harness 之间的交接
+
+会话中途切换 Harness 时，插件向该会话的交接目录写入有界的 `dsh.handoff.v2` 信封（`dsh.handoff.v2.json`）与尾部封顶的 `transcript.md` 导出。四种策略决定信封携带的内容；设置页（Settings → Harness 配置 → Harness 交接方式）可实时切换，Profile 的 `handoff.mode` 字段是部署默认值：
+
+- `summary` —— 切换前，前一个 Harness 在它自己的原生会话上只收到一条简短的英文摘要提示词（绝不复制上下文），其回答成为交接摘要。整个摘要轮在 DSH 中投影为一张 `federated_handoff` 工具卡：参数携带提示词，结果携带摘要，写入过程流式显示。
+- `notes` —— 信封携带各 Harness 通过 `dsh_notes_write` MCP 工具维护的跨 Harness 笔记（64 KiB 上限，紧凑重写而非追加）；新鲜笔记可独自承载交接。
+- `minimal` —— 仅指针 + 最新输入；目标通过 `dsh_context_read` MCP 工具（或其自身文件工具）分页读取导出 transcript，自行取舍上下文。
+- `auto` —— 笔记新鲜则用笔记，否则请前一个 Harness 摘要。
+
+所有策略共享同一条稳定底线：当所配置的载体失败——前一个 Harness 已死、额度耗尽、或超过 `summaryTurnTimeoutMs` 仍未完成——信封回落到由 DSH 自身会话日志构建的确定性摘要（近期用户请求 + 最新助手回答），记录 `fellBackFrom` 与原因，目标轮照常进行。前一个 Harness 的失败永远不会阻塞下一个。载体尺寸由 `handoff.*` 字段限定，交接成本不随会话长度增长：每会话固定文件名、一份按 token 预算封顶的摘要、一份封顶的笔记文件、一份尾部封顶的 transcript。
+
+与信封一起，凡承载交接的模式都会向目标会话注入联邦 MCP 服务器（`dsh_federated`）与一段简短的统一提示词：Codex 以 `developerInstructions`（`thread/start`/`thread/resume`）收到规则，Claude Code 以 preset `append` 收到，ZCode 通过原生 imported history 导入、MCP 服务器以会话隔离逐会话挂载。托管 Skill（`dsh-federated-handoff`）按托管标记策略物化到各 Harness 自己的 skills 目录——同路径的外来文件绝不覆盖，也绝不向工作区写任何说明文件。
+
+### DSH 工具共享
+
+Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一卡片中列出但开关锁定——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。
+
 ### DSH 客户端会收到什么
 
 对于外部轮次，路由器会把被接受的用户消息、合成的 DSH step 边界、提供方完成的 assistant 消息、工具调用和工具结果直接追加到根 DSH Session。每次追加都经过普通 Session 发布路径，因此现有 Web 与移动客户端会收到标准 Chat 和工具卡。受支持的审批与提问回调使用现有 DSH 交互服务。
 
 ### 文件与恢复
 
-默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v1.json` 与 `.dsh/handoffs/<session-id>/state.v1.json`。交接文件包含有界 DSH 历史、完整当前输入、路由元数据、原生绑定、能力元数据与工作区权威规则。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
+默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v2.json`、`transcript.md`、`notes.md` 与 `state.v1.json`。信封携带策略记录、有界的摘要或笔记、带内容哈希的 transcript 事实、完整当前输入、路由元数据、原生绑定与能力元数据；固定的文件集合使交接目录在任意次数交接后保持恒定体积。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
 
 如果提供方在原生工具启动后失败，projector 会为每个未完成工具写入错误结果并关闭合成 step，然后再传播失败。外部轮次完成但没有可见 assistant 文本时会被拒绝。由于原生工具可能在取消或失败前修改文件，工作区与 Git 状态继续作为权威；此 Bundle 不会回滚这些更改。
 
@@ -229,7 +256,7 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 
 #### 模型看到什么
 
-Codex、Claude Code 或 ZCode 会收到一个简短续接提示词，其中指向 `dsh.handoff.v1.json`。产品从该文档读取有界 DSH 历史与完整当前输入，再在保留的原生 Session 和当前工作区中继续。受支持时，所选模式还会使用产品原生选项。
+Codex、Claude Code 或 ZCode 会收到一个简短续接提示词，其中指向 `dsh.handoff.v2.json` 信封及其 transcript 导出。产品从该文档读取有界 DSH 历史与完整当前输入，再在保留的原生 Session 和当前工作区中继续。受支持时，所选模式还会使用产品原生选项。
 
 #### Token 影响
 

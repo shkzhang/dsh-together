@@ -83,6 +83,9 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
       mode: default
     handoffRoot: .dsh/handoffs
     maxHistoryMessages: 200
+    handoff:
+      mode: auto
+      summaryBudgetTokens: 8192
     modelProbeTtlMs: 300000
     modelProbeWarmup: true
     codex:
@@ -120,6 +123,13 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `maxHistoryMessages` | `200` | Maximum prior DSH model-history messages copied into one handoff |
 | `modelProbeTtlMs` | `300000` | Milliseconds a probed native model catalog stays fresh |
 | `modelProbeWarmup` | `true` | Probe every enabled catalog once during plugin load |
+| `handoff.mode` | `auto` | Handoff strategy: `auto`, `summary`, `notes`, or `minimal` |
+| `handoff.summaryBudgetTokens` | `8192` | Token budget one handoff brief may occupy |
+| `handoff.summaryTurnTimeoutMs` | `120000` | How long the source-side summarization turn may run |
+| `handoff.notesFreshnessMs` | `1800000` | Age at which notes stop carrying an `auto` handoff alone |
+| `handoff.transcriptTailKiB` | `256` | Tail cap of the exported plain-text transcript |
+| `handoff.envelopeCapKiB` | `256` | Whole-envelope cap; brief and notes are trimmed to fit |
+| `handoff.injectUnifiedSkill` | `true` | Materialize the unified skill into each harness's skills directory |
 | `codex.enabled` | `true` | Register Codex when the subprocess service is available |
 | `codex.model` | native setting | Optional non-empty native model override |
 | `codex.effort` | native setting | Optional native reasoning effort override |
@@ -150,13 +160,30 @@ An external default must have its provider enabled. The Profile must provide `ct
 
 A Codex app-server that stops answering mid-turn is recovered instead of waited on. DSH reads the thread record the app-server still serves, publishes the facts the Session never received, and settles the turn when that record already ended; when the reads themselves fail, a fresh app-server resumes the thread and follows the record to its end. Disposing the plugin interrupts and terminates every turn it still drives, so quitting DSH stops the bound conversation. A resumed thread publishes what happened while DSH was away before the next turn adds to it, which keeps the Codex transcript and the DSH Session the same story.
 
+### Handoff between Harnesses
+
+Switching the Harness mid-conversation writes a bounded `dsh.handoff.v2` envelope (schema `dsh.handoff.v2.json`) plus a tail-capped `transcript.md` export into the Session's handoff directory. Four strategies pick what the envelope carries; the settings page (Settings → Harness settings → Harness handoff) can switch them live, and the Profile `handoff.mode` field is the deployment default:
+
+- `summary` — before the switch, the previous harness receives one short English summarize prompt on its own bound session (never a copy of the context) and its answer becomes the handoff brief. The whole summarization turn projects into DSH as a single `federated_handoff` tool card whose arguments carry the prompt and whose result carries the summary, streaming while it writes.
+- `notes` — the envelope carries the cross-harness notes the harnesses maintain through the `dsh_notes_write` MCP tool (capped at 64 KiB, rewritten compactly, not appended); a fresh notes file carries the handoff on its own.
+- `minimal` — pointer plus the newest input only; the target pages the exported transcript through the `dsh_context_read` MCP tool (or its own file tools) and picks its own context.
+- `auto` — fresh notes, otherwise the previous harness's summary.
+
+Every strategy shares one stable floor: when the configured carrier fails — the previous harness is dead, quota-exhausted, or slower than `summaryTurnTimeoutMs` — the envelope falls back to a deterministic digest built from DSH's own session log (recent user requests plus the newest assistant answer), records `fellBackFrom` and the reason, and the target turn proceeds. A failed previous harness can never block the next one. Carrier sizes are bounded by the `handoff.*` fields, so a handoff's cost never grows with conversation length: fixed file names per session, one brief capped by the token budget, one capped notes file, one tail-capped transcript.
+
+Alongside the envelope, every carrying mode injects the federated MCP server (`dsh_federated`) and a short unified prompt into the target conversation: Codex receives the rules as `developerInstructions` on `thread/start`/`thread/resume`, Claude Code as a preset `append`, and ZCode through its native imported history while the MCP server attaches per session with session isolation. A managed skill (`dsh-federated-handoff`) is materialized into each harness's own skills directory under a managed-marker policy — a foreign file at the same path is never overwritten, and nothing is ever written into the workspace.
+
+### DSH tool sharing
+
+Settings → Harness settings → DSH tool sharing exposes DSH-side abilities to the external harnesses as MCP tools. `dsh_open_file` opens a workspace file in the DSH right sidebar: the tool call posts to the DSH web host, the Session's client polls it in, and the sidebar reveals the preview. The injected handoff tools (`dsh_context_read`, `dsh_notes_*`) are listed in the same card with locked switches — they follow the selected handoff mode and only switch with it, never by hand here.
+
 ### What DSH clients receive
 
 For an external turn, the router appends the accepted user message, synthetic DSH step boundaries, provider-complete assistant messages, tool calls, and tool results directly to the root DSH Session. Each append uses normal Session publication, so existing Web and mobile clients receive standard Chat and tool cards. Supported approval and question callbacks use the existing DSH interaction services.
 
 ### Files and recovery
 
-The default paths are `.dsh/handoffs/<session-id>/dsh.handoff.v1.json` and `.dsh/handoffs/<session-id>/state.v1.json`. The handoff contains bounded DSH history, complete current input, routing metadata, native bindings, capability metadata, and the workspace authority rule. The state file retains the selected Harness, mode, and one native binding per product. Writes are atomic and owner-only on POSIX systems.
+The default paths are `.dsh/handoffs/<session-id>/dsh.handoff.v2.json`, `transcript.md`, `notes.md`, and `state.v1.json`. The envelope carries the strategy record, the bounded brief or notes, transcript facts with a content hash, complete current input, routing metadata, native bindings, and capability metadata; the fixed file set keeps the directory constant-size across any number of handoffs. The state file retains the selected Harness, mode, and one native binding per product. Writes are atomic and owner-only on POSIX systems.
 
 If a provider fails after a native tool starts, the projector writes an error result for every unfinished tool and closes the synthetic step before propagating the failure. A completed external turn without visible assistant text is rejected. The workspace and Git state remain authoritative because native tools can change files before cancellation or failure; this Bundle does not roll back those changes.
 
@@ -229,7 +256,7 @@ The projector emits standard model-history and tool lifecycle events. Native ids
 
 #### What the model sees
 
-Codex, Claude Code, or ZCode receives a short continuation prompt that points to `dsh.handoff.v1.json`. The product reads bounded DSH history and complete current input from that document, then continues inside its retained native Session and the current workspace. The selected mode also uses a native product option where supported.
+Codex, Claude Code, or ZCode receives a short continuation prompt that points to the `dsh.handoff.v2.json` envelope and its transcript export. The product reads the bounded brief or notes and complete current input from that document, then continues inside its retained native Session and the current workspace. The selected mode also uses a native product option where supported.
 
 #### Token effect
 
