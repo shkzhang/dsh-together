@@ -442,12 +442,27 @@ export function apply(ctx: Context, config: Config = {}): void {
   // HOME keeps the write inside that isolation.
   if (resolved.handoff.injectUnifiedSkill && (codexEnabled || claudeEnabled || zcodeEnabled)) {
     const skillRelative = join('dsh-federated-handoff', 'SKILL.md')
+    // Targets resolve through the same knobs the providers spawn with — the
+    // config home or env overlay first, the process environment second, the
+    // OS home last — so an isolated CODEX_HOME / CLAUDE_CONFIG_DIR keeps the
+    // skill inside that isolation too.
     const skillTargets = [
       ...(codexEnabled
-        ? [join(resolved.codex.provider.home ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'skills', skillRelative)]
+        ? [join(
+            resolved.codex.provider.home
+              ?? resolved.codex.provider.env.CODEX_HOME
+              ?? process.env.CODEX_HOME
+              ?? join(homedir(), '.codex'),
+            'skills', skillRelative,
+          )]
         : []),
       ...(claudeEnabled
-        ? [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'skills', skillRelative)]
+        ? [join(
+            resolved.claude.provider.env.CLAUDE_CONFIG_DIR
+              ?? process.env.CLAUDE_CONFIG_DIR
+              ?? join(homedir(), '.claude'),
+            'skills', skillRelative,
+          )]
         : []),
       ...(zcodeEnabled ? [join(homedir(), '.agents', 'skills', skillRelative)] : []),
     ]
