@@ -42,6 +42,14 @@ export interface DshTurnProjectorOptions {
   /** Publish one live-assistant frame for this Session's owning Agent. */
   readonly emitFrame?: (frame: AssistantStreamFrame) => void
   /**
+   * Allocate frame revisions. The stream contract numbers every frame of one
+   * Agent lifecycle consecutively from 1 and never restarts mid-lifecycle, and
+   * the client's follow validates that continuity — so the counter has to live
+   * with the Agent across turns, not with this per-turn projector. Absent, the
+   * projector counts internally (single-turn tests only).
+   */
+  readonly nextRevision?: () => number
+  /**
    * How long a call may stay open after the product reported a later fact, in
    * milliseconds; see {@link DshTurnProjector.releaseStalledCalls}. Absent means
    * {@link DEFAULT_STALLED_CALL_MS}.
@@ -163,8 +171,13 @@ export class DshTurnProjector {
   /** Facts that arrived while a call still owed its result; see {@link withhold}. */
   private readonly withheld: WithheldEntry[] = []
   private liveAttempt: LlmAttemptId | undefined
-  private liveRevision = 0
   private liveIndex = 0
+  /**
+   * Ordinal of the current live attempt within this turn, starting at 1. The
+   * attempt id embeds it, so a later turn's attempts stay distinguishable in
+   * client logs.
+   */
+  private liveAttemptOrdinal = 0
   /**
    * Seq of the assistant message this live attempt streamed into, set when
    * {@link publishStep} appends it. The client's stream fold withholds that
@@ -182,6 +195,8 @@ export class DshTurnProjector {
   private lastAssistantSeq: SessionSeq | undefined
   /** Grace for a call the product never answered; see {@link releaseStalledCalls}. */
   private readonly stalledCallMs: number
+  /** Fallback frame-revision source when no Agent-lifecycle counter is injected. */
+  private readonly nextRevision: () => number
   /** Retry chain this turn reports its product's own model-request retries on. */
   private retryId: string | undefined
   /** Attempts this chain has recorded, numbered by DSH rather than the product. */
@@ -197,6 +212,8 @@ export class DshTurnProjector {
   ) {
     this.step = firstStep
     this.stalledCallMs = options.stalledCallMs ?? DEFAULT_STALLED_CALL_MS
+    const internalRevision = { value: 0 }
+    this.nextRevision = options.nextRevision ?? (() => ++internalRevision.value)
   }
 
   /**
@@ -255,7 +272,7 @@ export class DshTurnProjector {
     this.options.emitFrame?.({
       type: 'chunk',
       attemptId: this.liveAttempt!,
-      revision: this.liveRevision,
+      revision: this.nextRevision(),
       index: this.liveIndex++,
       time: Date.now(),
       chunk: build(),
@@ -264,18 +281,18 @@ export class DshTurnProjector {
 
   private openLive(): LlmAttemptId {
     if (this.liveAttempt !== undefined) return this.liveAttempt
-    this.liveRevision = Date.now()
+    this.liveAttemptOrdinal += 1
     this.liveIndex = 0
     this.liveCommittedSeq = undefined
     this.liveBlockIndexes.clear()
     const attemptId = LlmAttemptId(
-      `federated-${String(this.session.id)}-${this.turn}-${this.step}-${this.liveRevision}`,
+      `federated-${String(this.session.id)}-${this.turn}-${this.step}-${this.liveAttemptOrdinal}`,
     )
     this.liveAttempt = attemptId
     this.options.emitFrame?.({
       type: 'start',
       attemptId,
-      revision: this.liveRevision,
+      revision: this.nextRevision(),
       turn: this.turn,
       step: this.step,
     })
@@ -295,7 +312,7 @@ export class DshTurnProjector {
     this.options.emitFrame?.({
       type: 'end',
       attemptId,
-      revision: this.liveRevision,
+      revision: this.nextRevision(),
       index: this.liveIndex,
       outcome: committed === undefined
         ? { kind: 'abandoned' }

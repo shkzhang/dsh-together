@@ -260,6 +260,39 @@ describe('ClaudeMessageMapper', () => {
       usage: {},
     } as never)).toEqual([])
   })
+
+  it('streams thinking deltas on the reasoning channel and text deltas as text', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept({
+      type: 'stream_event',
+      session_id: 'claude-session',
+      uuid: 'entry-think',
+      event: {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'pondering' },
+      },
+    } as never)).toEqual([{
+      type: 'assistant-delta',
+      id: 'claude-block-0',
+      text: 'pondering',
+      channel: 'reasoning',
+    }])
+    expect(mapper.accept({
+      type: 'stream_event',
+      session_id: 'claude-session',
+      uuid: 'entry-text',
+      event: {
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'text_delta', text: 'hello' },
+      },
+    } as never)).toEqual([{
+      type: 'assistant-delta',
+      id: 'claude-block-1',
+      text: 'hello',
+    }])
+  })
 })
 
 describe('assertClaudeResult', () => {

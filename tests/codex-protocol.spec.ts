@@ -254,6 +254,82 @@ describe('CodexAppServerProtocol', () => {
     }
   })
 
+  it('streams reasoning deltas on the reasoning channel and message deltas as text', async () => {
+    const clientInput = new PassThrough()
+    const clientOutput = new PassThrough()
+    const server = new JsonRpcLineTransport(clientOutput, clientInput)
+    const events: HarnessEvent[] = []
+    let nativeFlow: Promise<void> | undefined
+
+    server.onRequest(async (method, params) => {
+      switch (method) {
+        case 'initialize':
+          return { userAgent: 'fake-codex' }
+        case 'thread/resume':
+          return { thread: { id: 'thread-1', model: 'gpt-test', path: '/tmp/codex-session.jsonl' } }
+        case 'turn/start': {
+          const turnId = 'turn-1'
+          nativeFlow = Promise.resolve().then(async () => {
+            server.notify('item/reasoning/summaryTextDelta', {
+              threadId: 'thread-1', turnId, itemId: 'reasoning-1', delta: 'thinking ',
+            })
+            server.notify('item/reasoning/textDelta', {
+              threadId: 'thread-1', turnId, itemId: 'reasoning-1', delta: 'hard.',
+            })
+            server.notify('item/agentMessage/delta', {
+              threadId: 'thread-1', turnId, itemId: 'message-1', delta: 'Answer',
+            })
+            server.notify('item/completed', {
+              threadId: 'thread-1', turnId,
+              item: { id: 'message-1', type: 'agentMessage', phase: 'final_answer', text: 'Answer' },
+            })
+            server.notify('turn/completed', {
+              threadId: 'thread-1', turn: { id: turnId, status: 'completed' },
+            })
+          })
+          return { turn: { id: turnId } }
+        }
+        default:
+          throw new Error(`unexpected request ${method}`)
+      }
+    })
+    server.start()
+
+    const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      cwd: '/workspace',
+      clientVersion: 'test-cli',
+      permission: { sandbox: 'workspace-write', approval: 'never', autoApprove: false },
+      mode: 'default',
+      binding: {
+        nativeSessionId: 'thread-1',
+        cursor: 0,
+        model: 'gpt-test',
+        updatedAt: '2026-09-21T00:00:00.000Z',
+      },
+      interaction: { approve: vi.fn(async () => true), ask: vi.fn() },
+      signal: new AbortController().signal,
+      emit: event => { events.push(event) },
+      stallMs: 60_000,
+      streamAttempts: 1,
+    })
+
+    try {
+      await protocol.initialize()
+      await protocol.run('stream it')
+      await nativeFlow
+      expect(events.filter(event => event.type === 'assistant-delta')).toEqual([
+        { type: 'assistant-delta', id: 'reasoning-1', text: 'thinking ', channel: 'reasoning' },
+        { type: 'assistant-delta', id: 'reasoning-1', text: 'hard.', channel: 'reasoning' },
+        { type: 'assistant-delta', id: 'message-1', text: 'Answer' },
+      ])
+    } finally {
+      protocol.close()
+      server.close()
+      clientInput.destroy()
+      clientOutput.destroy()
+    }
+  })
+
   it('forwards mid-turn input to the active turn and refuses it once the turn settles', async () => {
     const clientInput = new PassThrough()
     const clientOutput = new PassThrough()

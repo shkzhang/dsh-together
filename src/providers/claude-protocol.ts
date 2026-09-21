@@ -168,15 +168,28 @@ export class ClaudeMessageMapper {
 
   /**
    * Map one partial streaming event to a transient text delta. The settled
-   * `assistant` message later replaces the accumulated live chunks.
+   * `assistant` message later replaces the accumulated live chunks. Thinking
+   * deltas stream on the reasoning channel, matching the reasoning block the
+   * settled message carries for the same content.
    */
   private streamEvent(message: JsonObject): HarnessEvent[] {
     const event = object(message.event)
     if (event === undefined || event.type !== 'content_block_delta') return []
     const delta = object(event.delta)
-    if (delta === undefined || delta.type !== 'text_delta' || typeof delta.text !== 'string') return []
+    if (delta === undefined) return []
     const index = typeof event.index === 'number' ? event.index : 0
-    return [{ type: 'assistant-delta', id: `claude-block-${String(index)}`, text: delta.text }]
+    if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+      return [{ type: 'assistant-delta', id: `claude-block-${String(index)}`, text: delta.text }]
+    }
+    if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+      return [{
+        type: 'assistant-delta',
+        id: `claude-block-${String(index)}`,
+        text: delta.thinking,
+        channel: 'reasoning',
+      }]
+    }
+    return []
   }
 
   private assistant(message: JsonObject): HarnessEvent[] {

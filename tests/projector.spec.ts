@@ -495,6 +495,7 @@ describe('DshTurnProjector live attempts', () => {
     const frames: AssistantStreamFrame[] = []
     const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
       emitFrame: frame => { frames.push(frame) },
+      nextRevision: (() => { let r = 0; return () => ++r })(),
     })
     projector.begin([user('stream it')])
     projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Plan. ', channel: 'reasoning' })
@@ -545,12 +546,26 @@ describe('DshTurnProjector live attempts', () => {
     expect(secondSeq).toBeDefined()
   })
 
+  it('numbers every frame revision consecutively from 1 as the stream contract requires', () => {
+    // The host stream accumulator folds only strictly consecutive revisions
+    // that restart at 1 per attached lifecycle; any other numbering is
+    // silently unreadable there. Start, each chunk, and end each allocate the
+    // next revision, continuing across attempts of the same turn.
+    const { frames } = streamedTurn()
+    const revisions = frames.map(frame => frame.revision)
+    expect(revisions).toEqual([
+      1, 2, 3, 4, 5, 6, // attempt 1: start, four chunks, end
+      7, 8, 9, // attempt 2: start, chunk, end
+    ])
+  })
+
   it('abandons an attempt whose message never published when the turn fails', () => {
     const session = testSession('/tmp/federated-projector', 'projector-live-fail')
     session.append('turn/start', { turn: 1 })
     const frames: AssistantStreamFrame[] = []
     const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
       emitFrame: frame => { frames.push(frame) },
+      nextRevision: (() => { let r = 0; return () => ++r })(),
     })
     projector.begin([user('stream it')])
     projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Partial narration' })
@@ -569,6 +584,7 @@ describe('DshTurnProjector live attempts', () => {
     const frames: AssistantStreamFrame[] = []
     const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'glm-test', {
       emitFrame: frame => { frames.push(frame) },
+      nextRevision: (() => { let r = 0; return () => ++r })(),
     })
     projector.begin([user('parallel turn')])
     projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Intro.' })

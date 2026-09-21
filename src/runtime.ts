@@ -5,6 +5,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
@@ -186,6 +187,8 @@ export class FederatedHarnessRuntime extends Service {
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   private readonly state: FederatedStateStore
   private readonly catalog: HarnessCatalog | undefined
+  /** Next frame revision per Agent: the stream contract counts across the lifecycle. */
+  private readonly streamFrameRevisions = new WeakMap<Agent, number>()
 
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
     super(ctx, 'federatedHarness')
@@ -545,6 +548,13 @@ export class FederatedHarnessRuntime extends Service {
       && (state.handoffRequired === true || binding === undefined)
     const path = this.state.handoffPathFor(cwd, payload.agent.session.id)
     const images = await this.collectImages(decision.messages, payload.signal)
+    // Live frames ride the agent's scoped dispatcher: the stream event is
+    // scope-routed, and a plain ctx.emit never reaches the session controller's
+    // listeners (the carrier would be missing entirely). Frame revisions count
+    // across the whole Agent lifecycle — the client's follow validates strict
+    // continuity, so a per-turn restart would break the stream every turn.
+    let frameRevision = this.streamFrameRevisions.get(payload.agent) ?? 0
+    const agentDispatch = agentEvents(this.ctx, payload.agent)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -556,8 +566,9 @@ export class FederatedHarnessRuntime extends Service {
       state.selected.model ?? `${harness}:native`,
       {
         emitFrame: frame => {
-          this.ctx.emit('agent/assistant-stream', { agent: payload.agent, frame })
+          agentDispatch.emit('agent/assistant-stream', { frame })
         },
+        nextRevision: () => ++frameRevision,
         // The client classifies a mid-turn `user/message` as steering only when
         // the durable log claims it for the running turn — an inbox splice
         // without the `canceled` outcome. Log that claim here, at the live
@@ -663,6 +674,8 @@ export class FederatedHarnessRuntime extends Service {
       }
       throw error
     } finally {
+      // The next turn continues this Agent's frame-revision sequence.
+      this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
     }
   }

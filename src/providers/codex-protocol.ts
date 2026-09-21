@@ -1200,10 +1200,15 @@ export class CodexAppServerProtocol {
     }
   }
 
-  private appendDelta(itemId: unknown, delta: unknown): void {
+  private appendDelta(itemId: unknown, delta: unknown, channel?: 'reasoning'): void {
     if (typeof itemId !== 'string' || typeof delta !== 'string') return
     this.accumulated.set(itemId, `${this.accumulated.get(itemId) ?? ''}${delta}`)
-    this.config.emit({ type: 'assistant-delta', id: itemId, text: delta })
+    this.config.emit({
+      type: 'assistant-delta',
+      id: itemId,
+      text: delta,
+      ...(channel === undefined ? {} : { channel }),
+    })
   }
 
   /**
@@ -1264,9 +1269,11 @@ export class CodexAppServerProtocol {
       }
       case 'item/agentMessage/delta':
       case 'item/plan/delta':
+        this.appendDelta(params.itemId, params.delta)
+        return
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
-        this.appendDelta(params.itemId, params.delta)
+        this.appendDelta(params.itemId, params.delta, 'reasoning')
         return
       case 'item/started':
         this.emitStarted(object(params.item, 'started item'))
