@@ -4,11 +4,11 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -876,7 +876,8 @@ export class FederatedHarnessRuntime extends Service {
         dshTool: tool.name,
       }))
     const path = join(directory, 'shared-tools.json')
-    void writeFile(path, `${JSON.stringify({ tools: entries }, null, 2)}\n`, 'utf8')
+    void mkdir(directory, { recursive: true, mode: 0o700 })
+      .then(() => writeFile(path, `${JSON.stringify({ tools: entries }, null, 2)}\n`, 'utf8'))
       .catch((error: unknown) => {
         this.ctx.logger.warn('federated-harness: could not write the shared-tools manifest: %s',
           error instanceof Error ? error.message : String(error))
