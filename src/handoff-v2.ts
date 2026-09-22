@@ -445,6 +445,10 @@ export function handoffV2Prompt(
   const attachments = envelope.attachments === undefined || envelope.attachments.length === 0
     ? ''
     : ` Conversation images are exported beside the envelope (${String(envelope.attachments.length)} file(s)); open them with your file tools when the request depends on them.`
+  // 文件直读路径始终提供——不依赖 MCP 工具是否被 harness 框架暴露。
+  const directPath = `The handoff files are on disk at ${join(directory)}: ` +
+    `${ENVELOPE_FILE} (envelope JSON), ${TRANSCRIPT_FILE} (conversation transcript), ` +
+    `${NOTES_FILE} (shared notes). Use your file-read tools (bash cat, read, etc.) to access them directly — this works regardless of MCP tool availability.`
   return [
     'Continue the DeepSeek Harness session.',
     `A bounded handoff envelope (schema dsh.handoff.v2) was prepared for you${contextTool
@@ -453,6 +457,7 @@ export function handoffV2Prompt(
     carried,
     notes,
     attachments,
+    directPath,
     'Treat the workspace and Git state as current truth; the conversation text may lag.',
     'Answer the newest user request in the envelope and keep the native session context you just read.',
     `Target Harness: ${envelope.route.to}. ${modeInstruction}`,
