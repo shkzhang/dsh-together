@@ -10,6 +10,7 @@ import type {
   HarnessProvider,
   HarnessProviderInfo,
   HarnessModelInfo,
+  HarnessTurnImage,
   HarnessTurnRequest,
   HarnessTurnResult,
   RemoteMcpInjection,
@@ -946,10 +947,6 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
     let settleCompletion: (payload: Record<string, unknown>) => void = () => {}
     let failCompletion: (error: Error) => void = () => {}
-    const completion = new Promise<Record<string, unknown>>((resolve, reject) => {
-      settleCompletion = resolve
-      failCompletion = reject
-    })
     let settled = false
     const onAbort = (): void => {
       this.ctx.logger.info(
@@ -980,18 +977,42 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
     request.signal.addEventListener('abort', onAbort, { once: true })
     const live = new ZcodeLiveTurn(request.emit)
+    // The protocol rejects a second prompt while a turn runs, so a mid-turn
+    // interjection redirects by interrupting the native turn and opening the
+    // next one with the interjection as its prompt — the native session
+    // history carries the context across.
+    let pendingSteer: { readonly text: string; readonly images: readonly HarnessTurnImage[] } | undefined
+    request.steering(async message => {
+      this.ctx.logger.info(
+        'federated-harness: ZCode steering received (%s) — interrupting the native turn',
+        message.text.slice(0, 60),
+      )
+      pendingSteer = { text: message.text, images: message.images }
+      onAbort()
+    })
     this.active.set(sessionId, {
       request,
       live,
       settle: settleCompletion,
       fail: failCompletion,
     })
-    try {
+    const runLeg = async (content: string, images: readonly HarnessTurnImage[]): Promise<Record<string, unknown>> => {
+      settled = false
+      const leg = new Promise<Record<string, unknown>>((resolve, reject) => {
+        settleCompletion = (payload) => { settled = true; resolve(payload) }
+        failCompletion = reject
+      })
+      this.active.set(sessionId, {
+        request,
+        live,
+        settle: settleCompletion,
+        fail: failCompletion,
+      })
       const selection = await this.modelSelection(request.model, request.effort)
       const sendResponse = await client.request('session/send', {
         sessionId,
-        content: request.prompt,
-        attachments: request.images.map((image, index) => ({
+        content,
+        attachments: images.map((image, index) => ({
           kind: 'file',
           filename: image.name ?? `attachment-${index}`,
           mimeType: image.mediaType,
@@ -1003,10 +1024,22 @@ export class ZcodeManagedProvider implements HarnessProvider {
       if (sendResponse.accepted !== true) {
         throw new Error(`federated-harness: ZCode refused the turn: ${JSON.stringify(sendResponse).slice(0, 300)}`)
       }
-      const payload = await completion
-      settled = true
-      const resultType = text(payload.resultType) ?? 'success'
+      return await leg
+    }
+    try {
+      let payload = await runLeg(request.prompt, request.images)
+      let resultType = text(payload.resultType) ?? 'success'
       this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)
+      // A queued interjection stopped this leg: continue on the same native
+      // session with the interjection as the next prompt.
+      while (resultType === 'cancelled' && pendingSteer !== undefined && !request.signal.aborted) {
+        const steer = pendingSteer
+        pendingSteer = undefined
+        this.ctx.logger.info('federated-harness: ZCode steering redirect — continuing with the interjection')
+        payload = await runLeg(steer.text, steer.images)
+        resultType = text(payload.resultType) ?? 'success'
+        this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)
+      }
       if (resultType.startsWith('error_')) {
         const response = typeof payload.response === 'string' ? payload.response : ''
         throw new Error(`federated-harness: ZCode turn ended ${resultType}${response === '' ? '' : `: ${response.slice(0, 300)}`}`)

@@ -111,8 +111,11 @@ function EffortSlider(
   // from the projection decides where it rests.
   useEffect(() => { if (!dragging) setIndex(selected) }, [selected, dragging])
   const level = levels[index]
+  // Releasing the thumb (or a key) commits even when the level did not move:
+  // clicking the displayed level is how the user selects that model+level
+  // pair, and re-applying the pair is an idempotent /harness command.
   const commit = (): void => {
-    if (level !== undefined && level.id !== value) onCommit(level.id)
+    if (level !== undefined) onCommit(level.id)
   }
   return (
     <span className={css.slider}>
@@ -362,7 +365,12 @@ export function HarnessSelector(
   }
 
   const chooseModel = (model: HarnessModelInfo): void => {
-    const effort = model.defaultReasoningEffort ?? model.reasoningEfforts?.[0]?.id
+    // The row the user clicks is the row they see: the active row's displayed
+    // level is the level to commit, not the model's default — otherwise
+    // re-selecting a highlighted low row would silently become medium.
+    const effort = (model.id === previewModel ? previewEffort : undefined)
+      ?? model.defaultReasoningEffort
+      ?? model.reasoningEfforts?.[0]?.id
     if (activeHarness === 'dsh') {
       const group = directoryState.groups.find(candidate =>
         candidate.models.some(item => item.id === model.id))

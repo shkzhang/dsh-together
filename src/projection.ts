@@ -3,8 +3,8 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ZodType } from 'zod'
 import { z } from 'zod'
+import type { FederatedSessionState } from './contracts.ts'
 import type {
-  FederatedSessionState,
   HarnessId,
   HarnessMode,
   HarnessModelInfo,
@@ -133,10 +133,24 @@ function sameSelection(left: HarnessSelection, right: HarnessSelection): boolean
     && left.effort === right.effort
 }
 
+/** A session seed: a fixed selection, or one resolved when a session begins.
+ * Accepts either the state-shaped `{ selected }` document or a bare selection,
+ * so profile config, tests, and live settings readers share one entry. */
+export type ProjectionSeed =
+  | HarnessSelection
+  | Pick<FederatedSessionState, 'selected'>
+  | (() => HarnessSelection | Pick<FederatedSessionState, 'selected'>)
+
+function resolveSeed(seed: ProjectionSeed): HarnessSelection {
+  const value = typeof seed === 'function' ? seed() : seed
+  if ('selected' in value) return value.selected
+  return value
+}
+
 /** Build and register the client-visible projection for one profile. */
 export function installFederatedHarnessProjection(
   ctx: Context,
-  defaults: Pick<FederatedSessionState, 'selected'>,
+  defaults: ProjectionSeed,
   providers: readonly HarnessProviderInfo[],
 ): void {
   const definition = createFederatedHarnessProjectionDefinition(defaults, providers)
@@ -147,21 +161,28 @@ export function installFederatedHarnessProjection(
 
 /** Create the pure projection definition used by Host registration and replay tests. */
 export function createFederatedHarnessProjectionDefinition(
-  defaults: Pick<FederatedSessionState, 'selected'>,
+  defaults: ProjectionSeed,
   providers: readonly HarnessProviderInfo[],
 ): FederatedHarnessProjectionDefinition {
-  const initialModel = defaults.selected.harness === 'dsh'
-    ? undefined
-    : defaults.selected.model ?? defaultExternalModel(defaults.selected.harness, providers)
-  const initialSelected: HarnessSelection = {
-    ...defaults.selected,
-    ...(initialModel === undefined ? {} : { model: initialModel }),
+  // Resolved inside init so a dynamic seed (the remembered last selection)
+  // is read when the session's projection materializes, not when the profile
+  // composes.
+  const initialSelectedFor = (): HarnessSelection => {
+    const selected = resolveSeed(defaults)
+    const initialModel = selected.harness === 'dsh'
+      ? undefined
+      : selected.model ?? defaultExternalModel(selected.harness, providers)
+    return {
+      ...selected,
+      ...(initialModel === undefined ? {} : { model: initialModel }),
+    }
   }
+
   const definition = {
     key: 'federatedHarness',
     stateVersion: 2,
     stateSchema: projectionSchema,
-    init: () => ({ selected: initialSelected, providers, answers: {} }),
+    init: () => ({ selected: initialSelectedFor(), providers, answers: {} }),
     apply: (state, event: SessionEvent) => {
       // Every answer records the product and model that produced it, so a
       // client can label a message with the route it actually ran on even

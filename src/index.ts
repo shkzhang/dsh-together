@@ -584,11 +584,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...(claudeEnabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
     ...(zcodeEnabled ? [zcodeProviderInfo(resolved.zcode.provider.models)] : []),
   ]
-  installFederatedHarnessProjection(ctx, {
-    // The client's initial chip shows the same selection a fresh Session state
-    // would seed — the remembered last selection when remembering is on.
-    selected: seedSelectionFrom(bridge, newConversationDefaults),
-  }, projectionProviders)
+  installFederatedHarnessProjection(ctx,
+    // The seed resolves per NEW session, so the remembered selection follows
+    // the settings document as it changes — not the apply-time snapshot.
+    () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
+    projectionProviders)
   if (!codexEnabled && !claudeEnabled && !zcodeEnabled) return
   ctx.inject(['subprocess'], (providerCtx) => {
     const providers = []
