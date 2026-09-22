@@ -32,6 +32,22 @@ export interface HandoffCardArguments {
   readonly prompt: string
 }
 
+/** Arguments of the delivery card that carries the handoff prompt to its target. */
+export interface HandoffDeliverArguments {
+  readonly phase: 'deliver'
+  readonly from: HarnessId
+  readonly to: Exclude<HarnessId, 'dsh'>
+  readonly strategy: HandoffStrategy
+  /** Complete prompt text sent to the target harness this turn. */
+  readonly prompt: string
+  /** Characters of the brief the envelope carried; 0 in minimal mode. */
+  readonly briefChars: number
+  /** Bytes of the exported transcript the target can page. */
+  readonly transcriptBytes: number
+  /** Path of the handoff directory carrying the envelope files. */
+  readonly directory: string
+}
+
 /**
  * Event translator that folds one summarization turn into the single card.
  * Owns no session writes itself; everything lands through the wrapped
@@ -86,11 +102,11 @@ export class HandoffSummarizeProjector {
   }
 
   /**
-   * Close the card after the source harness finished. The card's result
-   * carries a status line; the summary itself lands as a visible assistant
-   * text step, so the chat surface renders it as the turn's answer instead
-   * of folding it into the process container. An empty summary settles the
-   * card as an error and adds no text, keeping the deterministic fallback
+   * Close the card after the source harness finished. The whole summary is the
+   * card's own result — it stays inside the tool card instead of spilling into
+   * the chat surface — and the meta block repeats it with the strategy facts so
+   * a custom card view can render both without re-parsing the output. An empty
+   * summary settles the card as an error, keeping the deterministic fallback
    * replayable.
    */
   finish(): void {
@@ -102,14 +118,9 @@ export class HandoffSummarizeProjector {
       })
     } else {
       this.settle({
-        output: `Handoff brief captured (${String(this.finalText.length)} characters); shown below as the assistant answer.`,
+        output: this.finalText,
         isError: false,
       })
-      // appendVisibleText closes the card's step and opens the answer's own
-      // step; the following projector offsets by stepsConsumed, so the extra
-      // step must be counted here or the target reuses this step's number.
-      this.projector.appendVisibleText(this.finalText)
-      this.steps += 1
     }
     this.projector.finish()
   }
@@ -167,7 +178,49 @@ export class HandoffSummarizeProjector {
         source: this.card.source,
         requestedMode: this.card.requestedMode,
         strategy: this.card.strategy,
+        summary: this.finalText,
       },
     })
   }
+}
+
+/**
+ * Log the delivery card: one closed synthetic `federated_handoff` step whose
+ * arguments carry the complete prompt DSH is about to send the target harness,
+ * so the transcript shows exactly what the next assistant was told. The card
+ * consumes exactly one step of the turn it is logged into.
+ * @param projector - Fresh tool-only projector positioned after the summarize card.
+ * @param card - Delivery facts; `prompt` is the full handoff prompt.
+ */
+export function logHandoffDeliverCard(
+  projector: DshTurnProjector,
+  card: HandoffDeliverArguments,
+): void {
+  const nativeId = `federated-handoff-deliver-${crypto.randomUUID()}`
+  projector.begin([])
+  projector.accept({
+    type: 'tool-started',
+    id: nativeId,
+    name: HANDOFF_TOOL_NAME,
+    arguments: { ...card },
+  })
+  projector.accept({
+    type: 'tool-completed',
+    id: nativeId,
+    output: [
+      `已把交接上下文投递给 ${card.to}。`,
+      `策略 ${card.strategy} · 摘要 ${String(card.briefChars)} 字符 · 转录 ${String(card.transcriptBytes)} 字节`,
+      `接力目录 ${card.directory}`,
+      '完整投递提示词见本卡片参数。',
+    ].join('\n'),
+    isError: false,
+    meta: {
+      phase: 'deliver',
+      from: card.from,
+      to: card.to,
+      strategy: card.strategy,
+      prompt: card.prompt,
+    },
+  })
+  projector.finish()
 }

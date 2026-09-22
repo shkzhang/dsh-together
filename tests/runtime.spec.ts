@@ -212,11 +212,24 @@ describe('FederatedHarnessRuntime', () => {
       currentInput: [{ content: [{ type: 'text', text: 'continue the implementation' }] }],
     })
     // The handoff turn logs the user rows in their own closed step first, so
-    // the transcript reads message → handoff activity → answer.
+    // the transcript reads message → handoff activity → delivery card →
+    // answer. The delivery card carries the full prompt sent to the target.
     expect(session.snapshotEvents().map(event => event.type)).toEqual([
       'user/message', 'turn/start', 'step/start', 'user/message', 'step/end',
+      'step/start', 'assistant/message', 'tool/call', 'tool/result', 'step/end',
       'step/start', 'assistant/message', 'step/end',
     ])
+    const deliverCall = session.snapshotEvents()
+      .find(event => event.type === 'tool/call'
+        && (event.data as { name?: string }).name === 'federated_handoff') as unknown as {
+      data: { arguments: string }
+    }
+    expect(JSON.parse(deliverCall.data.arguments)).toMatchObject({
+      phase: 'deliver',
+      from: 'dsh',
+      to: 'codex',
+      prompt: expect.stringContaining('dsh.handoff.v2') as unknown,
+    })
 
     const statePath = join(resolveHandoffDirectory(cwd, '.federated', session.id), 'state.v1.json')
     const state = parseFederatedState(
@@ -230,7 +243,7 @@ describe('FederatedHarnessRuntime', () => {
     })
   })
 
-  it('clears lastRunHarness when the route returns to DSH', async () => {
+  it('keeps lastRunHarness through a DSH selection but drops it once DSH serves a turn', async () => {
     const ctx = await mount()
     await ctx.plugin(Object.assign(
       (providerCtx: Context) => {
@@ -249,9 +262,29 @@ describe('FederatedHarnessRuntime', () => {
     })
     const statePath = join(resolveHandoffDirectory(session.header.cwd!, '.federated', session.id), 'state.v1.json')
     expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({ lastRunHarness: 'claude' })
+    // Selecting DSH alone keeps the claude leg current: a quick flip back to
+    // claude resumes the native thread instead of re-summarizing.
     await ctx.federatedHarness.select(agent, 'dsh', 'default')
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({ lastRunHarness: 'claude' })
+    const flipBack = await ctx.federatedHarness.select(agent, 'claude', 'default')
+    expect(flipBack.handoffRequired).toBe(false)
+    // A DSH-served turn produces content the claude leg never saw: the leg's
+    // currency ends, so the next switch back hands off again.
+    await ctx.federatedHarness.select(agent, 'dsh', 'default')
+    session.append('turn/start', { turn: 2 })
+    const message = input('dsh serves this one')
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    }, vi.fn(async () => ({ kind: 'enter' as const, messages: [message] })))
+    await new Promise(resolve => { setTimeout(resolve, 25) })
     const cleared = JSON.parse(await readFile(statePath, 'utf8')) as { lastRunHarness?: string }
     expect(cleared.lastRunHarness).toBeUndefined()
+    const afterDshTurn = await ctx.federatedHarness.select(agent, 'claude', 'default')
+    expect(afterDshTurn.handoffRequired).toBe(true)
   })
 
   it('leaves a DSH-routed turn entirely to the loop', async () => {

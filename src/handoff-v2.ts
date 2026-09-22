@@ -63,6 +63,13 @@ const DIGEST_USER_ITEM_CAP_CHARS = 600
 const DIGEST_ASSISTANT_CAP_CHARS = 4_000
 /** Per-request item cap inside the transcript renderer, one line each. */
 const TRANSCRIPT_TOOL_LINE_CAP_CHARS = 400
+/**
+ * Head cap of the system prompt inside the transcript export. The DSH system
+ * message is mostly DSH-own tool instructions the target harness cannot use,
+ * but the persona fragment tells it how this conversation was being run, so a
+ * bounded head is kept instead of dropping the message entirely.
+ */
+const TRANSCRIPT_SYSTEM_CAP_CHARS = 1_500
 
 /** How the brief on one envelope was produced. */
 export type HandoffBriefSource = 'harness-summary' | 'deterministic' | 'none'
@@ -211,8 +218,11 @@ export function renderTranscript(
 ): string {
   const lines: string[] = []
   for (const message of session.deriveMessages()) {
-    const text = messageText(message, attachmentPaths).trim()
+    let text = messageText(message, attachmentPaths).trim()
     if (text === '') continue
+    if (message.role === 'system' && text.length > TRANSCRIPT_SYSTEM_CAP_CHARS) {
+      text = `${text.slice(0, TRANSCRIPT_SYSTEM_CAP_CHARS)}\n[… the DSH system prompt head is kept; the tool-instruction tail is omitted …]`
+    }
     lines.push(`### ${message.role}`, text, '')
   }
   return lines.join('\n')

@@ -195,6 +195,20 @@ describe('renderTranscript', () => {
     expect(text.indexOf('### user')).toBeLessThan(text.indexOf('### assistant'))
     expect(text).toContain('Added the form component.')
   })
+
+  it('keeps a bounded head of the system prompt and drops its tail', () => {
+    const session = testSession('/tmp/federated-workspace', 'handoff-v2-sys')
+    session.append('system/message', {
+      turn: 1, step: 0,
+      message: { role: 'system', content: [{ type: 'text', text: `You are DSH.\n${'tool rule line.\n'.repeat(400)}` }], source: { provider: 'dsh', model: 'fake' } },
+    } as never, { surfaceOp: 'append' })
+    session.append('user/message', user('continue'), { surfaceOp: 'append' })
+    const text = renderTranscript(session)
+    expect(text).toContain('### system')
+    expect(text).toContain('You are DSH.')
+    expect(text).toContain('the tool-instruction tail is omitted')
+    expect(text).not.toContain('tool rule line.\n'.repeat(100))
+  })
 })
 
 async function mkdtemp(prefix: string): Promise<string> {

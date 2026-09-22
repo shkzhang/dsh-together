@@ -47,7 +47,7 @@ function activeSession() {
 }
 const enabledTools = sessionsRoot === undefined
   ? String(args.tools ?? "").split(",").map((t) => t.trim()).filter((t) => t !== "")
-  : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_open_file"];
+  : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_notes_append", "dsh_open_file"];
 const httpOrigin = process.env.DSH_FEDERATED_HTTP;
 
 const initial = activeSession();
@@ -67,8 +67,8 @@ const transcriptPath = () => path.join(handoffDir() ?? ".", "transcript.md");
 const envelopePath = () => path.join(handoffDir() ?? ".", "dsh.handoff.v2.json");
 const notesPath = () => path.join(handoffDir() ?? ".", "notes.md");
 
-function toolEntry(id, description, inputSchema) {
-  return enabledTools.includes(id) ? [{ id, description, inputSchema }] : [];
+function toolEntry(id, description, inputSchema, title) {
+  return enabledTools.includes(id) ? [{ id, description, inputSchema, title }] : [];
 }
 
 // 共享 DSH 工具清单：宿主每个外部回合重写，tools/list 实时读取。
@@ -107,42 +107,59 @@ async function callDshTool(tool, toolArguments) {
 const TOOLS = [
   ...toolEntry(
     "dsh_context_read",
-    "Read the shared conversation context exported by DSH. Returns envelope facts and one page of the exported transcript. Use offset (bytes) and limit (bytes, max 16384) to page forward; start at 0.",
+    "读取 DSH 导出的共享会话上下文（上下文读取）。分页返回信封要点与转录片段：offset/limit 均为字节，limit 上限 16384，从 0 开始顺序读取。 / Read the shared conversation context exported by DSH: envelope facts plus one page of the transcript, paged by byte offset/limit (max 16384).",
     {
       type: "object",
       properties: {
-        offset: { type: "number", description: "Byte offset to read from (default 0)." },
-        limit: { type: "number", description: `Maximum bytes to return (default ${String(PAGE_BYTES)}).` },
+        offset: { type: "number", description: "起始字节偏移（默认 0）/ Byte offset to read from (default 0)." },
+        limit: { type: "number", description: `返回的最大字节数（默认 ${String(PAGE_BYTES)}）/ Maximum bytes to return (default ${String(PAGE_BYTES)}).` },
       },
       required: [],
     },
+    "上下文读取",
   ),
   ...toolEntry(
     "dsh_notes_read",
-    "Read the shared cross-harness notes for this conversation (goal, decisions, progress, next steps).",
+    "读取跨 Harness 共享笔记（笔记读取）：目标、关键决策、进展、下一步，以及文件大小与更新时间等元数据。 / Read the shared cross-harness notes (goal, decisions, progress, next steps) with size/updated metadata.",
     { type: "object", properties: {}, required: [] },
+    "笔记读取",
   ),
   ...toolEntry(
     "dsh_notes_write",
-    "Replace the shared cross-harness notes with your full updated version (goal, key decisions, progress so far, open problems, next steps). Keep it compact: the file is capped at 64 KiB, so rewrite compactly rather than appending forever.",
+    "整份重写共享笔记（笔记录入）：传入完整的新版内容（目标、关键决策、进展、问题、下一步）。文件上限 64 KiB——请紧凑重写而不是无限追加；重写前先 dsh_notes_read，避免丢掉其他助手记录的内容。 / Replace the shared cross-harness notes with your full updated version; the file is capped at 64 KiB, so rewrite compactly and read before rewriting.",
     {
       type: "object",
       properties: {
-        content: { type: "string", description: "Full replacement content of the notes file." },
+        content: { type: "string", description: "完整的新版笔记内容 / Full replacement content of the notes file." },
       },
       required: ["content"],
     },
+    "笔记录入",
   ),
   ...toolEntry(
-    "dsh_open_file",
-    "Open a file in the DSH workspace viewer (sidebar) so the user sees it. Paths resolve against the session workspace; absolute paths are passed through.",
+    "dsh_notes_append",
+    "向共享笔记追加一条带时间戳的条目（笔记追加）：写清本次进展与下一步；文件达到 64 KiB 上限时改用 dsh_notes_write 紧凑重写。 / Append one timestamped entry (what changed, what is next) to the shared notes; when the file is at its 64 KiB cap, rewrite compactly with dsh_notes_write instead.",
     {
       type: "object",
       properties: {
-        path: { type: "string", description: "File path to open in DSH." },
+        entry: { type: "string", description: "要追加的条目内容 / Entry text to append." },
+        heading: { type: "string", description: "可选的小节标题 / Optional section heading." },
+      },
+      required: ["entry"],
+    },
+    "笔记追加",
+  ),
+  ...toolEntry(
+    "dsh_open_file",
+    "在 DSH 侧边栏打开文件给用户看（打开文件）。相对路径按会话工作区解析，绝对路径直接使用。 / Open a file in the DSH workspace viewer (sidebar); relative paths resolve against the session workspace.",
+    {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "要打开的文件路径 / File path to open in DSH." },
       },
       required: ["path"],
     },
+    "打开文件",
   ),
 ];
 
@@ -193,12 +210,18 @@ const toolHandlers = {
     }
   },
   async dsh_notes_read() {
+    let stats;
     try {
-      const content = fs.readFileSync(notesPath(), "utf8");
-      return { text: content === "" ? "(the notes are empty)" : content };
+      stats = fs.statSync(notesPath());
     } catch {
-      return { text: "(no notes exist yet — write the first version with dsh_notes_write)" };
+      return { text: "(no notes exist yet — append the first entry with dsh_notes_append or write a full version with dsh_notes_write)" };
     }
+    const content = fs.readFileSync(notesPath(), "utf8");
+    const bytes = Buffer.byteLength(content, "utf8");
+    const facts = { bytes, cap: NOTES_CAP_BYTES, updatedAt: stats.mtime.toISOString() };
+    const lines = [JSON.stringify(facts), ""];
+    lines.push(content.trim() === "" ? "(the notes file is empty)" : content);
+    return { text: lines.join("\n") };
   },
   async dsh_notes_write(_info, input) {
     const content = String(input.content ?? "");
@@ -214,6 +237,31 @@ const toolHandlers = {
     fs.writeFileSync(temporary, content.endsWith("\n") ? content : `${content}\n`, "utf8");
     fs.renameSync(temporary, notesPath());
     return { text: `notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)` };
+  },
+  async dsh_notes_append(_info, input) {
+    const entry = String(input.entry ?? "").trim();
+    if (entry === "") return { text: "refusing to append an empty entry; pass the entry text", isError: true };
+    let existing = "";
+    try {
+      existing = fs.readFileSync(notesPath(), "utf8");
+    } catch {
+      // First entry: the append creates the file.
+    }
+    const heading = String(input.heading ?? "").trim();
+    const stamp = new Date().toISOString().replace("T", " ").slice(0, 16);
+    const addition = `\n## ${stamp}${heading === "" ? "" : ` · ${heading}`}\n\n${entry}\n`;
+    if (Buffer.byteLength(existing, "utf8") + Buffer.byteLength(addition, "utf8") > NOTES_CAP_BYTES) {
+      return {
+        text: `the notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`,
+        isError: true,
+      };
+    }
+    fs.mkdirSync(handoffDir() ?? ".", { recursive: true, mode: 0o700 });
+    const body = existing.trim() === ""
+      ? `${addition.trimStart()}\n`
+      : `${existing.trimEnd()}\n\n${addition.trimStart()}\n`;
+    fs.writeFileSync(notesPath(), body, "utf8");
+    return { text: `entry appended (${String(Buffer.byteLength(entry, "utf8"))} bytes); the file now holds ${String(Buffer.byteLength(body, "utf8"))} of ${String(NOTES_CAP_BYTES)} bytes` };
   },
   async dsh_open_file(_info, input) {
     if (httpOrigin === undefined) {
@@ -262,6 +310,7 @@ async function handleRequest(message) {
             name: tool.id,
             description: tool.description,
             inputSchema: tool.inputSchema,
+            ...(tool.title === undefined ? {} : { title: tool.title }),
           })),
           ...sharedManifest().map((tool) => ({
             name: tool.name,

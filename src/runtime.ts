@@ -37,9 +37,9 @@ import {
   type HandoffAttachment, type HandoffEnvelope, type HandoffLimits, type HandoffMode,
   type HandoffStrategy,
 } from './handoff-v2.ts'
-import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME } from './handoff-projector.ts'
+import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from './handoff-projector.ts'
 import {
-  CONTEXT_TOOL, federatedMcpLaunch, NOTES_READ_TOOL,
+  CONTEXT_TOOL, federatedMcpLaunch, NOTES_APPEND_TOOL, NOTES_READ_TOOL,
   NOTES_WRITE_TOOL, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
@@ -567,8 +567,20 @@ export class FederatedHarnessRuntime extends Service {
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)
     // A DSH-routed turn runs inside the loop that owns it: no handoff, no
-    // projection, and no plugin-appended message.
-    if (harness === 'dsh') return decision
+    // projection, and no plugin-appended message. Serving a DSH turn also ends
+    // the currency of the last external leg: the conversation has content that
+    // leg never saw, so a later switch back to it must hand off again.
+    if (harness === 'dsh') {
+      if (state.lastRunHarness !== undefined) {
+        void this.state.dropLastRun(payload.agent.session).catch((error: unknown) => {
+          this.ctx.logger.debug(
+            'federated-harness: could not end external-leg currency: %s',
+            error instanceof Error ? error.message : String(error),
+          )
+        })
+      }
+      return decision
+    }
     const provider = this.providers.get(harness)
     if (provider === undefined) {
       throw new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
@@ -621,6 +633,10 @@ export class FederatedHarnessRuntime extends Service {
     const nextRevision = (): number => ++frameRevision
     const limits = this.resolveHandoffLimits()
     const requestedMode = this.resolveHandoffMode()
+    // The user-configured unified system prompt: enabled, it is appended to the
+    // product's own native system prompt on every external turn (and to DSH's
+    // through the systemPrompt section the host registers).
+    const customSystemPrompt = this.enabledSystemPromptAppend()
     const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
     // The federated MCP server (context read, notes, shared DSH tools) and the
     // unified rules ride every external turn of a carrying mode, not only
@@ -691,6 +707,28 @@ export class FederatedHarnessRuntime extends Service {
         nextRevision,
         contextTool: federatedMcp?.tools.includes(CONTEXT_TOOL) === true,
       })
+      // The delivery card shows the user exactly what the target harness is
+      // about to receive — the full handoff prompt, strategy, and carrier
+      // facts — as one closed tool card before the target's first answer.
+      const deliverProjector = new DshTurnProjector(
+        payload.agent.session,
+        payload.turn,
+        payload.step + preLoggedSteps + handoff.steps,
+        harness,
+        state.selected.model ?? `${harness}:native`,
+        { emitFrame, nextRevision, toolOnlyFinish: true },
+      )
+      logHandoffDeliverCard(deliverProjector, {
+        phase: 'deliver',
+        from: handoff.envelope.route.from,
+        to: harness,
+        strategy: handoff.envelope.handoff.mode,
+        prompt: handoff.prompt,
+        briefChars: handoff.envelope.brief?.length ?? 0,
+        transcriptBytes: handoff.envelope.transcript.bytes,
+        directory: handoffDirectory,
+      })
+      handoff = { ...handoff, steps: handoff.steps + 1 }
     }
     const projector = new DshTurnProjector(
       payload.agent.session,
@@ -778,6 +816,7 @@ export class FederatedHarnessRuntime extends Service {
         cwd,
         mode: state.selected.mode,
         permission,
+        ...(customSystemPrompt === undefined ? {} : { customSystemPrompt }),
         ...(remoteMcp === undefined ? {} : { remoteMcp }),
         ...(federatedMcp === undefined ? {} : { federatedMcp }),
         ...(importHistory === undefined ? {} : { importHistory }),
@@ -823,6 +862,19 @@ export class FederatedHarnessRuntime extends Service {
     }
   }
 
+  /**
+   * The user-configured system-prompt fragment, when the settings document
+   * enables one. Providers append it to the product's own system prompt; DSH
+   * appends it through the systemPrompt section the host entry registers.
+   * @returns the prompt text, or undefined when the feature is off or empty.
+   */
+  private enabledSystemPromptAppend(): string | undefined {
+    const stored = readRemoteBridgeSettings(this.config.remoteSettingsPath).systemPromptAppend
+    if (stored?.enabled !== true) return undefined
+    const text = stored.text?.trim()
+    return text === undefined || text === '' ? undefined : text
+  }
+
   /** Deployment handoff mode folded with the settings document's override. */
   private resolveHandoffMode(): HandoffMode {
     const stored = readRemoteBridgeSettings(this.config.remoteSettingsPath).handoff?.mode
@@ -862,7 +914,7 @@ export class FederatedHarnessRuntime extends Service {
    */
   private federatedToolIds(): string[] {
     const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
-    const tools = [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL]
+    const tools = [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NOTES_APPEND_TOOL]
     for (const shared of SHARED_DSH_TOOLS) {
       if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
     }
@@ -1080,6 +1132,11 @@ export class FederatedHarnessRuntime extends Service {
       input.target,
       input.requestedMode,
       userMessageText(input.currentMessages),
+      // Conversation-progress fingerprint: the same user text at two different
+      // transcript positions is two different handoffs, and reusing the earlier
+      // envelope would hand the target a brief the newer turns already
+      // superseded. Event count is monotonic per Session and cheap to read.
+      String(input.agent.session.snapshotEvents().length),
     ].join('|')
     const memo = this.handoffMemo.get(String(input.agent.session.id))
     if (memo !== undefined && memo.inputKey === memoKey) {

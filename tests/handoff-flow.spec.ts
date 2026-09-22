@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { boundSummary, summarizeHandoffPrompt } from '../src/summarize.ts'
-import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME } from '../src/handoff-projector.ts'
+import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from '../src/handoff-projector.ts'
 import { DshTurnProjector } from '../src/projector.ts'
 import { testSession } from './harness.ts'
 
@@ -73,22 +73,23 @@ describe('handoff summarize projector', () => {
     const argumentsText = (calls[0] as unknown as { data: { arguments: string } }).data.arguments
     expect(argumentsText).toContain('Summarize for Claude Code.')
     expect(argumentsText).toContain('"source":"codex"')
-    // The result is a status line; the summary itself lands as a visible
-    // assistant text step so the chat surface renders it unfounded-foldable.
+    // The whole summary is the card's own result: it stays inside the tool
+    // card instead of spilling into the chat surface as a visible answer step.
     const resultBlock = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
     expect(resultBlock?.type).toBe('tool-result')
     expect(resultBlock?.type === 'tool-result' ? JSON.stringify(resultBlock.content) : undefined)
-      .toContain('Handoff brief captured')
-    // Two steps: the card's tool container step, then the summary answer step.
-    expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
-    expect(events.filter(event => event.type === 'step/end')).toHaveLength(2)
-    const answer = events.filter(event => event.type === 'assistant/message').at(-1) as unknown as {
+      .toContain('GOAL: ship the login.')
+    // One step: the card's tool container step carries the result; no extra
+    // answer step follows, and the next projector offsets by exactly one. The
+    // single assistant message holds the tool-call block and no visible text.
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'step/end')).toHaveLength(1)
+    const assistantRows = events.filter(event => event.type === 'assistant/message') as unknown as {
       data: { message: { content: { type: string; text?: string }[] } }
-    }
-    expect(answer.data.message.content.at(-1)).toEqual({ type: 'text', text: 'GOAL: ship the login.' })
-    // The turn logged two steps (card + visible answer), and the following
-    // projector offsets by this count — undercounting reuses a step number.
-    expect(card.stepsConsumed()).toBe(2)
+    }[]
+    expect(assistantRows).toHaveLength(1)
+    expect(assistantRows[0]?.data.message.content.every(block => block.type === 'tool-call')).toBe(true)
+    expect(card.stepsConsumed()).toBe(1)
     expect(card.summaryText()).toBe('GOAL: ship the login.')
   })
 
@@ -134,6 +135,42 @@ describe('handoff summarize projector', () => {
       arguments: '{}',
     })
     expect(lastProjectedNativeItem(session, 'codex')).toBe('msg_7')
+  })
+
+  it('logs the delivery card with the complete prompt as one closed step', () => {
+    const session = testSession('/tmp/fh-card', 'handoff-card-deliver')
+    const projector = new DshTurnProjector(session, 2, 3, 'codex', 'fake-gpt', { toolOnlyFinish: true })
+    logHandoffDeliverCard(projector, {
+      phase: 'deliver',
+      from: 'dsh',
+      to: 'codex',
+      strategy: 'summary',
+      prompt: 'Continue the DeepSeek Harness session.\nA bounded handoff envelope…',
+      briefChars: 512,
+      transcriptBytes: 4096,
+      directory: '/tmp/handoff-dir',
+    })
+    const events = session.snapshotEvents()
+    const calls = events.filter(event => event.type === 'tool/call')
+    expect(calls).toHaveLength(1)
+    const argumentsText = (calls[0] as unknown as { data: { arguments: string } }).data.arguments
+    expect(JSON.parse(argumentsText)).toMatchObject({
+      phase: 'deliver',
+      from: 'dsh',
+      to: 'codex',
+      strategy: 'summary',
+      prompt: 'Continue the DeepSeek Harness session.\nA bounded handoff envelope…',
+    })
+    // One closed step at the caller-given position; the next projector
+    // continues at step 4.
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect((events.find(event => event.type === 'step/start') as unknown as { data: { turn: number; step: number } }).data)
+      .toEqual({ turn: 2, step: 3 })
+    const results = events.filter(event => event.type === 'tool/result')
+    expect(results).toHaveLength(1)
+    const resultBlock = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
+    expect(resultBlock?.type === 'tool-result' ? JSON.stringify(resultBlock.content) : undefined)
+      .toContain('已把交接上下文投递给 codex')
   })
 })
 

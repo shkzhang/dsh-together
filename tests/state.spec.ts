@@ -165,9 +165,24 @@ describe('FederatedStateStore', () => {
     const sameRoute = await store.select(session, 'codex', 'plan')
     expect(sameRoute.handoffRequired).toBe(false)
 
-    // …while a detour through DSH needs a fresh handoff on the way back.
+    // …while a detour through DSH needs a fresh handoff on the way back only
+    // once DSH actually serves a turn: until then the Codex binding is still
+    // current, so switching straight back resumes the native thread instead
+    // of re-summarizing. The runtime drops `lastRunHarness` on a DSH-served
+    // turn, which is what re-arms the handoff on the next route change.
     await store.select(session, 'dsh', 'default')
     const backToCodex = await store.select(session, 'codex', 'default')
-    expect(backToCodex.handoffRequired).toBe(true)
+    expect(backToCodex.handoffRequired).toBe(false)
+    expect(backToCodex.lastRunHarness).toBe('codex')
+
+    // A DSH-served turn ends the external leg's currency: the way back now
+    // needs a handoff again, and the dead leg can no longer author summaries.
+    const served = await store.dropLastRun(session)
+    expect(served.lastRunHarness).toBeUndefined()
+    const afterDsh = await store.select(session, 'dsh', 'default')
+    expect(afterDsh.handoffRequired).toBe(true)
+    const backAgain = await store.select(session, 'codex', 'default')
+    expect(backAgain.handoffRequired).toBe(true)
+    expect(backAgain.lastRunHarness).toBeUndefined()
   })
 })

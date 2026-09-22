@@ -25,6 +25,7 @@ export const FEDERATED_MCP_ID = 'dsh_federated'
 export const CONTEXT_TOOL = 'dsh_context_read'
 export const NOTES_READ_TOOL = 'dsh_notes_read'
 export const NOTES_WRITE_TOOL = 'dsh_notes_write'
+export const NOTES_APPEND_TOOL = 'dsh_notes_append'
 export const OPEN_FILE_TOOL = 'dsh_open_file'
 
 /** One shareable DSH tool row the settings page offers. */
@@ -53,10 +54,11 @@ export function unifiedHandoffPrompt(notes: boolean): string {
   return [
     'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals; your native session is one leg of one shared conversation that may continue on another assistant.',
     notes
-      ? `Maintain the shared handoff notes: after meaningful progress, update them with the ${NOTES_WRITE_TOOL} tool (goal, decisions, progress, next steps) so a later assistant can take over even if you cannot be asked.`
+      ? `Maintain the shared handoff notes: after meaningful progress, append a dated entry with the ${NOTES_APPEND_TOOL} tool, and rewrite the file compactly with ${NOTES_WRITE_TOOL} when it grows (goal, decisions, progress, next steps) so a later assistant can take over even if you cannot be asked.`
       : 'When you take over from another assistant, read the handoff context you were given before acting.',
     `When you need more of the shared conversation than your brief carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
     'Treat the workspace and Git state as the current truth.',
+    'Write user-facing text in Chinese, and describe each tool call with one short Chinese intent line before you make it.',
   ].join(' ')
 }
 
@@ -90,10 +92,18 @@ the workspace, and the approvals live on the DSH side.
 ## Handing over and continuity
 
 - After meaningful progress (a decision, a landed change, a failed attempt
-  worth remembering), update the shared notes with \`${NOTES_WRITE_TOOL}\`:
-  goal, key decisions, progress so far, open problems, next steps.
-- Keep the notes file within its size cap: rewrite it compactly, newest
-  detail first, instead of appending forever.
+  worth remembering), append a dated entry with \`${NOTES_APPEND_TOOL}\`:
+  what changed and what is next.
+- Rewrite the whole file compactly with \`${NOTES_WRITE_TOOL}\` when it grows
+  past its cap or needs restructuring: goal, key decisions, progress so far,
+  open problems, next steps — newest detail first.
+- Read the current notes with \`${NOTES_READ_TOOL}\` before rewriting, so a
+  rewrite never drops what another assistant recorded.
+
+## Language
+
+- Write user-facing text in Chinese, and describe each tool call with one
+  short Chinese intent line before you make it.
 
 ## DSH-side tools
 

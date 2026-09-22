@@ -129,6 +129,54 @@ describe('federated MCP server', () => {
     }
   })
 
+  it('appends timestamped entries and reports notes metadata on reads', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_notes_read,dsh_notes_write,dsh_notes_append')
+    try {
+      const first = await server.request('tools/call', {
+        name: 'dsh_notes_append',
+        arguments: { entry: '目标：接入 Command Code。', heading: '开题' },
+      })
+      expect(first.result?.isError).toBeFalsy()
+      const second = await server.request('tools/call', {
+        name: 'dsh_notes_append',
+        arguments: { entry: '后端协议分派已完成。' },
+      })
+      expect(second.result?.isError).toBeFalsy()
+      const read = await server.request('tools/call', { name: 'dsh_notes_read', arguments: {} })
+      const text = read.result?.content?.[0]?.text ?? ''
+      // The metadata head names the byte budget; the body carries both dated
+      // entries in order, the heading attached to the first.
+      expect(text).toContain('"cap":65536')
+      expect(text.indexOf('目标：接入 Command Code。')).toBeLessThan(text.indexOf('后端协议分派已完成。'))
+      expect(text).toContain('· 开题')
+      const empty = await server.request('tools/call', { name: 'dsh_notes_append', arguments: { entry: '  ' } })
+      expect(empty.result?.isError).toBe(true)
+      const capped = await server.request('tools/call', {
+        name: 'dsh_notes_append',
+        arguments: { entry: 'y'.repeat(70_000) },
+      })
+      expect(capped.result?.isError).toBe(true)
+      expect(capped.result?.content?.[0]?.text).toContain('cap')
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('exposes Chinese display titles and bilingual descriptions', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_context_read,dsh_notes_append')
+    try {
+      const list = await server.request('tools/list')
+      const tools = list.result?.tools ?? []
+      expect(tools.find(tool => tool.name === 'dsh_context_read')).toMatchObject({ title: '上下文读取' })
+      expect(tools.find(tool => tool.name === 'dsh_notes_append')).toMatchObject({ title: '笔记追加' })
+      expect(tools.find(tool => tool.name === 'dsh_context_read')?.description).toContain('上下文读取')
+    } finally {
+      server.stop()
+    }
+  })
+
   it('routes dsh_open_file through the request file and returns the host response', async () => {
     const directory = await tempWorkspace()
     const requestsDir = join(directory, 'dsh-tool-requests')

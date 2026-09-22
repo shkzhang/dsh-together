@@ -316,6 +316,7 @@ export class FederatedStateStore {
     effort?: string,
   ): Promise<FederatedSessionState> {
     return this.update(session, current => {
+      const routeChanged = current.selected.harness !== harness
       const next: FederatedSessionState = {
         ...current,
         selected: {
@@ -326,16 +327,30 @@ export class FederatedStateStore {
           previousHarness: current.selected.harness,
         },
         // Only a route change asks for a handoff; re-selecting the same Harness
-        // keeps the product conversation continuous.
-        ...(current.selected.harness === harness ? {} : { handoffRequired: true }),
+        // keeps the product conversation continuous. Switching back to the
+        // harness whose native session last served the conversation needs no
+        // handoff either — its binding is still current, so the product thread
+        // simply resumes. (A DSH-served turn ends that currency; the runtime
+        // drops `lastRunHarness` there.)
+        ...(routeChanged
+          ? { handoffRequired: current.lastRunHarness !== harness }
+          : {}),
         updatedAt: new Date().toISOString(),
       }
-      // DSH serving the conversation invalidates a previous external leg's
-      // currency: a later switch must not ask THAT harness to summarize
-      // conversation turns it never saw.
-      if (harness === 'dsh' && next.lastRunHarness !== undefined) {
-        delete (next as { lastRunHarness?: unknown }).lastRunHarness
-      }
+      return next
+    })
+  }
+
+  /**
+   * End the currency of the last external leg: a DSH-served turn produced
+   * conversation content that leg never saw, so a later switch back to it must
+   * hand off again and must not ask that harness to author the summary.
+   */
+  dropLastRun(session: Session): Promise<FederatedSessionState> {
+    return this.update(session, current => {
+      if (current.lastRunHarness === undefined) return current
+      const next: FederatedSessionState = { ...current, updatedAt: new Date().toISOString() }
+      delete (next as { lastRunHarness?: unknown }).lastRunHarness
       return next
     })
   }
