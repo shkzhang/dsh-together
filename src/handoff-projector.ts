@@ -86,18 +86,27 @@ export class HandoffSummarizeProjector {
   }
 
   /**
-   * Close the card after the source harness finished. The settled summary is
-   * the call's result; an empty summary still settles the card as an error so
-   * the turn stays replayable and the caller can fall back.
+   * Close the card after the source harness finished. The card's result
+   * carries a status line; the summary itself lands as a visible assistant
+   * text step, so the chat surface renders it as the turn's answer instead
+   * of folding it into the process container. An empty summary settles the
+   * card as an error and adds no text, keeping the deterministic fallback
+   * replayable.
    */
   finish(): void {
     this.open()
-    this.settle(this.finalText === ''
-      ? {
+    if (this.finalText.trim() === '') {
+      this.settle({
         output: 'The source harness returned an empty summary; the handoff falls back to the deterministic digest.',
         isError: true,
-      }
-      : { output: this.finalText, isError: false })
+      })
+    } else {
+      this.settle({
+        output: `Handoff brief captured (${String(this.finalText.length)} characters); shown below as the assistant answer.`,
+        isError: false,
+      })
+      this.projector.appendVisibleText(this.finalText)
+    }
     this.projector.finish()
   }
 

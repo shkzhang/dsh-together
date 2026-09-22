@@ -73,13 +73,19 @@ describe('handoff summarize projector', () => {
     const argumentsText = (calls[0] as unknown as { data: { arguments: string } }).data.arguments
     expect(argumentsText).toContain('Summarize for Claude Code.')
     expect(argumentsText).toContain('"source":"codex"')
-    const block = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
-    expect(block?.type).toBe('tool-result')
-    expect(block?.type === 'tool-result' ? block.content : undefined)
-      .toEqual([{ type: 'text', text: 'GOAL: ship the login.' }])
-    // One step, closed: the card consumed exactly one DSH step.
-    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
-    expect(events.filter(event => event.type === 'step/end')).toHaveLength(1)
+    // The result is a status line; the summary itself lands as a visible
+    // assistant text step so the chat surface renders it unfounded-foldable.
+    const resultBlock = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
+    expect(resultBlock?.type).toBe('tool-result')
+    expect(resultBlock?.type === 'tool-result' ? JSON.stringify(resultBlock.content) : undefined)
+      .toContain('Handoff brief captured')
+    // Two steps: the card's tool container step, then the summary answer step.
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(2)
+    expect(events.filter(event => event.type === 'step/end')).toHaveLength(2)
+    const answer = events.filter(event => event.type === 'assistant/message').at(-1) as unknown as {
+      data: { message: { content: { type: string; text?: string }[] } }
+    }
+    expect(answer.data.message.content.at(-1)).toEqual({ type: 'text', text: 'GOAL: ship the login.' })
     expect(card.stepsConsumed()).toBe(1)
     expect(card.summaryText()).toBe('GOAL: ship the login.')
   })

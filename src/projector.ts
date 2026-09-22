@@ -346,6 +346,21 @@ export class DshTurnProjector {
   }
 
   /**
+   * Queue one visible text block for the current turn. The handoff summary
+   * card settles as a tool-call-only step, which the chat surface folds into
+   * a process container; appending the summary as assistant text gives the
+   * turn a real answer step, so the summary stays readable instead of being
+   * swallowed by the container.
+   * @param text - the visible summary text.
+   */
+  appendVisibleText(text: string): void {
+    if (text.trim() === '') return
+    this.openStep()
+    this.unflushed.push({ type: 'text', text })
+    this.visibleResponse = true
+  }
+
+  /**
    * Append the accepted user batch as the turn's first closed step. A handoff
    * turn logs the user's rows before the summarization card so the transcript
    * reads in the order the user experienced it: message, handoff activity,
