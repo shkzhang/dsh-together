@@ -397,6 +397,7 @@ export class CodexManagedProvider implements HarnessProvider {
         ...(request.binding === undefined ? {} : { binding: request.binding }),
         stallMs: this.config.stallMs,
         streamAttempts: this.config.streamAttempts,
+        ...(request.federatedMcp === undefined ? {} : { mcpServers: ['dsh_federated'] }),
       },
     )
     const live: LiveTurn = { protocol, child }
@@ -526,6 +527,7 @@ export class CodexManagedProvider implements HarnessProvider {
         // The lost connection's own record of what it published, so the
         // catch-up read repeats nothing DSH already shows.
         delivered: lost.deliveredKeys(),
+        ...(mcpArgv.some(flag => flag.includes('dsh_federated')) ? { mcpServers: ['dsh_federated'] } : {}),
       },
     )
     const live: LiveTurn = { protocol, child }

@@ -54,6 +54,8 @@ export interface CodexProtocolConfig {
   readonly streamAttempts: number
   /** Items a previous connection already delivered, so a reconnected one does not repeat them. */
   readonly delivered?: readonly string[]
+  /** MCP server names this connection's argv injected; run() waits for their ready before turn/start. */
+  readonly mcpServers?: readonly string[]
 }
 
 /**
@@ -775,6 +777,25 @@ export class CodexAppServerProtocol {
   }
 
   /**
+   * Wait until one MCP server reports ready, so the first model request's
+   * tool capture includes it. A server the app-server never configured (no
+   * injection this turn) resolves immediately; the bounded timeout keeps a
+   * slow or failed startup from stalling the turn.
+   * @param name - MCP server name to wait for.
+   * @param timeoutMs - longest wait before continuing regardless.
+   */
+  private async waitForMcpReady(name: string, timeoutMs: number): Promise<void> {
+    if (this.mcpReady.has(name)) return
+    const ready = new Promise<void>(resolve => {
+      const existing = this.mcpReadyWaiters.get(name) ?? []
+      existing.push(resolve)
+      this.mcpReadyWaiters.set(name, existing)
+    })
+    const timeout = new Promise<void>(resolve => { setTimeout(resolve, timeoutMs).unref?.() })
+    await Promise.race([ready, timeout])
+  }
+
+  /**
    * Start one turn and wait for the matching terminal notification.
    * @param prompt - Turn prompt.
    * @param images - Attached images, already decoded.
@@ -789,6 +810,9 @@ export class CodexAppServerProtocol {
   ): Promise<CodexProtocolResult> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
+    if (this.config.mcpServers?.includes('dsh_federated') === true) {
+      await this.waitForMcpReady('dsh_federated', 10_000)
+    }
     const collaborationMode = this.config.mode === 'plan' && this.model !== undefined
       ? {
           collaborationMode: {
@@ -1270,10 +1294,28 @@ export class CodexAppServerProtocol {
     }
   }
 
+  /** MCP servers whose startupStatus reached ready on this connection. */
+  private readonly mcpReady = new Set<string>()
+  /** Waiters for one MCP server's ready notification. */
+  private readonly mcpReadyWaiters = new Map<string, (() => void)[]>()
+
   private onNotification(method: string, params: JsonObject): void {
     this.nextCursor()
     if (params.threadId !== undefined && this.threadId !== undefined && params.threadId !== this.threadId) return
     switch (method) {
+      case 'mcpServer/startupStatus/updated': {
+        // The first model request captures the step's tool set; a server that
+        // is still starting is omitted entirely (`omitting MCP server without
+        // an exact ready client`). Recording readiness here lets run() hold
+        // turn/start until the injected federated server is visible.
+        const name = typeof params.name === 'string' ? params.name : undefined
+        if (name !== undefined && params.status === 'ready') {
+          this.mcpReady.add(name)
+          for (const wake of this.mcpReadyWaiters.get(name) ?? []) wake()
+          this.mcpReadyWaiters.delete(name)
+        }
+        return
+      }
       case 'turn/started': {
         const turn = object(params.turn, 'turn/started turn')
         if (this.turnId === undefined) this.pendingTurnId = string(turn.id, 'turn/started id')

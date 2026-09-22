@@ -216,6 +216,7 @@ export interface Config {
     readonly transcriptTailKiB?: number
     readonly envelopeCapKiB?: number
     /** Materialize the unified skill into each harness's skills directory. */
+    /** Materialize the unified skill into each harness's skills directory. */
     readonly injectUnifiedSkill?: boolean
   }
   /** Codex product settings. */
@@ -341,7 +342,7 @@ function resolveConfig(config: Config): ResolvedConfig {
         transcriptTailKiB: config.handoff?.transcriptTailKiB ?? DEFAULT_HANDOFF_LIMITS.transcriptTailKiB,
         envelopeCapKiB: config.handoff?.envelopeCapKiB ?? DEFAULT_HANDOFF_LIMITS.envelopeCapKiB,
       },
-      injectUnifiedSkill: config.handoff?.injectUnifiedSkill ?? true,
+      injectUnifiedSkill: config.handoff?.injectUnifiedSkill ?? false,
     },
     codex: {
       enabled: codex?.enabled ?? true,

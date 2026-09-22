@@ -652,7 +652,9 @@ export class FederatedHarnessRuntime extends Service {
       harness,
       federatedMcp === undefined ? '(none)' : federatedTools.join(', '),
     )
-    const unifiedPrompt = unifiedHandoffPrompt(true)
+    // 交接规则只在真正交接的回合出现：续接回合不提交接/笔记指引，
+    // 模型才不会把普通回合当成交接任务。
+    const unifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : undefined
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
     // target's own projector exists and reports the step offset.
@@ -760,7 +762,7 @@ export class FederatedHarnessRuntime extends Service {
           messages: [{
             role: 'user' as const,
             content: [
-              unifiedPrompt,
+              unifiedPrompt === undefined ? '' : unifiedPrompt,
               '',
               handoff.envelope.brief === undefined
                 ? 'No handoff brief was carried: page the shared transcript with the dsh_context_read tool before acting.'
@@ -779,7 +781,7 @@ export class FederatedHarnessRuntime extends Service {
         ...(remoteMcp === undefined ? {} : { remoteMcp }),
         ...(federatedMcp === undefined ? {} : { federatedMcp }),
         ...(importHistory === undefined ? {} : { importHistory }),
-        unifiedPrompt,
+        ...(unifiedPrompt === undefined ? {} : { unifiedPrompt }),
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         ...(rewrite?.turnId === undefined ? {} : { replacesTurnId: rewrite.turnId }),
