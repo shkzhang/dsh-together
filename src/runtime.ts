@@ -49,7 +49,7 @@ import {
   type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
-import { FederatedStateStore } from './state.ts'
+import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -59,7 +59,8 @@ declare module '@deepseek-ai/cordis' {
 
 /** Resolved runtime settings independent from either product adapter. */
 export interface FederatedHarnessRuntimeConfig {
-  readonly handoffRoot: string
+  /** Absolute or workspace-relative handoff root; default lives under $DSH_HOME. */
+  readonly handoffRoot?: string
   readonly newConversationDefaults: NewConversationDefaults
   readonly maxHistoryMessages: number
   /** Deployment default handoff mode; the settings document may override. */
@@ -239,7 +240,7 @@ export class FederatedHarnessRuntime extends Service {
     super(ctx, 'federatedHarness')
     this.catalog = config.catalog
     this.state = new FederatedStateStore(
-      config.handoffRoot,
+      config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
       config.newConversationDefaults,
       undefined,
       config.seedSelection,

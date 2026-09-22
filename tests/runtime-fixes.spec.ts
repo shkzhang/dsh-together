@@ -1,0 +1,180 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { HarnessProvider } from '../src/contracts.ts'
+import { testAgent, testSession } from './harness.ts'
+
+const contexts: Context[] = []
+
+afterEach(async () => {
+  contexts.length = 0
+  delete process.env.DSH_HOME
+})
+
+function newWorkspace(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'fh-fixes-ws-'))
+}
+
+function input(text: string) {
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'user' },
+  })
+}
+
+/** Fake llm service whose stream yields the scripted chunks. */
+class FakeLlm extends Service {
+  constructor(ctx: Context, private readonly chunks: { type: string; text?: string; reason?: { kind: string } }[]) {
+    super(ctx, 'llm')
+  }
+  async *stream(): AsyncIterator<{ type: string; text?: string; reason?: { kind: string } }> {
+    for (const chunk of this.chunks) yield chunk
+  }
+}
+
+interface CapturedRequest {
+  readonly handoffPath?: string
+  readonly federatedMcp?: { readonly tools: readonly string[] }
+  readonly prompt: string
+}
+
+async function mountWithDefaultRoot(options: {
+  readonly llmChunks?: { type: string; text?: string; reason?: { kind: string } }[]
+} = {}): Promise<{ readonly ctx: Context; readonly root: string; readonly requests: CapturedRequest[] }> {
+  const root = await mkdtemp(join(tmpdir(), 'fh-fixes-home-'))
+  process.env.DSH_HOME = root
+  // Re-read the module so DEFAULT_HANDOFF_ROOT picks up the temp DSH_HOME.
+  vi.resetModules()
+  const runtime = await import('../src/runtime.ts')
+  const ctx = new Context()
+  contexts.push(ctx)
+  const requests: CapturedRequest[] = []
+  await ctx.plugin((pluginCtx) => {
+    new runtime.FederatedHarnessRuntime(pluginCtx, {
+      newConversationDefaults: { harness: 'dsh', mode: 'default' },
+      remoteSettingsPath: join(root, 'settings.json'),
+      handoffLlm: options.llmChunks === undefined ? undefined : () => ({ provider: 'fake-provider', model: 'fake-dsh-model' }),
+    })
+    if (options.llmChunks !== undefined) {
+      new FakeLlm(pluginCtx, options.llmChunks)
+    }
+    pluginCtx.federatedHarness.register({
+      info: {
+        id: 'codex',
+        name: 'Fake Codex',
+        transport: 'managed-cli',
+        capabilities: [],
+        models: [],
+      },
+      runTurn: (async (request) => {
+        requests.push(request as unknown as CapturedRequest)
+        request.emit({
+          type: 'assistant',
+          id: 'fake-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'External answer.' }],
+          model: 'fake-gpt',
+        })
+        return {
+          status: 'completed',
+          binding: { nativeSessionId: 'native-1', cursor: 1, updatedAt: '2026-09-22T00:00:00.000Z' },
+        }
+      }) as HarnessProvider['runTurn'],
+    })
+  })
+  return { ctx, root, requests }
+}
+
+async function runPreStep(ctx: Context, session: ReturnType<typeof testSession>, message: ReturnType<typeof input>) {
+  const agent = testAgent(ctx, session)
+  await ctx.federatedHarness.select(agent, 'codex', 'default')
+  const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
+  const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    agent,
+    messages: [message],
+    turn: 1,
+    step: 1,
+    signal: new AbortController().signal,
+  }, next)
+  return { decision, agent }
+}
+
+describe('live-feedback fixes', () => {
+  it('writes handoff records under DSH_HOME, never the workspace', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-root')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('earlier'), { surfaceOp: 'append' })
+    const { decision } = await runPreStep(ctx, session, input('switch to codex'))
+    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(requests[0]?.handoffPath).toBeDefined()
+    expect(requests[0]?.handoffPath).toContain(join(root, 'federated-harness', 'sessions'))
+    expect(existsSync(join(workspace, '.dsh'))).toBe(false)
+    const envelope = JSON.parse(await readFile(requests[0]!.handoffPath!, 'utf8')) as { schema: string }
+    expect(envelope.schema).toBe('dsh.handoff.v2')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('injects the handoff MCP tools on an ordinary external turn', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-tools')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('earlier'), { surfaceOp: 'append' })
+    await runPreStep(ctx, session, input('switch to codex'))
+    expect(requests[0]?.federatedMcp?.tools).toContain('dsh_context_read')
+    expect(requests[0]?.federatedMcp?.tools).toContain('dsh_notes_read')
+    expect(requests[0]?.federatedMcp?.tools).toContain('dsh_notes_write')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('the DSH model authors the brief when DSH served the latest turns', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot({
+      llmChunks: [
+        { type: 'text-delta', text: 'GOAL from the DSH model.' },
+        { type: 'finish', reason: { kind: 'stop' } },
+      ],
+    })
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-dsh-summary')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('build the thing'), { surfaceOp: 'append' })
+    await runPreStep(ctx, session, input('switch to codex'))
+    const envelope = JSON.parse(await readFile(requests[0]!.handoffPath!, 'utf8')) as {
+      brief?: string
+      briefSource?: string
+      handoff?: { fellBackFrom?: string }
+    }
+    expect(envelope.brief).toContain('GOAL from the DSH model.')
+    expect(envelope.briefSource).toBe('harness-summary')
+    expect(envelope.handoff?.fellBackFrom).toBeUndefined()
+    const call = session.snapshotEvents().find(event => event.type === 'tool/call') as unknown as { data: { name: string } }
+    expect(call.data.name).toBe('federated_handoff')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('degrades to the deterministic digest when no DSH summary model is configured', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-digest')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('earlier question'), { surfaceOp: 'append' })
+    await runPreStep(ctx, session, input('switch to codex'))
+    const envelope = JSON.parse(await readFile(requests[0]!.handoffPath!, 'utf8')) as {
+      brief?: string
+      briefSource?: string
+    }
+    expect(envelope.briefSource).toBe('deterministic')
+    expect(envelope.brief).toContain('earlier question')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+})
