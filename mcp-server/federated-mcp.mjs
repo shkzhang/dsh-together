@@ -256,8 +256,9 @@ async function handleRequest(message) {
       });
     case "tools/call": {
       const name = params?.name;
-      if (String(name).startsWith("dsh_tool_")) {
-        const outcome = await callDshTool(String(name).slice("dsh_tool_".length), params?.arguments ?? {});
+      if (String(name).startsWith("dsh_tool_") || name === "dsh_open_file") {
+        const tool = name === "dsh_open_file" ? "dsh_open_file" : String(name).slice("dsh_tool_".length);
+        const outcome = await callDshTool(tool, params?.arguments ?? {});
         return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }
       const handler = toolHandlers[name];

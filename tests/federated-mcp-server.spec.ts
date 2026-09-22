@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -129,13 +129,25 @@ describe('federated MCP server', () => {
     }
   })
 
-  it('refuses the open-file tool without a web origin and answers ping', async () => {
+  it('routes dsh_open_file through the request file and returns the host response', async () => {
     const directory = await tempWorkspace()
+    const requestsDir = join(directory, 'dsh-tool-requests')
+    await mkdir(requestsDir, { recursive: true })
     const server = await launch(directory, 'dsh_open_file')
     try {
-      const refused = await server.request('tools/call', { name: 'dsh_open_file', arguments: { path: 'a.ts' } })
-      expect(refused.result?.isError).toBe(true)
-      expect(refused.result?.content?.[0]?.text).toContain('web origin is not configured')
+      const call = server.request('tools/call', { name: 'dsh_open_file', arguments: { path: 'handoff-notes.txt' } })
+      let requestFile: string | undefined
+      for (let i = 0; i < 40 && requestFile === undefined; i += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        try {
+          requestFile = (await readdir(requestsDir)).find(name => name.endsWith('.request.json'))
+        } catch { /* not yet */ }
+      }
+      expect(requestFile).toBeDefined()
+      await writeFile(join(requestsDir, requestFile!.replace('.request.json', '.response.json')),
+        JSON.stringify({ ok: true, text: '已在 DSH 中请求打开该文件' }), 'utf8')
+      const reply = await call
+      expect(reply.result?.content?.[0]?.text).toBe('已在 DSH 中请求打开该文件')
       expect((await server.request('ping')).error).toBeUndefined()
     } finally {
       server.stop()

@@ -43,7 +43,11 @@ export function SharedToolOpener(props: SharedToolOpenerProps) {
           for (const request of body?.requests ?? []) {
             if (request.id > cursor) cursor = request.id
             if (request.kind === 'open-file') {
-              openResource.current(`dsh-resource://file/session/${encodeURIComponent(sessionId)}/${request.path.replace(/^\/+/u, '')}`)
+              // 绝对路径走 absolute 作用域（按原样打开）；相对路径挂到会话工作区。
+              const address = request.path.startsWith('/')
+                ? `dsh-resource://file/absolute/${request.path.slice(1).split('/').map(encodeURIComponent).join('/')}`
+                : `dsh-resource://file/session/${encodeURIComponent(sessionId)}/${request.path}`
+              openResource.current(address)
             }
           }
         })

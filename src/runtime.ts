@@ -44,6 +44,7 @@ import {
 } from './federated-mcp.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
+import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
@@ -637,7 +638,7 @@ export class FederatedHarnessRuntime extends Service {
       ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
       electron: process.versions.electron !== undefined,
     })
-    this.ctx.logger.info(
+    this.ctx.logger.warn(
       'federated-harness: %s turn — shared MCP tools injected: %s',
       harness,
       federatedMcp === undefined ? '(none)' : federatedTools.join(', '),
@@ -895,7 +896,7 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   private async drainToolRequests(): Promise<void> {
-    for (const turn of this.turnAgents.values()) {
+    for (const [sessionKey, turn] of this.turnAgents) {
       const requestsDir = join(turn.directory, 'dsh-tool-requests')
       let files: string[]
       try {
@@ -907,13 +908,14 @@ export class FederatedHarnessRuntime extends Service {
         const id = file.replace(/\.request\.json$/u, '')
         if (this.inFlightToolRequests.has(id)) continue
         this.inFlightToolRequests.add(id)
-        void this.executeSharedToolRequest(turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`))
+        void this.executeSharedToolRequest(sessionKey, turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`))
           .finally(() => { this.inFlightToolRequests.delete(id) })
       }
     }
   }
 
   private async executeSharedToolRequest(
+    sessionKey: string,
     turn: { readonly agent: Agent; readonly directory: string },
     requestPath: string,
     responsePath: string,
@@ -927,6 +929,14 @@ export class FederatedHarnessRuntime extends Service {
       const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
       if (settings.sharedTools?.[request.tool] !== true) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
+      }
+      if (request.tool === 'dsh_open_file') {
+        // UI 动作：交给该会话的 Web 客户端执行（打开侧栏预览），不经工具管道。
+        const path = String((request.arguments as { path?: unknown })?.path ?? '')
+        recordOpenFile(sessionKey, path)
+        await writeFile(responsePath, `${JSON.stringify({ ok: true, text: '已在 DSH 中请求打开该文件' }, null, 2)}\n`, 'utf8')
+        await rm(requestPath, { force: true }).catch(() => {})
+        return
       }
       const controller = new AbortController()
       const outcome = await executeDshTool(this.ctx as unknown as ServiceLookup, {

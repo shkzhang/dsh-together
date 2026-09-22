@@ -53,6 +53,7 @@ export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
           setMode(settingsBody.settings.handoff?.mode ?? 'auto')
           setOpenFile(settingsBody.settings.sharedTools?.dsh_open_file === true)
         }
+        setLoaded(true)
         return await fetch(CATALOG_ROUTE, { signal: controller.signal })
           .then(async catalogResponse => (catalogResponse.ok ? await catalogResponse.json() as { tools?: CatalogTool[] } : undefined))
           .then(catalogBody => { if (catalogBody?.tools !== undefined) setTools(catalogBody.tools) })
