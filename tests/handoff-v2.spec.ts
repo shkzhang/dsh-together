@@ -184,7 +184,7 @@ describe('handoff prompt', () => {
       requestedMode: 'auto', strategy: 'summary', transcript,
     })
     expect(handoffV2Prompt(directory, envelope, true)).toContain('dsh_context_read')
-    expect(handoffV2Prompt(directory, envelope, true)).not.toContain(directory)
+    expect(handoffV2Prompt(directory, envelope, true)).toContain(directory)  // directPath 现在始终包含路径
     expect(handoffV2Prompt(directory, envelope, false)).toContain(join(directory, 'dsh.handoff.v2.json'))
   })
 })
