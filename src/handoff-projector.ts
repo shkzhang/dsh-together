@@ -105,7 +105,11 @@ export class HandoffSummarizeProjector {
         output: `Handoff brief captured (${String(this.finalText.length)} characters); shown below as the assistant answer.`,
         isError: false,
       })
+      // appendVisibleText closes the card's step and opens the answer's own
+      // step; the following projector offsets by stepsConsumed, so the extra
+      // step must be counted here or the target reuses this step's number.
       this.projector.appendVisibleText(this.finalText)
+      this.steps += 1
     }
     this.projector.finish()
   }

@@ -86,7 +86,9 @@ describe('handoff summarize projector', () => {
       data: { message: { content: { type: string; text?: string }[] } }
     }
     expect(answer.data.message.content.at(-1)).toEqual({ type: 'text', text: 'GOAL: ship the login.' })
-    expect(card.stepsConsumed()).toBe(1)
+    // The turn logged two steps (card + visible answer), and the following
+    // projector offsets by this count — undercounting reuses a step number.
+    expect(card.stepsConsumed()).toBe(2)
     expect(card.summaryText()).toBe('GOAL: ship the login.')
   })
 
