@@ -20,6 +20,7 @@ import { AutoApprovePanel } from './AutoApprovePanel.tsx'
 import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { HarnessManagePanel } from './HarnessManagePanel.tsx'
+import { FederatedHandoffCard, federatedMcpToolCard } from './FederatedToolCards.tsx'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
@@ -176,6 +177,36 @@ export function apply(ctx: ClientContext): void {
         },
       }),
     }, FederatedLayers))
+  })
+  // Keyed toolviews for the plugin's own cards: the handoff card (summarize +
+  // deliver) and every federated MCP tool render with Chinese titles and a
+  // structured disclosure instead of the generic raw-name row. Products spell
+  // MCP tool names differently (`mcp__dsh_federated__*` on Codex and Claude
+  // Code, the bare id elsewhere), so both spellings register.
+  ctx.inject(['slots', 'locale'], scope => {
+    const handoff = { key: 'federated_handoff' }
+    const mcp: readonly { readonly key: string; readonly kind: string }[] = [
+      { key: 'mcp__dsh_federated__dsh_context_read', kind: 'context' },
+      { key: 'dsh_context_read', kind: 'context' },
+      { key: 'mcp__dsh_federated__dsh_notes_read', kind: 'notesRead' },
+      { key: 'dsh_notes_read', kind: 'notesRead' },
+      { key: 'mcp__dsh_federated__dsh_notes_write', kind: 'notesWrite' },
+      { key: 'dsh_notes_write', kind: 'notesWrite' },
+      { key: 'mcp__dsh_federated__dsh_notes_append', kind: 'notesAppend' },
+      { key: 'dsh_notes_append', kind: 'notesAppend' },
+      { key: 'mcp__dsh_federated__dsh_open_file', kind: 'openFile' },
+      { key: 'dsh_open_file', kind: 'openFile' },
+    ]
+    scope.slots.inject('tool.call.toolview', () => scope.slots.register(
+      { name: 'tool.call.toolview', key: handoff.key, locale: NS },
+      FederatedHandoffCard,
+    ))
+    for (const entry of mcp) {
+      scope.slots.inject('tool.call.toolview', () => scope.slots.register(
+        { name: 'tool.call.toolview', key: entry.key, locale: NS },
+        federatedMcpToolCard(entry.kind),
+      ))
+    }
   })
   // The reviewer's settings join the settings sections beside Models.
   ctx.inject(['slots', 'locale'], scope => {

@@ -115,3 +115,26 @@
   max-height: 320px;
   overflow-y: auto;
 }
+
+/* Tool-catalog search field on the section's own cell rhythm. */
+.search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.search::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+
+.search:focus-visible {
+  outline: none;
+  border-color: var(--dsw-static-neutral-bluish-400);
+}

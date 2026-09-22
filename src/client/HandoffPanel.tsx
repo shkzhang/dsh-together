@@ -1,11 +1,12 @@
 /**
  * Handoff settings in the shipped settings anatomy: the envelope strategy
- * (auto / summary / notes / minimal) as a cube row, then the DSH tool
- * sharing card with the mode-locked injected rows.
+ * (auto / summary / notes / minimal) as a cube row, then the tool-sharing
+ * groups — always-injected handoff and remote tools first, then the
+ * searchable DSH tool catalog (which includes the plugin-owned dsh_open_file).
  * @module dsh-federated-harness/client/HandoffPanel
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './HandoffPanel.module.css'
@@ -31,16 +32,22 @@ interface CatalogTool {
   readonly shared: boolean
 }
 
+/** Fixed rows of tools the runtime injects on its own; never switchable. */
+const AUTO_INJECTED: readonly { readonly label: string }[] = [
+  { label: 'dsh_context_read' },
+  { label: 'dsh_notes_read · dsh_notes_write · dsh_notes_append' },
+]
+
 /**
- * The handoff strategy row plus the tool-sharing rows, over the shared
+ * The handoff strategy row plus the tool-sharing groups, over the shared
  * settings document.
  * @param props - locale seat from the settings section.
  * @returns the rendered settings groups.
  */
 export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
   const [mode, setMode] = useState<HandoffMode>('auto')
-  const [openFile, setOpenFile] = useState(false)
   const [tools, setTools] = useState<readonly CatalogTool[]>([])
+  const [query, setQuery] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -51,7 +58,6 @@ export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
       .then(async settingsBody => {
         if (settingsBody?.settings !== undefined) {
           setMode(settingsBody.settings.handoff?.mode ?? 'auto')
-          setOpenFile(settingsBody.settings.sharedTools?.dsh_open_file === true)
         }
         setLoaded(true)
         return await fetch(CATALOG_ROUTE, { signal: controller.signal })
@@ -75,7 +81,6 @@ export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
       .then(async response => (response.ok ? await response.json() as BridgeSettings : undefined))
       .then(saved => {
         if (saved?.handoff?.mode !== undefined) setMode(saved.handoff.mode)
-        if (saved?.sharedTools !== undefined) setOpenFile(saved.sharedTools.dsh_open_file === true)
       })
       .finally(() => { setBusy(false) })
   }, [])
@@ -85,15 +90,17 @@ export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
     persist({ handoff: { mode: next } })
   }, [persist])
 
-  const toggleOpenFile = useCallback((value: boolean) => {
-    setOpenFile(value)
-    persist({ sharedTools: { dsh_open_file: value } })
-  }, [persist])
-
   const toggleSharedTool = useCallback((tool: string, value: boolean) => {
     setTools(previous => previous.map(entry => (entry.name === tool ? { ...entry, shared: value } : entry)))
     persist({ sharedTools: { [tool]: value } })
   }, [persist])
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (needle === '') return tools
+    return tools.filter(tool =>
+      tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle))
+  }, [tools, query])
 
   return (
     <section className={css.section}>
@@ -120,54 +127,54 @@ export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
       <div className={css.group}>
         <div className={css.title}>{t('handoff.tools.title')}</div>
         <div className={css.desc}>{t('handoff.tools.hint')}</div>
+        <div className={css.title}>{t('handoff.tools.autoInjected')}</div>
         <div className={css.toolList}>
+          {AUTO_INJECTED.map(entry => (
+            <div key={entry.label} className={css.row}>
+              <div className={css.rowText}>
+                <span className={css.rowLabel}>{entry.label}</span>
+                <span className={css.rowNote}>{t('handoff.tools.autoInjectedNote')}</span>
+              </div>
+              <Switch checked disabled label={t('handoff.tools.autoInjectedNote')} onChange={() => {}} />
+            </div>
+          ))}
           <div className={css.row}>
             <div className={css.rowText}>
-              <span className={css.rowLabel}>{t('handoff.tools.openFile')}</span>
+              <span className={css.rowLabel}>{t('handoff.tools.remoteRow')}</span>
+              <span className={css.rowNote}>{t('handoff.tools.remoteNote')}</span>
             </div>
-            <Switch
-              checked={openFile}
-              disabled={!loaded || busy}
-              label={t('handoff.tools.openFile')}
-              onChange={toggleOpenFile}
-            />
+            <Switch checked disabled label={t('handoff.tools.remoteNote')} onChange={() => {}} />
           </div>
         </div>
         <div className={css.title}>{t('handoff.tools.catalogTitle')}</div>
         <div className={css.desc}>{t('handoff.tools.catalogHint')}</div>
+        <input
+          type="search"
+          className={css.search}
+          placeholder={t('handoff.tools.search')}
+          value={query}
+          onChange={event => { setQuery(event.target.value) }}
+        />
         <div className={`${css.toolList} ${css.catalogList}`}>
           {tools.length === 0
             ? <span className={css.rowNote}>{t('handoff.tools.catalogEmpty')}</span>
-            : tools.map(tool => (
-              <div key={tool.name} className={css.row}>
-                <div className={css.rowText}>
-                  <span className={css.rowLabel}>{tool.name}</span>
-                  {tool.description === '' ? null : <span className={css.rowNote}>{tool.description}</span>}
+            : filtered.length === 0
+              ? <span className={css.rowNote}>{t('handoff.tools.searchEmpty')}</span>
+              : filtered.map(tool => (
+                <div key={tool.name} className={css.row}>
+                  <div className={css.rowText}>
+                    <span className={css.rowLabel}>{tool.name}</span>
+                    {tool.description === '' ? null : <span className={css.rowNote}>{tool.description}</span>}
+                  </div>
+                  <Switch
+                    checked={tool.shared}
+                    disabled={!loaded || busy}
+                    label={tool.name}
+                    onChange={value => { toggleSharedTool(tool.name, value) }}
+                  />
                 </div>
-                <Switch
-                  checked={tool.shared}
-                  disabled={!loaded || busy}
-                  label={tool.name}
-                  onChange={value => { toggleSharedTool(tool.name, value) }}
-                />
-              </div>
-            ))}
+              ))}
         </div>
-        <div className={css.row}>
-          <div className={css.rowText}>
-            <span className={css.rowLabel}>dsh_context_read</span>
-            <span className={css.rowNote}>{t('handoff.tools.injected')}</span>
-          </div>
-          <Switch checked disabled label={t('handoff.tools.injected')} onChange={() => {}} />
-        </div>
-        <div className={css.row}>
-          <div className={css.rowText}>
-            <span className={css.rowLabel}>dsh_notes_read / dsh_notes_write</span>
-            <span className={css.rowNote}>{t('handoff.tools.injected')}</span>
-          </div>
-          <Switch checked disabled label={t('handoff.tools.injected')} onChange={() => {}} />
-        </div>
-        <div className={css.desc}>{t('handoff.tools.lockedOn')}</div>
       </div>
     </section>
   )

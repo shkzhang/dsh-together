@@ -210,3 +210,44 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* Unified system-prompt card: a multi-line draft area plus its save action. */
+.promptArea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  resize: vertical;
+}
+
+.promptArea:focus-visible {
+  outline: none;
+  border-color: var(--dsw-static-neutral-bluish-400);
+}
+
+.promptSave {
+  padding: 4px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.promptSave:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.promptSave:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

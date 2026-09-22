@@ -11,13 +11,25 @@ describe('brand marks', () => {
   })
 
   test('a model carries its family mark rather than its Harness mark', () => {
-    expect(modelIcon('gpt-5.6-sol', 'dsh')).toBe(harnessIcon('codex'))
+    expect(modelIcon('gpt-5.6-sol', 'dsh')).toBe(modelIcon('openai-x', 'dsh'))
     expect(modelIcon('claude-opus-4-6', 'codex')).toBe(harnessIcon('claude'))
     expect(modelIcon('glm-5.3', 'dsh')).toBe(modelIcon('chatglm-4', 'dsh'))
     // GLM is Zhipu's model line, so the mark is the Zhipu asset rather than
     // the retired ChatGLM avatar.
     expect(modelIcon('glm-5.3', 'dsh')).toContain('Zhipu')
     expect(modelIcon('kimi-k3', 'dsh')).not.toBe(modelIcon('glm-5.3', 'dsh'))
+  })
+
+  test('each harness carries its own product mark, distinct from its models', () => {
+    // DSH keeps the whale but brighter than the DeepSeek model rows; Codex
+    // uses the codex glyph, not the ChatGPT blossom; ZCode the Z-in-square
+    // mark, not Zhipu's.
+    expect(harnessIcon('dsh')).toContain('DSH')
+    expect(harnessIcon('dsh')).not.toBe(modelIcon('deepseek-chat', 'dsh'))
+    expect(harnessIcon('codex')).toContain('Codex')
+    expect(harnessIcon('codex')).not.toBe(modelIcon('gpt-5.6-sol', 'codex'))
+    expect(harnessIcon('zcode')).toContain('ZCode')
+    expect(harnessIcon('zcode')).not.toBe(modelIcon('glm-5.3', 'zcode'))
   })
 
   test('an unclaimed model falls back to the Harness mark', () => {

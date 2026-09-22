@@ -31,6 +31,10 @@ interface BridgeSettings {
     readonly model?: string
     readonly effort?: string
   }
+  readonly systemPromptAppend?: {
+    readonly enabled?: boolean
+    readonly text?: string
+  }
 }
 
 interface ProviderInfo {
@@ -57,6 +61,8 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
   const [providers, setProviders] = useState<readonly ProviderInfo[]>([])
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [promptDraft, setPromptDraft] = useState<string | null>(null)
+  const [promptSaved, setPromptSaved] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -105,6 +111,17 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
 
   const toggleRemember = (value: boolean) => {
     persist({ ...settings, rememberSelection: value })
+  }
+
+  const toggleSystemPrompt = (value: boolean) => {
+    persist({ ...settings, systemPromptAppend: { ...(settings.systemPromptAppend ?? {}), enabled: value } })
+  }
+
+  const saveSystemPrompt = () => {
+    if (promptDraft === null) return
+    persist({ ...settings, systemPromptAppend: { ...(settings.systemPromptAppend ?? {}), text: promptDraft } })
+    setPromptSaved(true)
+    window.setTimeout(() => { setPromptSaved(false) }, 1_500)
   }
 
   const harnesses = providers.length > 0
@@ -169,6 +186,36 @@ export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
               </span>
             </div>
           )}
+      </div>
+      <div className={css.card}>
+        <div className={css.cardHead}>
+          <span className={css.cardTitle}>{t('manage.systemPrompt.title')}</span>
+          <Switch
+            checked={settings.systemPromptAppend?.enabled === true}
+            disabled={!loaded || busy}
+            label={t('manage.systemPrompt.enabled')}
+            onChange={toggleSystemPrompt}
+          />
+        </div>
+        <p className={css.hint}>{t('manage.systemPrompt.hint')}</p>
+        <textarea
+          className={css.promptArea}
+          rows={4}
+          placeholder={t('manage.systemPrompt.placeholder')}
+          value={promptDraft ?? settings.systemPromptAppend?.text ?? ''}
+          disabled={!loaded || busy}
+          onChange={event => { setPromptDraft(event.target.value) }}
+        />
+        <div className={css.cardRow}>
+          <button
+            type="button"
+            className={css.promptSave}
+            disabled={!loaded || busy || promptDraft === null}
+            onClick={saveSystemPrompt}
+          >
+            {promptSaved ? t('manage.systemPrompt.saved') : t('manage.systemPrompt.save')}
+          </button>
+        </div>
       </div>
       <p className={css.hint}>{t('manage.reloadNote')}</p>
     </section>

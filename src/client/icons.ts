@@ -9,7 +9,9 @@
 
 import zhipu from './icons/zhipu-color.svg'
 import claude from './icons/claude-color.svg'
+import codex from './icons/codex.svg'
 import deepseek from './icons/deepseek-color.svg'
+import dsh from './icons/dsh.svg'
 import doubao from './icons/doubao-color.svg'
 import gemini from './icons/gemini-color.svg'
 import grok from './icons/grok.svg'
@@ -19,9 +21,16 @@ import minimax from './icons/minimax-color.svg'
 import mistral from './icons/mistral-color.svg'
 import openai from './icons/openai.svg'
 import qwen from './icons/qwen-color.svg'
+import zcode from './icons/zcode.svg'
 import type { HarnessId } from '../contracts.ts'
 
-const BY_HARNESS: Record<HarnessId, string> = { dsh: deepseek, codex: openai, claude, zcode: zhipu }
+/**
+ * Harness marks are the product's own brand, not its default model's: DSH
+ * carries a brighter whale than the DeepSeek model rows, Codex its own codex
+ * glyph (not the ChatGPT blossom), and ZCode its Z-in-square mark (not the
+ * GLM/Zhipu one).
+ */
+const BY_HARNESS: Record<HarnessId, string> = { dsh, codex, claude, zcode }
 
 /**
  * Model-id fragments mapped to the mark of the family they belong to. Order
