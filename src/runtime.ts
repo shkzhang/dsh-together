@@ -248,6 +248,8 @@ export class FederatedHarnessRuntime extends Service {
       config.seedSelection,
     )
     ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next))
+    // 会话创建即应用记住的权限预设：选择器在首条消息之前就显示记住的值。
+    ctx.on('session/created', (session) => { this.applyRememberedPermission(session) }, { global: true })
     ctx.inject(['commands'], (commandCtx) => {
       commandCtx.commands.register({
         name: 'harness',
@@ -837,11 +839,44 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   /**
-   * Remember and apply the session permission preset. A session the user
-   * re-presetted (two or more preset events on the log) updates the settings
-   * document's `lastPermissionPreset`; a fresh session with only the boot
-   * default receives the remembered preset once, so new conversations start
-   * where the last one ended without clobbering an explicit choice.
+   * Apply the remembered permission preset to a freshly created session, so
+   * the composer's selector shows it before the first message. Runs once per
+   * session; a preset the user picks in the composer afterwards always wins.
+   */
+  private applyRememberedPermission(session: Agent['session']): void {
+    if (this.permissionApplied.has(session)) return
+    this.permissionApplied.add(session)
+    const presets = (this.ctx as unknown as ServiceLookup).get('permissionPresets') as
+      | {
+          current(session: Agent['session']): string
+          set(session: Agent['session'], name: string): void
+          resolve(name: string): unknown
+        }
+      | undefined
+    if (presets === undefined) return
+    const remembered = readRemoteBridgeSettings(this.config.remoteSettingsPath).lastPermissionPreset
+    if (remembered === undefined || remembered === presets.current(session)) return
+    try {
+      presets.resolve(remembered)
+      presets.set(session, remembered)
+      this.ctx.logger.info(
+        'federated-harness: applied the remembered permission preset %s to session %s',
+        remembered,
+        String(session.id),
+      )
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        'federated-harness: remembered permission preset %s no longer exists: %s',
+        remembered,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  /**
+   * Remember the session permission preset the user last chose: a session
+   * carrying two or more preset events was re-presetted after boot, and the
+   * latest choice updates the settings document.
    */
   private syncRememberedPermission(session: Agent['session']): void {
     const presets = (this.ctx as unknown as ServiceLookup).get('permissionPresets') as
@@ -876,26 +911,6 @@ export class FederatedHarnessRuntime extends Service {
           this.config.remoteSettingsPath,
         )
       }
-    }
-    if (this.permissionApplied.has(session)) return
-    this.permissionApplied.add(session)
-    if (newerThanLatest) return
-    const remembered = readRemoteBridgeSettings(this.config.remoteSettingsPath).lastPermissionPreset
-    if (remembered === undefined || remembered === presets.current(session)) return
-    try {
-      presets.resolve(remembered)
-      presets.set(session, remembered)
-      this.ctx.logger.info(
-        'federated-harness: applied the remembered permission preset %s to session %s',
-        remembered,
-        String(session.id),
-      )
-    } catch (error: unknown) {
-      this.ctx.logger.warn(
-        'federated-harness: remembered permission preset %s no longer exists: %s',
-        remembered,
-        error instanceof Error ? error.message : String(error),
-      )
     }
   }
 

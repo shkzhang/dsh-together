@@ -190,6 +190,7 @@ describe('live-feedback fixes', () => {
     const ctx = new Context()
     contexts.push(ctx)
     const requests: CapturedRequest[] = []
+    void requests
     const applied: string[] = []
     let currentPreset = 'workspace-write'
     await ctx.plugin((pluginCtx) => {
@@ -224,14 +225,14 @@ describe('live-feedback fixes', () => {
     session.append('user/message', input('earlier'), { surfaceOp: 'append' })
     // 会话启动时只有一条引导默认预设事件
     session.append('permission/preset', { preset: 'workspace-write' })
-    const { agent } = await runPreStep(ctx, session, input('switch to codex'))
+    // 新会话创建时即应用（session/created 钩子）
+    ctx.emit('session/created', session)
+    await new Promise(resolve => setTimeout(resolve, 50))
     expect(applied).toEqual(['auto-approve'])
-    // 第二回合不再重复应用
-    session.append('turn/start', { turn: 2 })
-    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [input('more')] }))
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
-      agent, messages: [input('more')], turn: 2, step: 1, signal: new AbortController().signal,
-    }, next)
+    expect(currentPreset).toBe('auto-approve')
+    // 重复创建事件不重复应用
+    ctx.emit('session/created', session)
+    await new Promise(resolve => setTimeout(resolve, 50))
     expect(applied).toEqual(['auto-approve'])
     await rm(root, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
