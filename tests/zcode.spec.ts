@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   attachTurnUsage,
   parseZcodeTurnResult,
@@ -267,6 +267,8 @@ function scriptedAppServer(script: {
   readonly duplicateAsk?: boolean
   /** Exit the app-server process right after session/send, with this stderr. */
   readonly crashAfterSend?: string
+  /** The first session/send completes cancelled (a steering stop); later ones succeed. */
+  readonly cancelFirstSend?: boolean
 }): {
   readonly handle: SubprocessHandle
   readonly written: () => readonly Record<string, unknown>[]
@@ -326,7 +328,15 @@ function scriptedAppServer(script: {
         return
       }
       if (method === 'session/send') {
-        reply(3, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
+        // 回显真实 id：多腿回合（steering 重定向）的第二腿请求 id 不同。
+        reply(frame.id as number, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
+        // cancelFirstSend: the FIRST leg stays pending until its stop arrives
+        // (the stop completes it cancelled); the redirect leg completes here.
+        if (script.cancelFirstSend === true
+          && frames.filter(earlier => earlier.method === 'session/send').length === 1) {
+          return
+        }
+
         if (script.permission !== undefined) {
           const ask = (id: string): void => {
             send({
@@ -407,6 +417,13 @@ function scriptedAppServer(script: {
         })
         return
       }
+      if (method === 'session/stop') {
+        reply(frame.id as number, {})
+        if (script.cancelFirstSend === true) {
+          send({ method: 'session/event', params: { sessionId: script.sessionId ?? 'sess_turn_1', type: 'turn.completed', payload: { response: '', resultType: 'cancelled' } } })
+        }
+        return
+      }
       if (method === 'session/resume') {
         reply(1, { messages: [] })
         return
@@ -466,6 +483,36 @@ function providerWith(
 
 
 describe('ZcodeManagedProvider.runTurn', () => {
+  it('steering interrupts the native leg and redirects with the interjection, surviving the stop watchdog', async () => {
+    vi.useRealTimers()
+    const server = scriptedAppServer({ sessionId: 'sess_steer', cancelFirstSend: true, liveTools: true })
+    const provider = providerWith(server.handle)
+    let sink: ((message: { text: string; images: never[] }) => Promise<void>) | undefined
+    const request = turnRequest({
+      steering: registrar => { sink = registrar },
+      signal: new AbortController().signal,
+    })
+    const events: HarnessEvent[] = []
+    const run = provider.runTurn({ ...request, emit: (event: HarnessEvent) => { events.push(event) } })
+
+    // 第一腿发出后，插话到达：sink 触发 session/stop
+    await vi.waitFor(() => expect(server.written().some(frame => frame.method === 'session/send')).toBe(true))
+    await sink?.({ text: '改成 pwd', images: [] })
+    await vi.waitFor(() => expect(server.written().some(frame => frame.method === 'session/stop')).toBe(true))
+    // 第一腿 cancelled settle → 重定向腿发出
+    await vi.waitFor(() => expect(server.written().filter(frame => frame.method === 'session/send')).toHaveLength(2))
+    const redirect = server.written().filter(frame => frame.method === 'session/send')[1]
+    expect((redirect.params as { content: string }).content).toBe('改成 pwd')
+    // 重定向腿完成
+    await vi.waitFor(() => expect(events.some(event => event.type === 'assistant-delta')).toBe(true))
+    const result = await run
+    expect(result.status).toBe('completed')
+    // 看门狗等待窗口：过期的看门狗不得把重定向腿结算成 cancelled
+    await new Promise(resolve => setTimeout(resolve, 5300))
+    expect(result.status).toBe('completed')
+    expect(server.written().filter(frame => frame.method === 'session/send')).toHaveLength(2)
+  }, 15000)
+
   it('drives one app-server turn from its live events: stream, tool cards, settle', async () => {
     const events: HarnessEvent[] = []
     const server = scriptedAppServer({ liveTools: true })

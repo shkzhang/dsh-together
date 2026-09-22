@@ -948,6 +948,9 @@ export class ZcodeManagedProvider implements HarnessProvider {
     let settleCompletion: (payload: Record<string, unknown>) => void = () => {}
     let failCompletion: (error: Error) => void = () => {}
     let settled = false
+    // The settle watchdog belongs to ONE stop: a steering redirect opens the
+    // next leg immediately, and a stale watchdog would kill that new leg.
+    let stopWatchdog: ReturnType<typeof setTimeout> | undefined
     const onAbort = (): void => {
       this.ctx.logger.info(
         'federated-harness: ZCode turn %s aborted — sending session/stop',
@@ -956,7 +959,8 @@ export class ZcodeManagedProvider implements HarnessProvider {
       void client.request('session/stop', { sessionId: sessionId! })
         .then(() => {
           this.ctx.logger.info('federated-harness: ZCode session/stop accepted for %s', sessionId!)
-          setTimeout(() => {
+          clearTimeout(stopWatchdog)
+          stopWatchdog = setTimeout(() => {
             if (!settled) {
               this.ctx.logger.warn(
                 'federated-harness: ZCode session/stop did not settle turn %s within 5s — settling locally as interrupted',
@@ -965,7 +969,8 @@ export class ZcodeManagedProvider implements HarnessProvider {
               settled = true
               settleCompletion({ resultType: 'cancelled' })
             }
-          }, 5_000).unref?.()
+          }, 5_000)
+          stopWatchdog.unref?.()
         })
         .catch((error: unknown) => {
           this.ctx.logger.warn(
@@ -997,6 +1002,8 @@ export class ZcodeManagedProvider implements HarnessProvider {
       fail: failCompletion,
     })
     const runLeg = async (content: string, images: readonly HarnessTurnImage[]): Promise<Record<string, unknown>> => {
+      // The new leg invalidates any pending stop watchdog from the previous leg.
+      clearTimeout(stopWatchdog)
       settled = false
       const leg = new Promise<Record<string, unknown>>((resolve, reject) => {
         settleCompletion = (payload) => { settled = true; resolve(payload) }
