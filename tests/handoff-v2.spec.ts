@@ -204,3 +204,21 @@ async function mkdtemp(prefix: string): Promise<string> {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   return directory
 }
+describe('attachment-aware transcript', () => {
+  it('renders exported paths for known attachments and markers for the rest', () => {
+    const session = testSession('/tmp/federated-workspace', 'handoff-v2-attach')
+    session.append('user/message', {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look at this' },
+        { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } },
+      ],
+      source: { kind: 'user' },
+    } as never, { surfaceOp: 'append' })
+    const withPaths = renderTranscript(session, new Map([['att-1', '/tmp/exported/image-1.png']]))
+    expect(withPaths).toContain('[image attachment: /tmp/exported/image-1.png]')
+    const without = renderTranscript(session)
+    expect(without).toContain('[image attachment]')
+    expect(without).not.toContain('/tmp/exported')
+  })
+})

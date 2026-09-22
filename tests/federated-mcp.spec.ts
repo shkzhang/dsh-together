@@ -4,18 +4,9 @@ import { join } from 'node:path'
 import {
   CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, OPEN_FILE_TOOL,
   SHARED_DSH_TOOLS, UNIFIED_SKILL_MARKDOWN, federatedMcpLaunch,
-  materializeUnifiedSkill, modeInjectsHandoffTools, unifiedHandoffPrompt,
+  materializeUnifiedSkill, unifiedHandoffPrompt,
 } from '../src/federated-mcp.ts'
 import { recordOpenFile, drainOpenFiles, pruneSharedToolRequests } from '../src/shared-tools.ts'
-
-describe('mode coupling', () => {
-  it('carries handoff tools for auto/notes/minimal and not for summary', () => {
-    expect(modeInjectsHandoffTools('auto')).toBe(true)
-    expect(modeInjectsHandoffTools('notes')).toBe(true)
-    expect(modeInjectsHandoffTools('minimal')).toBe(true)
-    expect(modeInjectsHandoffTools('summary')).toBe(false)
-  })
-})
 
 describe('unified prompt', () => {
   it('states the routing rules and names the active tools in English', () => {

@@ -17,7 +17,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HandoffMode } from './handoff-v2.ts'
 
 /** MCP server id used in every harness's server configuration. */
 export const FEDERATED_MCP_ID = 'dsh_federated'
@@ -42,11 +41,6 @@ export const SHARED_DSH_TOOLS: readonly SharedDshTool[] = [
 
 /** Bytes the notes file may occupy; larger writes are refused with guidance. */
 export const NOTES_FILE_CAP_BYTES = 64 * 1024
-
-/** Whether a handoff mode carries the federated MCP server's handoff tools. */
-export function modeInjectsHandoffTools(mode: HandoffMode): boolean {
-  return mode === 'auto' || mode === 'notes' || mode === 'minimal'
-}
 
 /**
  * Unified system-prompt fragment injected at the start of every external

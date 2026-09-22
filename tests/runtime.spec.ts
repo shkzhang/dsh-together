@@ -227,6 +227,30 @@ describe('FederatedHarnessRuntime', () => {
     })
   })
 
+  it('clears lastRunHarness when the route returns to DSH', async () => {
+    const ctx = await mount()
+    await ctx.plugin(Object.assign(
+      (providerCtx: Context) => {
+        providerCtx.federatedHarness.register({ info: { ...info(), id: 'claude' }, runTurn: vi.fn() })
+      },
+      { inject: ['federatedHarness'] },
+    ))
+    const session = testSession(await workspace(), 'runtime-dsh-clears')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('on claude'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'claude', 'default')
+    // Simulate the claude leg having committed.
+    await ctx.federatedHarness['state'].bind(session, 'claude', {
+      nativeSessionId: 'claude-1', cursor: 1, updatedAt: '2026-09-22T00:00:00.000Z',
+    })
+    const statePath = join(resolveHandoffDirectory(session.header.cwd!, '.federated', session.id), 'state.v1.json')
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({ lastRunHarness: 'claude' })
+    await ctx.federatedHarness.select(agent, 'dsh', 'default')
+    const cleared = JSON.parse(await readFile(statePath, 'utf8')) as { lastRunHarness?: string }
+    expect(cleared.lastRunHarness).toBeUndefined()
+  })
+
   it('leaves a DSH-routed turn entirely to the loop', async () => {
     const ctx = await mount()
     const session = testSession(await workspace(), 'runtime-dsh-route')

@@ -16,7 +16,7 @@
  * @module dsh-federated-harness/handoff-projector
  */
 
-import type { HarnessEvent, ExternalHarnessId } from './contracts.ts'
+import type { HarnessEvent, HarnessId } from './contracts.ts'
 import type { HandoffMode, HandoffStrategy } from './handoff-v2.ts'
 import { DshTurnProjector } from './projector.ts'
 
@@ -26,7 +26,7 @@ export const HANDOFF_TOOL_NAME = 'federated_handoff'
 /** Arguments the synthetic card records durably. */
 export interface HandoffCardArguments {
   readonly phase: 'summarize'
-  readonly source: ExternalHarnessId
+  readonly source: HarnessId
   readonly requestedMode: HandoffMode
   readonly strategy: HandoffStrategy
   readonly prompt: string

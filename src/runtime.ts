@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -31,13 +32,14 @@ import type {
 import type { HarnessCatalog } from './catalog.ts'
 import {
   createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2Prompt,
-  NOTES_FILE, readNotes, replaceHandoffFiles,
-  TRANSCRIPT_FILE, writeTranscriptExport,
-  type HandoffEnvelope, type HandoffLimits, type HandoffMode, type HandoffStrategy,
+  ATTACHMENTS_DIR, MAX_EXPORTED_ATTACHMENTS, mediaExtension, NOTES_FILE, readNotes, renderTranscript,
+  replaceHandoffFiles, TRANSCRIPT_FILE, writeTranscriptExport,
+  type HandoffAttachment, type HandoffEnvelope, type HandoffLimits, type HandoffMode,
+  type HandoffStrategy,
 } from './handoff-v2.ts'
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME } from './handoff-projector.ts'
 import {
-  CONTEXT_TOOL, federatedMcpLaunch, modeInjectsHandoffTools, NOTES_READ_TOOL,
+  CONTEXT_TOOL, federatedMcpLaunch, NOTES_READ_TOOL,
   NOTES_WRITE_TOOL, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
@@ -64,6 +66,12 @@ export interface FederatedHarnessRuntimeConfig {
   readonly handoffMode?: HandoffMode
   /** Deployment handoff limits; the settings document may tighten them. */
   readonly handoffLimits?: HandoffLimits
+  /**
+   * Provider/model the DSH-authored handoff summary runs on — the DSH model,
+   * shared with the auto-approval reviewer's configuration. Undefined
+   * disables the DSH summary and hands the brief to the deterministic digest.
+   */
+  readonly handoffLlm?: () => { readonly provider: string; readonly model: string } | undefined
   /** Preset keys whose approvals the plugin's own reviewer answers. */
   readonly autoApprovePresets?: readonly string[]
   /** Deployment default for "a sandboxed turn may reach the network". */
@@ -107,6 +115,12 @@ function userMessageText(messages: readonly UserMessage[]): string {
 
 /** How far back the transcript scan for the newest native item id looks. */
 const NATIVE_ITEM_SCAN_LIMIT = 2_000
+/**
+ * Newest-character cap of the transcript evidence a DSH-authored summary
+ * sees, so a long session cannot turn the summarize call into an unbounded
+ * request.
+ */
+const DSH_SUMMARY_EVIDENCE_CHARS = 48_000
 
 /**
  * Newest native item one Session already shows for a Harness. Assistant rows
@@ -600,11 +614,11 @@ export class FederatedHarnessRuntime extends Service {
     const federatedMcp = federatedMcpLaunch({
       handoffDirectory,
       sessionId: String(payload.agent.session.id),
-      tools: this.federatedToolIds(requestedMode),
+      tools: this.federatedToolIds(),
       ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
       electron: process.versions.electron !== undefined,
     })
-    const unifiedPrompt = unifiedHandoffPrompt(modeInjectsHandoffTools(requestedMode))
+    const unifiedPrompt = unifiedHandoffPrompt(true)
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
     // target's own projector exists and reports the step offset.
@@ -787,15 +801,14 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   /**
-   * Tool ids the federated MCP server exposes this turn: the handoff tools
-   * while the mode carries them, plus every shared DSH tool the settings
-   * enabled.
+   * Tool ids the federated MCP server exposes this turn: the handoff tools on
+   * every external turn (the unified prompt and the handoff prompt name them,
+   * so the target must always find them), plus every shared DSH tool the
+   * settings enabled.
    */
-  private federatedToolIds(mode: HandoffMode): string[] {
+  private federatedToolIds(): string[] {
     const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
-    const tools = modeInjectsHandoffTools(mode)
-      ? [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL]
-      : []
+    const tools = [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL]
     for (const shared of SHARED_DSH_TOOLS) {
       if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
     }
@@ -868,17 +881,30 @@ export class FederatedHarnessRuntime extends Service {
         fellBackFrom = 'summary'
         fallbackReason = attempt.reason
       }
+    } else if (strategy === 'summary' && source === undefined) {
+      // The conversation's latest turns were served by DSH itself: the DSH
+      // model authors the brief from a bounded transcript excerpt through the
+      // llm service — the same short-prompt shape the external sources get,
+      // minus the native session they have and DSH lacks here.
+      const attempt = await this.runDshSummarizeTurn(input)
+      steps = attempt.steps
+      if (attempt.summary !== undefined) {
+        summary = attempt.summary
+      } else {
+        fellBackFrom = 'summary'
+        fallbackReason = attempt.reason
+      }
     }
-    if (strategy === 'notes' && notes === undefined && input.requestedMode === 'notes') {
-      // Explicit notes mode with nothing to carry is not an error — the
-      // envelope just says the notes are absent and the prompt points at the
-      // transcript read channel.
-      fallbackReason = 'no notes exist yet; the target starts from the transcript'
-    }
+    // Conversation images ride the handoff as exported files next to the
+    // envelope; the transcript references them so the target can open the
+    // ones the request depends on.
+    const exported = await this.exportHandoffAttachments(input.agent, join(input.directory, ATTACHMENTS_DIR))
+    const attachmentPaths = new Map(exported.map(a => [a.id, a.path]))
     const transcript = await writeTranscriptExport(
       join(input.directory, TRANSCRIPT_FILE),
       input.agent.session,
       input.limits.transcriptTailKiB,
+      attachmentPaths,
     )
     const envelope = createHandoffEnvelope({
       session: input.agent.session,
@@ -892,6 +918,7 @@ export class FederatedHarnessRuntime extends Service {
       ...(summary === undefined ? {} : { summary }),
       ...((strategy === 'notes' || input.requestedMode === 'auto') && notes !== undefined ? { notes } : {}),
       transcript,
+      ...(exported.length === 0 ? {} : { attachments: exported }),
       ...(fellBackFrom === undefined ? {} : { fellBackFrom }),
       ...(fallbackReason === undefined ? {} : { fallbackReason }),
     })
@@ -901,11 +928,73 @@ export class FederatedHarnessRuntime extends Service {
     return { envelope, prompt, steps }
   }
 
+
+  /**
+   * Export the newest conversation images into the handoff directory so the
+   * target harness can open the files its request depends on. Reading goes
+   * through the attachment service; the copies live beside the envelope,
+   * never in the workspace. Bounded to MAX_EXPORTED_ATTACHMENTS — a long
+   * image-heavy session must not bloat a handoff.
+   * @returns Export facts for the envelope, oldest first.
+   */
+  private async exportHandoffAttachments(
+    agent: Agent,
+    directory: string,
+  ): Promise<HandoffAttachment[]> {
+    const store = (this.ctx as unknown as ServiceLookup).get('attachments') as
+      | { readImage(ref: { attachmentId: string }, signal?: AbortSignal): Promise<{ ref: { mediaType: string }; data: Uint8Array }> }
+      | undefined
+    if (store === undefined) return []
+    const refs = new Map<string, { readonly attachmentId: string; readonly mediaType: string; readonly name?: string }>()
+    for (const message of agent.session.deriveMessages()) {
+      for (const block of message.content) {
+        if (block.type !== 'image') continue
+        refs.set(String(block.attachment.attachmentId), block.attachment)
+      }
+    }
+    const newest = [...refs.keys()].slice(-MAX_EXPORTED_ATTACHMENTS)
+    const exported: HandoffAttachment[] = []
+    for (const [index, id] of newest.entries()) {
+      const ref = refs.get(id)
+      if (ref === undefined) continue
+      try {
+        const stored = await store.readImage(ref, new AbortController().signal)
+        const extension = mediaExtension(stored.ref.mediaType)
+        const name = `image-${String(index + 1)}${extension === undefined ? '' : `.${extension}`}`
+        const path = join(directory, name)
+        await mkdir(directory, { recursive: true, mode: 0o700 })
+        await writeFile(path, stored.data)
+        exported.push({
+          id,
+          path,
+          mediaType: stored.ref.mediaType,
+          ...(ref.name === undefined ? {} : { name: ref.name }),
+        })
+      } catch (error: unknown) {
+        // One unreadable image must not sink the handoff: the transcript
+        // still marks its existence, so the target knows something was there.
+        this.ctx.logger.warn(
+          'federated-harness: could not export conversation image %s: %s',
+          id,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+    return exported
+  }
+
   private notesStale(notes: { readonly updatedAt: string }, limits: HandoffLimits): boolean {
     const at = Date.parse(notes.updatedAt)
     return Number.isNaN(at) || Date.now() - at > limits.notesFreshnessMs
   }
 
+  /**
+   * The harness that can author the summary: the external one that actually
+   * served the latest external turn, when it is still registered and bound and
+   * is not the turn's own target. Absent means the summary comes from the
+   * deterministic digest instead — the boundary rule that keeps a failed H1
+   * from failing H2.
+   */
   /**
    * The harness that can author the summary: the external one that actually
    * served the latest external turn, when it is still registered and bound and
@@ -1030,6 +1119,123 @@ export class FederatedHarnessRuntime extends Service {
         }
       }
       return { summary: text, steps: card.stepsConsumed() }
+    } catch (error: unknown) {
+      try {
+        card.fail(error)
+      } catch {
+        // The card already explained the failure; the fallback continues.
+      }
+      return {
+        reason: error instanceof Error ? error.message : String(error),
+        steps: card.stepsConsumed(),
+      }
+    } finally {
+      clearTimeout(timer)
+      input.parentSignal.removeEventListener('abort', onParentAbort)
+    }
+  }
+
+  /**
+   * Run the DSH-authored summarization for a conversation whose latest turns
+   * the DSH model served: a short summarize prompt plus a bounded transcript
+   * excerpt, through the llm service. The whole turn folds into the same
+   * `federated_handoff` card the external sources get, so the log stays the
+   * single place the summary is reconstructable from. Every failure degrades
+   * to the deterministic digest.
+   */
+  private async runDshSummarizeTurn(input: {
+    readonly agent: Agent
+    readonly turn: number
+    readonly parentSignal: AbortSignal
+    readonly limits: HandoffLimits
+    readonly requestedMode: HandoffMode
+    readonly emitFrame: (frame: AssistantStreamFrame) => void
+    readonly nextRevision: () => number
+  }): Promise<{ readonly summary?: string; readonly reason?: string; readonly steps: number }> {
+    const llm = (this.ctx as unknown as ServiceLookup).get('llm') as
+      | { stream(options: {
+          readonly provider: string
+          readonly model: string
+          readonly messages: readonly unknown[]
+          readonly system: string
+          readonly temperature: number
+          readonly maxTokens: number
+          readonly signal: AbortSignal
+        }): AsyncIterable<{ type: string; text?: unknown; reason?: { readonly kind?: string; readonly failure?: { readonly message?: string } } }> }
+      | undefined
+    const route = this.config.handoffLlm?.()
+    if (llm === undefined || route === undefined) {
+      return {
+        reason: 'no DSH summary model is configured; the brief falls back to the deterministic digest',
+        steps: 0,
+      }
+    }
+    const instruction = summarizeHandoffPrompt(input.limits.summaryBudgetTokens, 'the next assistant')
+    // Newest-first excerpt cap: the DSH model has no native session to draw
+    // on here, so the evidence rides the prompt — bounded, unlike v1.
+    const full = renderTranscript(input.agent.session)
+    const excerpt = full.length <= DSH_SUMMARY_EVIDENCE_CHARS
+      ? full
+      : `[... older conversation omitted ...]\n\n${full.slice(-DSH_SUMMARY_EVIDENCE_CHARS)}`
+    const projector = new DshTurnProjector(
+      input.agent.session,
+      input.turn,
+      0,
+      'dsh',
+      route.model,
+      { emitFrame: input.emitFrame, nextRevision: input.nextRevision, toolOnlyFinish: true },
+    )
+    const card = new HandoffSummarizeProjector(projector, {
+      phase: 'summarize',
+      source: 'dsh',
+      requestedMode: input.requestedMode,
+      strategy: 'summary',
+      prompt: instruction,
+    })
+    card.begin()
+    const controller = new AbortController()
+    const onParentAbort = (): void => { controller.abort(input.parentSignal.reason) }
+    input.parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    const timer = setTimeout(
+      () => { controller.abort(new Error(`DSH handoff summarization timed out after ${String(input.limits.summaryTurnTimeoutMs)}ms`)) },
+      input.limits.summaryTurnTimeoutMs,
+    )
+    timer.unref?.()
+    try {
+      let text = ''
+      for await (const chunk of llm.stream({
+        provider: route.provider,
+        model: route.model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: [instruction, '', 'Shared conversation evidence (plain-text export):', excerpt].join('\n') }] }],
+        system: 'You summarize a coding conversation so another assistant can resume it. Output only the summary.',
+        temperature: 0,
+        maxTokens: input.limits.summaryBudgetTokens,
+        signal: controller.signal,
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+          text += chunk.text
+          card.accept({ type: 'assistant-delta', id: 'dsh-summary', text: chunk.text })
+        } else if (chunk.type === 'finish') {
+          const reason = chunk.reason
+          if (reason?.kind === 'error' || reason?.kind === 'aborted') {
+            throw new Error(reason.failure?.message ?? reason.kind)
+          }
+        }
+      }
+      controller.signal.throwIfAborted()
+      card.accept({
+        type: 'assistant',
+        id: 'dsh-summary',
+        phase: 'final',
+        content: [{ type: 'text', text }],
+        model: route.model,
+      })
+      card.finish()
+      const summary = boundSummary(text, input.limits)
+      if (summary.trim() === '') {
+        return { reason: 'the DSH model returned an empty summary', steps: card.stepsConsumed() }
+      }
+      return { summary, steps: card.stepsConsumed() }
     } catch (error: unknown) {
       try {
         card.fail(error)

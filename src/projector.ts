@@ -213,7 +213,7 @@ export class DshTurnProjector {
     private readonly session: Session,
     private readonly turn: number,
     firstStep: number,
-    private readonly harness: ExternalHarnessId,
+    private readonly harness: ExternalHarnessId | 'dsh',
     private readonly fallbackModel: string,
     private readonly options: DshTurnProjectorOptions = {},
   ) {

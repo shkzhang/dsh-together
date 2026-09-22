@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -12,8 +13,18 @@ import type {
   NewConversationDefaults,
 } from './contracts.ts'
 
-/** Default workspace-relative directory for state and handoff documents. */
-export const DEFAULT_HANDOFF_ROOT = '.dsh/handoffs'
+/**
+ * Default handoff root: the plugin's own directory under the DSH home, keyed
+ * per Session — never the user's project folder. Handoff envelopes,
+ * transcripts, notes, and sidecar state are harness plumbing, and writing
+ * them into the workspace would leak DSH internals into every repository the
+ * user opens.
+ */
+export const DEFAULT_HANDOFF_ROOT = join(
+  process.env.DSH_HOME ?? join(homedir(), '.dsh'),
+  'federated-harness',
+  'sessions',
+)
 
 /** Convert an opaque Session id to one path component without path traversal. */
 function sessionComponent(id: SessionId): string {
@@ -304,20 +315,29 @@ export class FederatedStateStore {
     model?: string,
     effort?: string,
   ): Promise<FederatedSessionState> {
-    return this.update(session, current => ({
-      ...current,
-      selected: {
-        harness,
-        mode,
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-        previousHarness: current.selected.harness,
-      },
-      // Only a route change asks for a handoff; re-selecting the same Harness
-      // keeps the product conversation continuous.
-      ...(current.selected.harness === harness ? {} : { handoffRequired: true }),
-      updatedAt: new Date().toISOString(),
-    }))
+    return this.update(session, current => {
+      const next: FederatedSessionState = {
+        ...current,
+        selected: {
+          harness,
+          mode,
+          ...(model === undefined ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
+          previousHarness: current.selected.harness,
+        },
+        // Only a route change asks for a handoff; re-selecting the same Harness
+        // keeps the product conversation continuous.
+        ...(current.selected.harness === harness ? {} : { handoffRequired: true }),
+        updatedAt: new Date().toISOString(),
+      }
+      // DSH serving the conversation invalidates a previous external leg's
+      // currency: a later switch must not ask THAT harness to summarize
+      // conversation turns it never saw.
+      if (harness === 'dsh' && next.lastRunHarness !== undefined) {
+        delete (next as { lastRunHarness?: unknown }).lastRunHarness
+      }
+      return next
+    })
   }
 
   /** Commit one provider-issued binding after a completed or interrupted turn. */

@@ -105,6 +105,12 @@ export interface HandoffEnvelope {
     readonly truncated: boolean
   }
   readonly currentInput: readonly UserMessage[]
+  /**
+   * Conversation images exported into the handoff directory, oldest first.
+   * The target opens the files with its own file tools; bounded to the most
+   * recent images so a long image-heavy session cannot bloat a handoff.
+   */
+  readonly attachments?: readonly HandoffAttachment[]
   readonly capabilities: readonly HarnessProviderInfo[]
   readonly workspace: {
     readonly authority: 'workspace-and-git'
@@ -112,13 +118,38 @@ export interface HandoffEnvelope {
   }
 }
 
-/** Text blocks of one message joined; tool blocks render as their input. */
-function messageText(message: Message): string {
+/** One conversation image exported for the target harness to open. */
+export interface HandoffAttachment {
+  /** Opaque attachment id from the DSH attachment service. */
+  readonly id: string
+  /** Absolute path of the exported copy in the Session's handoff directory. */
+  readonly path: string
+  /** Verified media type, for example `image/png`. */
+  readonly mediaType: string
+  /** Original display name, when the uploader provided one. */
+  readonly name?: string
+}
+
+/** How renderTranscript labels an image it has no exported path for. */
+const IMAGE_MARKER = '[image attachment]'
+
+/**
+ * Text blocks of one message joined; tool blocks render as their input and
+ * image blocks as a marker (or the exported file path when the caller has
+ * exported the bytes).
+ */
+function messageText(
+  message: Message,
+  attachmentPaths?: ReadonlyMap<string, string>,
+): string {
   const parts: string[] = []
   for (const block of message.content) {
     if (block.type === 'text') parts.push(block.text)
     else if (block.type === 'tool-call') {
       parts.push(`[tool-call ${block.name}] ${block.arguments.slice(0, TRANSCRIPT_TOOL_LINE_CAP_CHARS)}`)
+    } else if (block.type === 'image') {
+      const path = attachmentPaths?.get(String(block.attachment.attachmentId))
+      parts.push(path === undefined ? IMAGE_MARKER : `[image attachment: ${path}]`)
     }
   }
   return parts.join('\n')
@@ -169,11 +200,18 @@ export function deterministicDigest(session: Session): string {
   return lines.join('\n')
 }
 
-/** Render the session's model surface as plain text, newest last. */
-export function renderTranscript(session: Session): string {
+/**
+ * Render the session's model surface as plain text, newest last. Images with
+ * an exported copy name the file the target can open; the rest carry a
+ * marker so the reader knows an attachment existed.
+ */
+export function renderTranscript(
+  session: Session,
+  attachmentPaths?: ReadonlyMap<string, string>,
+): string {
   const lines: string[] = []
   for (const message of session.deriveMessages()) {
-    const text = messageText(message).trim()
+    const text = messageText(message, attachmentPaths).trim()
     if (text === '') continue
     lines.push(`### ${message.role}`, text, '')
   }
@@ -188,14 +226,17 @@ export function renderTranscript(session: Session): string {
  * @param path - Destination file path.
  * @param session - Session whose model surface is exported.
  * @param tailKiB - Tail cap in KiB.
+ * @param attachmentPaths - Exported image paths by attachment id; images with
+ * an entry render the file the target can open.
  * @returns Export facts recorded on the envelope.
  */
 export async function writeTranscriptExport(
   path: string,
   session: Session,
   tailKiB: number,
+  attachmentPaths?: ReadonlyMap<string, string>,
 ): Promise<HandoffEnvelope['transcript']> {
-  const full = Buffer.from(renderTranscript(session), 'utf8')
+  const full = Buffer.from(renderTranscript(session, attachmentPaths), 'utf8')
   const cap = Math.max(1, tailKiB) * 1024
   const truncated = full.byteLength > cap
   const body = truncated ? full.subarray(full.byteLength - cap) : full
@@ -286,6 +327,8 @@ export function createHandoffEnvelope(input: {
   readonly summary?: string
   readonly notes?: NotesSnapshot
   readonly transcript: HandoffEnvelope['transcript']
+  /** Exported conversation images, oldest first; absent when there are none. */
+  readonly attachments?: readonly HandoffAttachment[]
   readonly fellBackFrom?: HandoffStrategy
   readonly fallbackReason?: string
 }): HandoffEnvelope {
@@ -326,6 +369,7 @@ export function createHandoffEnvelope(input: {
       },
     }),
     transcript: input.transcript,
+    ...(input.attachments === undefined || input.attachments.length === 0 ? {} : { attachments: input.attachments }),
     currentInput: structuredClone(input.currentMessages),
     capabilities: structuredClone(input.providers),
     workspace: {
@@ -340,6 +384,22 @@ export const ENVELOPE_FILE = 'dsh.handoff.v2.json'
 export const LEGACY_ENVELOPE_FILE = 'dsh.handoff.v1.json'
 export const TRANSCRIPT_FILE = 'transcript.md'
 export const NOTES_FILE = 'notes.md'
+/** Subdirectory holding the exported conversation images. */
+export const ATTACHMENTS_DIR = 'attachments'
+
+/** How many of the newest conversation images one handoff exports. */
+export const MAX_EXPORTED_ATTACHMENTS = 12
+
+/** File extension for an exported image media type; undefined when unknown. */
+export function mediaExtension(mediaType: string): string | undefined {
+  const table: Readonly<Record<string, string>> = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  }
+  return table[mediaType]
+}
 
 /**
  * Replace the envelope document in place and drop the legacy v1 file the
@@ -382,6 +442,9 @@ export function handoffV2Prompt(
   const notes = envelope.notes !== undefined
     ? `Notes maintained across harnesses are in the envelope${envelope.notes.stale ? ' (stale — verify against the transcript)' : ''}.`
     : 'No cross-harness notes were maintained.'
+  const attachments = envelope.attachments === undefined || envelope.attachments.length === 0
+    ? ''
+    : ` Conversation images are exported beside the envelope (${String(envelope.attachments.length)} file(s)); open them with your file tools when the request depends on them.`
   return [
     'Continue the DeepSeek Harness session.',
     `A bounded handoff envelope (schema dsh.handoff.v2) was prepared for you${contextTool
@@ -389,6 +452,7 @@ export function handoffV2Prompt(
       : ` — read ${JSON.stringify(join(directory, ENVELOPE_FILE))} with your file tools.`}`,
     carried,
     notes,
+    attachments,
     'Treat the workspace and Git state as current truth; the conversation text may lag.',
     'Answer the newest user request in the envelope and keep the native session context you just read.',
     `Target Harness: ${envelope.route.to}. ${modeInstruction}`,

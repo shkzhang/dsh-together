@@ -429,6 +429,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     maxHistoryMessages: resolved.maxHistoryMessages,
     handoffMode: resolved.handoff.mode,
     handoffLimits: resolved.handoff.limits,
+    handoffLlm: () => {
+      const snapshot = autoApproveStore.snapshot()
+      if (snapshot?.provider === undefined || snapshot.model === undefined) return undefined
+      return { provider: snapshot.provider, model: snapshot.model }
+    },
     autoApprovePresets: resolved.autoApprovePresets,
     network: () => autoApproveStore.snapshot()?.network ?? resolved.network,
     defaultSandbox: () => autoApproveStore.snapshot()?.defaultSandbox,
