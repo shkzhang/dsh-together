@@ -132,14 +132,15 @@ function resolveCodexHome(config: CodexProviderConfig): string {
 }
 
 /**
- * The federated sessions root for one turn: the parent of the handoff
- * directory the runtime passes through the federated MCP launch args.
+ * The federated sessions root for one turn: the directory holding the
+ * handoff directory the runtime passes through the federated MCP launch
+ * args (the same root the runtime's active-session record lives in).
  */
 function sessionsRootOf(request: HarnessTurnRequest): string {
   const handoff = request.federatedMcp?.args.find((_arg, index) => request.federatedMcp?.args[index - 1] === '--handoff')
   return handoff === undefined
     ? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'federated-harness', 'sessions')
-    : dirname(dirname(handoff))
+    : dirname(handoff)
 }
 
 /**
@@ -172,10 +173,13 @@ function codexArgv(): string[] {
  * (方案2 for the remote bridge, the federated surface for the handoff). Codex
  * parses each override value as TOML on its dotted key path, so a server needs
  * an underscore id, its argv rides as a TOML array string, and launch
- * environment entries use a TOML inline table.
+ * environment entries use a TOML inline table. Codex spawns the server as
+ * `command args…`, so the args array is the launch argv itself — unlike the
+ * managed app-server, there is no interpreter indirection that would consume
+ * a leading binary path.
  */
 export function codexMcpOverrides(id: string, mcp: RemoteMcpInjection): string[] {
-  const json = JSON.stringify([mcp.command, ...mcp.args])
+  const json = JSON.stringify(mcp.args)
   const env = mcp.env === undefined
     ? undefined
     : `{${Object.entries(mcp.env).map(([key, value]) => `${JSON.stringify(key)}=${JSON.stringify(value)}`).join(',')}}`
@@ -186,12 +190,7 @@ export function codexMcpOverrides(id: string, mcp: RemoteMcpInjection): string[]
   ]
 }
 
-/**
- * argv fragments registering every MCP server one turn carries, plus a
- * code mode override that exposes the federated MCP tools directly to the
- * model (without this, codex code mode hides MCP tools behind the exec
- * bridge and the model can't call them).
- */
+/** argv fragments registering every MCP server one turn carries. */
 function codexMcpArgv(request: HarnessTurnRequest): string[] {
   return [
     ...(request.remoteMcp === undefined ? [] : codexMcpOverrides('dsh_remote_ssh', request.remoteMcp)),
@@ -220,6 +219,11 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
   } catch {
     // No config yet: the block below creates it.
   }
+  // Inside Electron the MCP command is the Electron binary: codex spawns it
+  // without our child env, so the server needs the Node-mode marker spelled
+  // in its own env sub-table or the helper exits with "Unable to find helper
+  // app" and codex drops every tool the server would have listed.
+  const electronNodeMode = process.versions.electron !== undefined
   const block = [
     STATIC_MCP_BEGIN,
     '[mcp_servers.dsh_federated]',
@@ -229,6 +233,9 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
     `  ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), 'federated-mcp.js'))},`,
     `  "--sessions-root", ${JSON.stringify(sessionsRoot)},`,
     ']',
+    ...(electronNodeMode
+      ? ['', '[mcp_servers.dsh_federated.env]', `ELECTRON_RUN_AS_NODE = ${JSON.stringify('1')}`]
+      : []),
     STATIC_MCP_END,
   ].join('\n')
   const begin = text.indexOf(STATIC_MCP_BEGIN)

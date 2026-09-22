@@ -694,6 +694,8 @@ export class CodexAppServerProtocol {
   private interruptTimer: NodeJS.Timeout | undefined
   private readonly accumulated = new Map<string, string>()
   private readonly startedTools = new Set<string>()
+  /** In-flight mcpToolCall item id per turn: MCP approval elicitations name no itemId of their own. */
+  private readonly mcpItemsByTurn = new Map<string, string>()
   /**
    * Reason Codex gave for each file-change approval, keyed by native item id.
    * The completed item repeats no failure text, so this is the only account of
@@ -1140,6 +1142,26 @@ export class CodexAppServerProtocol {
     this.config.emit({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
   }
 
+  /**
+   * The pending tool arguments when this elicitation is an MCP tool-call
+   * approval, else undefined — any other elicitation kind is a server form
+   * this adapter cannot render.
+   */
+  private mcpApprovalKind(params: JsonObject): unknown {
+    const meta = params._meta
+    if (typeof meta !== 'object' || meta === null) return undefined
+    if ((meta as JsonObject).codex_approval_kind !== 'mcp_tool_call') return undefined
+    return (meta as JsonObject).tool_params
+  }
+
+  /** The in-flight mcpToolCall item id an elicitation asks about, when the turn streamed one. */
+  private mcpItemFor(params: JsonObject): string | undefined {
+    const turnId = optionalString(params.turnId)
+    if (turnId === undefined) return undefined
+    const itemId = this.mcpItemsByTurn.get(turnId)
+    return itemId !== undefined && this.startedTools.has(itemId) ? itemId : undefined
+  }
+
   private async approval(params: JsonObject, name: string, argumentsValue: unknown): Promise<boolean> {
     this.validateIds(params)
     this.ensureApprovalTool(params, name, argumentsValue)
@@ -1204,6 +1226,21 @@ export class CodexAppServerProtocol {
       }
       case 'mcpServer/elicitation/request':
         this.validateIds(params)
+        // Codex routes MCP tool-call approvals through the elicitation channel:
+        // the approval kind rides `_meta.codex_approval_kind`, and the ask names
+        // the pending call through the item stream rather than an itemId. A
+        // remaining form elicitation is a server question this adapter cannot
+        // render, so it declines.
+        if (this.mcpApprovalKind(params) !== undefined) {
+          const itemId = this.mcpItemFor(params) ?? `elicitation:${string(params.turnId, 'elicitation turn id')}`
+          const message = optionalString(params.message)
+          const allowed = await this.approval(
+            { ...params, itemId, ...(message === undefined ? {} : { reason: message }) },
+            'codex.mcpToolCall',
+            this.mcpApprovalKind(params),
+          )
+          return { action: allowed ? 'accept' : 'decline', content: null, _meta: null }
+        }
         return { action: 'decline', content: null, _meta: null }
       case 'item/tool/call': {
         this.validateIds(params)
@@ -1329,12 +1366,22 @@ export class CodexAppServerProtocol {
       case 'item/reasoning/textDelta':
         this.appendDelta(params.itemId, params.delta, 'reasoning')
         return
-      case 'item/started':
-        this.emitStarted(object(params.item, 'started item'))
+      case 'item/started': {
+        const item = object(params.item, 'started item')
+        this.emitStarted(item)
+        const turnId = optionalString(params.turnId)
+        if (turnId !== undefined && item.type === 'mcpToolCall') {
+          this.mcpItemsByTurn.set(turnId, string(item.id, 'mcp tool call item id'))
+        }
         return
-      case 'item/completed':
-        this.emitCompleted(object(params.item, 'completed item'))
+      }
+      case 'item/completed': {
+        const item = object(params.item, 'completed item')
+        this.emitCompleted(item)
+        const turnId = optionalString(params.turnId)
+        if (turnId !== undefined && item.type === 'mcpToolCall') this.mcpItemsByTurn.delete(turnId)
         return
+      }
       case 'thread/tokenUsage/updated':
         this.latestUsage = usageFromThread(params.tokenUsage)
         return

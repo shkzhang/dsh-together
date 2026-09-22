@@ -76,7 +76,7 @@ describe('codex MCP argv overrides', () => {
     const overrides = codexMcpOverrides('dsh_remote_ssh', { command: '/usr/bin/node', args: ['/p/lib/mcp-server.js', '/mirror'] })
     expect(overrides).toEqual([
       '-c', 'mcp_servers.dsh_remote_ssh.command="/usr/bin/node"',
-      '-c', 'mcp_servers.dsh_remote_ssh.args=["/usr/bin/node","/p/lib/mcp-server.js","/mirror"]',
+      '-c', 'mcp_servers.dsh_remote_ssh.args=["/p/lib/mcp-server.js","/mirror"]',
     ])
   })
 
