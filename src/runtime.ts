@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -43,6 +43,7 @@ import {
   NOTES_WRITE_TOOL, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
+import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { DshTurnProjector } from './projector.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
@@ -226,6 +227,14 @@ export class FederatedHarnessRuntime extends Service {
   private readonly streamFrameRevisions = new WeakMap<Agent, number>()
   /** Sessions whose remembered permission preset this host lifetime already applied. */
   private readonly permissionApplied = new WeakSet<Agent['session']>()
+  /**
+   * Live external turns keyed by session id: the agent to execute shared-tool
+   * requests against and the handoff directory carrying the request files.
+   */
+  private readonly turnAgents = new Map<string, { readonly agent: Agent; readonly directory: string }>()
+  private toolRequestPoller: ReturnType<typeof setInterval> | undefined
+  /** Shared-tool requests already dispatched (dedup while the poller runs). */
+  private readonly inFlightToolRequests = new Set<string>()
   /**
    * Last prepared handoff per Session. A handoff whose target turn failed
    * leaves no target binding, so the retry would re-summarize on the source
@@ -617,6 +626,9 @@ export class FederatedHarnessRuntime extends Service {
     // handoffs: the notes stay fresh exactly because the tools are present
     // while one harness keeps serving the conversation.
     const webOrigin = this.webOrigin()
+    this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
+    this.writeSharedToolsManifest(handoffDirectory)
+    this.startToolRequestPoller()
     const federatedMcp = federatedMcpLaunch({
       handoffDirectory,
       sessionId: String(payload.agent.session.id),
@@ -789,6 +801,7 @@ export class FederatedHarnessRuntime extends Service {
       // The next turn continues this Agent's frame-revision sequence.
       this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
+      this.turnAgents.delete(String(payload.agent.session.id))
     }
   }
 
@@ -836,6 +849,95 @@ export class FederatedHarnessRuntime extends Service {
       if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
     }
     return tools
+  }
+
+  /**
+   * Write the shared-tools manifest the federated MCP server reads on every
+   * tools/list: the DSH tools the settings enabled, with their registered
+   * schemas. Rewritten each external turn so settings changes apply at the
+   * next turn without a reload.
+   */
+  private writeSharedToolsManifest(directory: string): void {
+    const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    const shared = settings.sharedTools ?? {}
+    const entries = dshToolCatalog(this.ctx as unknown as ServiceLookup)
+      .filter(tool => shared[tool.name] === true)
+      .map(tool => ({
+        name: `dsh_tool_${tool.name}`,
+        description: tool.description === '' ? `DSH tool: ${tool.name}` : tool.description,
+        inputSchema: tool.parameters,
+        dshTool: tool.name,
+      }))
+    const path = join(directory, 'shared-tools.json')
+    void writeFile(path, `${JSON.stringify({ tools: entries }, null, 2)}\n`, 'utf8')
+      .catch((error: unknown) => {
+        this.ctx.logger.warn('federated-harness: could not write the shared-tools manifest: %s',
+          error instanceof Error ? error.message : String(error))
+      })
+  }
+
+  /**
+   * Start the shared-tool request poller once. Each tick scans the live
+   * turns' handoff directories for request files the federated MCP server
+   * wrote, dispatches them through the DSH tool registry with the turn's own
+   * agent, and writes the response file the server polls for.
+   */
+  private startToolRequestPoller(): void {
+    if (this.toolRequestPoller !== undefined) return
+    this.toolRequestPoller = setInterval(() => { void this.drainToolRequests() }, 300)
+    this.toolRequestPoller.unref?.()
+  }
+
+  private async drainToolRequests(): Promise<void> {
+    for (const turn of this.turnAgents.values()) {
+      const requestsDir = join(turn.directory, 'dsh-tool-requests')
+      let files: string[]
+      try {
+        files = (await readdir(requestsDir)).filter(name => name.endsWith('.request.json'))
+      } catch {
+        continue
+      }
+      for (const file of files) {
+        const id = file.replace(/\.request\.json$/u, '')
+        if (this.inFlightToolRequests.has(id)) continue
+        this.inFlightToolRequests.add(id)
+        void this.executeSharedToolRequest(turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`))
+          .finally(() => { this.inFlightToolRequests.delete(id) })
+      }
+    }
+  }
+
+  private async executeSharedToolRequest(
+    turn: { readonly agent: Agent; readonly directory: string },
+    requestPath: string,
+    responsePath: string,
+  ): Promise<void> {
+    try {
+      const request = JSON.parse(await readFile(requestPath, 'utf8')) as {
+        readonly id: string
+        readonly tool: string
+        readonly arguments?: unknown
+      }
+      const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+      if (settings.sharedTools?.[request.tool] !== true) {
+        throw new Error(`tool "${request.tool}" is not shared to this harness`)
+      }
+      const controller = new AbortController()
+      const outcome = await executeDshTool(this.ctx as unknown as ServiceLookup, {
+        name: request.tool,
+        arguments: request.arguments ?? {},
+        agent: turn.agent,
+        signal: controller.signal,
+        callId: `dsh-shared-${request.id}`,
+      })
+      await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: outcome.text }, null, 2)}\n`, 'utf8')
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      await writeFile(responsePath, `${JSON.stringify({ ok: false, error: message }, null, 2)}\n`, 'utf8')
+        .catch(() => {})
+    } finally {
+      await rm(requestPath, { force: true }).catch(() => {})
+    }
   }
 
   /**

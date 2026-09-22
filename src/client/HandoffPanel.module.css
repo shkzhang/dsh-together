@@ -110,3 +110,8 @@
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: 16px;
 }
+
+.catalogList {
+  max-height: 320px;
+  overflow-y: auto;
+}

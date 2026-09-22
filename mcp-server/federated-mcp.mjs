@@ -55,6 +55,39 @@ function toolEntry(id, description, inputSchema) {
   return enabledTools.includes(id) ? [{ id, description, inputSchema }] : [];
 }
 
+// 共享 DSH 工具清单：宿主每个外部回合重写，tools/list 实时读取。
+function sharedManifest() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(handoffDir, "shared-tools.json"), "utf8"));
+    return Array.isArray(parsed.tools) ? parsed.tools : [];
+  } catch {
+    return [];
+  }
+}
+
+let dshRequestSeq = 0;
+
+/** 通过请求/响应文件把一次调用交给 DSH 宿主执行（规避 HTTP 围栏），轮询等待结果。 */
+async function callDshTool(tool, toolArguments) {
+  fs.mkdirSync(path.join(handoffDir, "dsh-tool-requests"), { recursive: true, mode: 0o700 });
+  const id = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const requestPath = path.join(handoffDir, "dsh-tool-requests", `${id}.request.json`);
+  const responsePath = path.join(handoffDir, "dsh-tool-requests", `${id}.response.json`);
+  fs.writeFileSync(requestPath, JSON.stringify({ id, tool, arguments: toolArguments ?? {} }, null, 2), "utf8");
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      const response = JSON.parse(fs.readFileSync(responsePath, "utf8"));
+      try { fs.rmSync(responsePath, { force: true }); } catch {}
+      const text = response.ok === true ? response.text : `DSH tool failed: ${response.error ?? "unknown error"}`;
+      return { text, isError: response.ok !== true };
+    } catch {}
+  }
+  try { fs.rmSync(requestPath, { force: true }); } catch {}
+  return { text: "DSH tool call timed out after 120s", isError: true };
+}
+
 const TOOLS = [
   ...toolEntry(
     "dsh_context_read",
@@ -208,14 +241,25 @@ async function handleRequest(message) {
       return jsonRpcResult(id, {});
     case "tools/list":
       return jsonRpcResult(id, {
-        tools: TOOLS.map((tool) => ({
-          name: tool.id,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
+        tools: [
+          ...TOOLS.map((tool) => ({
+            name: tool.id,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+          ...sharedManifest().map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        ],
       });
     case "tools/call": {
       const name = params?.name;
+      if (String(name).startsWith("dsh_tool_")) {
+        const outcome = await callDshTool(String(name).slice("dsh_tool_".length), params?.arguments ?? {});
+        return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
+      }
       const handler = toolHandlers[name];
       if (handler === undefined) return jsonRpcError(id, -32602, `unknown tool: ${String(name)}`);
       try {

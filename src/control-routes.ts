@@ -7,6 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { ServiceLookup } from './permissions.ts'
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
@@ -19,6 +20,7 @@ import {
   writeRemoteBridgeSettings, type RemoteBridgeSettings,
 } from './remote-bridge.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
+import { dshToolCatalog } from './shared-tool-catalog.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -256,6 +258,26 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
         return
       }
       json(response, 200, { requests: drainOpenFiles(sessionId, Number.isFinite(since) ? since : 0) })
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: '/federated-harness/api/shared-tools/catalog',
+    handler: (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method !== 'GET' && method !== 'HEAD') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      const settings = readRemoteBridgeSettings()
+      const catalog = dshToolCatalog(ctx as unknown as ServiceLookup)
+      json(response, 200, {
+        tools: catalog.map(tool => ({
+          name: tool.name,
+          description: tool.description,
+          shared: settings.sharedTools?.[tool.name] === true,
+        })),
+      })
     },
   }))
   disposers.push(webServer.register({
