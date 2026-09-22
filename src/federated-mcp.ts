@@ -63,12 +63,16 @@ export function unifiedHandoffPrompt(notes: boolean): string {
 /** Marker line every managed skill file carries; foreign files are never touched. */
 const SKILL_MANAGED_MARKER = '<!-- managed-by: dsh-federated-harness -->'
 
-/** Frontmatter + protocol text of the unified skill. */
-export const UNIFIED_SKILL_MARKDOWN = `${SKILL_MANAGED_MARKER}
----
+/** Frontmatter + protocol text of the unified skill. The YAML frontmatter
+ * MUST be the file's first block — codex rejects skills whose frontmatter is
+ * preceded by anything (the managed marker therefore lives after it).
+ */
+export const UNIFIED_SKILL_MARKDOWN = `---
 name: dsh-federated-handoff
 description: Rules for sessions routed by DeepSeek Harness (DSH) federated routing - handoff context, shared notes, and DSH tool usage. Use when the system prompt mentions DSH federated routing or the dsh_ MCP tools are present.
 ---
+
+${SKILL_MANAGED_MARKER}
 
 # DSH federated handoff
 

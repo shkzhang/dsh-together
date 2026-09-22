@@ -168,11 +168,17 @@ export function codexMcpOverrides(id: string, mcp: RemoteMcpInjection): string[]
   ]
 }
 
-/** argv fragments registering every MCP server one turn carries. */
+/**
+ * argv fragments registering every MCP server one turn carries, plus a
+ * code mode override that exposes the federated MCP tools directly to the
+ * model (without this, codex code mode hides MCP tools behind the exec
+ * bridge and the model can't call them).
+ */
 function codexMcpArgv(request: HarnessTurnRequest): string[] {
   return [
     ...(request.remoteMcp === undefined ? [] : codexMcpOverrides('dsh_remote_ssh', request.remoteMcp)),
     ...(request.federatedMcp === undefined ? [] : codexMcpOverrides('dsh_federated', request.federatedMcp)),
+    '-c', 'code_mode.direct_only_tool_namespaces=["dsh_federated"]',
   ]
 }
 
