@@ -629,13 +629,19 @@ export class FederatedHarnessRuntime extends Service {
     this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
     this.writeSharedToolsManifest(handoffDirectory)
     this.startToolRequestPoller()
+    const federatedTools = this.federatedToolIds()
     const federatedMcp = federatedMcpLaunch({
       handoffDirectory,
       sessionId: String(payload.agent.session.id),
-      tools: this.federatedToolIds(),
+      tools: federatedTools,
       ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
       electron: process.versions.electron !== undefined,
     })
+    this.ctx.logger.info(
+      'federated-harness: %s turn — shared MCP tools injected: %s',
+      harness,
+      federatedMcp === undefined ? '(none)' : federatedTools.join(', '),
+    )
     const unifiedPrompt = unifiedHandoffPrompt(true)
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
