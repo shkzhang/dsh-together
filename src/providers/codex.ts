@@ -144,6 +144,17 @@ function sessionsRootOf(request: HarnessTurnRequest): string {
 }
 
 /**
+ * Developer instructions one turn carries: the unified handoff rules first,
+ * then the user-configured system-prompt fragment from the Harness settings.
+ * Both append to Codex's own native instructions; absent means no seam value.
+ */
+function developerInstructions(request: HarnessTurnRequest): string | undefined {
+  const parts = [request.unifiedPrompt, request.customSystemPrompt]
+    .filter((part): part is string => part !== undefined && part.trim() !== '')
+  return parts.length === 0 ? undefined : parts.join('\n\n')
+}
+
+/**
  * Rewrite the app-server's write-conflict refusal into an actionable message
  * for the case the attached-owner path cannot take either: the same thread is
  * open in another Codex client and that client did not accept the turn.
@@ -379,6 +390,7 @@ export class CodexManagedProvider implements HarnessProvider {
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
     const mcpArgv = codexMcpArgv(request)
     ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
+    const instructions = developerInstructions(request)
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
@@ -398,7 +410,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         clientVersion: codexDistribution().version,
-        ...(request.unifiedPrompt === undefined ? {} : { developerInstructions: request.unifiedPrompt }),
+        ...(instructions === undefined ? {} : { developerInstructions: instructions }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         ...(request.binding === undefined ? {} : { binding: request.binding }),
@@ -505,6 +517,7 @@ export class CodexManagedProvider implements HarnessProvider {
     // (方案2): without the same `-c` overrides the resumed thread would lose
     // every remote tool mid-conversation.
     const mcpArgv = codexMcpArgv(request)
+    const instructions = developerInstructions(request)
     ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
@@ -525,7 +538,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         clientVersion: codexDistribution().version,
-        ...(request.unifiedPrompt === undefined ? {} : { developerInstructions: request.unifiedPrompt }),
+        ...(instructions === undefined ? {} : { developerInstructions: instructions }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         binding,

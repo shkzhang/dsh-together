@@ -441,6 +441,23 @@ export function apply(ctx: Context, config: Config = {}): void {
     seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     catalog,
   })
+  // The user-configured system-prompt fragment from the Harness settings
+  // appends to DSH's own system prompt too: one seam, every harness. The text
+  // resolves at each assembly, so a settings change applies on the next turn
+  // without a reload; the empty string keeps the section out of the prompt.
+  ctx.inject(['systemPrompt'], (promptCtx) => {
+    promptCtx.effect(() => promptCtx.systemPrompt.section({
+      name: 'federated-harness:user-system-prompt',
+      order: promptCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX') + 1,
+      interpolate: false,
+      text: () => {
+        const stored = readRemoteBridgeSettings().systemPromptAppend
+        if (stored?.enabled !== true) return ''
+        const text = stored.text?.trim() ?? ''
+        return text === '' ? '' : `${text}\n`
+      },
+    }), 'federated-harness: user system prompt section')
+  })
   // The unified skill materializes into each enabled harness's own skills
   // directory (never the workspace): managed-marker policy means a foreign
   // file at the same path wins and the conflict is only logged. Homes follow

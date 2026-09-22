@@ -197,6 +197,9 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
         const sharedTools = body.sharedTools === undefined
           ? current.sharedTools
           : { ...(current.sharedTools ?? {}), ...body.sharedTools }
+        const systemPromptAppend = body.systemPromptAppend === undefined
+          ? current.systemPromptAppend
+          : { ...(current.systemPromptAppend ?? {}), ...body.systemPromptAppend }
         const saved: RemoteBridgeSettings = {
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
           ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: body.disabled ?? current.disabled }),
@@ -206,6 +209,7 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
             : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
           ...(handoff === undefined ? {} : { handoff }),
           ...(sharedTools === undefined ? {} : { sharedTools }),
+          ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           // `lastSelection` is written by the runtime when a selection commits;
           // a panel save must not drop the recorded selection.
           ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
@@ -271,12 +275,27 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       }
       const settings = readRemoteBridgeSettings()
       const catalog = dshToolCatalog(ctx as unknown as ServiceLookup)
+      // Plugin-owned shareable tools lead the catalog so the settings page
+      // lists them beside the DSH-registered ones instead of special-casing
+      // each in its own hand-built row.
+      const owned = [
+        { name: 'dsh_open_file', description: '在 DSH 侧边栏打开文件（Open a file in the DSH sidebar）' },
+      ]
       json(response, 200, {
-        tools: catalog.map(tool => ({
-          name: tool.name,
-          description: tool.description,
-          shared: settings.sharedTools?.[tool.name] === true,
-        })),
+        tools: [
+          ...owned.map(tool => ({
+            name: tool.name,
+            description: tool.description,
+            shared: settings.sharedTools?.[tool.name] === true,
+          })),
+          ...catalog
+            .filter(tool => !owned.some(entry => entry.name === tool.name))
+            .map(tool => ({
+              name: tool.name,
+              description: tool.description,
+              shared: settings.sharedTools?.[tool.name] === true,
+            })),
+        ],
       })
     },
   }))

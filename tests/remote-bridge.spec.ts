@@ -41,6 +41,23 @@ describe('remote bridge settings document', () => {
   it('places the document under DSH_HOME', () => {
     expect(remoteBridgeSettingsPath('/tmp/dsh-home')).toBe('/tmp/dsh-home/federated-harness/settings.json')
   })
+
+  it('reads the unified system-prompt fragment and drops malformed records', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fh-bridge-'))
+    roots.push(root)
+    const path = join(root, 'settings.json')
+    writeFileSync(path, JSON.stringify({
+      dshRemoteMode: 'native',
+      systemPromptAppend: { enabled: true, text: '默认使用中文交互。' },
+    }), 'utf8')
+    expect(readRemoteBridgeSettings(path).systemPromptAppend)
+      .toEqual({ enabled: true, text: '默认使用中文交互。' })
+    writeFileSync(path, JSON.stringify({
+      dshRemoteMode: 'native',
+      systemPromptAppend: { enabled: 'yes' },
+    }), 'utf8')
+    expect(readRemoteBridgeSettings(path).systemPromptAppend).toBeUndefined()
+  })
 })
 
 describe('remoteWorkspaceBridge', () => {

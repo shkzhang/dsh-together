@@ -1034,7 +1034,12 @@ export class ZcodeManagedProvider implements HarnessProvider {
       return await leg
     }
     try {
-      let payload = await runLeg(request.prompt, request.images)
+      // ZCode has no system-prompt seam, so the user-configured fragment from
+      // the Harness settings rides the turn prompt as a prefixed block instead.
+      const promptPrefix = request.customSystemPrompt === undefined || request.customSystemPrompt.trim() === ''
+        ? ''
+        : `${request.customSystemPrompt.trim()}\n\n---\n\n`
+      let payload = await runLeg(`${promptPrefix}${request.prompt}`, request.images)
       let resultType = text(payload.resultType) ?? 'success'
       this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)
       // A queued interjection stopped this leg: continue on the same native

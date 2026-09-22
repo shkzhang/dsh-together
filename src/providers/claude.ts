@@ -453,11 +453,17 @@ export class ClaudeManagedProvider implements HarnessProvider {
           }),
         },
       }),
-      // The unified handoff rules append to Claude Code's own prompt; the
-      // preset stays intact so every shipped behavior keeps its instructions.
-      ...(request.unifiedPrompt === undefined ? {} : {
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: request.unifiedPrompt },
-      }),
+      // The unified handoff rules and the user-configured system-prompt
+      // fragment append to Claude Code's own prompt; the preset stays intact
+      // so every shipped behavior keeps its instructions.
+      ...(() => {
+        const append = [request.unifiedPrompt, request.customSystemPrompt]
+          .filter((part): part is string => part !== undefined && part.trim() !== '')
+          .join('\n\n')
+        return append === '' ? {} : {
+          systemPrompt: { type: 'preset', preset: 'claude_code', append },
+        }
+      })(),
       spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
         const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
         children.push(spawned)

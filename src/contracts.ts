@@ -306,6 +306,13 @@ export interface HarnessTurnRequest {
    */
   readonly unifiedPrompt?: string
   /**
+   * User-configured system-prompt fragment from the Harness settings, appended
+   * to the product's own native system prompt on every turn. Providers with a
+   * system-prompt seam join it after {@link HarnessTurnRequest.unifiedPrompt};
+   * products without one prefix it onto the turn prompt.
+   */
+  readonly customSystemPrompt?: string
+  /**
    * Bounded conversation context to import natively while the product creates
    * a fresh session for this turn. Products without an import seam ignore it
    * and consume the envelope from the prompt instead.

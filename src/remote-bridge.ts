@@ -63,6 +63,14 @@ export interface RemoteBridgeSettings {
   }
   /** Shareable DSH tools enabled for third-party harnesses, by tool id. */
   readonly sharedTools?: Readonly<Record<string, boolean>>
+  /**
+   * User-configured system-prompt fragment appended to every harness's own
+   * native system prompt (DSH included) once enabled.
+   */
+  readonly systemPromptAppend?: {
+    readonly enabled?: boolean
+    readonly text?: string
+  }
   /** The permission preset the user last chose in any session. */
   readonly lastPermissionPreset?: string
 }
@@ -96,6 +104,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
     const handoff = parseHandoffSettings((parsed as { handoff?: unknown }).handoff)
     const sharedTools = parseSharedTools((parsed as { sharedTools?: unknown }).sharedTools)
+    const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
       ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
@@ -108,6 +117,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ...(lastSelection === undefined ? {} : { lastSelection }),
       ...(handoff === undefined ? {} : { handoff }),
       ...(sharedTools === undefined ? {} : { sharedTools }),
+      ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
       ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
         ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
         : {}),
@@ -115,6 +125,17 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }
+}
+
+/** Validate the system-prompt fragment; a malformed record reads as absent. */
+function parseSystemPromptAppend(value: unknown): NonNullable<RemoteBridgeSettings['systemPromptAppend']> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  const parsed: NonNullable<RemoteBridgeSettings['systemPromptAppend']> = {
+    ...(typeof input.enabled === 'boolean' ? { enabled: input.enabled } : {}),
+    ...(typeof input.text === 'string' ? { text: input.text } : {}),
+  }
+  return Object.keys(parsed).length === 0 ? undefined : parsed
 }
 
 /** Validate the handoff override; a malformed record reads as absent. */
