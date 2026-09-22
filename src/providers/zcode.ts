@@ -721,13 +721,23 @@ export class ZcodeManagedProvider implements HarnessProvider {
         input: request.input,
       })
     }
-    const allowed = await turn.request.interaction.approve({
-      nativeCallId: request.toolCallId ?? request.requestId,
-      toolName: request.toolName,
-      ...(request.reason === undefined ? {} : { reason: request.reason }),
-      arguments: request.input,
-      signal: turn.request.signal,
+    // The stop must unblock a turn suspended on this ask: race the approval
+    // against the turn signal, so an aborted turn denies immediately instead
+    // of waiting for a reviewer or a human who may never answer.
+    const deniedOnAbort = new Promise<boolean>(resolve => {
+      if (turn.request.signal.aborted) resolve(false)
+      else turn.request.signal.addEventListener('abort', () => resolve(false), { once: true })
     })
+    const allowed = await Promise.race([
+      turn.request.interaction.approve({
+        nativeCallId: request.toolCallId ?? request.requestId,
+        toolName: request.toolName,
+        ...(request.reason === undefined ? {} : { reason: request.reason }),
+        arguments: request.input,
+        signal: turn.request.signal,
+      }),
+      deniedOnAbort,
+    ])
     if (allowed) return { decision: 'allow' }
     return {
       decision: 'deny',
@@ -740,13 +750,21 @@ export class ZcodeManagedProvider implements HarnessProvider {
   ): Promise<{ readonly answer: string } | undefined> {
     const turn = this.active.get(request.sessionId)
     if (turn === undefined) return undefined
-    const answer = await turn.request.interaction.ask({
-      id: request.requestId,
-      question: request.question,
-      ...(request.header === undefined ? {} : { header: request.header }),
-      ...(request.options === undefined ? {} : { options: [...request.options] }),
-      signal: turn.request.signal,
+    const noAnswer = new Promise<undefined>(resolve => {
+      if (turn.request.signal.aborted) resolve(undefined)
+      else turn.request.signal.addEventListener('abort', () => resolve(undefined), { once: true })
     })
+    const answer = await Promise.race([
+      turn.request.interaction.ask({
+        id: request.requestId,
+        question: request.question,
+        ...(request.header === undefined ? {} : { header: request.header }),
+        ...(request.options === undefined ? {} : { options: [...request.options] }),
+        signal: turn.request.signal,
+      }),
+      noAnswer,
+    ])
+    if (answer === undefined) return undefined
     const custom = answer.custom ?? answer.selected.join(', ')
     return custom === '' ? undefined : { answer: custom }
   }
@@ -932,8 +950,33 @@ export class ZcodeManagedProvider implements HarnessProvider {
       settleCompletion = resolve
       failCompletion = reject
     })
+    let settled = false
     const onAbort = (): void => {
-      void client.request('session/stop', { sessionId: sessionId! }).catch(() => {})
+      this.ctx.logger.info(
+        'federated-harness: ZCode turn %s aborted — sending session/stop',
+        sessionId!,
+      )
+      void client.request('session/stop', { sessionId: sessionId! })
+        .then(() => {
+          this.ctx.logger.info('federated-harness: ZCode session/stop accepted for %s', sessionId!)
+          setTimeout(() => {
+            if (!settled) {
+              this.ctx.logger.warn(
+                'federated-harness: ZCode session/stop did not settle turn %s within 5s — settling locally as interrupted',
+                sessionId!,
+              )
+              settled = true
+              settleCompletion({ resultType: 'cancelled' })
+            }
+          }, 5_000).unref?.()
+        })
+        .catch((error: unknown) => {
+          this.ctx.logger.warn(
+            'federated-harness: ZCode session/stop failed for %s: %s',
+            sessionId!,
+            error instanceof Error ? error.message : String(error),
+          )
+        })
     }
     request.signal.addEventListener('abort', onAbort, { once: true })
     const live = new ZcodeLiveTurn(request.emit)
@@ -961,7 +1004,9 @@ export class ZcodeManagedProvider implements HarnessProvider {
         throw new Error(`federated-harness: ZCode refused the turn: ${JSON.stringify(sendResponse).slice(0, 300)}`)
       }
       const payload = await completion
+      settled = true
       const resultType = text(payload.resultType) ?? 'success'
+      this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)
       if (resultType.startsWith('error_')) {
         const response = typeof payload.response === 'string' ? payload.response : ''
         throw new Error(`federated-harness: ZCode turn ended ${resultType}${response === '' ? '' : `: ${response.slice(0, 300)}`}`)
