@@ -63,6 +63,8 @@ export interface RemoteBridgeSettings {
   }
   /** Shareable DSH tools enabled for third-party harnesses, by tool id. */
   readonly sharedTools?: Readonly<Record<string, boolean>>
+  /** The permission preset the user last chose in any session. */
+  readonly lastPermissionPreset?: string
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
@@ -106,6 +108,9 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ...(lastSelection === undefined ? {} : { lastSelection }),
       ...(handoff === undefined ? {} : { handoff }),
       ...(sharedTools === undefined ? {} : { sharedTools }),
+      ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
+        ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
+        : {}),
     }
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }

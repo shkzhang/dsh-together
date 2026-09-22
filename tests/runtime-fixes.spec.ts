@@ -26,6 +26,18 @@ function input(text: string) {
   })
 }
 
+class FakePermissionPresets extends Service {
+  public applied: string[] = []
+  private readonly currentName: string
+  constructor(ctx: Context, initial: string) {
+    super(ctx, 'permissionPresets')
+    this.currentName = initial
+  }
+  current(): string { return this.currentName }
+  set(_session: unknown, name: string): void { this.applied.push(name) }
+  resolve(): unknown { return {} }
+}
+
 /** Fake llm service whose stream yields the scripted chunks. */
 class FakeLlm extends Service {
   constructor(ctx: Context, private readonly chunks: { type: string; text?: string; reason?: { kind: string } }[]) {
@@ -44,6 +56,7 @@ interface CapturedRequest {
 
 async function mountWithDefaultRoot(options: {
   readonly llmChunks?: { type: string; text?: string; reason?: { kind: string } }[]
+  readonly rememberedPreset?: string
 } = {}): Promise<{ readonly ctx: Context; readonly root: string; readonly requests: CapturedRequest[] }> {
   const root = await mkdtemp(join(tmpdir(), 'fh-fixes-home-'))
   process.env.DSH_HOME = root
@@ -53,14 +66,22 @@ async function mountWithDefaultRoot(options: {
   const ctx = new Context()
   contexts.push(ctx)
   const requests: CapturedRequest[] = []
+  const { writeFile: wf } = await import('node:fs/promises')
+  if (options.rememberedPreset !== undefined) {
+    await wf(join(root, 'settings.json'), JSON.stringify({ lastPermissionPreset: options.rememberedPreset }), 'utf8')
+  }
   await ctx.plugin((pluginCtx) => {
     new runtime.FederatedHarnessRuntime(pluginCtx, {
       newConversationDefaults: { harness: 'dsh', mode: 'default' },
       remoteSettingsPath: join(root, 'settings.json'),
       handoffLlm: options.llmChunks === undefined ? undefined : () => ({ provider: 'fake-provider', model: 'fake-dsh-model' }),
+      remoteSettingsPath: join(root, 'settings.json'),
     })
     if (options.llmChunks !== undefined) {
       new FakeLlm(pluginCtx, options.llmChunks)
+    }
+    if (options.rememberedPreset !== undefined) {
+      new FakePermissionPresets(pluginCtx, 'workspace-write')
     }
     pluginCtx.federatedHarness.register({
       info: {
@@ -157,6 +178,61 @@ describe('live-feedback fixes', () => {
     expect(envelope.handoff?.fellBackFrom).toBeUndefined()
     const call = session.snapshotEvents().find(event => event.type === 'tool/call') as unknown as { data: { name: string } }
     expect(call.data.name).toBe('federated_handoff')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('applies the remembered permission preset to a fresh session once', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'fh-fixes-home-'))
+    process.env.DSH_HOME = root
+    vi.resetModules()
+    const runtime = await import('../src/runtime.ts')
+    const ctx = new Context()
+    contexts.push(ctx)
+    const requests: CapturedRequest[] = []
+    const applied: string[] = []
+    let currentPreset = 'workspace-write'
+    await ctx.plugin((pluginCtx) => {
+      new runtime.FederatedHarnessRuntime(pluginCtx, {
+        newConversationDefaults: { harness: 'dsh', mode: 'default' },
+        remoteSettingsPath: join(root, 'settings.json'),
+      })
+      class FakePresets extends Service {
+        constructor() { super(pluginCtx, 'permissionPresets') }
+        current(): string { return currentPreset }
+        set(_session: unknown, name: string): void { applied.push(name); currentPreset = name }
+        resolve(): unknown { return {} }
+      }
+      new FakePresets()
+      pluginCtx.federatedHarness.register({
+        info: { id: 'codex', name: 'Fake Codex', transport: 'managed-cli', capabilities: [], models: [] },
+        runTurn: (async (request) => {
+          requests.push(request as unknown as CapturedRequest)
+          request.emit({
+            type: 'assistant', id: 'a', phase: 'final',
+            content: [{ type: 'text', text: 'ok' }], model: 'm',
+          })
+          return { status: 'completed', binding: { nativeSessionId: 'n', cursor: 1, updatedAt: 'x' } }
+        }) as HarnessProvider['runTurn'],
+      })
+    })
+    const { writeFile: wf } = await import('node:fs/promises')
+    await wf(join(root, 'settings.json'), JSON.stringify({ lastPermissionPreset: 'auto-approve' }), 'utf8')
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-permission')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('earlier'), { surfaceOp: 'append' })
+    // 会话启动时只有一条引导默认预设事件
+    session.append('permission/preset', { preset: 'workspace-write' })
+    const { agent } = await runPreStep(ctx, session, input('switch to codex'))
+    expect(applied).toEqual(['auto-approve'])
+    // 第二回合不再重复应用
+    session.append('turn/start', { turn: 2 })
+    const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [input('more')] }))
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent, messages: [input('more')], turn: 2, step: 1, signal: new AbortController().signal,
+    }, next)
+    expect(applied).toEqual(['auto-approve'])
     await rm(root, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
   })

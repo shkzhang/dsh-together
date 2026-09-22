@@ -224,6 +224,8 @@ export class FederatedHarnessRuntime extends Service {
   private readonly catalog: HarnessCatalog | undefined
   /** Next frame revision per Agent: the stream contract counts across the lifecycle. */
   private readonly streamFrameRevisions = new WeakMap<Agent, number>()
+  /** Sessions whose remembered permission preset this host lifetime already applied. */
+  private readonly permissionApplied = new WeakSet<Agent['session']>()
   /**
    * Last prepared handoff per Session. A handoff whose target turn failed
    * leaves no target binding, so the retry would re-summarize on the source
@@ -549,6 +551,7 @@ export class FederatedHarnessRuntime extends Service {
       return decision
     }
     const state = await this.state.read(payload.agent.session)
+    this.syncRememberedPermission(payload.agent.session)
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)
     // A DSH-routed turn runs inside the loop that owns it: no handoff, no
@@ -831,6 +834,69 @@ export class FederatedHarnessRuntime extends Service {
       if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
     }
     return tools
+  }
+
+  /**
+   * Remember and apply the session permission preset. A session the user
+   * re-presetted (two or more preset events on the log) updates the settings
+   * document's `lastPermissionPreset`; a fresh session with only the boot
+   * default receives the remembered preset once, so new conversations start
+   * where the last one ended without clobbering an explicit choice.
+   */
+  private syncRememberedPermission(session: Agent['session']): void {
+    const presets = (this.ctx as unknown as ServiceLookup).get('permissionPresets') as
+      | {
+          current(session: Agent['session']): string
+          set(session: Agent['session'], name: string): void
+          resolve(name: string): unknown
+        }
+      | undefined
+    if (presets === undefined) return
+    // Backwards scan: the latest preset event, and whether a second one
+    // exists (the boot default is the first event a session ever logs).
+    let latest: string | undefined
+    let newerThanLatest = false
+    let scanned = 0
+    const events = session.snapshotEvents()
+    for (let index = events.length - 1; index >= 0 && scanned < 5_000; index -= 1) {
+      scanned += 1
+      // The preset event type belongs to the permission-presets package; the
+      // plugin reads it structurally off the session log.
+      const event = events[index] as { type: string; data?: { preset?: unknown } } | undefined
+      if (event === undefined || event.type !== 'permission/preset') continue
+      const name = String(event.data?.preset ?? '')
+      if (latest === undefined) latest = name
+      else { newerThanLatest = true; break }
+    }
+    if (latest !== undefined && newerThanLatest) {
+      const stored = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+      if (stored.lastPermissionPreset !== latest) {
+        writeRemoteBridgeSettings(
+          { dshRemoteMode: stored.dshRemoteMode, lastPermissionPreset: latest },
+          this.config.remoteSettingsPath,
+        )
+      }
+    }
+    if (this.permissionApplied.has(session)) return
+    this.permissionApplied.add(session)
+    if (newerThanLatest) return
+    const remembered = readRemoteBridgeSettings(this.config.remoteSettingsPath).lastPermissionPreset
+    if (remembered === undefined || remembered === presets.current(session)) return
+    try {
+      presets.resolve(remembered)
+      presets.set(session, remembered)
+      this.ctx.logger.info(
+        'federated-harness: applied the remembered permission preset %s to session %s',
+        remembered,
+        String(session.id),
+      )
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        'federated-harness: remembered permission preset %s no longer exists: %s',
+        remembered,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 
   /** Loopback origin of this host's web server, when one is listening. */
