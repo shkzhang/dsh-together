@@ -623,11 +623,28 @@ export class FederatedHarnessRuntime extends Service {
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
     // target's own projector exists and reports the step offset.
+    // A handoff turn logs the user's rows before any handoff activity so the
+    // transcript reads in the order the user experienced it: message, then
+    // the summarization card, then the target's answer.
+    let preLoggedSteps = 0
+    if (needsHandoff) {
+      const rowsProjector = new DshTurnProjector(
+        payload.agent.session,
+        payload.turn,
+        payload.step,
+        harness,
+        state.selected.model ?? `${harness}:native`,
+        { emitFrame, nextRevision },
+      )
+      rowsProjector.logUserRows(decision.messages)
+      preLoggedSteps = 1
+    }
     let handoff: { readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number } | undefined
     if (needsHandoff) {
       handoff = await this.prepareHandoff({
         agent: payload.agent,
         turn: payload.turn,
+        firstStep: payload.step + preLoggedSteps,
         parentSignal: payload.signal,
         state,
         target: harness,
@@ -643,7 +660,7 @@ export class FederatedHarnessRuntime extends Service {
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
-      payload.step + (handoff?.steps ?? 0),
+      payload.step + preLoggedSteps + (handoff?.steps ?? 0),
       harness,
       // A product message that names no model — a synthetic notice, say — still
       // records the model the turn was asked for, so the reply keeps its own
@@ -700,7 +717,7 @@ export class FederatedHarnessRuntime extends Service {
       })()
     })
     try {
-      projector.begin(decision.messages)
+      projector.begin(needsHandoff ? [] : decision.messages)
       const prompt = handoff === undefined ? userMessageText(decision.messages) : handoff.prompt
       // ZCode has no system-prompt seam: on a handoff that creates its session,
       // the unified rules and the brief ride the native imported history.
@@ -836,6 +853,7 @@ export class FederatedHarnessRuntime extends Service {
   private async prepareHandoff(input: {
     readonly agent: Agent
     readonly turn: number
+    readonly firstStep: number
     readonly parentSignal: AbortSignal
     readonly state: FederatedSessionState
     readonly target: ExternalHarnessId
@@ -1026,6 +1044,7 @@ export class FederatedHarnessRuntime extends Service {
     readonly agent: Agent
     readonly target: ExternalHarnessId
     readonly turn: number
+    readonly firstStep: number
     readonly parentSignal: AbortSignal
     readonly currentMessages: readonly UserMessage[]
     readonly limits: HandoffLimits
@@ -1048,7 +1067,7 @@ export class FederatedHarnessRuntime extends Service {
       // The summarization turn shares the target turn's turn number; its steps
       // precede the target projector's, which offsets by `stepsConsumed`.
       input.turn,
-      0,
+      input.firstStep,
       input.source.harness,
       input.source.binding.model ?? `${input.source.harness}:native`,
       { emitFrame: input.emitFrame, nextRevision: input.nextRevision, toolOnlyFinish: true },
@@ -1147,6 +1166,7 @@ export class FederatedHarnessRuntime extends Service {
   private async runDshSummarizeTurn(input: {
     readonly agent: Agent
     readonly turn: number
+    readonly firstStep: number
     readonly parentSignal: AbortSignal
     readonly limits: HandoffLimits
     readonly requestedMode: HandoffMode
@@ -1181,7 +1201,7 @@ export class FederatedHarnessRuntime extends Service {
     const projector = new DshTurnProjector(
       input.agent.session,
       input.turn,
-      0,
+      input.firstStep,
       'dsh',
       route.model,
       { emitFrame: input.emitFrame, nextRevision: input.nextRevision, toolOnlyFinish: true },

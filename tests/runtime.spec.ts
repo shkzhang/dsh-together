@@ -211,8 +211,11 @@ describe('FederatedHarnessRuntime', () => {
       briefSource: 'deterministic',
       currentInput: [{ content: [{ type: 'text', text: 'continue the implementation' }] }],
     })
+    // The handoff turn logs the user rows in their own closed step first, so
+    // the transcript reads message → handoff activity → answer.
     expect(session.snapshotEvents().map(event => event.type)).toEqual([
-      'user/message', 'turn/start', 'step/start', 'user/message', 'assistant/message', 'step/end',
+      'user/message', 'turn/start', 'step/start', 'user/message', 'step/end',
+      'step/start', 'assistant/message', 'step/end',
     ])
 
     const statePath = join(resolveHandoffDirectory(cwd, '.federated', session.id), 'state.v1.json')

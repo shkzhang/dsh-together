@@ -346,6 +346,24 @@ export class DshTurnProjector {
   }
 
   /**
+   * Append the accepted user batch as the turn's first closed step. A handoff
+   * turn logs the user's rows before the summarization card so the transcript
+   * reads in the order the user experienced it: message, handoff activity,
+   * then the target's answer.
+   * @param messages - the accepted user batch.
+   * @returns the closed step's number.
+   */
+  logUserRows(messages: readonly UserMessage[]): number {
+    this.openStep()
+    for (const message of messages) {
+      this.session.append('user/message', message, { surfaceOp: 'append' })
+    }
+    const closed = this.step
+    this.closeStep()
+    return closed
+  }
+
+  /**
    * Apply one provider event in native order, holding back the facts that would
    * split a call from its result.
    * @param event - product event in the order the product reported it.
