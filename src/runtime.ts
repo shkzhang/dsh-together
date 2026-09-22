@@ -5,7 +5,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
@@ -629,6 +629,15 @@ export class FederatedHarnessRuntime extends Service {
     const webOrigin = this.webOrigin()
     this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
     this.writeSharedToolsManifest(handoffDirectory)
+    // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
+    const sessionsRoot = dirname(handoffDirectory)
+    void mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
+      .then(() => writeFile(join(sessionsRoot, 'active-session.json'),
+        `${JSON.stringify({ sessionId: String(payload.agent.session.id), handoffDir: handoffDirectory }, null, 2)}\n`, 'utf8'))
+      .catch((error: unknown) => {
+        this.ctx.logger.warn('federated-harness: could not write the active-session record: %s',
+          error instanceof Error ? error.message : String(error))
+      })
     this.startToolRequestPoller()
     const federatedTools = this.federatedToolIds()
     const federatedMcp = federatedMcpLaunch({

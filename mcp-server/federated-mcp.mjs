@@ -34,22 +34,38 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const handoffDir = args.handoff;
-const sessionId = args.session;
-const enabledTools = String(args.tools ?? "")
-  .split(",")
-  .map((tool) => tool.trim())
-  .filter((tool) => tool !== "");
+const sessionsRoot = args["sessions-root"]; // 静态配置模式：从活跃会话记录动态解析
+/** 解析当前活跃会话（静态模式每次调用时读取，跟随 DSH 切换的会话）。 */
+function activeSession() {
+  if (sessionsRoot === undefined) return { handoffDir: args.handoff, sessionId: args.session };
+  try {
+    const record = JSON.parse(fs.readFileSync(path.join(sessionsRoot, "active-session.json"), "utf8"));
+    return { handoffDir: record.handoffDir, sessionId: record.sessionId };
+  } catch {
+    return { handoffDir: undefined, sessionId: undefined };
+  }
+}
+const enabledTools = sessionsRoot === undefined
+  ? String(args.tools ?? "").split(",").map((t) => t.trim()).filter((t) => t !== "")
+  : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_open_file"];
 const httpOrigin = process.env.DSH_FEDERATED_HTTP;
 
-if (handoffDir === undefined || sessionId === undefined) {
-  process.stderr.write("usage: node federated-mcp.js --handoff <dir> --session <id> [--tools a,b]\n");
+const initial = activeSession();
+if (initial.handoffDir === undefined || initial.sessionId === undefined) {
+  process.stderr.write("usage: node federated-mcp.js --handoff <dir> --session <id> [--tools a,b] | --sessions-root <dir>\n");
   process.exit(2);
 }
 
-const transcriptPath = path.join(handoffDir, "transcript.md");
-const envelopePath = path.join(handoffDir, "dsh.handoff.v2.json");
-const notesPath = path.join(handoffDir, "notes.md");
+/** 活跃会话的 handoff 目录（静态模式下随 active-session.json 变化）。 */
+function handoffDir() {
+  return sessionsRoot === undefined ? args.handoff : activeSession().handoffDir;
+}
+function sessionId() {
+  return sessionsRoot === undefined ? args.session : activeSession().sessionId;
+}
+const transcriptPath = () => path.join(handoffDir() ?? ".", "transcript.md");
+const envelopePath = () => path.join(handoffDir() ?? ".", "dsh.handoff.v2.json");
+const notesPath = () => path.join(handoffDir() ?? ".", "notes.md");
 
 function toolEntry(id, description, inputSchema) {
   return enabledTools.includes(id) ? [{ id, description, inputSchema }] : [];
@@ -58,7 +74,7 @@ function toolEntry(id, description, inputSchema) {
 // 共享 DSH 工具清单：宿主每个外部回合重写，tools/list 实时读取。
 function sharedManifest() {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(handoffDir, "shared-tools.json"), "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(path.join(handoffDir() ?? ".", "shared-tools.json"), "utf8"));
     return Array.isArray(parsed.tools) ? parsed.tools : [];
   } catch {
     return [];
@@ -69,10 +85,10 @@ let dshRequestSeq = 0;
 
 /** 通过请求/响应文件把一次调用交给 DSH 宿主执行（规避 HTTP 围栏），轮询等待结果。 */
 async function callDshTool(tool, toolArguments) {
-  fs.mkdirSync(path.join(handoffDir, "dsh-tool-requests"), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(handoffDir() ?? ".", "dsh-tool-requests"), { recursive: true, mode: 0o700 });
   const id = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const requestPath = path.join(handoffDir, "dsh-tool-requests", `${id}.request.json`);
-  const responsePath = path.join(handoffDir, "dsh-tool-requests", `${id}.response.json`);
+  const requestPath = path.join(handoffDir() ?? ".", "dsh-tool-requests", `${id}.request.json`);
+  const responsePath = path.join(handoffDir() ?? ".", "dsh-tool-requests", `${id}.response.json`);
   fs.writeFileSync(requestPath, JSON.stringify({ id, tool, arguments: toolArguments ?? {} }, null, 2), "utf8");
   const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
@@ -132,7 +148,7 @@ const TOOLS = [
 
 function envelopeFacts() {
   try {
-    const parsed = JSON.parse(fs.readFileSync(envelopePath, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(envelopePath(), "utf8"));
     return {
       schema: parsed.schema,
       route: parsed.route,
@@ -152,7 +168,7 @@ const toolHandlers = {
     const limit = Math.min(Math.max(Number(input.limit) > 0 ? Math.floor(Number(input.limit)) : PAGE_BYTES, 1), PAGE_BYTES);
     let body = "";
     try {
-      const fd = fs.openSync(transcriptPath, "r");
+      const fd = fs.openSync(transcriptPath(), "r");
       try {
         const total = fs.fstatSync(fd).size;
         const length = Math.max(0, Math.min(limit, total - offset));
@@ -178,7 +194,7 @@ const toolHandlers = {
   },
   async dsh_notes_read() {
     try {
-      const content = fs.readFileSync(notesPath, "utf8");
+      const content = fs.readFileSync(notesPath(), "utf8");
       return { text: content === "" ? "(the notes are empty)" : content };
     } catch {
       return { text: "(no notes exist yet — write the first version with dsh_notes_write)" };
@@ -193,10 +209,10 @@ const toolHandlers = {
         isError: true,
       };
     }
-    fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
-    const temporary = path.join(handoffDir, ".notes.tmp");
+    fs.mkdirSync(handoffDir() ?? ".", { recursive: true, mode: 0o700 });
+    const temporary = path.join(handoffDir() ?? ".", ".notes.tmp");
     fs.writeFileSync(temporary, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-    fs.renameSync(temporary, notesPath);
+    fs.renameSync(temporary, notesPath());
     return { text: `notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)` };
   },
   async dsh_open_file(_info, input) {

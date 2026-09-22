@@ -1,6 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
@@ -124,6 +126,22 @@ function spawnEnv(config: CodexProviderConfig): Record<string, string> {
   return process.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' }
 }
 
+/** The CODEX_HOME managed children read, resolved the same way spawnEnv sets it. */
+function resolveCodexHome(config: CodexProviderConfig): string {
+  return config.home ?? join(homedir(), '.codex')
+}
+
+/**
+ * The federated sessions root for one turn: the parent of the handoff
+ * directory the runtime passes through the federated MCP launch args.
+ */
+function sessionsRootOf(request: HarnessTurnRequest): string {
+  const handoff = request.federatedMcp?.args.find((_arg, index) => request.federatedMcp?.args[index - 1] === '--handoff')
+  return handoff === undefined
+    ? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'federated-harness', 'sessions')
+    : dirname(dirname(handoff))
+}
+
 /**
  * Rewrite the app-server's write-conflict refusal into an actionable message
  * for the case the attached-owner path cannot take either: the same thread is
@@ -178,8 +196,53 @@ function codexMcpArgv(request: HarnessTurnRequest): string[] {
   return [
     ...(request.remoteMcp === undefined ? [] : codexMcpOverrides('dsh_remote_ssh', request.remoteMcp)),
     ...(request.federatedMcp === undefined ? [] : codexMcpOverrides('dsh_federated', request.federatedMcp)),
-    '-c', 'code_mode.direct_only_tool_namespaces=["dsh_federated"]',
   ]
+}
+
+/** Managed marker + server block the host writes into CODEX_HOME/config.toml. */
+const STATIC_MCP_BEGIN = '# dsh-federated-harness managed MCP (sessions-root mode)'
+const STATIC_MCP_END = '# end dsh-federated-harness managed MCP'
+
+/**
+ * Ensure CODEX_HOME/config.toml carries the dsh_federated MCP server in
+ * sessions-root mode, so codex discovers its tools exactly like any
+ * user-configured server (the active-session record resolves the live
+ * session's handoff directory per tool call). Idempotent: rewrites the
+ * managed block when the sessions root moves.
+ * @param home - resolved CODEX_HOME (isolated or user default).
+ * @param sessionsRoot - the host's handoff sessions directory.
+ */
+export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void {
+  const configPath = join(home, 'config.toml')
+  let text = ''
+  try {
+    text = readFileSync(configPath, 'utf8')
+  } catch {
+    // No config yet: the block below creates it.
+  }
+  const block = [
+    STATIC_MCP_BEGIN,
+    '[mcp_servers.dsh_federated]',
+    'type = "stdio"',
+    `command = ${JSON.stringify(process.execPath)}`,
+    'args = [',
+    `  ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), 'federated-mcp.js'))},`,
+    `  "--sessions-root", ${JSON.stringify(sessionsRoot)},`,
+    ']',
+    STATIC_MCP_END,
+  ].join('\n')
+  const begin = text.indexOf(STATIC_MCP_BEGIN)
+  const end = text.indexOf(STATIC_MCP_END)
+  let next: string
+  if (begin >= 0 && end > begin) {
+    next = text.slice(0, begin) + block + text.slice(end + STATIC_MCP_END.length)
+  } else {
+    next = text.trim() === '' ? block : `${text.trimEnd()}\n\n${block}\n`
+  }
+  if (next !== text) {
+    mkdirSync(home, { recursive: true })
+    writeFileSync(configPath, next.endsWith('\n') ? next : `${next}\n`, 'utf8')
+  }
 }
 
 async function stopAppServer(protocol: CodexAppServerProtocol, child: SubprocessHandle): Promise<void> {
@@ -308,6 +371,7 @@ export class CodexManagedProvider implements HarnessProvider {
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
     const mcpArgv = codexMcpArgv(request)
+    ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
@@ -433,6 +497,7 @@ export class CodexManagedProvider implements HarnessProvider {
     // (方案2): without the same `-c` overrides the resumed thread would lose
     // every remote tool mid-conversation.
     const mcpArgv = codexMcpArgv(request)
+    ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
     const child = this.ctx.subprocess.spawn({
       argv: [...codexArgv(), ...mcpArgv],
       cwd: request.cwd,
