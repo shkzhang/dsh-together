@@ -187,6 +187,37 @@ describe('handoff prompt', () => {
     expect(handoffV2Prompt(directory, envelope, true)).toContain(directory)  // directPath 现在始终包含路径
     expect(handoffV2Prompt(directory, envelope, false)).toContain(join(directory, 'dsh.handoff.v2.json'))
   })
+
+  it('restates the newest user request verbatim at the end', async () => {
+    const session = filledSession()
+    const directory = await mkdtemp('handoff-prompt-verbatim')
+    const transcript = await writeTranscriptExport(join(directory, 'transcript.md'), session, 256)
+    const envelope = createHandoffEnvelope({
+      session, state: state(), target: 'claude',
+      currentMessages: [user('最后这个问题必须明文复述：请修复登录超时')],
+      providers: [], limits: DEFAULT_HANDOFF_LIMITS,
+      requestedMode: 'summary', strategy: 'summary', transcript,
+    })
+    const prompt = handoffV2Prompt(directory, envelope, true)
+    const verbatimIndex = prompt.indexOf('restated verbatim')
+    expect(verbatimIndex).toBeGreaterThan(0)
+    // The verbatim block sits at the end, after the carriers and the target.
+    expect(prompt.indexOf('Target Harness:')).toBeLessThan(verbatimIndex)
+    expect(prompt.lastIndexOf('请修复登录超时')).toBeGreaterThan(verbatimIndex)
+    expect(prompt.trimEnd().endsWith('(end of verbatim request)')).toBe(true)
+  })
+
+  it('states when no new user input rides the envelope', async () => {
+    const session = filledSession()
+    const directory = await mkdtemp('handoff-prompt-empty')
+    const transcript = await writeTranscriptExport(join(directory, 'transcript.md'), session, 256)
+    const envelope = createHandoffEnvelope({
+      session, state: state(), target: 'claude', currentMessages: [],
+      providers: [], limits: DEFAULT_HANDOFF_LIMITS,
+      requestedMode: 'summary', strategy: 'summary', transcript,
+    })
+    expect(handoffV2Prompt(directory, envelope, true)).toContain('records no new user input')
+  })
 })
 
 describe('renderTranscript', () => {

@@ -3,8 +3,9 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, OPEN_FILE_TOOL,
-  SHARED_DSH_TOOLS, UNIFIED_SKILL_MARKDOWN, federatedMcpLaunch,
-  materializeUnifiedSkill, unifiedHandoffPrompt,
+  SHARED_DSH_TOOLS, UNIFIED_SKILL_MARKDOWN, NOTES_SKILL_MARKDOWN,
+  federatedMcpLaunch, materializeNotesSkill, materializeUnifiedSkill,
+  notesMechanismPrompt, unifiedHandoffPrompt,
 } from '../src/federated-mcp.ts'
 import { recordOpenFile, drainOpenFiles, pruneSharedToolRequests } from '../src/shared-tools.ts'
 
@@ -14,6 +15,18 @@ describe('unified prompt', () => {
     expect(unifiedHandoffPrompt(true)).toContain('dsh_context_read')
     expect(unifiedHandoffPrompt(false)).not.toContain('dsh_notes_write')
     expect(unifiedHandoffPrompt(true)).toContain('federated routing')
+  })
+})
+
+describe('notes mechanism prompt', () => {
+  it('names the notes tools without handoff takeover language', () => {
+    const prompt = notesMechanismPrompt()
+    for (const fragment of ['dsh_notes_append', 'dsh_notes_read', 'dsh_notes_write', 'dsh_context_read']) {
+      expect(prompt).toContain(fragment)
+    }
+    expect(prompt).toContain('internal bookkeeping')
+    expect(prompt).not.toContain('take over')
+    expect(prompt).not.toContain('another assistant')
   })
 })
 
@@ -36,6 +49,29 @@ describe('unified skill materialization', () => {
       expect(UNIFIED_SKILL_MARKDOWN).toContain(tool)
     }
     expect(UNIFIED_SKILL_MARKDOWN).toContain('managed-by: dsh-federated-harness')
+  })
+})
+
+describe('notes skill materialization', () => {
+  it('writes only managed files and never touches a foreign skill', async () => {
+    const root = await tempDir('fh-notes-skill')
+    const skillPath = join(root, 'skills', 'dsh-federated-notes', 'SKILL.md')
+    expect(await materializeNotesSkill(skillPath)).toBe('written')
+    expect(await materializeNotesSkill(skillPath)).toBe('written')
+    await rm(root, { recursive: true, force: true })
+    const foreignRoot = await tempDir('fh-notes-skill-foreign')
+    const foreignPath = join(foreignRoot, 'SKILL.md')
+    await writeFile(foreignPath, 'user-authored skill', 'utf8')
+    expect(await materializeNotesSkill(foreignPath)).toBe('foreign')
+    await rm(foreignRoot, { recursive: true, force: true })
+  })
+
+  it('documents the notes tools and keeps the managed marker after the frontmatter', () => {
+    for (const tool of [NOTES_READ_TOOL, NOTES_WRITE_TOOL, 'dsh_notes_append']) {
+      expect(NOTES_SKILL_MARKDOWN).toContain(tool)
+    }
+    expect(NOTES_SKILL_MARKDOWN.indexOf('managed-by: dsh-federated-harness'))
+      .toBeGreaterThan(NOTES_SKILL_MARKDOWN.indexOf('---', 4))
   })
 })
 

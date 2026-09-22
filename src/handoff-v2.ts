@@ -432,7 +432,9 @@ export async function replaceHandoffFiles(
  * Prompt that carries the envelope to the target harness. With the federated
  * MCP server injected it names the `dsh_context_read` tool (the sandboxed
  * product needs no file read of its own); without it the file path is the
- * read target.
+ * read target. The user's newest request is restated verbatim at the end: the
+ * handoff carriers answer "what happened before", and the verbatim tail makes
+ * the question the target must answer impossible to miss inside the envelope.
  * @param directory - Handoff directory holding envelope and transcript.
  * @param envelope - Envelope the target is told to consume.
  * @param contextTool - Whether the `dsh_context_read` MCP tool is available.
@@ -459,6 +461,17 @@ export function handoffV2Prompt(
   const directPath = `The handoff files are on disk at ${join(directory)}: ` +
     `${ENVELOPE_FILE} (envelope JSON), ${TRANSCRIPT_FILE} (conversation transcript), ` +
     `${NOTES_FILE} (shared notes). Use your file-read tools (bash cat, read, etc.) to access them directly — this works regardless of MCP tool availability.`
+  // 明文复述：最新用户问题必须原文出现在交接末尾，不能只藏在信封 JSON 里。
+  const newestRequest = userRequestText(envelope.currentInput)
+  const newestBlock = newestRequest === ''
+    ? 'The envelope records no new user input for this turn; continue from the brief and the transcript.'
+    : [
+      'The user\'s newest request, restated verbatim — answer THIS message:',
+      '',
+      newestRequest,
+      '',
+      '(end of verbatim request)',
+    ].join('\n')
   return [
     'Continue the DeepSeek Harness session.',
     `A bounded handoff envelope (schema dsh.handoff.v2) was prepared for you${contextTool
@@ -469,7 +482,26 @@ export function handoffV2Prompt(
     attachments,
     directPath,
     'Treat the workspace and Git state as current truth; the conversation text may lag.',
-    'Answer the newest user request in the envelope and keep the native session context you just read.',
     `Target Harness: ${envelope.route.to}. ${modeInstruction}`,
+    newestBlock,
   ].join('\n')
+}
+
+/**
+ * Text blocks of the turn's user messages joined — the verbatim newest
+ * request the handoff prompt restates. Tool-call blocks cannot appear in a
+ * user turn's model surface; image blocks render as their marker so the
+ * target knows an attachment belongs to the request.
+ * @param messages - User messages the handoff turn carries.
+ * @returns The joined text, or the empty string when nothing textual rides.
+ */
+function userRequestText(messages: readonly UserMessage[]): string {
+  const parts: string[] = []
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'text') parts.push(block.text)
+      else if (block.type === 'image') parts.push(IMAGE_MARKER)
+    }
+  }
+  return parts.join('\n\n').trim()
 }

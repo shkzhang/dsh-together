@@ -1034,11 +1034,14 @@ export class ZcodeManagedProvider implements HarnessProvider {
       return await leg
     }
     try {
-      // ZCode has no system-prompt seam, so the user-configured fragment from
-      // the Harness settings rides the turn prompt as a prefixed block instead.
-      const promptPrefix = request.customSystemPrompt === undefined || request.customSystemPrompt.trim() === ''
-        ? ''
-        : `${request.customSystemPrompt.trim()}\n\n---\n\n`
+      // ZCode has no system-prompt seam, so the federated routing fragment
+      // (notes mechanism on continuation turns, handoff rules on handoff
+      // turns) and the user-configured fragment from the Harness settings
+      // both ride the turn prompt as a prefixed block instead.
+      const promptPrefix = [request.unifiedPrompt, request.customSystemPrompt]
+        .filter((part): part is string => part !== undefined && part.trim() !== '')
+        .map(part => part.trim())
+        .join('\n\n---\n\n')
       let payload = await runLeg(`${promptPrefix}${request.prompt}`, request.images)
       let resultType = text(payload.resultType) ?? 'success'
       this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)

@@ -52,6 +52,7 @@ interface CapturedRequest {
   readonly handoffPath?: string
   readonly federatedMcp?: { readonly tools: readonly string[] }
   readonly prompt: string
+  readonly unifiedPrompt?: string
 }
 
 async function mountWithDefaultRoot(options: {
@@ -152,6 +153,27 @@ describe('live-feedback fixes', () => {
     expect(requests[0]?.federatedMcp?.tools).toContain('dsh_context_read')
     expect(requests[0]?.federatedMcp?.tools).toContain('dsh_notes_read')
     expect(requests[0]?.federatedMcp?.tools).toContain('dsh_notes_write')
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('carries the notes mechanism prompt, not handoff rules, on a continuation turn', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-notes-prompt')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('earlier'), { surfaceOp: 'append' })
+    await runPreStep(ctx, session, input('first codex turn'))
+    // The same harness keeps serving: the bound second turn is a continuation,
+    // so no handoff runs and the prompt is the user's own message.
+    await runPreStep(ctx, session, input('keep going on codex'))
+    expect(requests[1]?.handoffPath).toBeUndefined()
+    expect(requests[1]?.prompt).toBe('keep going on codex')
+    expect(requests[1]?.unifiedPrompt).toContain('dsh_notes_append')
+    expect(requests[1]?.unifiedPrompt).toContain('internal bookkeeping')
+    expect(requests[1]?.unifiedPrompt).not.toContain('may continue on another assistant')
+    // The handoff turn itself still carries the full handoff rules.
+    expect(requests[0]?.unifiedPrompt).toContain('may continue on another assistant')
     await rm(root, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
   })

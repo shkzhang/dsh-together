@@ -129,7 +129,8 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `handoff.notesFreshnessMs` | `1800000` | Age at which notes stop carrying an `auto` handoff alone |
 | `handoff.transcriptTailKiB` | `256` | Tail cap of the exported plain-text transcript |
 | `handoff.envelopeCapKiB` | `256` | Whole-envelope cap; brief and notes are trimmed to fit |
-| `handoff.injectUnifiedSkill` | `true` | Materialize the unified skill into each harness's skills directory |
+| `handoff.injectUnifiedSkill` | `false` | Materialize the handoff-protocol skill into each harness's skills directory |
+| `handoff.injectNotesSkill` | `true` | Materialize the notes skill (dsh_notes_* usage) into each harness's skills directory |
 | `codex.enabled` | `true` | Register Codex when the subprocess service is available |
 | `codex.model` | native setting | Optional non-empty native model override |
 | `codex.effort` | native setting | Optional native reasoning effort override |

@@ -40,7 +40,7 @@ import {
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from './handoff-projector.ts'
 import {
   CONTEXT_TOOL, federatedMcpLaunch, NOTES_APPEND_TOOL, NOTES_READ_TOOL,
-  NOTES_WRITE_TOOL, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
+  NOTES_WRITE_TOOL, notesMechanismPrompt, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
@@ -668,9 +668,9 @@ export class FederatedHarnessRuntime extends Service {
       harness,
       federatedMcp === undefined ? '(none)' : federatedTools.join(', '),
     )
-    // 交接规则只在真正交接的回合出现：续接回合不提交接/笔记指引，
-    // 模型才不会把普通回合当成交接任务。
-    const unifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : undefined
+    // 交接规则只在真正交接的回合出现；续接回合只带笔记机制指引——
+    // 模型可以主动维护共享笔记，但不会把普通回合当成交接任务。
+    const unifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : notesMechanismPrompt()
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
     // target's own projector exists and reports the step offset.
@@ -800,8 +800,6 @@ export class FederatedHarnessRuntime extends Service {
           messages: [{
             role: 'user' as const,
             content: [
-              unifiedPrompt === undefined ? '' : unifiedPrompt,
-              '',
               handoff.envelope.brief === undefined
                 ? 'No handoff brief was carried: page the shared transcript with the dsh_context_read tool before acting.'
                 : 'Handoff brief from the previous assistant:',

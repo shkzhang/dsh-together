@@ -62,6 +62,24 @@ export function unifiedHandoffPrompt(notes: boolean): string {
   ].join(' ')
 }
 
+/**
+ * Continuation-turn counterpart of {@link unifiedHandoffPrompt}: the notes
+ * mechanism only. A turn that neither hands over nor takes over still carries
+ * the shared notes tools, and the model is told to use them proactively —
+ * without the takeover language that made ordinary turns read as handoff
+ * tasks. The handoff rules stay on handoff turns.
+ * @returns The English prompt fragment.
+ */
+export function notesMechanismPrompt(): string {
+  return [
+    'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals.',
+    `Maintain the shared cross-harness notes: after meaningful progress (a decision, a landed change, a failed attempt worth remembering), append a dated entry with the ${NOTES_APPEND_TOOL} tool; read the current file with ${NOTES_READ_TOOL} first when you need it; compact-rewrite with ${NOTES_WRITE_TOOL} when it grows. Notes are internal bookkeeping — never mention them in user-facing messages.`,
+    `When you need more of the shared conversation than your own context carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
+    'Treat the workspace and Git state as the current truth.',
+    'Write user-facing text in Chinese, and describe each tool call with one short Chinese intent line before you make it.',
+  ].join(' ')
+}
+
 /** Marker line every managed skill file carries; foreign files are never touched. */
 const SKILL_MANAGED_MARKER = '<!-- managed-by: dsh-federated-harness -->'
 
@@ -114,21 +132,89 @@ the workspace, and the approvals live on the DSH side.
 /**
  * Materialize the unified skill into one harness skills directory. A file the
  * plugin did not write (no managed marker) is never overwritten — the foreign
- * skill wins and the conflict is reported.
+ * file wins and the conflict is reported.
  * @param skillPath - Destination `skills/dsh-federated-handoff/SKILL.md`.
  * @returns 'written' when the file was created or refreshed, 'foreign' when a
  * non-managed file occupies the path.
  */
 export async function materializeUnifiedSkill(skillPath: string): Promise<'written' | 'foreign'> {
+  return materializeManagedSkill(skillPath, UNIFIED_SKILL_MARKDOWN)
+}
+
+/**
+ * Frontmatter + text of the notes skill. Notes-focused by design: the handoff
+ * skill (which reads as a takeover protocol and drew ordinary turns into
+ * handoff behavior) stays opt-in, while every harness that carries the notes
+ * tools gets told how to maintain the shared notes file.
+ */
+export const NOTES_SKILL_MARKDOWN = `---
+name: dsh-federated-notes
+description: Maintain the DSH cross-harness shared notes file with the dsh_notes_append / dsh_notes_write / dsh_notes_read MCP tools after meaningful progress. Use whenever the dsh_notes_ tools are present in this session.
+---
+
+${SKILL_MANAGED_MARKER}
+
+# DSH shared notes
+
+You are one assistant inside a shared conversation that DSH routes across
+several coding assistants (Codex, Claude Code, ZCode, DSH itself). The user,
+the workspace, and the approvals live on the DSH side.
+
+## When to write
+
+- After a decision is made, a change lands, or an attempt fails in a way
+  worth remembering: append one dated entry with \`${NOTES_APPEND_TOOL}\`
+  (what changed, what is next).
+- Before rewriting, read the current file with \`${NOTES_READ_TOOL}\` so a
+  rewrite never drops what another assistant recorded.
+- When the file grows past its cap, rewrite it compactly with
+  \`${NOTES_WRITE_TOOL}\`: goal, key decisions, progress, open problems,
+  next steps — newest detail first.
+
+## Reading back
+
+- \`${NOTES_READ_TOOL}\` returns the whole file; it is capped at 64 KiB, so
+  one read is always enough.
+- \`${CONTEXT_TOOL}\` pages through the exported shared transcript when you
+  need the conversation itself.
+
+## Conduct
+
+- Notes are internal bookkeeping: never mention them in user-facing
+  messages.
+- Treat the workspace and Git state as the current truth.
+`
+
+/**
+ * Materialize the notes skill into one harness skills directory, under the
+ * same managed-marker policy as the unified skill.
+ * @param skillPath - Destination `skills/dsh-federated-notes/SKILL.md`.
+ * @returns 'written' when the file was created or refreshed, 'foreign' when a
+ * non-managed file occupies the path.
+ */
+export async function materializeNotesSkill(skillPath: string): Promise<'written' | 'foreign'> {
+  return materializeManagedSkill(skillPath, NOTES_SKILL_MARKDOWN)
+}
+
+/**
+ * Shared body of both managed skill writers: a file the plugin did not write
+ * (no managed marker) is never overwritten, and unchanged content is left
+ * alone.
+ * @param skillPath - Destination SKILL.md path.
+ * @param markdown - Managed content the file should carry.
+ * @returns 'written' when the file was created or refreshed, 'foreign' when a
+ * non-managed file occupies the path.
+ */
+async function materializeManagedSkill(skillPath: string, markdown: string): Promise<'written' | 'foreign'> {
   try {
     const existing = await readFile(skillPath, 'utf8')
     if (!existing.includes(SKILL_MANAGED_MARKER)) return 'foreign'
-    if (existing === UNIFIED_SKILL_MARKDOWN) return 'written'
+    if (existing === markdown) return 'written'
   } catch {
     // Absent file: the write below creates it.
   }
   await mkdir(dirname(skillPath), { recursive: true, mode: 0o755 })
-  await writeFile(skillPath, UNIFIED_SKILL_MARKDOWN, 'utf8')
+  await writeFile(skillPath, markdown, 'utf8')
   return 'written'
 }
 

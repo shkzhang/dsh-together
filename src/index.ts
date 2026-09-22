@@ -16,7 +16,7 @@ import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } 
 import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
-import { materializeUnifiedSkill } from './federated-mcp.ts'
+import { materializeNotesSkill, materializeUnifiedSkill } from './federated-mcp.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
@@ -215,9 +215,10 @@ export interface Config {
     readonly notesFreshnessMs?: number
     readonly transcriptTailKiB?: number
     readonly envelopeCapKiB?: number
-    /** Materialize the unified skill into each harness's skills directory. */
-    /** Materialize the unified skill into each harness's skills directory. */
+    /** Materialize the unified handoff skill into each harness's skills directory. */
     readonly injectUnifiedSkill?: boolean
+    /** Materialize the notes skill (dsh_notes_* usage) into each harness's skills directory. */
+    readonly injectNotesSkill?: boolean
   }
   /** Codex product settings. */
   readonly codex?: CodexConfig
@@ -288,6 +289,7 @@ export const Config: z<Config> = z.object({
     transcriptTailKiB: z.number().step(1).min(16).max(4096),
     envelopeCapKiB: z.number().step(1).min(32).max(2048),
     injectUnifiedSkill: z.boolean(),
+    injectNotesSkill: z.boolean(),
   }),
   codex: codexSchema,
   claude: claudeSchema,
@@ -307,6 +309,7 @@ interface ResolvedConfig {
     readonly mode: HandoffMode
     readonly limits: HandoffLimits
     readonly injectUnifiedSkill: boolean
+    readonly injectNotesSkill: boolean
   }
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
@@ -343,6 +346,7 @@ function resolveConfig(config: Config): ResolvedConfig {
         envelopeCapKiB: config.handoff?.envelopeCapKiB ?? DEFAULT_HANDOFF_LIMITS.envelopeCapKiB,
       },
       injectUnifiedSkill: config.handoff?.injectUnifiedSkill ?? false,
+      injectNotesSkill: config.handoff?.injectNotesSkill ?? true,
     },
     codex: {
       enabled: codex?.enabled ?? true,
@@ -462,50 +466,52 @@ export function apply(ctx: Context, config: Config = {}): void {
   // directory (never the workspace): managed-marker policy means a foreign
   // file at the same path wins and the conflict is only logged. Homes follow
   // each product's resolution, so an isolated CODEX_HOME / CLAUDE_CONFIG_DIR /
-  // HOME keeps the write inside that isolation.
-  if (resolved.handoff.injectUnifiedSkill && (codexEnabled || claudeEnabled || zcodeEnabled)) {
-    const skillRelative = join('dsh-federated-handoff', 'SKILL.md')
-    // Targets resolve through the same knobs the providers spawn with — the
-    // config home or env overlay first, the process environment second, the
-    // OS home last — so an isolated CODEX_HOME / CLAUDE_CONFIG_DIR keeps the
-    // skill inside that isolation too.
-    const skillTargets = [
-      ...(codexEnabled
-        ? [join(
-            resolved.codex.provider.home
-              ?? resolved.codex.provider.env.CODEX_HOME
-              ?? process.env.CODEX_HOME
-              ?? join(homedir(), '.codex'),
-            'skills', skillRelative,
-          )]
-        : []),
-      ...(claudeEnabled
-        ? [join(
-            resolved.claude.provider.env.CLAUDE_CONFIG_DIR
-              ?? process.env.CLAUDE_CONFIG_DIR
-              ?? join(homedir(), '.claude'),
-            'skills', skillRelative,
-          )]
-        : []),
-      ...(zcodeEnabled ? [join(homedir(), '.agents', 'skills', skillRelative)] : []),
-    ]
-    for (const target of skillTargets) {
-      void materializeUnifiedSkill(target)
-        .then(outcome => {
-          if (outcome === 'foreign') {
+  // HOME keeps the write inside that isolation. The notes skill defaults on —
+  // every harness that carries the dsh_notes_* tools is taught to use them —
+  // while the handoff skill stays opt-in so ordinary turns do not read as
+  // takeover tasks.
+  const skillWrites: readonly { readonly enabled: boolean; readonly relative: string; readonly kind: string; readonly write: (path: string) => Promise<'written' | 'foreign'> }[] = [
+    { enabled: resolved.handoff.injectUnifiedSkill, relative: join('dsh-federated-handoff', 'SKILL.md'), kind: 'unified skill', write: materializeUnifiedSkill },
+    { enabled: resolved.handoff.injectNotesSkill, relative: join('dsh-federated-notes', 'SKILL.md'), kind: 'notes skill', write: materializeNotesSkill },
+  ]
+  const homes = {
+    ...(codexEnabled ? {
+      codex: resolved.codex.provider.home
+        ?? resolved.codex.provider.env.CODEX_HOME
+        ?? process.env.CODEX_HOME
+        ?? join(homedir(), '.codex'),
+    } : {}),
+    ...(claudeEnabled ? {
+      claude: resolved.claude.provider.env.CLAUDE_CONFIG_DIR
+        ?? process.env.CLAUDE_CONFIG_DIR
+        ?? join(homedir(), '.claude'),
+    } : {}),
+    ...(zcodeEnabled ? { zcode: join(homedir(), '.agents') } : {}),
+  } as const
+  if (Object.keys(homes).length > 0) {
+    for (const skill of skillWrites) {
+      if (!skill.enabled) continue
+      for (const home of Object.values(homes)) {
+        const target = join(home, 'skills', skill.relative)
+        void skill.write(target)
+          .then(outcome => {
+            if (outcome === 'foreign') {
+              ctx.logger.warn(
+                'federated-harness: a foreign skill occupies %s; the %s stays unwritten',
+                target,
+                skill.kind,
+              )
+            }
+          })
+          .catch((error: unknown) => {
             ctx.logger.warn(
-              'federated-harness: a foreign skill occupies %s; the unified skill stays unwritten',
+              'federated-harness: could not materialize the %s at %s: %s',
+              skill.kind,
               target,
+              error instanceof Error ? error.message : String(error),
             )
-          }
-        })
-        .catch((error: unknown) => {
-          ctx.logger.warn(
-            'federated-harness: could not materialize the unified skill at %s: %s',
-            target,
-            error instanceof Error ? error.message : String(error),
-          )
-        })
+          })
+      }
     }
   }
   // One reviewer answers asks for every route: the preset that names it is a

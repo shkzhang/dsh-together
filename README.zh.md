@@ -129,7 +129,8 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `handoff.notesFreshnessMs` | `1800000` | 笔记超过该时长后不再单独承载 `auto` 交接 |
 | `handoff.transcriptTailKiB` | `256` | 导出纯文本 transcript 的尾部上限（KiB） |
 | `handoff.envelopeCapKiB` | `256` | 整个信封的上限；摘要与笔记按此裁剪 |
-| `handoff.injectUnifiedSkill` | `true` | 是否将统一 Skill 物化到各 Harness 的 skills 目录 |
+| `handoff.injectUnifiedSkill` | `false` | 是否将交接协议 Skill 物化到各 Harness 的 skills 目录 |
+| `handoff.injectNotesSkill` | `true` | 是否将笔记 Skill（dsh_notes_* 用法）物化到各 Harness 的 skills 目录 |
 | `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
 | `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `codex.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
