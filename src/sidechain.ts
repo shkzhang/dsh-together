@@ -71,6 +71,14 @@ interface ChildState {
   /** Whether the single step is still open on the child's log. */
   stepOpen: boolean
   failed: boolean
+  /**
+   * The settled result, held when settlement races creation: the parent's
+   * Agent result can arrive before the registry resolves the child, and the
+   * closing rows are written by whichever of the two runs last.
+   */
+  final?: { readonly output: string; readonly isError: boolean }
+  /** Last pure-text row written, so the settled answer is not duplicated. */
+  lastText?: string
 }
 
 /** The descriptor and catalog event types are declared by @deepseek-ai/dsh-subagent; this
@@ -127,16 +135,23 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     const state = this.children.get(nativeId)
     if (state === undefined || !state.accepting) return
     state.accepting = false
-    state.chain = state.chain
-      .then(async () => {
-        if (state.session === undefined) return
-        await this.drainQueue(state)
-        if (!isError && output.trim() !== '') {
-          this.writeAssistant(state, [{ type: 'text', text: output }])
-        }
-        this.closeStep(state)
-      })
-      .catch(() => {})
+    // Settlement regularly races creation (the parent's Agent result can land
+    // before the registry resolves the child), so the closing rows are stored
+    // and written by whichever of the two chains runs last.
+    state.final = { output, isError }
+    state.chain = state.chain.then(() => this.finalize(state)).catch(() => {})
+  }
+
+  /** Write the closing rows for a settled child: queued frames, the answer, step end. */
+  private async finalize(state: ChildState): Promise<void> {
+    if (state.session === undefined || state.stepOpen === false) return
+    await this.drainQueue(state)
+    const final = state.final
+    if (final !== undefined && !final.isError && final.output.trim() !== ''
+      && final.output !== state.lastText) {
+      this.writeAssistant(state, [{ type: 'text', text: final.output }])
+    }
+    this.closeStep(state)
   }
 
   /**
@@ -180,6 +195,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       state.stepOpen = true
       this.openLog(state)
       await this.drainQueue(state)
+      // Settlement may have raced the whole creation: close the child now.
+      if (!state.accepting) await this.finalize(state)
     } catch (error: unknown) {
       state.failed = true
       this.ctx.logger.warn(
@@ -253,6 +270,10 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     const content = blocks.map(block => block.type === 'tool-call'
       ? { ...block, id: ToolCallId(`federated-side:${block.id}`) }
       : block)
+    // Remember a pure-text row so the settled answer is not written twice.
+    if (content.length > 0 && content.every(block => block.type === 'text')) {
+      state.lastText = content.map(block => block.type === 'text' ? block.text : '').join('\n\n')
+    }
     session.append('assistant/message', {
       turn: 1,
       step: 1,

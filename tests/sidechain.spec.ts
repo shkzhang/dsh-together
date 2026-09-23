@@ -144,3 +144,63 @@ describe('ExternalSubagentProjector', () => {
 
 // Keep the frame helper referenced (it only restates the sink's parameter shape).
 void frame
+
+describe('settlement racing creation', () => {
+  it('writes the closing rows when the result lands before the child exists', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
+    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    // The parent's result arrives BEFORE the registry resolves the child.
+    sink.settled(PARENT_NATIVE_ID, '统计完成：约 27M。', false)
+    const child = releaseChildStatic(release)
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+    const types = child.snapshotEvents().map(event => event.type)
+    expect(types).toEqual([
+      'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
+      'assistant/message', 'step/end',
+    ])
+    const final = child.snapshotEvents().filter(event => event.type === 'assistant/message').at(-1) as unknown as {
+      data: { message: { content: { type: string; text: string }[] } }
+    }
+    expect(final.data.message.content[0]?.text).toBe('统计完成：约 27M。')
+  })
+
+  it('does not duplicate the answer when the last internal row already carries it', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
+    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    sink.frame({
+      type: 'sidechain',
+      parent: PARENT_NATIVE_ID,
+      frame: { kind: 'assistant', blocks: [{ type: 'text', text: '同一个回答。' }] },
+    })
+    const child = releaseChildStatic(release)
+    sink.settled(PARENT_NATIVE_ID, '同一个回答。', false)
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+    const assistants = child.snapshotEvents().filter(event => event.type === 'assistant/message')
+    expect(assistants).toHaveLength(1)
+  })
+})
+
+/** Release a fake child through the provided resolver. */
+function releaseChildStatic(release: ((agent: Agent) => void) | undefined): unknown {
+  const child = testSession('/w', 'projected-child-race')
+  release?.({ session: child } as unknown as Agent)
+  return child
+}
