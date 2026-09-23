@@ -5,6 +5,9 @@
  * settled result closes the child, and a turn that ends without settling is
  * finalized by dispose.
  */
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
@@ -203,4 +206,88 @@ function releaseChildStatic(release: ((agent: Agent) => void) | undefined): unkn
   const child = testSession('/w', 'projected-child-race')
   release?.({ session: child } as unknown as Agent)
   return child
+}
+
+describe('Codex orchestrator children (rollout replay)', () => {
+  const THREAD = '01a0cc88-53a5-78e0-b31a-cf5430f5a1c0'
+  const ROLLOUT = [
+    JSON.stringify({ type: 'session_meta', payload: { id: THREAD, cwd: '/w' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: '你是通用子代理，是主代理派出去的一次性探子。' }] } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n  <cwd>/w</cwd>' }] } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Current runtime context. superseded snapshot' }] } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'call_rollout_1', arguments: '{"command":["ls"]}' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_rollout_1', output: '7 dirs, 26 files' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '顶层共 33 个条目。' }] } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete' } }),
+  ].join('\n')
+
+  it('replays the rollout thread into the child at dispose', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const root = await mkdtemp(join(tmpdir(), 'fh-codex-rollout-'))
+    const dayDir = join(root, '2026', '09', '23')
+    await mkdir(dayDir, { recursive: true })
+    await writeFile(join(dayDir, `rollout-2026-09-23T12-31-21-${THREAD}.jsonl`), ROLLOUT, 'utf8')
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    sink.opened('codex-call-1', 'codex.subagent_activity', JSON.stringify({
+      kind: 'started', agentPath: '/root/list_dirs', agentThreadId: THREAD,
+    }))
+    const child = releaseChildStatic(release)
+    sink.dispose()
+    await waitFor(() => child.snapshotEvents().at(-1)?.type === 'step/end')
+    const rows = child.snapshotEvents().map(event => event.type)
+    expect(rows).toEqual([
+      'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
+      'user/message', 'tool/call', 'tool/result', 'assistant/message', 'step/end',
+    ])
+    const charter = child.snapshotEvents().filter(e => e.type === 'user/message').at(-1) as unknown as {
+      data: { content: { text: string }[] }
+    }
+    expect(charter.data.content[0]?.text).toContain('子代理指令')
+    const final = child.snapshotEvents().filter(e => e.type === 'assistant/message').at(-1) as unknown as {
+      data: { message: { content: { text: string }[] } }
+    }
+    expect(final.data.message.content[0]?.text).toContain('顶层共 33 个条目')
+  })
+
+  it('marks a child whose rollout thread the store does not have', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const root = await mkdtemp(join(tmpdir(), 'fh-codex-empty-'))
+    await mkdir(root, { recursive: true })
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    sink.opened('codex-call-2', 'codex.subagent_activity', JSON.stringify({
+      kind: 'started', agentPath: '/root/missing', agentThreadId: 'ffffffff-0000-0000-0000-000000000000',
+    }))
+    const child = releaseChildStatic(release)
+    sink.dispose()
+    await waitFor(() => child.snapshotEvents().at(-1)?.type === 'step/end')
+    const last = child.snapshotEvents().filter(e => e.type === 'assistant/message').at(-1) as unknown as {
+      data: { message: { content: { text: string }[] } }
+    }
+    expect(last.data.message.content[0]?.text).toContain('未在 Codex 线程存储中找到线程')
+  })
+})
+
+/** Poll until the probe returns true (the projection writes through real async I/O). */
+async function waitFor(probe: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!probe()) {
+    if (Date.now() > deadline) return
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+  }
 }

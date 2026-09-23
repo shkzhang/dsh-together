@@ -88,6 +88,12 @@ export interface FederatedHarnessRuntimeConfig {
   readonly remoteSettingsPath?: string
   /** Native model catalog used to validate one model and effort pair when it is available. */
   readonly catalog?: HarnessCatalog
+  /**
+   * Codex rollout root (`CODEX_HOME/sessions`), resolved from the Codex
+   * provider's home. The external-subagent projection reads subagent threads
+   * from it; absent, Codex subagents are not projected.
+   */
+  readonly codexSessionsRoot?: () => string | undefined
 }
 
 interface PreStepPayload {
@@ -758,8 +764,12 @@ export class FederatedHarnessRuntime extends Service {
       handoff = { ...handoff, steps: handoff.steps + 1 }
     }
     // The external leg's own subagents project read-only into DSH's subagent
-    // tree; the sink finalizes children the turn leaves unsettled.
-    const sidechainSink = new ExternalSubagentProjector(this.ctx, payload.agent)
+    // tree; the sink finalizes children the turn leaves unsettled. Codex
+    // children are fed from the Codex rollout store when its root is known.
+    const codexSessionsRoot = this.config.codexSessionsRoot?.()
+    const sidechainSink = new ExternalSubagentProjector(this.ctx, payload.agent, {
+      ...(codexSessionsRoot === undefined ? {} : { codexSessionsRoot }),
+    })
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,

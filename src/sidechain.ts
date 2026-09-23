@@ -19,6 +19,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Dirent } from 'node:fs'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
   ToolCallId, type ContentBlock, createAssistantMessage, createUserMessage,
@@ -79,6 +83,8 @@ interface ChildState {
   final?: { readonly output: string; readonly isError: boolean }
   /** Last pure-text row written, so the settled answer is not duplicated. */
   lastText?: string
+  /** Codex subagent thread id; set only for Codex orchestrator children. */
+  rolloutThread?: string
 }
 
 /** The descriptor and catalog event types are declared by @deepseek-ai/dsh-subagent; this
@@ -89,10 +95,32 @@ function appendForeign(session: Session, type: string, data: Record<string, unkn
   ) => unknown)(type, data)
 }
 
+/** Options for {@link ExternalSubagentProjector}. */
+export interface ExternalSubagentProjectorOptions {
+  /**
+   * Codex rollout root (`CODEX_HOME/sessions`). Codex spawns subagents
+   * through its own orchestrator (`codex.subagent_activity` + `codex.wait`)
+   * and keeps each subagent thread as a rollout file named
+   * `…-<agentThreadId>.jsonl`; when this root is known the projector replays
+   * that file into the projected child.
+   */
+  readonly codexSessionsRoot?: string
+}
+
+/** Construction options of one projected Codex subagent activity call. */
+interface CodexActivitySpec {
+  readonly kind: string
+  readonly agentPath: string
+  readonly agentThreadId: string
+}
+
 /**
  * Create the read-only projection for one Session's external subagents.
+ * Claude legs report sidechain frames directly; Codex legs are projected
+ * from their orchestrator activity calls plus the rollout thread store.
  * @param ctx - Host context carrying the agent registry.
  * @param parentAgent - The federated Agent whose session parents the children.
+ * @param options - Source options; the Codex rollout root enables Codex.
  */
 export class ExternalSubagentProjector implements HarnessSidechainSink {
   private readonly children = new Map<string, ChildState>()
@@ -100,12 +128,30 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   constructor(
     private readonly ctx: Context,
     private readonly parentAgent: Agent,
+    private readonly options: ExternalSubagentProjectorOptions = {},
   ) {}
 
   opened(nativeId: string, name: string, argsText: string): void {
-    if (name !== 'Agent' || this.children.has(nativeId)) return
-    const spec = parseAgentArgs(argsText)
-    if (spec === undefined) return
+    if (this.children.has(nativeId)) return
+    if (name === 'Agent') {
+      const spec = parseAgentArgs(argsText)
+      if (spec === undefined) return
+      this.openChild(nativeId, spec)
+      return
+    }
+    // Codex orchestrator: the started notification names the subagent thread
+    // whose rollout file carries the transcript.
+    if (name === 'codex.subagent_activity') {
+      const activity = parseCodexActivity(argsText)
+      if (activity === undefined || activity.kind !== 'started') return
+      this.openChild(nativeId, {
+        label: activity.agentPath.split('/').filter(Boolean).at(-1) ?? activity.agentPath,
+        prompt: `Codex 子代理 ${activity.agentPath}（线程 ${activity.agentThreadId}）`,
+      }, activity.agentThreadId)
+    }
+  }
+
+  private openChild(nativeId: string, spec: ChildSpec, rolloutThread?: string): void {
     const state: ChildState = {
       spec,
       queue: [],
@@ -115,6 +161,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       accepting: true,
       stepOpen: false,
       failed: false,
+      ...(rolloutThread === undefined ? {} : { rolloutThread }),
     }
     this.children.set(nativeId, state)
     void this.createChild(nativeId, state)
@@ -137,7 +184,11 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     state.accepting = false
     // Settlement regularly races creation (the parent's Agent result can land
     // before the registry resolves the child), so the closing rows are stored
-    // and written by whichever of the two chains runs last.
+    // and written by whichever of the two chains runs last. Codex children
+    // defer entirely to turn end: their transcript is replayed from the
+    // rollout store, which is only complete once the orchestrator stops
+    // waiting on the subagent.
+    if (state.rolloutThread !== undefined) return
     state.final = { output, isError }
     state.chain = state.chain.then(() => this.finalize(state)).catch(() => {})
   }
@@ -156,8 +207,9 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
 
   /**
    * Finalize every child still open — the safety net for a turn that ended
-   * without its Agent calls settling (abort, provider failure). Children that
-   * never materialized are dropped.
+   * without its Agent calls settling (abort, provider failure), and the
+   * normal closing point for Codex children whose rollout replay waits for
+   * the orchestrator to stop. Children that never materialized are dropped.
    */
   dispose(): void {
     for (const state of this.children.values()) {
@@ -166,6 +218,11 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       state.chain = state.chain
         .then(async () => {
           if (state.session === undefined) return
+          if (state.rolloutThread !== undefined) {
+            await this.replayRollout(state)
+            this.closeStep(state)
+            return
+          }
           await this.drainQueue(state)
           this.writeAssistant(state, [{
             type: 'text',
@@ -195,8 +252,13 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       state.stepOpen = true
       this.openLog(state)
       await this.drainQueue(state)
-      // Settlement may have raced the whole creation: close the child now.
-      if (!state.accepting) await this.finalize(state)
+      // Creation may have raced settlement (claude) or the turn's end
+      // (codex): whichever chain runs last closes the child.
+      if (!state.accepting) {
+        if (state.rolloutThread !== undefined) await this.replayRollout(state)
+        else await this.finalize(state)
+        this.closeStep(state)
+      }
     } catch (error: unknown) {
       state.failed = true
       this.ctx.logger.warn(
@@ -335,6 +397,189 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     state.stepOpen = false
     session.append('step/end', { turn: 1, step: 1 })
   }
+
+  /**
+   * Replay one Codex subagent thread from its rollout file into the child.
+   * The rollout mixes forked parent history and Codex bookkeeping with the
+   * subagent's own turns; bookkeeping (environment snapshots, model switches,
+   * skill notices, lifecycle events, encrypted inter-agent payloads) is
+   * skipped, and the plaintext messages plus tool pairs are projected in
+   * order. A thread the store does not have (still unwritten, or a foreign
+   * home) yields nothing and the closing note marks the child instead.
+   * @param state - child carrying the Codex thread id.
+   */
+  private async replayRollout(state: ChildState): Promise<void> {
+    const root = this.options.codexSessionsRoot
+    const thread = state.rolloutThread
+    if (root === undefined || thread === undefined) return
+    const file = await findRolloutFile(root, thread)
+    if (file === undefined) {
+      this.writeAssistant(state, [{
+        type: 'text',
+        text: `（未在 Codex 线程存储中找到线程 ${thread} 的转录；此记录为只读投影的收尾标记。）`,
+      }])
+      return
+    }
+    for (const item of readRolloutItems(file)) {
+      if (state.frames >= MAX_FRAMES_PER_CHILD) break
+      if (item.kind === 'assistant') {
+        this.writeAssistant(state, [{ type: 'text', text: item.text }], item.model)
+      } else if (item.kind === 'user') {
+        state.frames += 1
+        state.session?.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: item.text }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      } else if (item.kind === 'developer') {
+        // The subagent's own charter rides a developer message; the forked
+        // parent history and Codex notices are skipped by the item filter.
+        state.frames += 1
+        state.session?.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: `[子代理指令] ${item.text}` }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      } else if (item.kind === 'tool-call') {
+        this.writeToolCall(state, item.callId, item.name, item.arguments)
+      } else if (item.kind === 'tool-result') {
+        this.writeToolResult(state, item.callId, item.text, false)
+      }
+    }
+  }
+}
+
+/** One projected item of a Codex rollout thread. */
+type RolloutItem =
+  | { readonly kind: 'assistant' | 'user' | 'developer'; readonly text: string; readonly model?: string }
+  | { readonly kind: 'tool-call'; readonly callId: string; readonly name: string; readonly arguments: string }
+  | { readonly kind: 'tool-result'; readonly callId: string; readonly text: string }
+
+/** Rollout message text the projection must not treat as conversation. */
+const ROLLOUT_NOISE = /<environment_context>|<model_switch>|<skills_instructions>|Current runtime context/u
+
+/** Content-piece types a rollout message carries its text in. */
+const ROLLOUT_TEXT_TYPES = new Set(['input_text', 'output_text', 'text'])
+
+/**
+ * Locate one subagent thread's rollout file under the sessions root.
+ * @param root - `CODEX_HOME/sessions` (date subdirectories below).
+ * @param threadId - the agentThreadId the orchestrator reported.
+ * @returns the file path, or undefined when the store has no such thread.
+ */
+async function findRolloutFile(root: string, threadId: string): Promise<string | undefined> {
+  const suffix = `-${threadId}.jsonl`
+  const matches: string[] = []
+  const walk = async (dir: string): Promise<void> => {
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else if (entry.isFile() && entry.name.endsWith(suffix)) matches.push(full)
+    }
+  }
+  await walk(root)
+  return matches.sort().at(-1)
+}
+
+/**
+ * Parse one rollout file into projectable items, in thread order.
+ * @param file - the `rollout-…-<threadId>.jsonl` path.
+ * @returns plaintext messages and tool pairs; bookkeeping is filtered.
+ */
+function readRolloutItems(file: string): RolloutItem[] {
+  const items: RolloutItem[] = []
+  let lines: string[]
+  try {
+    lines = readFileSync(file, 'utf8').split('\n')
+  } catch {
+    return items
+  }
+  const callNames = new Map<string, string>()
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    let record: unknown
+    try {
+      record = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const payload = objectOf(record)
+    if (payload === undefined || payload.type !== 'response_item') continue
+    const inner = objectOf(payload.payload)
+    if (inner === undefined) continue
+    if (inner.type === 'message') {
+      const role = inner.role
+      if (role !== 'assistant' && role !== 'user' && role !== 'developer') continue
+      const text = messageText(inner.content)
+      if (text === undefined || ROLLOUT_NOISE.test(text)) continue
+      if (role === 'assistant') {
+        const model = typeof inner.model === 'string' && inner.model !== '' ? inner.model : undefined
+        items.push({ kind: 'assistant', text, ...(model === undefined ? {} : { model }) })
+      } else {
+        items.push({ kind: role, text })
+      }
+    } else if (inner.type === 'function_call' || inner.type === 'custom_tool_call') {
+      const callId = typeof inner.call_id === 'string' ? inner.call_id : undefined
+      const name = typeof inner.name === 'string' ? inner.name : undefined
+      if (callId === undefined || name === undefined) continue
+      callNames.set(callId, name)
+      items.push({
+        kind: 'tool-call',
+        callId,
+        name,
+        arguments: typeof inner.arguments === 'string' ? inner.arguments : jsonValue(inner.input),
+      })
+    } else if (inner.type === 'function_call_output' || inner.type === 'custom_tool_call_output') {
+      const callId = typeof inner.call_id === 'string' ? inner.call_id : undefined
+      if (callId === undefined) continue
+      items.push({ kind: 'tool-result', callId, text: plaintextOf(inner.output) })
+    }
+  }
+  return items
+}
+
+/** Concatenate the text pieces of one rollout message payload. */
+function messageText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  const texts: string[] = []
+  for (const piece of content) {
+    const entry = objectOf(piece)
+    if (entry === undefined || !ROLLOUT_TEXT_TYPES.has(String(entry.type)) || typeof entry.text !== 'string') continue
+    if (entry.type === 'encrypted_content' as unknown as string) continue
+    texts.push(entry.text)
+  }
+  const joined = texts.join('\n').trim()
+  return joined === '' ? undefined : joined
+}
+
+/** Human text of one tool output payload, whatever shape the CLI wrote. */
+function plaintextOf(output: unknown): string {
+  if (typeof output === 'string') return output
+  const parsed = objectOf(output)
+  if (parsed !== undefined) {
+    if (typeof parsed.output === 'string') return parsed.output
+    if (typeof parsed.content === 'string') return parsed.content
+  }
+  return JSON.stringify(output) ?? ''
+}
+
+/** JSON text of one non-string tool-call input. */
+function jsonValue(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '{}'
+  } catch {
+    return '{}'
+  }
+}
+
+function objectOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
 }
 
 /** Read the delegation facts off one Agent call's arguments. */
@@ -350,6 +595,20 @@ function parseAgentArgs(argsText: string): ChildSpec | undefined {
       label: description ?? prompt.slice(0, 60),
       prompt,
     }
+  } catch {
+    return undefined
+  }
+}
+
+/** Read the activity facts off one Codex orchestrator call's arguments. */
+function parseCodexActivity(argsText: string): CodexActivitySpec | undefined {
+  try {
+    const parsed = JSON.parse(argsText) as Record<string, unknown>
+    const kind = typeof parsed.kind === 'string' ? parsed.kind : undefined
+    const agentPath = typeof parsed.agentPath === 'string' ? parsed.agentPath : undefined
+    const agentThreadId = typeof parsed.agentThreadId === 'string' ? parsed.agentThreadId : undefined
+    if (kind === undefined || agentPath === undefined || agentThreadId === undefined) return undefined
+    return { kind, agentPath, agentThreadId }
   } catch {
     return undefined
   }

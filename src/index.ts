@@ -13,7 +13,7 @@ import z from '@deepseek-ai/schemastery'
 import { HarnessCatalog } from './catalog.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
-import { CodexManagedProvider, codexProviderInfo, type CodexProviderConfig } from './providers/codex.ts'
+import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill } from './federated-mcp.ts'
@@ -434,6 +434,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     maxHistoryMessages: resolved.maxHistoryMessages,
     handoffMode: resolved.handoff.mode,
     handoffLimits: resolved.handoff.limits,
+    ...(codexEnabled ? { codexSessionsRoot: () => join(resolveCodexHome(resolved.codex.provider), 'sessions') } : {}),
     handoffLlm: () => {
       const snapshot = autoApproveStore.snapshot()
       if (snapshot?.provider === undefined || snapshot.model === undefined) return undefined

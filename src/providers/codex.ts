@@ -127,7 +127,7 @@ function spawnEnv(config: CodexProviderConfig): Record<string, string> {
 }
 
 /** The CODEX_HOME managed children read, resolved the same way spawnEnv sets it. */
-function resolveCodexHome(config: CodexProviderConfig): string {
+export function resolveCodexHome(config: CodexProviderConfig): string {
   return config.home ?? join(homedir(), '.codex')
 }
 
