@@ -279,6 +279,7 @@ export class FederatedHarnessRuntime extends Service {
                   parsed.resetModel ?? false,
                   parsed.effort,
                   parsed.resetEffort ?? false,
+                  { explicitMode: parsed.mode !== undefined },
                 )
             return { kind: 'success', text: this.describe(agent, state) }
           } catch (error: unknown) {
@@ -339,6 +340,14 @@ export class FederatedHarnessRuntime extends Service {
    * @param agent Exact Session owner.
    * @param harness DSH or one registered external Harness.
    * @param mode Default or plan collaboration mode.
+   * @param model Optional native model override.
+   * @param resetModel Drop the carried model when true.
+   * @param effort Optional native reasoning-effort override.
+   * @param resetEffort Drop the carried effort when true.
+   * @param options Selection provenance: `explicitMode` marks a mode the user
+   * named on this very selection — only that may update the remembered mode,
+   * so a mode a session merely inherited (the selector replays it on every
+   * model pick) never re-cements itself as the new-conversation default.
    * @returns Persisted sidecar state after the selection.
    */
   async select(
@@ -349,6 +358,7 @@ export class FederatedHarnessRuntime extends Service {
     resetModel = false,
     effort?: string,
     resetEffort = false,
+    options?: { readonly explicitMode?: boolean },
   ): Promise<FederatedSessionState> {
     if (harness !== 'dsh' && !this.providers.has(harness)) {
       throw new Error(`federated-harness: ${harness} is not enabled in this profile`)
@@ -356,8 +366,16 @@ export class FederatedHarnessRuntime extends Service {
     // Plan mode is an Agent-scoped service. The Host context owns this
     // router, while the selected Agent context owns the session controller.
     const planMode = agent.ctx.get('planMode')
+    // A deployment without the plan-mode plugin must not brick the switch to
+    // DSH: the selection lands with the default mode and the miss is named in
+    // the log. The remembered-mode rule below keeps this fallback from being
+    // re-recorded as a choice.
+    let selectedMode = mode
     if (harness === 'dsh' && mode === 'plan' && planMode === undefined) {
-      throw new Error('federated-harness: DSH plan mode requires @deepseek-ai/dsh-plan-mode')
+      selectedMode = 'default'
+      this.ctx.logger.warn(
+        'federated-harness: DSH plan mode requires @deepseek-ai/dsh-plan-mode, which this deployment does not load; selecting DSH with the default mode',
+      )
     }
     const current = await this.state.read(agent.session)
     const sameHarness = current.selected.harness === harness
@@ -375,14 +393,14 @@ export class FederatedHarnessRuntime extends Service {
         : effort ?? (sameHarness ? current.selected.effort : undefined)
     const selectedEffort = this.supportedEffort(harness, selectedModel, requestedEffort)
     const selected = current.selected.harness === harness
-      && current.selected.mode === mode
+      && current.selected.mode === selectedMode
       && current.selected.model === selectedModel
       && current.selected.effort === selectedEffort
       ? current
-      : await this.state.select(agent.session, harness, mode, selectedModel, selectedEffort)
-    this.recordLastSelection(selected.selected)
+      : await this.state.select(agent.session, harness, selectedMode, selectedModel, selectedEffort)
+    this.recordLastSelection(selected.selected, options?.explicitMode === true)
     if (harness === 'dsh' && planMode !== undefined) {
-      planMode.set(agent, mode === 'plan')
+      planMode.set(agent, selectedMode === 'plan')
     }
     return selected
   }
@@ -391,9 +409,15 @@ export class FederatedHarnessRuntime extends Service {
    * Persist the committed selection as the settings document's `lastSelection`,
    * so a new conversation preselects the Harness, mode, and model the user last
    * chose. Remembering is a settings toggle; a write failure must not fail the
-   * selection that already landed in the Session state.
+   * selection that already landed in the Session state. The mode is remembered
+   * only from selections that named it explicitly: the selector replays the
+   * session's current mode on every model and harness pick, so recording that
+   * replay would cement an inherited mode as the new-conversation default.
    */
-  private recordLastSelection(selected: FederatedSessionState['selected']): void {
+  private recordLastSelection(
+    selected: FederatedSessionState['selected'],
+    explicitMode: boolean,
+  ): void {
     const path = this.config.remoteSettingsPath
     try {
       const settings = readRemoteBridgeSettings(path)
@@ -402,7 +426,9 @@ export class FederatedHarnessRuntime extends Service {
         dshRemoteMode: settings.dshRemoteMode,
         lastSelection: {
           harness: selected.harness,
-          mode: selected.mode,
+          mode: explicitMode || settings.lastSelection === undefined
+            ? selected.mode
+            : settings.lastSelection.mode,
           ...(selected.model === undefined ? {} : { model: selected.model }),
           ...(selected.effort === undefined ? {} : { effort: selected.effort }),
         },

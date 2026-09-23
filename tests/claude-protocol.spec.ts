@@ -313,3 +313,62 @@ describe('assertClaudeResult', () => {
     } as never)).toThrow('tool failed; model stopped')
   })
 })
+
+describe('ClaudeMessageMapper sidechain frames', () => {
+  const sidechainAssistant = {
+    type: 'assistant',
+    session_id: 'claude-session',
+    uuid: 'side-1',
+    parent_tool_use_id: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+    message: {
+      model: 'deepseek-v4.1-flash',
+      content: [
+        { type: 'text', text: 'subagent progress note' },
+        { type: 'tool_use', id: 'side-tool-1', name: 'Read', input: { file_path: '/w/a.ts' } },
+      ],
+    },
+  } as never
+  const sidechainUser = {
+    type: 'user',
+    session_id: 'claude-session',
+    uuid: 'side-2',
+    parent_tool_use_id: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'side-tool-1', content: 'file body' }],
+    },
+  } as never
+
+  it('maps no chain events from subagent frames', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept(sidechainAssistant)).toEqual([])
+    expect(mapper.accept(sidechainUser)).toEqual([])
+  })
+
+  it('keeps the chain point and the main-chain mapping untouched', () => {
+    const mapper = new ClaudeMessageMapper()
+    mapper.accept(sidechainAssistant)
+    mapper.accept(sidechainUser)
+    const mainChain = mapper.accept({
+      type: 'user',
+      session_id: 'claude-session',
+      uuid: 'main-1',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+          content: 'subagent final answer',
+        }],
+      },
+    } as never)
+    expect(mainChain).toEqual([{
+      type: 'tool-completed',
+      id: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+      output: expect.stringContaining('subagent final answer'),
+      isError: false,
+    }])
+    expect(mapper.chainUuid).toBe('main-1')
+  })
+})

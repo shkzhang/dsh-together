@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { HarnessProvider } from '../src/contracts.ts'
+import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const contexts: Context[] = []
@@ -275,5 +276,38 @@ describe('live-feedback fixes', () => {
     expect(envelope.brief).toContain('earlier question')
     await rm(root, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
+  })
+})
+
+describe('selection remembering', () => {
+  it('falls back to the default mode when DSH plan mode is unavailable', async () => {
+    const { ctx, root } = await mountWithDefaultRoot()
+    const session = testSession(await newWorkspace(), 'fix-plan-fallback')
+    const agent = testAgent(ctx, session)
+    // No planMode service is mounted in this context.
+    const state = await ctx.federatedHarness.select(agent, 'dsh', 'plan')
+    expect(state.selected).toMatchObject({ harness: 'dsh', mode: 'default' })
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('remembers an explicitly chosen mode but keeps an inherited one', async () => {
+    const { ctx, root } = await mountWithDefaultRoot()
+    const { wf } = { wf: (await import('node:fs/promises')).writeFile }
+    const settingsPath = join(root, 'settings.json')
+    await wf(settingsPath, JSON.stringify({
+      lastSelection: { harness: 'claude', mode: 'default', model: 'deepseek-v4.1-flash' },
+    }), 'utf8')
+    const session = testSession(await newWorkspace(), 'fix-mode-memory')
+    const agent = testAgent(ctx, session)
+    // The selector replays the session's inherited mode on every model pick:
+    // that replay must not re-cement plan as the remembered default.
+    await ctx.federatedHarness.select(agent, 'codex', 'plan', 'gpt-5.6-luna')
+    const stored = readRemoteBridgeSettings(settingsPath)
+    expect(stored.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
+    // An explicit mode choice is the only one that updates the memory.
+    await ctx.federatedHarness.select(agent, 'codex', 'plan', 'gpt-5.6-luna', false, undefined, false, { explicitMode: true })
+    const updated = readRemoteBridgeSettings(settingsPath)
+    expect((updated.lastSelection as { mode: string }).mode).toBe('plan')
+    await rm(root, { recursive: true, force: true })
   })
 })

@@ -116,11 +116,21 @@ export class ClaudeMessageMapper {
     if ('session_id' in message && typeof message.session_id === 'string') {
       this.sessionIdValue = message.session_id
     }
+    // Subagent frames belong to the product's internal sidechain: their tool
+    // calls and results name ids this turn never opened, so mapping them would
+    // both leak the subagent transcript into the model surface and read as
+    // "the product moved on" — the evidence that made the stall detector kill
+    // legitimately running subagent calls after the 120s threshold. The turn
+    // itself is waiting on exactly that call, so the frames carry nothing for
+    // DSH; the Agent call settles when its own main-chain result arrives.
+    if (typeof (message as { parent_tool_use_id?: unknown }).parent_tool_use_id === 'string'
+      && (message as { parent_tool_use_id?: unknown }).parent_tool_use_id !== '') {
+      return []
+    }
     if ((message.type === 'assistant' || message.type === 'user')
-      && (message.parent_tool_use_id ?? null) === null
       && typeof message.uuid === 'string' && message.uuid.length > 0) {
-      // Subagent frames belong to a sidechain, and partial stream events are
-      // not chain entries, so only settled main-thread messages move the point.
+      // Partial stream events are not chain entries, so only settled
+      // main-thread messages move the point.
       this.chainUuidValue = message.uuid
     }
     if (message.type === 'system' && message.subtype === 'init') {

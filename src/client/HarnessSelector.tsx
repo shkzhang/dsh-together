@@ -190,6 +190,10 @@ export function HarnessSelector(
   })
   const activeHarness = shown.harness
   const activeMode = shown.mode
+  // A mode the user previewed in THIS interaction is an explicit choice and
+  // rides the commit command; anything else stays unnamed, so the server keeps
+  // the session's mode instead of re-cementing an inherited one as remembered.
+  const explicitModeArg = previewMode === undefined ? '' : ` ${previewMode}`
   const previewing = seatPreviewing(selected, shown)
 
   const external = activeHarness === 'dsh'
@@ -385,7 +389,7 @@ export function HarnessSelector(
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
             }))
           }
-          if (!await command(`/harness dsh ${activeMode}`)) throw new Error(t('error.select'))
+          if (!await command(`/harness dsh${explicitModeArg}`)) throw new Error(t('error.select'))
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -396,7 +400,9 @@ export function HarnessSelector(
     }
     void (async () => {
       const suffix = effort === undefined ? '' : ` ${effort}`
-      await run(`/harness ${activeHarness} ${activeMode} ${model.id}${suffix}`)
+      // An unpreviewed mode stays unnamed: the server keeps the session's mode,
+      // and the remembered default stops tracking a mode the user never chose.
+      await run(`/harness ${activeHarness}${explicitModeArg} ${model.id}${suffix}`)
     })()
   }
 
@@ -411,7 +417,7 @@ export function HarnessSelector(
           if (group !== undefined) {
             assertSelectionOk(await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort }))
           }
-          await command(`/harness dsh ${activeMode}`)
+          await command(`/harness dsh${explicitModeArg}`)
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -420,7 +426,7 @@ export function HarnessSelector(
       })()
       return
     }
-    void run(`/harness ${activeHarness} ${activeMode} ${model.id} ${effort}`)
+    void run(`/harness ${activeHarness}${explicitModeArg} ${model.id} ${effort}`)
   }
 
   const status = catalog?.status
