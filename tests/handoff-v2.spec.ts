@@ -267,3 +267,32 @@ describe('attachment-aware transcript', () => {
     expect(without).not.toContain('/tmp/exported')
   })
 })
+
+describe('transcript tool results', () => {
+  it('renders tool results into the export instead of dropping them', () => {
+    const session = testSession('/tmp/federated-workspace', 'handoff-tool-results')
+    session.append('user/message', user('run the checks'), { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      turn: 1, step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: 't1' as never, name: 'bash', arguments: '{"command":"ls"}' }],
+        source: { provider: 'dsh', model: 'fake' },
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/result', {
+      turn: 1, step: 1,
+      message: createUserMessage({
+        content: [{
+          type: 'tool-result',
+          toolCallId: 't1' as never,
+          content: [{ type: 'text', text: '7 dirs, 26 files' }],
+        }],
+        source: { kind: 'tool', callId: 't1' as never },
+      }),
+    }, { surfaceOp: 'append' })
+    const text = renderTranscript(session)
+    expect(text).toContain('[tool-call bash]')
+    expect(text).toContain('[tool-result')
+    expect(text).toContain('7 dirs, 26 files')
+  })
+})

@@ -64,6 +64,13 @@ const DIGEST_ASSISTANT_CAP_CHARS = 4_000
 /** Per-request item cap inside the transcript renderer, one line each. */
 const TRANSCRIPT_TOOL_LINE_CAP_CHARS = 400
 /**
+ * Per-result cap inside the transcript renderer. Tool outputs are what tell
+ * the next harness what a command returned or what a write changed — the
+ * calls alone do not — but an unbounded output would eat the tail cap, so
+ * every result is trimmed to a reviewable slice.
+ */
+const TRANSCRIPT_TOOL_RESULT_CAP_CHARS = 600
+/**
  * Head cap of the system prompt inside the transcript export. The DSH system
  * message is mostly DSH-own tool instructions the target harness cannot use,
  * but the persona fragment tells it how this conversation was being run, so a
@@ -154,6 +161,20 @@ function messageText(
     if (block.type === 'text') parts.push(block.text)
     else if (block.type === 'tool-call') {
       parts.push(`[tool-call ${block.name}] ${block.arguments.slice(0, TRANSCRIPT_TOOL_LINE_CAP_CHARS)}`)
+    } else if (block.type === 'tool-result') {
+      // The result is the half that tells the next harness what a command
+      // returned or what a write changed; drop it and the handoff reads as
+      // intentions without outcomes. Trimmed per block, like the calls.
+      const pieces = Array.isArray(block.content) ? block.content : []
+      const text = pieces
+        .map(piece => typeof piece === 'object' && piece !== null && 'text' in piece
+          && typeof (piece as { text: unknown }).text === 'string'
+          ? (piece as { text: string }).text
+          : '')
+        .filter(text => text !== '')
+        .join('\n')
+        .trim()
+      parts.push(`[tool-result ${String(block.toolCallId)}] ${text === '' ? '(empty result)' : text.slice(0, TRANSCRIPT_TOOL_RESULT_CAP_CHARS)}`)
     } else if (block.type === 'image') {
       const path = attachmentPaths?.get(String(block.attachment.attachmentId))
       parts.push(path === undefined ? IMAGE_MARKER : `[image attachment: ${path}]`)

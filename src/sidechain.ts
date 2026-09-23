@@ -89,6 +89,10 @@ interface ChildState {
   lastText?: string
   /** Codex subagent thread id; set only for Codex orchestrator children. */
   rolloutThread?: string
+  /** Whether the turn's dispose pass has run (its replay is then due). */
+  disposeRequested?: boolean
+  /** Whether the child's step is durably closed. */
+  closed?: boolean
 }
 
 /** The descriptor and catalog event types are declared by @deepseek-ai/dsh-subagent; this
@@ -199,7 +203,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
 
   /** Write the closing rows for a settled child: queued frames, the answer, step end. */
   private async finalize(state: ChildState): Promise<void> {
-    if (state.session === undefined || state.stepOpen === false) return
+    if (state.session === undefined || state.closed) return
     await this.drainQueue(state)
     const final = state.final
     if (final !== undefined && !final.isError && final.output.trim() !== ''
@@ -219,25 +223,23 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
    */
   dispose(): void {
     for (const state of this.children.values()) {
+      state.disposeRequested = true
       if (!state.accepting) {
         // A deferred Codex child: settlement skipped its closing rows and
         // left them to this pass — the rollout is complete only now.
-        if (state.rolloutThread === undefined || !state.stepOpen) continue
+        if (state.rolloutThread === undefined || state.closed || !state.stepOpen) continue
         state.chain = state.chain
           .then(async () => {
             if (state.session === undefined) return
-            try {
-              await this.replayRollout(state)
-            } catch (error: unknown) {
-              this.ctx.logger.warn(
-                'federated-harness: could not replay the Codex subagent thread %s: %s',
-                state.rolloutThread ?? '',
-                error instanceof Error ? error.message : String(error),
-              )
-            }
-            this.closeStep(state)
+            await this.replayAndClose(state)
           })
-          .catch(() => {})
+          .catch((error: unknown) => {
+            this.ctx.logger.warn(
+              'federated-harness: could not replay the Codex subagent thread %s: %s',
+              state.rolloutThread ?? '',
+              error instanceof Error ? error.message : String(error),
+            )
+          })
         continue
       }
       state.accepting = false
@@ -245,8 +247,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
         .then(async () => {
           if (state.session === undefined) return
           if (state.rolloutThread !== undefined) {
-            await this.replayRollout(state)
-            this.closeStep(state)
+            await this.replayAndClose(state)
             return
           }
           await this.drainQueue(state)
@@ -279,11 +280,14 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       this.openLog(state)
       await this.drainQueue(state)
       // Creation may have raced settlement (claude) or the turn's end
-      // (codex): whichever chain runs last closes the child.
-      if (!state.accepting) {
-        if (state.rolloutThread !== undefined) await this.replayRollout(state)
-        else await this.finalize(state)
-        this.closeStep(state)
+      // (codex): whichever chain runs last closes the child. A Codex child
+      // closed here would replay a rollout the subagent is still writing, so
+      // it only closes once dispose has been through.
+      if (!state.accepting && state.rolloutThread === undefined) {
+        await this.finalize(state)
+      }
+      if (state.disposeRequested && state.rolloutThread !== undefined && !state.closed) {
+        await this.replayAndClose(state)
       }
     } catch (error: unknown) {
       state.failed = true
@@ -293,6 +297,20 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
         error instanceof Error ? error.message : String(error),
       )
     }
+  }
+
+  /** Replay the Codex rollout thread and close the child's step. */
+  private async replayAndClose(state: ChildState): Promise<void> {
+    try {
+      await this.replayRollout(state)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        'federated-harness: could not replay the Codex subagent thread %s: %s',
+        state.rolloutThread ?? '',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    this.closeStep(state)
   }
 
   /** Open the child's durable log: turn framing, the delegation prompt, and the two identity rows. */
@@ -421,6 +439,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     const session = state.session
     if (session === undefined || !state.stepOpen) return
     state.stepOpen = false
+    state.closed = true
     session.append('step/end', { turn: 1, step: 1 })
   }
 

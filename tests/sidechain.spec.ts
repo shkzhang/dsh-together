@@ -336,3 +336,36 @@ describe('deferred Codex children close at dispose', () => {
     expect(charter.data.content[0]?.text).toContain('子代理指令')
   })
 })
+
+describe('codex settled-before-creation race', () => {
+  it('still replays the rollout at dispose after settling during creation', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const root = await mkdtemp(join(tmpdir(), 'fh-codex-race2-'))
+    const dayDir = join(root, '2026', '09', '23')
+    await mkdir(dayDir, { recursive: true })
+    await writeFile(join(dayDir, `rollout-2026-09-23T13-21-45-${THREAD}.jsonl`), ROLLOUT_FIXTURE, 'utf8')
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    sink.opened('codex-call-race', 'codex.subagent_activity', JSON.stringify({
+      kind: 'started', agentPath: '/root/folder_inventory', agentThreadId: THREAD,
+    }))
+    const child = releaseChildStatic(release)
+    // The started notification settles while the registry create is still in
+    // flight (deferral), and dispose runs at turn end afterwards.
+    sink.settled('codex-call-race', '', false)
+    sink.dispose()
+    await waitFor(() => child.snapshotEvents().at(-1)?.type === 'step/end')
+    const rows = child.snapshotEvents().map(event => event.type)
+    expect(rows).toEqual([
+      'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
+      'user/message', 'assistant/message', 'step/end',
+    ])
+  })
+})
