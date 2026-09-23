@@ -169,6 +169,52 @@ export interface HarnessToolCompletedEvent {
   readonly meta?: Record<string, unknown>
 }
 
+/**
+ * One normalized fact from inside a running external subagent. Assistant
+ * frames carry the subagent's own content blocks (prose, reasoning, tool
+ * calls — the shared block vocabulary); result frames settle those calls.
+ */
+export type HarnessSidechainFrame =
+  | {
+    readonly kind: 'assistant'
+    readonly blocks: readonly ContentBlock[]
+    readonly model?: string
+  }
+  | {
+    readonly kind: 'tool-result'
+    /** The subagent-internal tool call id this result settles. */
+    readonly id: string
+    readonly output: string
+    readonly isError: boolean
+  }
+
+/** A sidechain fact of the external subagent spawned by one Agent tool call. */
+export interface HarnessSidechainEvent {
+  readonly type: 'sidechain'
+  /** Native id of the Agent call whose subagent reported this frame. */
+  readonly parent: string
+  readonly frame: HarnessSidechainFrame
+}
+
+/** Consumer of one external subagent's sidechain activity. */
+export interface HarnessSidechainSink {
+  /**
+   * A native tool call opened. Only `Agent` calls spawn sidechains; the sink
+   * filters by its own vocabulary.
+   * @param nativeId - native id of the opened call.
+   * @param name - card-facing call name.
+   * @param argsText - JSON text of the call arguments.
+   */
+  opened(nativeId: string, name: string, argsText: string): void
+  /** One sidechain frame arrived for a call the sink tracks. */
+  frame(event: HarnessSidechainEvent): void
+  /**
+   * A native call settled with its complete result.
+   * @param output - result text as it landed on the parent transcript.
+   */
+  settled(nativeId: string, output: string, isError: boolean): void
+}
+
 /** Informational provider state retained only by the active turn driver. */
 export interface HarnessStatusEvent {
   readonly type: 'status'
@@ -219,6 +265,7 @@ export type HarnessEvent =
   | HarnessToolArgsDeltaEvent
   | HarnessToolStartedEvent
   | HarnessToolCompletedEvent
+  | HarnessSidechainEvent
   | HarnessStatusEvent
   | HarnessModelRetryEvent
 

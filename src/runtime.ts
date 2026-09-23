@@ -46,6 +46,7 @@ import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
+import { ExternalSubagentProjector } from './sidechain.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
   type HarnessPermission, type ServiceLookup,
@@ -756,6 +757,9 @@ export class FederatedHarnessRuntime extends Service {
       })
       handoff = { ...handoff, steps: handoff.steps + 1 }
     }
+    // The external leg's own subagents project read-only into DSH's subagent
+    // tree; the sink finalizes children the turn leaves unsettled.
+    const sidechainSink = new ExternalSubagentProjector(this.ctx, payload.agent)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -768,6 +772,7 @@ export class FederatedHarnessRuntime extends Service {
       {
         emitFrame,
         nextRevision,
+        sidechain: sidechainSink,
         // The client classifies a mid-turn `user/message` as steering only when
         // the durable log claims it for the running turn — an inbox splice
         // without the `canceled` outcome. Log that claim here, at the live
@@ -883,8 +888,9 @@ export class FederatedHarnessRuntime extends Service {
       this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
       this.turnAgents.delete(String(payload.agent.session.id))
-    }
-  }
+      // Close out subagent children the turn leaves unsettled (abort, failure).
+      sidechainSink.dispose()
+    }  }
 
   /**
    * The user-configured system-prompt fragment, when the settings document

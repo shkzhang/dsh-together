@@ -339,10 +339,25 @@ describe('ClaudeMessageMapper sidechain frames', () => {
     },
   } as never
 
-  it('maps no chain events from subagent frames', () => {
+  it('maps subagent frames to sidechain events, never chain events', () => {
     const mapper = new ClaudeMessageMapper()
-    expect(mapper.accept(sidechainAssistant)).toEqual([])
-    expect(mapper.accept(sidechainUser)).toEqual([])
+    expect(mapper.accept(sidechainAssistant)).toEqual([{
+      type: 'sidechain',
+      parent: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+      frame: {
+        kind: 'assistant',
+        blocks: [
+          { type: 'text', text: 'subagent progress note' },
+          { type: 'tool-call', id: 'side-tool-1', name: 'Read', arguments: JSON.stringify({ file_path: '/w/a.ts' }, null, 2) },
+        ],
+        model: 'deepseek-v4.1-flash',
+      },
+    }])
+    expect(mapper.accept(sidechainUser)).toEqual([{
+      type: 'sidechain',
+      parent: 'call_00_pcRNZLkb7vgQ8p7w6yof9806',
+      frame: { kind: 'tool-result', id: 'side-tool-1', output: 'file body', isError: false },
+    }])
   })
 
   it('keeps the chain point and the main-chain mapping untouched', () => {

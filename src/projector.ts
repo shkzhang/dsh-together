@@ -18,6 +18,7 @@ import type {
   HarnessAssistantEvent,
   HarnessEvent,
   HarnessModelRetryEvent,
+  HarnessSidechainSink,
   HarnessToolArgsDeltaEvent,
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
@@ -71,6 +72,14 @@ export interface DshTurnProjectorOptions {
    * projector opts in; an ordinary product turn keeps the text requirement.
    */
   readonly toolOnlyFinish?: boolean
+  /**
+   * Receive external-subagent activity: Agent tool calls opening and settling,
+   * and the sidechain frames their subagents report. Sidechain frames never
+   * join the parent transcript and never count as move-on evidence — the
+   * product is waiting on exactly that call — so the sink is their only
+   * consumer.
+   */
+  readonly sidechain?: HarnessSidechainSink
 }
 
 function json(value: unknown): string {
@@ -448,10 +457,11 @@ export class DshTurnProjector {
    */
   private withhold(event: HarnessEvent): boolean {
     if (this.tools.size === 0) return false
-    // Live fragments, status, and retry rows never join the model surface, so
-    // they keep the order the product reported them in.
+    // Live fragments, status, retry rows, and sidechain frames never join the
+    // model surface, so they keep the order the product reported them in.
     if (event.type === 'assistant-delta' || event.type === 'tool-args-delta'
-      || event.type === 'status' || event.type === 'model-retry') return false
+      || event.type === 'status' || event.type === 'model-retry'
+      || event.type === 'sidechain') return false
     // A product that keeps reporting while a call stays unanswered has moved on
     // past it; that is what a dropped result looks like, and it is what lets the
     // call be released instead of holding the rest of the turn back forever.
@@ -490,6 +500,9 @@ export class DshTurnProjector {
         return
       case 'tool-completed':
         this.toolCompleted(event)
+        return
+      case 'sidechain':
+        this.options.sidechain?.frame(event)
         return
       case 'status':
         return
@@ -741,6 +754,7 @@ export class DshTurnProjector {
       callSeq: call.seq,
       openedAt: Date.now(),
     })
+    this.options.sidechain?.opened(event.id, event.name, argumentsText)
   }
 
   private toolCompleted(event: HarnessToolCompletedEvent): void {
@@ -779,5 +793,6 @@ export class DshTurnProjector {
       ...(event.isError ? { error: { name: 'ExternalHarnessToolError', code: 'EXTERNAL_TOOL_FAILED' } } : {}),
       ...(event.meta === undefined ? {} : { meta: event.meta as JsonValue }),
     }, { surfaceOp: 'append', sourceEventSeqs: [tool.callSeq] })
+    this.options.sidechain?.settled(event.id, event.output, event.isError)
   }
 }
