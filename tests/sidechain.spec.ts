@@ -17,6 +17,15 @@ import { testSession } from './harness.ts'
 
 const PARENT_NATIVE_ID = 'call_00_pcRNZLkb7vgQ8p7w6yof9806'
 
+const THREAD = '01a0cc88-53a5-78e0-b31a-cf5430f5a1c0'
+const ROLLOUT_FIXTURE = [
+  JSON.stringify({ type: 'session_meta', payload: { id: THREAD, cwd: '/w' } }),
+  JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'You are an agent in a team of agents collaborating to complete a task.' }] } }),
+  JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '顶层清单已复核，与主代理一致。' }] } }),
+  JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', last_agent_message: '顶层清单已复核。' } }),
+].join('\n')
+
+
 interface CreatedRequest {
   readonly sessionId: ReturnType<typeof SessionId>
   readonly parentAgent?: Agent
@@ -291,3 +300,39 @@ async function waitFor(probe: () => boolean, timeoutMs = 2_000): Promise<void> {
     await new Promise(resolve => { setTimeout(resolve, 20) })
   }
 }
+
+describe('deferred Codex children close at dispose', () => {
+  it('replays a settled-deferred child that dispose would previously skip', async () => {
+    const created: CreatedRequest[] = []
+    let release: ((agent: Agent) => void) | undefined
+    const root = await mkdtemp(join(tmpdir(), 'fh-codex-defer-'))
+    const dayDir = join(root, '2026', '09', '23')
+    await mkdir(dayDir, { recursive: true })
+    await writeFile(join(dayDir, `rollout-2026-09-23T13-08-36-${THREAD}.jsonl`), ROLLOUT_FIXTURE, 'utf8')
+    const registry = {
+      create: async (request: CreatedRequest) => {
+        created.push(request)
+        const agent = await new Promise<Agent>((resolve) => { release = resolve })
+        return { agent }
+      },
+    }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    sink.opened('codex-call-start', 'codex.subagent_activity', JSON.stringify({
+      kind: 'started', agentPath: '/root/quick_inventory', agentThreadId: THREAD,
+    }))
+    const child = releaseChildStatic(release)
+    // The started notification settles immediately (accepting=false, deferred).
+    sink.settled('codex-call-start', '', false)
+    sink.dispose()
+    await waitFor(() => child.snapshotEvents().at(-1)?.type === 'step/end')
+    const rows = child.snapshotEvents().map(event => event.type)
+    expect(rows).toEqual([
+      'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
+      'user/message', 'assistant/message', 'step/end',
+    ])
+    const charter = child.snapshotEvents().filter(e => e.type === 'user/message').at(-1) as unknown as {
+      data: { content: { text: string }[] }
+    }
+    expect(charter.data.content[0]?.text).toContain('子代理指令')
+  })
+})

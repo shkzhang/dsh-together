@@ -41,6 +41,10 @@ const MAX_FRAMES_PER_CHILD = 500
  * transcript is a review surface, not a data dump. */
 const MAX_RESULT_ROW_CHARS = 2_000
 
+/** Display cap of the subagent charter row; multi-agent charters embed pages
+ * of orchestrator usage guidance that would bury the work below them. */
+const MAX_CHARTER_ROW_CHARS = 600
+
 /** Structural face of the host agent registry this projector creates children through. */
 interface AgentRegistryFace {
   create?(options: {
@@ -206,14 +210,36 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   }
 
   /**
-   * Finalize every child still open — the safety net for a turn that ended
-   * without its Agent calls settling (abort, provider failure), and the
-   * normal closing point for Codex children whose rollout replay waits for
-   * the orchestrator to stop. Children that never materialized are dropped.
+   * Close every projected child at turn end. Two kinds arrive here:
+   * children still accepting (claude legs that never settled — the safety
+   * net for aborts and provider failures), and Codex children that deferred
+   * at settlement (`accepting` already false) and wait for their rollout
+   * replay now that the orchestrator has stopped. Children that never
+   * materialized are dropped.
    */
   dispose(): void {
     for (const state of this.children.values()) {
-      if (!state.accepting) continue
+      if (!state.accepting) {
+        // A deferred Codex child: settlement skipped its closing rows and
+        // left them to this pass — the rollout is complete only now.
+        if (state.rolloutThread === undefined || !state.stepOpen) continue
+        state.chain = state.chain
+          .then(async () => {
+            if (state.session === undefined) return
+            try {
+              await this.replayRollout(state)
+            } catch (error: unknown) {
+              this.ctx.logger.warn(
+                'federated-harness: could not replay the Codex subagent thread %s: %s',
+                state.rolloutThread ?? '',
+                error instanceof Error ? error.message : String(error),
+              )
+            }
+            this.closeStep(state)
+          })
+          .catch(() => {})
+        continue
+      }
       state.accepting = false
       state.chain = state.chain
         .then(async () => {
@@ -433,9 +459,14 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       } else if (item.kind === 'developer') {
         // The subagent's own charter rides a developer message; the forked
         // parent history and Codex notices are skipped by the item filter.
+        // Multi-agent charters embed pages of orchestrator usage guidance —
+        // cap them so the work below stays visible.
+        const text = item.text.length > MAX_CHARTER_ROW_CHARS
+          ? `${item.text.slice(0, MAX_CHARTER_ROW_CHARS)}… [charter truncated]`
+          : item.text
         state.frames += 1
         state.session?.append('user/message', createUserMessage({
-          content: [{ type: 'text', text: `[子代理指令] ${item.text}` }],
+          content: [{ type: 'text', text: `[子代理指令] ${text}` }],
           source: { kind: 'user' },
         }), { surfaceOp: 'append' })
       } else if (item.kind === 'tool-call') {
