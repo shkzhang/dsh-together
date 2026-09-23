@@ -387,3 +387,44 @@ describe('ClaudeMessageMapper sidechain frames', () => {
     expect(mapper.chainUuid).toBe('main-1')
   })
 })
+
+describe('Agent result envelope unwrapping', () => {
+  const agentResult = (toolUseResult: unknown) => {
+    const mapper = new ClaudeMessageMapper()
+    return mapper.accept({
+      type: 'user',
+      session_id: 'claude-session',
+      uuid: 'main-9',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call_agent_1', content: [{ type: 'text', text: 'x' }] }],
+      },
+      tool_use_result: toolUseResult,
+    } as never)
+  }
+
+  it('unwraps the subagent answer from the Agent result envelope', () => {
+    const events = agentResult({
+      status: 'completed',
+      prompt: 'echo of the delegation prompt',
+      agentId: 'a3e3080ee186e0387',
+      agentType: 'Explore',
+      content: [{ type: 'text', text: '任务1完成：顶层共 33 个条目。' }],
+      usage: { input_tokens: 1343 },
+    })
+    expect(events).toEqual([{
+      type: 'tool-completed',
+      id: 'call_agent_1',
+      output: '任务1完成：顶层共 33 个条目。',
+      isError: false,
+    }])
+  })
+
+  it('keeps the raw mirror for other tools and for envelopes without text', () => {
+    const bash = agentResult({ stdout: 'file list', interrupted: false })
+    expect(bash[0]).toMatchObject({ output: JSON.stringify({ stdout: 'file list', interrupted: false }, null, 2) })
+    const empty = agentResult({ status: 'completed', content: [] })
+    expect(JSON.parse((empty[0] as { output: string }).output)).toMatchObject({ status: 'completed' })
+  })
+})

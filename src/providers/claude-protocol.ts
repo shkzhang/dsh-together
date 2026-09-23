@@ -36,6 +36,34 @@ function contentText(value: unknown): string {
   return output.join('\n')
 }
 
+
+/**
+ * Extract the subagent's own answer from one Agent tool result envelope.
+ * @param output - the raw mirrored result JSON.
+ * @returns the joined answer text when the envelope shape matches, otherwise
+ * undefined (the caller keeps the raw output).
+ */
+function subagentAnswerOf(output: string): string | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return undefined
+  }
+  const envelope = object(parsed)
+  if (envelope === undefined || typeof envelope.status !== 'string' || !Array.isArray(envelope.content)) {
+    return undefined
+  }
+  const texts: string[] = []
+  for (const block of envelope.content) {
+    const entry = object(block)
+    if (entry !== undefined && entry.type === 'text' && typeof entry.text === 'string' && entry.text.trim() !== '') {
+      texts.push(entry.text)
+    }
+  }
+  return texts.length > 0 ? texts.join('\n\n') : undefined
+}
+
 function usage(message: SDKResultMessage): TokenUsage | undefined {
   if (message.subtype !== 'success') return
   const value = message.usage as unknown as JsonObject
@@ -262,12 +290,18 @@ export class ClaudeMessageMapper {
     for (const raw of content) {
       const block = object(raw)
       if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
+      // The CLI mirrors the tool's structured result verbatim; for the Agent
+      // tool that envelope wraps the subagent's own answer in bookkeeping
+      // (status, prompt echo, agent id, usage, tool statistics). The answer is
+      // what this row means, so that one envelope shape is unwrapped and every
+      // other tool keeps the raw mirror.
+      const output = message.tool_use_result === undefined
+        ? contentText(block.content)
+        : json(message.tool_use_result)
       events.push({
         type: 'tool-completed',
         id: block.tool_use_id,
-        output: message.tool_use_result === undefined
-          ? contentText(block.content)
-          : json(message.tool_use_result),
+        output: subagentAnswerOf(output) ?? output,
         isError: block.is_error === true,
       })
     }
