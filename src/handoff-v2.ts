@@ -354,7 +354,10 @@ export function createHandoffEnvelope(input: {
     dshSessionId: String(input.session.id),
     cwd: input.session.header.cwd ?? '',
     route: {
-      from: input.state.selected.previousHarness ?? 'dsh',
+      // The harness that ACTUALLY produced the latest content — the run record,
+      // not the selection bookkeeping (previousHarness trails the remembered
+      // seed and can name a leg this conversation never ran).
+      from: input.state.lastRunHarness ?? 'dsh',
       to: input.target,
       mode: input.state.selected.mode,
     },

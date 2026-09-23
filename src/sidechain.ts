@@ -32,6 +32,11 @@ import { streamForContent } from './projector.ts'
 /** Agent calls whose sidechain projection stops accepting frames after this many rows. */
 const MAX_FRAMES_PER_CHILD = 500
 
+/** Display cap of one projected tool-result row. The CLI's raw result payloads
+ * (usage statistics, full tool-output echoes) run to kilobytes, and the child
+ * transcript is a review surface, not a data dump. */
+const MAX_RESULT_ROW_CHARS = 2_000
+
 /** Structural face of the host agent registry this projector creates children through. */
 interface AgentRegistryFace {
   create?(options: {
@@ -295,7 +300,9 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       step: 1,
       message: createToolResultMessage({
         callId: ToolCallId(`federated-side:${nativeId}`),
-        content: [{ type: 'text' as const, text: output }],
+        content: [{ type: 'text' as const, text: output.length > MAX_RESULT_ROW_CHARS
+          ? `${output.slice(0, MAX_RESULT_ROW_CHARS)}… [projected sidechain result truncated]`
+          : output }],
         isError,
       }),
     }, { surfaceOp: 'append', ...(callSeq === undefined ? {} : { sourceEventSeqs: [callSeq] }) })

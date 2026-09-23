@@ -331,7 +331,10 @@ export class FederatedStateStore {
         // harness whose native session last served the conversation needs no
         // handoff either — its binding is still current, so the product thread
         // simply resumes. (A DSH-served turn ends that currency; the runtime
-        // drops `lastRunHarness` there.)
+        // drops `lastRunHarness` there.) The flag stays truthful to the run
+        // record: a route change FROM a never-run harness still reads as a
+        // change, because what decides the actual handoff is the target's
+        // binding, not this flag.
         ...(routeChanged
           ? { handoffRequired: current.lastRunHarness !== harness }
           : {}),

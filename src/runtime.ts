@@ -1245,7 +1245,6 @@ export class FederatedHarnessRuntime extends Service {
     return { envelope, prompt, steps }
   }
 
-
   /**
    * Export the newest conversation images into the handoff directory so the
    * target harness can open the files its request depends on. Reading goes
