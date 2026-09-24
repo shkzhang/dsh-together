@@ -22,7 +22,7 @@ function messageShape(session: Session) {
   return session.deriveMessages().map(message => ({
     role: message.role,
     calls: message.content.flatMap(block => block.type === 'tool-call' ? [String(block.id)] : []),
-    results: message.content.flatMap(block => block.type === 'tool-result' ? [String(block.toolCallId)] : []),
+    results: message.role === 'tool' ? [String(message.toolCallId)] : [],
   }))
 }
 
@@ -113,7 +113,7 @@ describe('DshTurnProjector', () => {
     expect(result?.type === 'tool/result' ? result.data.meta : undefined)
       .toEqual({ federatedHarness: { harness: 'codex' } })
     expect(session.deriveMessages().map(message => message.role)).toEqual([
-      'user', 'assistant', 'user', 'assistant',
+      'user', 'assistant', 'tool', 'assistant',
     ])
 
     const replay = Session.create(SessionId('projector-replay'), events)
@@ -192,9 +192,8 @@ describe('DshTurnProjector', () => {
     projector.fail(new Error('native process exited'))
 
     const result = session.snapshotEvents().find(event => event.type === 'tool/result')
-    const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
-    expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
-    expect(block?.type === 'tool-result' ? block.content : undefined)
+    expect(result?.type === 'tool/result' ? result.data.message.isError : undefined).toBe(true)
+    expect(result?.type === 'tool/result' ? result.data.message.content : undefined)
       .toEqual([{ type: 'text', text: expect.stringContaining('native process exited') }])
     expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
   })
@@ -243,9 +242,9 @@ describe('DshTurnProjector', () => {
     expect(shape).toEqual([
       { role: 'user', calls: [], results: [] },
       { role: 'assistant', calls: ['codex:exec-b'], results: [] },
-      { role: 'user', calls: [], results: ['codex:exec-b'] },
+      { role: 'tool', calls: [], results: ['codex:exec-b'] },
       { role: 'assistant', calls: ['codex:exec-d'], results: [] },
-      { role: 'user', calls: [], results: ['codex:exec-d'] },
+      { role: 'tool', calls: [], results: ['codex:exec-d'] },
     ])
     expectAdjacentCallResults(shape)
     const calls = session.snapshotEvents().flatMap(event => event.type === 'tool/call' ? [event.data] : [])
@@ -297,9 +296,7 @@ describe('DshTurnProjector', () => {
     const calls = session.snapshotEvents().flatMap(event => event.type === 'tool/call' ? [String(event.data.callId)] : [])
     expect(calls).toEqual(['codex:exec-1', 'codex:exec-2'])
     const results = session.snapshotEvents()
-      .flatMap(event => event.type === 'tool/result' ? [String(event.data.message.content[0]?.type === 'tool-result'
-        ? event.data.message.content[0].toolCallId
-        : '')] : [])
+      .flatMap(event => event.type === 'tool/result' ? [String(event.data.message.toolCallId)] : [])
     expect(results).toEqual(['codex:exec-1', 'codex:exec-2'])
     expectAdjacentCallResults(messageShape(session))
     const texts = session.deriveMessages().flatMap(message => message.content
@@ -331,12 +328,9 @@ describe('DshTurnProjector', () => {
     projector.finish()
 
     const result = session.snapshotEvents()
-      .find(event => event.type === 'tool/result' && String(event.data.message.content[0]?.type === 'tool-result'
-        ? event.data.message.content[0].toolCallId
-        : '') === 'codex:exec-lost')
-    const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
-    expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
-    expect(block?.type === 'tool-result' ? block.content : undefined)
+      .find(event => event.type === 'tool/result' && String(event.data.message.toolCallId) === 'codex:exec-lost')
+    expect(result?.type === 'tool/result' ? result.data.message.isError : undefined).toBe(true)
+    expect(result?.type === 'tool/result' ? result.data.message.content : undefined)
       .toEqual([{ type: 'text', text: expect.stringContaining('never reached DSH') }])
     expectAdjacentCallResults(messageShape(session))
     const texts = session.deriveMessages().flatMap(message => message.content
@@ -381,12 +375,12 @@ describe('DshTurnProjector', () => {
     const shape = messageShape(session)
     expectAdjacentCallResults(shape)
     expect(shape.map(message => message.role)).toEqual([
-      'user', 'assistant', 'user', 'user', 'assistant',
+      'user', 'assistant', 'tool', 'user', 'assistant',
     ])
     // The steered message keeps its own row, after the result it waited behind.
     expect(session.deriveMessages().flatMap(message => message.content
       .flatMap(block => block.type === 'text' ? [block.text] : [])))
-      .toEqual(['compile the baseline', 'also check the appendix', 'Both are done.'])
+      .toEqual(['compile the baseline', 'compiled', 'also check the appendix', 'Both are done.'])
   })
 
   it('writes the facts a failure released only after the open calls settle', () => {
@@ -423,9 +417,9 @@ describe('DshTurnProjector', () => {
     expect(results.map(result => result.step)).toEqual(calls.map(call => call.step))
     // The call the product never settled reports the interruption, and the batch
     // that waited behind it still reaches the transcript.
-    const interrupted = results[0]?.message.content[0]
-    expect(interrupted?.type === 'tool-result' ? interrupted.isError : undefined).toBe(true)
-    expect(interrupted?.type === 'tool-result' ? interrupted.content : undefined)
+    const interrupted = results[0]?.message
+    expect(interrupted?.isError).toBe(true)
+    expect(interrupted?.content)
       .toEqual([{ type: 'text', text: expect.stringContaining('native process exited') }])
     expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
   })

@@ -187,7 +187,11 @@ describe('real Loader composition', () => {
     expect(outcome).toBe('rejected')
     expect(human).not.toHaveBeenCalled()
     expect(inject).toHaveBeenCalledWith(expect.objectContaining({
-      source: { kind: 'plugin', plugin: 'federated-harness' },
+      source: {
+        kind: 'federated-harness',
+        form: 'notice',
+        summary: 'Approval rejected for codex.command_execution',
+      },
       content: [{ type: 'text', text: 'Approval rejected for codex.command_execution: Auto-approval service error: endpoint returned 503' }],
     }))
   })

@@ -7,6 +7,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+
+/** Injected approval-rejection notices carry their own durable source kind. */
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'federated-harness': { kind: 'federated-harness' } & ContextFormed
+  }
+}
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
@@ -537,7 +545,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (verdict.decision === 'allow') return 'allowed-once'
     if (verdict.decision === 'deny') {
       if (verdict.reason !== undefined) request.agent.inject(createUserMessage({
-        source: { kind: 'plugin', plugin: 'federated-harness' },
+        source: { kind: 'federated-harness', form: 'notice', summary: `Approval rejected for ${request.toolName}` },
         content: [{ type: 'text', text: `Approval rejected for ${request.toolName}: ${verdict.reason}` }],
       }))
       return 'rejected'

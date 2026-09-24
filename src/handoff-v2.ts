@@ -161,24 +161,18 @@ function messageText(
     if (block.type === 'text') parts.push(block.text)
     else if (block.type === 'tool-call') {
       parts.push(`[tool-call ${block.name}] ${block.arguments.slice(0, TRANSCRIPT_TOOL_LINE_CAP_CHARS)}`)
-    } else if (block.type === 'tool-result') {
-      // The result is the half that tells the next harness what a command
-      // returned or what a write changed; drop it and the handoff reads as
-      // intentions without outcomes. Trimmed per block, like the calls.
-      const pieces = Array.isArray(block.content) ? block.content : []
-      const text = pieces
-        .map(piece => typeof piece === 'object' && piece !== null && 'text' in piece
-          && typeof (piece as { text: unknown }).text === 'string'
-          ? (piece as { text: string }).text
-          : '')
-        .filter(text => text !== '')
-        .join('\n')
-        .trim()
-      parts.push(`[tool-result ${String(block.toolCallId)}] ${text === '' ? '(empty result)' : text.slice(0, TRANSCRIPT_TOOL_RESULT_CAP_CHARS)}`)
     } else if (block.type === 'image') {
       const path = attachmentPaths?.get(String(block.attachment.attachmentId))
       parts.push(path === undefined ? IMAGE_MARKER : `[image attachment: ${path}]`)
     }
+  }
+  // A tool-role message is the half that tells the next harness what a command
+  // returned or what a write changed; drop it and the handoff reads as
+  // intentions without outcomes. Trimmed like the calls.
+  if (message.role === 'tool') {
+    const text = parts.join('\n').trim()
+    return `[tool-result ${String(message.toolCallId)}] `
+      + (text === '' ? '(empty result)' : text.slice(0, TRANSCRIPT_TOOL_RESULT_CAP_CHARS))
   }
   return parts.join('\n')
 }

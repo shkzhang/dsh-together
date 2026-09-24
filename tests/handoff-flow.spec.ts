@@ -32,11 +32,11 @@ describe('summarize prompt', () => {
   })
 })
 
-function firstResultBlock(session: { snapshotEvents(): { type: string }[] }): ({ type: string } & Record<string, unknown>) | undefined {
+function firstResultMessage(session: { snapshotEvents(): { type: string }[] }): ({ isError?: boolean; content: unknown[] } & Record<string, unknown>) | undefined {
   const result = session.snapshotEvents().find(event => event.type === 'tool/result') as unknown as {
-    data: { message: { content: ({ type: string } & Record<string, unknown>)[] } }
+    data: { message: { isError?: boolean; content: unknown[] } & Record<string, unknown> }
   }
-  return result.data.message.content[0]
+  return result.data.message
 }
 
 describe('handoff summarize projector', () => {
@@ -75,10 +75,10 @@ describe('handoff summarize projector', () => {
     expect(argumentsText).toContain('"source":"codex"')
     // The whole summary is the card's own result: it stays inside the tool
     // card instead of spilling into the chat surface as a visible answer step.
-    const resultBlock = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
-    expect(resultBlock?.type).toBe('tool-result')
-    expect(resultBlock?.type === 'tool-result' ? JSON.stringify(resultBlock.content) : undefined)
-      .toContain('GOAL: ship the login.')
+    const resultMessage = (results[0] as unknown as { data: { message: { role: string; isError?: boolean; content: unknown[] } } }).data.message
+    expect(resultMessage.role).toBe('tool')
+    expect(resultMessage.isError).toBe(false)
+    expect(JSON.stringify(resultMessage.content)).toContain('GOAL: ship the login.')
     // One step: the card's tool container step carries the result; no extra
     // answer step follows, and the next projector offsets by exactly one. The
     // single assistant message holds the tool-call block and no visible text.
@@ -101,9 +101,9 @@ describe('handoff summarize projector', () => {
     })
     card.begin()
     card.finish()
-    const emptyBlock = firstResultBlock(session)
-    expect(emptyBlock?.type === 'tool-result' ? emptyBlock.isError : undefined).toBe(true)
-    expect(emptyBlock?.type === 'tool-result' ? JSON.stringify(emptyBlock.content) : undefined).toContain('empty summary')
+    const empty = firstResultMessage(session)
+    expect(empty?.isError).toBe(true)
+    expect(empty === undefined ? undefined : JSON.stringify(empty.content)).toContain('empty summary')
 
     const failed = testSession('/tmp/fh-card', 'handoff-card-fail')
     const failing = new HandoffSummarizeProjector(
@@ -112,11 +112,12 @@ describe('handoff summarize projector', () => {
     )
     failing.begin()
     failing.fail(new Error('service unavailable'))
-    const failedBlock = firstResultBlock(failed)
-    expect(failedBlock?.type === 'tool-result' ? failedBlock.isError : undefined).toBe(true)
-    const failedText = failedBlock?.type === 'tool-result' ? JSON.stringify(failedBlock.content) : undefined
-    expect(failedText).toContain('service unavailable')
-    expect(failedText).toContain('Falling back to the deterministic digest')
+    const failedMessage = firstResultMessage(failed)
+    expect(failedMessage?.isError).toBe(true)
+    expect(failedMessage === undefined ? undefined : JSON.stringify(failedMessage.content))
+      .toContain('service unavailable')
+    expect(failedMessage === undefined ? undefined : JSON.stringify(failedMessage.content))
+      .toContain('Falling back to the deterministic digest')
   })
 
   it('does not leak the synthetic card into the resume scan', async () => {
@@ -168,8 +169,8 @@ describe('handoff summarize projector', () => {
       .toEqual({ turn: 2, step: 3 })
     const results = events.filter(event => event.type === 'tool/result')
     expect(results).toHaveLength(1)
-    const resultBlock = (results[0] as unknown as { data: { message: { content: ({ type: string } & Record<string, unknown>)[] } } }).data.message.content[0]
-    expect(resultBlock?.type === 'tool-result' ? JSON.stringify(resultBlock.content) : undefined)
+    const resultMessage = (results[0] as unknown as { data: { message: { isError?: boolean; content: unknown[] } } }).data.message
+    expect(resultMessage === undefined ? undefined : JSON.stringify(resultMessage.content))
       .toContain('已把交接上下文投递给 codex')
   })
 })

@@ -10,14 +10,14 @@
 
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  IconBrowseOutline16, IconChevronDownOutline14, IconContextInjectionOutline16,
-  IconEditOutline16, IconInspectOutline12, IconSkillOutline16, StateDot,
+  IconBrowseOutlineRegular, IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
+  IconEditOutlineRegular, IconInspectOutlineRegular, IconSkillOutlineRegular, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './FederatedToolCards.module.css'
 
-type CardState = 'running' | 'ok' | 'error' | 'stopped'
+type CardState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
 
 /** Facts one settled call carries, derived once from the durable slice. */
 interface CallModel {
@@ -59,9 +59,11 @@ function resultText(block: FederatedBlock): string | null {
 
 function callModel(block: FederatedBlock): CallModel {
   const settled = 'kind' in block
-  const argsRaw = (settled ? block.call?.argsRaw : block.argsRaw) ?? ''
+  const argsRaw = settled
+    ? (block.call?.argsRaw ?? '')
+    : ('argsRaw' in block ? block.argsRaw ?? '' : '')
   const state: CardState = !settled
-    ? 'running'
+    ? ('argsRaw' in block && block.argsRaw !== undefined ? 'running' : 'preparing')
     : block.error?.code === 'interrupted'
       ? 'stopped'
       : block.isError ? 'error' : 'ok'
@@ -107,7 +109,7 @@ function useDisclosure(expandable: boolean) {
 
 /** Leading disclosure slot: state icon at rest, chevron on hover or while open. */
 function disclosureLeading(icon: ReactNode, state: CardState, open: boolean, expandable: boolean): ReactNode {
-  if (open) return <IconChevronDownOutline14 className={css.chevron} />
+  if (open) return <IconChevronDownOutlineRegular className={css.chevron} />
   const lead = state === 'running'
     ? <StateDot state="ongoing" />
     : state === 'error'
@@ -119,7 +121,7 @@ function disclosureLeading(icon: ReactNode, state: CardState, open: boolean, exp
   return (
     <>
       <span className={css.iconIdle}>{lead}</span>
-      <IconChevronDownOutline14 className={`${css.chevron} ${css.chevronHover}`} />
+      <IconChevronDownOutlineRegular className={`${css.chevron} ${css.chevronHover}`} />
     </>
   )
 }
@@ -161,7 +163,7 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
   return (
     <div className={css.card} data-tool="federated_handoff" data-state={model.state}>
       <div className={css.row} data-expandable={model.output !== null || undefined} {...disclosureProps}>
-        <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutline16 size={14} />, model.state, open, model.output !== null)}</span>
+        <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, model.state, open, model.output !== null)}</span>
         {status === '' ? null : <span className={css.visuallyHidden}>{status}</span>}
         <span className={css.title}>{t('card.handoff.title')}</span>
         <span className={css.phaseChip}>{t(phase === 'deliver' ? 'card.handoff.phase.deliver' : 'card.handoff.phase.summarize')}</span>
@@ -199,7 +201,7 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
             : null}
           {inspect !== undefined ? (
             <button type="button" className={css.inspectButton} onClick={inspect}>
-              <IconInspectOutline12 />
+              <IconInspectOutlineRegular />
               {t('card.generic.args')}
             </button>
           ) : null}
@@ -219,11 +221,11 @@ interface McpToolKind {
 }
 
 const MCP_KINDS: Readonly<Record<string, McpToolKind>> = {
-  context: { titleKey: 'card.contextRead.title', icon: <IconBrowseOutline16 size={14} />, summaryKeys: ['offset', 'limit'] },
-  notesRead: { titleKey: 'card.notesRead.title', icon: <IconSkillOutline16 size={14} />, summaryKeys: [] },
-  notesWrite: { titleKey: 'card.notesWrite.title', icon: <IconEditOutline16 size={14} />, summaryKeys: ['content'] },
-  notesAppend: { titleKey: 'card.notesAppend.title', icon: <IconSkillOutline16 size={14} />, summaryKeys: ['heading', 'entry'] },
-  openFile: { titleKey: 'card.openFile.title', icon: <IconBrowseOutline16 size={14} />, summaryKeys: ['path'] },
+  context: { titleKey: 'card.contextRead.title', icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: ['offset', 'limit'] },
+  notesRead: { titleKey: 'card.notesRead.title', icon: <IconSkillOutlineRegular size={14} />, summaryKeys: [] },
+  notesWrite: { titleKey: 'card.notesWrite.title', icon: <IconEditOutlineRegular size={14} />, summaryKeys: ['content'] },
+  notesAppend: { titleKey: 'card.notesAppend.title', icon: <IconSkillOutlineRegular size={14} />, summaryKeys: ['heading', 'entry'] },
+  openFile: { titleKey: 'card.openFile.title', icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: ['path'] },
 }
 
 /**
@@ -237,7 +239,7 @@ function McpToolCardBody(
   { block, inspect, t, kind }: ToolCallViewProps & PropsLocale<'federatedHarness'> & { readonly kind: string },
 ) {
   const model = callModel(block)
-  const spec = MCP_KINDS[kind] ?? { titleKey: 'card.openFile.title' as const, icon: <IconBrowseOutline16 size={14} />, summaryKeys: [] }
+  const spec = MCP_KINDS[kind] ?? { titleKey: 'card.openFile.title' as const, icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: [] }
   const args = parseArgs(model.argsRaw) ?? {}
   const summarySource = spec.summaryKeys
     .map(key => (typeof args[key] === 'string' ? String(args[key]) : undefined))
@@ -262,7 +264,7 @@ function McpToolCardBody(
             : null}
           {inspect !== undefined ? (
             <button type="button" className={css.inspectButton} onClick={inspect}>
-              <IconInspectOutline12 />
+              <IconInspectOutlineRegular />
               {t('card.generic.args')}
             </button>
           ) : null}
@@ -278,8 +280,10 @@ function McpToolCardBody(
  * @param kind - MCP tool kind the card renders.
  * @returns the slot component for that kind.
  */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
 export function federatedMcpToolCard(kind: string) {
-  return function FederatedMcpToolCard(props: Omit<ToolCallViewProps & PropsLocale<'federatedHarness'>, 'kind'>) {
+  return function FederatedMcpToolCard(props: DistributiveOmit<ToolCallViewProps & PropsLocale<'federatedHarness'>, 'kind'>) {
     return <McpToolCardBody {...props} kind={kind} />
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { FederatedSessionState } from '../src/contracts.ts'
 import {
   createHandoffEnvelope, deterministicDigest, handoffV2Prompt,
@@ -275,19 +275,16 @@ describe('transcript tool results', () => {
     session.append('assistant/message', {
       turn: 1, step: 1,
       message: createAssistantMessage({
-        content: [{ type: 'tool-call', id: 't1' as never, name: 'bash', arguments: '{"command":"ls"}' }],
+        content: [{ type: 'tool-call', id: ToolCallId('t1'), name: 'bash', arguments: '{"command":"ls"}' }],
         source: { provider: 'dsh', model: 'fake' },
       }),
     }, { surfaceOp: 'append' })
     session.append('tool/result', {
       turn: 1, step: 1,
-      message: createUserMessage({
-        content: [{
-          type: 'tool-result',
-          toolCallId: 't1' as never,
-          content: [{ type: 'text', text: '7 dirs, 26 files' }],
-        }],
-        source: { kind: 'tool', callId: 't1' as never },
+      message: createToolResultMessage({
+        callId: ToolCallId('t1'),
+        content: [{ type: 'text', text: '7 dirs, 26 files' }],
+        isError: false,
       }),
     }, { surfaceOp: 'append' })
     const text = renderTranscript(session)

@@ -546,8 +546,7 @@ describe('FederatedHarnessRuntime', () => {
     const result = events.find(event => event.type === 'tool/result')
     expect(call?.type === 'tool/call' ? call.data.callId : undefined).toBe('codex:native-tool')
     expect(result?.sourceEventSeqs).toEqual([call?.seq])
-    const block = result?.type === 'tool/result' ? result.data.message.content[0] : undefined
-    expect(block?.type === 'tool-result' ? block.isError : undefined).toBe(true)
+    expect(result?.type === 'tool/result' ? result.data.message.isError : undefined).toBe(true)
     expect(events.at(-1)?.type).toBe('step/end')
   })
 
