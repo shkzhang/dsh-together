@@ -245,7 +245,7 @@ describe('Codex orchestrator children (rollout replay)', () => {
       },
     }
     const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
-    sink.opened('codex-call-1', 'codex.subagent_activity', JSON.stringify({
+    sink.opened('codex-call-1', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/list_dirs', agentThreadId: THREAD,
     }))
     const child = releaseChildStatic(release)
@@ -279,7 +279,7 @@ describe('Codex orchestrator children (rollout replay)', () => {
       },
     }
     const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
-    sink.opened('codex-call-2', 'codex.subagent_activity', JSON.stringify({
+    sink.opened('codex-call-2', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/missing', agentThreadId: 'ffffffff-0000-0000-0000-000000000000',
     }))
     const child = releaseChildStatic(release)
@@ -317,7 +317,7 @@ describe('deferred Codex children close at dispose', () => {
       },
     }
     const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
-    sink.opened('codex-call-start', 'codex.subagent_activity', JSON.stringify({
+    sink.opened('codex-call-start', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/quick_inventory', agentThreadId: THREAD,
     }))
     const child = releaseChildStatic(release)
@@ -353,7 +353,7 @@ describe('codex settled-before-creation race', () => {
       },
     }
     const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
-    sink.opened('codex-call-race', 'codex.subagent_activity', JSON.stringify({
+    sink.opened('codex-call-race', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/folder_inventory', agentThreadId: THREAD,
     }))
     const child = releaseChildStatic(release)

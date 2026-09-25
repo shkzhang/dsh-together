@@ -9,6 +9,7 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
+import { deriveResultMeta } from './tool-cards.ts'
 import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -786,12 +787,18 @@ export class DshTurnProjector {
 
   private appendToolResult(tool: ToolTrace, event: HarnessToolCompletedEvent): void {
     const content = [{ type: 'text' as const, text: event.output }]
+    // Native cards key on persisted metadata; a provider without a presenter
+    // gets the metadata derived from the result text instead of a generic row.
+    const derived = event.meta === undefined && !event.isError
+      ? deriveResultMeta(tool.name, tool.arguments, event.output)
+      : undefined
     this.session.append('tool/result', {
       turn: this.turn,
       step: this.step,
       message: createToolResultMessage({ callId: tool.callId, content, isError: event.isError }),
       ...(event.isError ? { error: { name: 'ExternalHarnessToolError', code: 'EXTERNAL_TOOL_FAILED' } } : {}),
-      ...(event.meta === undefined ? {} : { meta: event.meta as JsonValue }),
+      ...(event.meta !== undefined ? { meta: event.meta as JsonValue }
+        : derived !== undefined ? { meta: derived as JsonValue } : {}),
     }, { surfaceOp: 'append', sourceEventSeqs: [tool.callSeq] })
     this.options.sidechain?.settled(event.id, event.output, event.isError)
   }

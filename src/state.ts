@@ -186,6 +186,8 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
 export class FederatedStateStore {
   private readonly cache = new Map<string, FederatedSessionState>()
   private readonly writes = new Map<string, Promise<void>>()
+  /** Sessions whose sidecar was never persisted, so `read()` returned the fresh seed. */
+  private readonly unpersisted = new Set<string>()
   private readonly defaults: NewConversationDefaults
   /** Selection a Session without sidecar state starts with, beyond the static defaults. */
   private readonly seedSelection: (() => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>) | undefined
@@ -259,11 +261,32 @@ export class FederatedStateStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       const value = this.fresh(session.id)
       this.cache.set(key, value)
+      this.unpersisted.add(key)
       return value
     }
     const value = parseFederatedState(JSON.parse(raw), key)
     this.cache.set(key, value)
     return value
+  }
+
+  /** Whether no sidecar has ever been persisted for this Session. */
+  isUnpersisted(session: Session): boolean {
+    return this.unpersisted.has(String(session.id))
+  }
+
+  /**
+   * Persist a selection inherited from the Session log (a fork reusing its
+   * parent's `/harness` choices) as this Session's own sidecar. Bindings stay
+   * empty: the parent's native thread cannot serve the fork, so its first
+   * external turn goes through a handoff.
+   */
+  adoptInheritedSelection(session: Session, selection: HarnessSelection): Promise<FederatedSessionState> {
+    return this.update(session, current => ({
+      ...current,
+      selected: selection,
+      bindings: {},
+      updatedAt: new Date().toISOString(),
+    }))
   }
 
   /** Serialize one state transition after every earlier write for the Session. */
@@ -283,6 +306,7 @@ export class FederatedStateStore {
       result = mutate(current)
       await atomicWriteJson(this.pathFor(cwd, session.id), result)
       this.cache.set(key, result)
+      this.unpersisted.delete(key)
     })
     this.writes.set(key, write)
     try {

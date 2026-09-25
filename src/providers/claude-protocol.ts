@@ -506,6 +506,16 @@ function dshToolCall(name: string, input: unknown): { name: string; arguments: u
     }
     case 'WebFetch':
       return { name: 'web_fetch', arguments: defined({ url: string('url') }) }
+    // `Agent`/`Task`, `TodoWrite`, and `AskUserQuestion` keep their product
+    // arguments but take DSH's own names, so the chat groups bucket them as
+    // subagent/plan/question activity instead of the generic tools bucket.
+    case 'Agent':
+    case 'Task':
+      return { name: 'subagent', arguments: input ?? {} }
+    case 'TodoWrite':
+      return { name: 'todo_write', arguments: input ?? {} }
+    case 'AskUserQuestion':
+      return { name: 'ask_user_question', arguments: input ?? {} }
     default:
       return { name, arguments: input ?? {} }
   }

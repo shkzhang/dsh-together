@@ -349,7 +349,10 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
       }
     case 'subAgentActivity':
       return {
-        name: 'codex.subagent_activity',
+        // DSH's chat groups bucket `subagent_*` names; keeping the prefix
+        // renders orchestrator activity in the subagents group instead of the
+        // generic "已调用工具" bucket.
+        name: 'subagent_codex_activity',
         arguments: {
           kind: item.kind,
           agentPath: item.agentPath,

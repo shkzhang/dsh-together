@@ -46,6 +46,7 @@ import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
+import { parseArgs } from './projection.ts'
 import { ExternalSubagentProjector } from './sidechain.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
@@ -168,6 +169,42 @@ export function lastProjectedNativeItem(
     return native
   }
   return undefined
+}
+
+/**
+ * Reduce a Session's logged `/harness` commands (in order) into the selection
+ * they leave behind — the same reduction the client projection renders. A fork
+ * inherits these events from its parent while starting with no sidecar of its
+ * own, so this is what reconciles the fork's send-time routing with its menu.
+ */
+export function inheritedHarnessSelection(
+  session: Agent['session'],
+  providers: ReadonlyMap<Exclude<HarnessId, 'dsh'>, HarnessProvider>,
+): HarnessSelection | undefined {
+  let selected: HarnessSelection | undefined
+  for (const event of session.snapshotEvents()) {
+    if (event.type !== 'command/run' || event.data.name !== 'harness') continue
+    const parsed = parseArgs(event.data.args)
+    if (parsed === undefined) continue
+    const model = parsed.harness === 'dsh'
+      ? undefined
+      : parsed.resetModel
+        ? undefined
+        : parsed.model ?? (selected?.harness === parsed.harness
+          ? selected?.model
+          : defaultExternalModel(parsed.harness, providers))
+    const effort = parsed.harness === 'dsh' || parsed.resetEffort
+      ? undefined
+      : parsed.effort ?? (selected?.harness === parsed.harness ? selected?.effort : undefined)
+    selected = {
+      harness: parsed.harness,
+      mode: parsed.mode,
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(selected === undefined ? {} : { previousHarness: selected.harness }),
+    }
+  }
+  return selected
 }
 
 function defaultExternalModel(
@@ -595,7 +632,22 @@ export class FederatedHarnessRuntime extends Service {
     if (decision.kind === 'reject' || payload.signal.aborted || decision.messages.length === 0) {
       return decision
     }
-    const state = await this.state.read(payload.agent.session)
+    let state = await this.state.read(payload.agent.session)
+    // A fork inherits its parent's `/harness` events (the menu renders them)
+    // but starts with no sidecar, so the fresh seed would route this turn to
+    // DSH behind a Codex label. Adopt the log's selection — with no bindings —
+    // and the fork's first external turn takes the handoff path instead.
+    if (this.state.isUnpersisted(payload.agent.session)) {
+      const inherited = inheritedHarnessSelection(payload.agent.session, this.providers)
+      const drift = inherited !== undefined
+        && (inherited.harness !== state.selected.harness
+          || inherited.mode !== state.selected.mode
+          || inherited.model !== state.selected.model
+          || inherited.effort !== state.selected.effort)
+      if (drift) {
+        state = await this.state.adoptInheritedSelection(payload.agent.session, inherited!)
+      }
+    }
     this.syncRememberedPermission(payload.agent.session)
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)

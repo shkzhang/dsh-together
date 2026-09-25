@@ -19,6 +19,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { deriveResultMeta } from './tool-cards.ts'
 import { readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -73,6 +74,9 @@ interface ChildState {
   chain: Promise<void>
   session?: Session
   callSeqs: Map<string, SessionSeq>
+  /** Native tool name and arguments per call, for derived result metadata. */
+  callNames: Map<string, string>
+  toolArgs: Map<string, string>
   frames: number
   /** Whether further frames belong to this child; settled or disposed clears it. */
   accepting: boolean
@@ -149,7 +153,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     }
     // Codex orchestrator: the started notification names the subagent thread
     // whose rollout file carries the transcript.
-    if (name === 'codex.subagent_activity') {
+    if (name === 'subagent_codex_activity') {
       const activity = parseCodexActivity(argsText)
       if (activity === undefined || activity.kind !== 'started') return
       this.openChild(nativeId, {
@@ -165,6 +169,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       queue: [],
       chain: Promise.resolve(),
       callSeqs: new Map(),
+      callNames: new Map(),
+      toolArgs: new Map(),
       frames: 0,
       accepting: true,
       stepOpen: false,
@@ -400,6 +406,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   private writeToolCall(state: ChildState, nativeId: string, name: string, argsText: string): void {
     const session = state.session
     if (session === undefined) return
+    state.callNames.set(nativeId, name)
+    state.toolArgs.set(nativeId, argsText)
     const callId = ToolCallId(`federated-side:${nativeId}`)
     const call = session.append('tool/call', {
       turn: 1,
@@ -422,16 +430,23 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       this.writeToolCall(state, nativeId, 'unknown', '{}')
       callSeq = state.callSeqs.get(nativeId)
     }
+    // Native cards key on persisted metadata; derived metadata keeps a
+    // child-session tool row on the read/search card instead of a generic one.
+    const argsText = state.toolArgs.get(nativeId) ?? '{}'
+    const shown = output.length > MAX_RESULT_ROW_CHARS
+      ? `${output.slice(0, MAX_RESULT_ROW_CHARS)}… [projected sidechain result truncated]`
+      : output
+    const name = state.callNames.get(nativeId) ?? 'unknown'
+    const derived = !isError ? deriveResultMeta(name, argsText, output) : undefined
     session.append('tool/result', {
       turn: 1,
       step: 1,
       message: createToolResultMessage({
         callId: ToolCallId(`federated-side:${nativeId}`),
-        content: [{ type: 'text' as const, text: output.length > MAX_RESULT_ROW_CHARS
-          ? `${output.slice(0, MAX_RESULT_ROW_CHARS)}… [projected sidechain result truncated]`
-          : output }],
+        content: [{ type: 'text' as const, text: shown }],
         isError,
       }),
+      ...(derived === undefined ? {} : { meta: derived as never }),
     }, { surfaceOp: 'append', ...(callSeq === undefined ? {} : { sourceEventSeqs: [callSeq] }) })
   }
 

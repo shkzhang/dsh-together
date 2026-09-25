@@ -91,7 +91,8 @@ const projectionSchema = z.object({
   }).strict()),
 }).strict() as unknown as ZodType<FederatedHarnessProjection>
 
-function parseArgs(raw: string | undefined): {
+/** Parse a `/harness` command argument string; also reused by the runtime's fork inheritance scan. */
+export function parseArgs(raw: string | undefined): {
   harness: HarnessId
   mode: HarnessMode
   model?: string
