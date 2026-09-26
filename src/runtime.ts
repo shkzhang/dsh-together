@@ -934,6 +934,29 @@ export class FederatedHarnessRuntime extends Service {
       if (result.status === 'interrupted') {
         throw new Error(`federated-harness: ${provider.info.name} interrupted the turn`)
       }
+      // The loop treats a zero-message pre-step result as "turn complete" and
+      // returns without the queue-continuation check (the step-0 early return
+      // in agent.ts, still present in rc.2) — the external leg runs inside
+      // this pre-step, so queued messages would never auto-send after it.
+      // Once this driver winds down, re-enqueue the next queued message as a
+      // fresh followup: the wake opens the next turn, which routes back here.
+      if (payload.agent.inbox.nextTurn.length > 0 && !payload.signal.aborted) {
+        const agent = payload.agent
+        void (async () => {
+          try {
+            await agent.whenIdle()
+            const next = agent.inbox.nextTurn[0]
+            if (next === undefined) return
+            agent.inbox.remove(next.id)
+            agent.followup(next)
+          } catch (error: unknown) {
+            this.ctx.logger.warn(
+              'federated-harness: queued-message wake failed: %s',
+              error instanceof Error ? error.message : String(error),
+            )
+          }
+        })()
+      }
       return { kind: 'enter', messages: [] }
     } catch (error: unknown) {
       try {

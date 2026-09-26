@@ -284,8 +284,21 @@ function codexCommandDescription(item: JsonObject): string {
   const summaries = commandActionSummaries(item.commandActions)
   if (summaries.length > 0) return fitDescription(summaries.join('; '))
   const command = optionalString(item.command)
-  const title = command === undefined ? '' : fitDescription(unwrapShellCommand(command))
-  return title === '' ? 'Codex command' : title
+  if (command === undefined) return 'Codex command'
+  return commandFallbackSummary(unwrapShellCommand(command))
+}
+
+/**
+ * Short intent line for commands Codex parsed no actions for (heredoc scripts
+ * and other unparsed shapes): the running program and its shape instead of
+ * the raw text — the full command stays on the expanded terminal card.
+ * @param body - the command with its shell wrapper removed.
+ * @returns the fallback title DSH's terminal card shows beside `Bash`.
+ */
+function commandFallbackSummary(body: string): string {
+  const program = (/^\S+/u.exec(body)?.[0] ?? 'shell').split('/').at(-1) ?? 'shell'
+  if (/<<-?\s*['"]?\w+/u.test(body)) return `Run inline ${program} script`
+  return fitDescription(`Run ${body.split(/\s+/u).filter(Boolean).slice(0, 3).join(' ')}`)
 }
 
 function commandTool(item: JsonObject): { name: string; arguments: unknown } {

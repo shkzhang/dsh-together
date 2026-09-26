@@ -669,22 +669,22 @@ describe('Codex command titles', () => {
     })
   })
 
-  it('reads an unparsed command as itself, without the shell wrapper', () => {
+  it('describes an unparsed heredoc by its program, without the shell wrapper', () => {
     expect(codexToolStarted({
       id: 'c-2',
       type: 'commandExecution',
       command: `/bin/zsh -lc "python3 - <<'PY'"`,
       commandActions: [{ type: 'unknown', command: 'python3' }],
-    })).toMatchObject({ arguments: { description: `python3 - <<'PY'` } })
+    })).toMatchObject({ arguments: { description: 'Run inline python3 script' } })
   })
 
-  it('keeps a command Codex did not parse and did not wrap', () => {
+  it('describes a command Codex did not parse by its leading words', () => {
     expect(codexToolStarted({
       id: 'c-3',
       type: 'commandExecution',
       command: 'pnpm test',
       commandActions: [],
-    })).toMatchObject({ arguments: { description: 'pnpm test' } })
+    })).toMatchObject({ arguments: { description: 'Run pnpm test' } })
   })
 
   it('bounds a long title and names an absent command', () => {
@@ -703,5 +703,23 @@ describe('Codex command titles', () => {
     expect((title.description ?? '').length).toBeLessThanOrEqual(120)
     expect(codexToolStarted({ id: 'c-5', type: 'commandExecution', commandActions: [] }))
       .toMatchObject({ arguments: { description: 'Codex command' } })
+  })
+
+  it('describes unparsed commands by intent instead of dumping the raw text', () => {
+    const heredoc = codexToolStarted({
+      id: 'c-6',
+      type: 'commandExecution',
+      command: "/bin/zsh -lc \"python3 - <<'PY'\nfrom pathlib import Path\nprint(1)\nPY\"",
+      commandActions: [],
+    })
+    expect(heredoc).toMatchObject({ arguments: { description: 'Run inline python3 script' } })
+
+    const plain = codexToolStarted({
+      id: 'c-7',
+      type: 'commandExecution',
+      command: 'rg -n freeze src/train.py',
+      commandActions: [],
+    })
+    expect(plain).toMatchObject({ arguments: { description: 'Run rg -n freeze' } })
   })
 })
