@@ -234,9 +234,10 @@ export interface HarnessModelRetryFailure {
 
 /**
  * One retry of the product's own model request. A product retries transient
- * upstream failures inside the turn, long before DSH sees a terminal error, so
- * the projector records each attempt on DSH's own retry chain and the client
- * draws the same row a DSH-routed request would.
+ * upstream failures inside the turn, long before DSH sees a terminal error.
+ * The released V4 relationship contract ties llm/retry to the open native
+ * request/header, which a projected turn never has, so projectors keep these
+ * facts off the DSH log.
  */
 export type HarnessModelRetryEvent =
   | {

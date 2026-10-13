@@ -142,6 +142,39 @@ describe('DshTurnProjector', () => {
     })
   })
 
+  it('keeps product model-retry notifications off the log', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-retry-off')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
+
+    projector.begin([user('run the check')])
+    projector.accept({
+      type: 'model-retry',
+      phase: 'scheduled',
+      retry: 1,
+      maxRetries: 5,
+      delayMs: 500,
+      failure: { message: '503 Service Unavailable', code: 'api_error', status: 503 },
+    })
+    projector.accept({ type: 'model-retry', phase: 'started', retry: 1 })
+    projector.accept({
+      type: 'assistant',
+      id: 'after-retry',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Recovered.' }],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    // An llm/retry row must match the open native request/header, and a
+    // projected turn has none — so the retries stay off the log entirely.
+    const types = session.snapshotEvents().map(event => event.type)
+    expect(types).not.toContain('llm/retry')
+    expect(types).not.toContain('llm/retry-started')
+    const replay = Session.create(SessionId('projector-retry-off-replay'), session.snapshotEvents())
+    expect(replay.deriveMessages()).toEqual(session.deriveMessages())
+  })
+
   it('keeps one narration-plus-tool Step to a single assistant message', () => {
     const session = testSession('/tmp/federated-projector', 'projector-narration')
     session.append('turn/start', { turn: 1 })

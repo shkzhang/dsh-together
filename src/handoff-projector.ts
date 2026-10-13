@@ -92,10 +92,6 @@ export class HandoffSummarizeProjector {
           if (block.type === 'text') this.finalText += block.text
         }
         return
-      case 'model-retry':
-        this.open()
-        this.projector.accept(event)
-        return
       default:
         return
     }

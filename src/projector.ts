@@ -3,6 +3,7 @@ import {
   LlmAttemptId,
   ToolCallId,
   createAssistantMessage,
+  createSystemMessage,
   createToolResultMessage,
   type AssistantStreamRecord,
   type ContentBlock,
@@ -10,7 +11,6 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { deriveResultMeta } from './tool-cards.ts'
-import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -18,12 +18,15 @@ import type {
   HarnessAssistantDeltaEvent,
   HarnessAssistantEvent,
   HarnessEvent,
-  HarnessModelRetryEvent,
   HarnessSidechainSink,
   HarnessToolArgsDeltaEvent,
   HarnessToolCompletedEvent,
   HarnessToolStartedEvent,
 } from './contracts.ts'
+
+const SURFACE_TYPES: ReadonlySet<string> = new Set([
+  'system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result',
+])
 
 interface ToolTrace {
   readonly callId: ToolCallId
@@ -214,10 +217,6 @@ export class DshTurnProjector {
   private readonly stalledCallMs: number
   /** Fallback frame-revision source when no Agent-lifecycle counter is injected. */
   private readonly nextRevision: () => number
-  /** Retry chain this turn reports its product's own model-request retries on. */
-  private retryId: string | undefined
-  /** Attempts this chain has recorded, numbered by DSH rather than the product. */
-  private retryCount = 0
 
   constructor(
     private readonly session: Session,
@@ -345,11 +344,22 @@ export class DshTurnProjector {
     }
   }
 
-  /** Open the first synthetic step and append the already accepted user batch. */
-  begin(messages: readonly UserMessage[]): void {
+  /**
+   * Open the first synthetic step, seed an empty transcript, and append its user batch.
+   * @param messages - already accepted user messages.
+   * @param initialSystemPrompt - protected head for a new external Session; existing surfaces are unchanged.
+   */
+  begin(messages: readonly UserMessage[], initialSystemPrompt?: string): void {
     if (this.began) throw new Error('federated-harness: projector already began')
     this.began = true
     this.openStep()
+    if (initialSystemPrompt !== undefined && !this.session.snapshotEvents().some(event => SURFACE_TYPES.has(event.type))) {
+      this.session.append('system/message', {
+        turn: this.turn,
+        step: this.step,
+        message: createSystemMessage(initialSystemPrompt),
+      }, { surfaceOp: 'append' })
+    }
     for (const message of messages) {
       this.session.append('user/message', message, { surfaceOp: 'append' })
     }
@@ -458,8 +468,8 @@ export class DshTurnProjector {
    */
   private withhold(event: HarnessEvent): boolean {
     if (this.tools.size === 0) return false
-    // Live fragments, status, retry rows, and sidechain frames never join the
-    // model surface, so they keep the order the product reported them in.
+    // Live fragments, status, retry notifications, and sidechain frames never
+    // join the model surface, so they keep the order the product reported them in.
     if (event.type === 'assistant-delta' || event.type === 'tool-args-delta'
       || event.type === 'status' || event.type === 'model-retry'
       || event.type === 'sidechain') return false
@@ -508,7 +518,10 @@ export class DshTurnProjector {
       case 'status':
         return
       case 'model-retry':
-        this.modelRetry(event)
+        // The released V4 relationship contract ties llm/retry to the open
+        // native request/header: the row must carry that request's provider and
+        // land inside its step. A projected turn makes no native model request,
+        // so a product retry has no legal DSH retry row and stays off the log.
         return
     }
   }
@@ -681,48 +694,6 @@ export class DshTurnProjector {
       this.liveCommittedSeq = this.lastAssistantSeq
       this.closeLive()
     }
-  }
-
-  /**
-   * Record one of the product's own model-request retries on DSH's retry chain,
-   * so a transient gateway failure the product rides out reads exactly like a
-   * retry DSH scheduled itself — including the attempt count and the reason
-   * each attempt failed.
-   * @param event - the scheduled retry, or the attempt that followed its wait.
-   */
-  private modelRetry(event: HarnessModelRetryEvent): void {
-    this.retryId ??= `federated-${this.harness}-${this.turn}-${this.step}`
-    const retryId = RetryId(this.retryId)
-    if (event.phase === 'started') {
-      this.session.append('llm/retry-started', {
-        retryId, turn: this.turn, step: this.step, retry: this.retryCount,
-      })
-      return
-    }
-    // DSH numbers its own chain, so the row stays consistent when a product
-    // counts attempts differently; the product's own numbering rides the reason.
-    this.retryCount += 1
-    this.session.append('llm/retry', {
-      retryId,
-      turn: this.turn,
-      step: this.step,
-      // The product owns the policy, so the chain carries no budget DSH would
-      // enforce; the attempt count is what the row reports.
-      provider: `federated/${this.harness}`,
-      // A product that publishes its attempt budget gets the counted row; one
-      // that does not keeps the open-ended form rather than inventing a bound.
-      ...(event.maxRetries !== undefined && this.retryCount <= event.maxRetries
-        ? { mode: 'normal' as const, maxRetries: event.maxRetries }
-        : { mode: 'always' as const }),
-      policyKey: `federated/${this.harness}`,
-      retry: this.retryCount,
-      delayMs: Math.max(0, Math.round(event.delayMs)),
-      failure: {
-        message: event.failure.message,
-        code: event.failure.code,
-        ...(event.failure.status === undefined ? {} : { status: event.failure.status }),
-      },
-    })
   }
 
   private toolStarted(event: HarnessToolStartedEvent): void {
