@@ -32,14 +32,16 @@
     "README.i18n.yaml",
     ".agents/notes/**/*.md",
     ".agents/notes/**/*.yaml",
-    "LICENSE"
+    "LICENSE",
+    "scripts/check-session-replay.mjs"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepare": "pnpm run build",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "pnpm run typecheck && pnpm run test && pnpm run build"
+    "check": "pnpm run typecheck && pnpm run test && pnpm run build",
+    "test:session-replay": "node --expose-internals scripts/check-session-replay.mjs"
   },
   "dsh": {
     "bundle": {
@@ -68,34 +70,34 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
-    "@deepseek-ai/dsh-agent": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-attachment": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-commands": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-llm": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-llm-retry": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-plan-mode": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-sdk-protocol": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-session": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-session-projection": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-subprocess": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-timeout": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-typert-protocol": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-user-approval": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-user-questions": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-util-values": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-api-remotes": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-conversation": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-chat": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-model-selection": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-renderer": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-session": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-tool": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-ui-slots": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-client-locale": "^0.1.5-alpha.1",
-    "@deepseek-ai/dsh-api-gateway": "^0.1.5-alpha.1",
+    "@deepseek-ai/dsh-agent": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-attachment": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-commands": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm-retry": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-plan-mode": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-sdk-protocol": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-session": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-session-projection": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-subprocess": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-timeout": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-user-approval": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-user-questions": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-util-values": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-api-remotes": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-conversation": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-chat": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-model-selection": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-renderer": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-session": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-tool": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-api-gateway": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.2",
-    "@deepseek-ai/dsh-tools": "^0.1.5-alpha.1"
+    "@deepseek-ai/dsh-tools": "^0.1.5-alpha.1 || ^0.2.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-commands": {
@@ -163,6 +165,7 @@
     "@deepseek-ai/dsh-tools": "link:../../packages/core/tools",
     "@deepseek-ai/dsh-typert-registry": "link:../../packages/typert/registry",
     "@deepseek-ai/dsh-sandbox-policy": "link:../../packages/sandbox/sandbox-policy",
-    "@deepseek-ai/dsh-client-ui-sidebar-right": "link:../../packages/client/ui-sidebar-right"
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "link:../../packages/client/ui-sidebar-right",
+    "@deepseek-ai/dsh-session-format-catalog": "link:../../packages/session/session-format-catalog"
   }
 }
