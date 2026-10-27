@@ -120,6 +120,19 @@ function isHarness(value: string): value is HarnessId {
   return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
 }
 
+/**
+ * Tool names whose successful completion means the product's model left plan
+ * mode through its own native mechanism. DSH needs no entry (its
+ * `exit_plan_mode` IS the logged authority); Codex drives plan through the
+ * collaboration mode the runtime restates, so it has no native exit signal and
+ * takes the bridged `dsh_tool_exit_plan_mode` on plan turns instead.
+ */
+const PLAN_EXIT_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> = {
+  codex: [],
+  claude: ['ExitPlanMode'],
+  zcode: ['exit_plan_mode', 'ExitPlanMode'],
+}
+
 /** Join the text blocks of the accepted user messages into one prompt. */
 function userMessageText(messages: readonly UserMessage[]): string {
   const parts: string[] = []
@@ -871,7 +884,10 @@ export class FederatedHarnessRuntime extends Service {
     // while one harness keeps serving the conversation.
     const webOrigin = this.webOrigin()
     this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
-    this.writeSharedToolsManifest(handoffDirectory)
+    this.writeSharedToolsManifest(
+      handoffDirectory,
+      state.selected.mode === 'plan' ? { harness } : undefined,
+    )
     this.materializeDshSkills()
     // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
     const sessionsRoot = dirname(handoffDirectory)
@@ -1001,6 +1017,11 @@ export class FederatedHarnessRuntime extends Service {
     // as steering. A product that refuses it stays queued and the next step
     // runs it as its own turn.
     let steer: HarnessSteerSink | undefined
+    // One plan-exit log per turn: the native exit call may replay through both
+    // the live stream and a timeline catch-up, and one inactive append moves
+    // every seat. Started call names back the completion's id-only shape.
+    let planExitLogged = false
+    const startedToolNames = new Map<string, string>()
     const forwardSteer = (sink: HarnessSteerSink): void => { steer = sink }
     const watchSteer = this.ctx.on('agent/inbox/inserted', (event) => {
       if (event.agent !== payload.agent) return
@@ -1046,9 +1067,14 @@ export class FederatedHarnessRuntime extends Service {
           limits.transcriptTailKiB,
         )
       }
+      // A Codex plan turn has no native plan-exit the runtime could observe,
+      // so its model submits the plan through DSH's own review tool instead.
+      const planExitNote = state.selected.mode === 'plan' && harness === 'codex'
+        ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dsh_tool_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
+        : ''
       const prompt = handoff === undefined
-        ? userMessageText(decision.messages) + imageNote
-        : handoff.prompt + imageNote
+        ? userMessageText(decision.messages) + imageNote + planExitNote
+        : handoff.prompt + imageNote + planExitNote
       // ZCode has no system-prompt seam: on a handoff that creates its session,
       // the unified rules and the brief ride the native imported history.
       const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
@@ -1102,7 +1128,37 @@ export class FederatedHarnessRuntime extends Service {
         ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, projector),
-        emit: event => { projector.accept(event) },
+        emit: event => {
+          // A successful native plan-exit call is the product's own way out of
+          // plan mode: log the official inactive event once, and the existing
+          // plan/mode listener reconciles every seat — the composer UI and the
+          // next turn's mode — without teaching the model any DSH-side tool.
+          // Completion carries only the call id, so the wrapper remembers each
+          // started call's name and decides on the settled result.
+          if (event.type === 'tool-started') startedToolNames.set(event.id, event.name)
+          if (event.type === 'tool-completed' && !event.isError
+            && state.selected.mode === 'plan' && !planExitLogged) {
+            const exitTool = startedToolNames.get(event.id) ?? ''
+            if (PLAN_EXIT_TOOLS[harness].includes(exitTool)) {
+              planExitLogged = true
+              startedToolNames.clear()
+              try {
+                payload.agent.session.append('plan/mode', { active: false })
+                this.ctx.logger.info(
+                  'federated-harness: %s exited plan mode through its native %s; the seat follows',
+                  harness,
+                  exitTool,
+                )
+              } catch (error: unknown) {
+                this.ctx.logger.warn(
+                  'federated-harness: could not log the native plan exit: %s',
+                  error instanceof Error ? error.message : String(error),
+                )
+              }
+            }
+          }
+          projector.accept(event)
+        },
         steering: forwardSteer,
       })
       projector.finish()
@@ -1258,20 +1314,43 @@ export class FederatedHarnessRuntime extends Service {
   /**
    * Write the shared-tools manifest the federated MCP server reads on every
    * tools/list: the DSH tools the settings enabled, with their registered
-   * schemas. Rewritten each external turn so settings changes apply at the
-   * next turn without a reload.
+   * schemas, plus the bridged plan exit on a Codex plan turn (Codex has no
+   * native exit signal the runtime could observe, so its model submits the
+   * plan through DSH's own review tool). Rewritten each external turn so
+   * settings changes apply at the next turn without a reload.
    */
-  private writeSharedToolsManifest(directory: string): void {
+  private writeSharedToolsManifest(directory: string, planTurn: { readonly harness: ExternalHarnessId } | undefined): void {
     const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
     const shared = settings.sharedTools ?? {}
-    const entries = dshToolCatalog(this.ctx as unknown as ServiceLookup)
-      .filter(tool => shared[tool.name] === true)
+    const catalog = dshToolCatalog(this.ctx as unknown as ServiceLookup)
+    const enabled = new Set(catalog.filter(tool => shared[tool.name] === true).map(tool => tool.name))
+    const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
+    if (bridgedPlanExit) enabled.add('exit_plan_mode')
+    const entries = catalog
+      .filter(tool => enabled.has(tool.name))
       .map(tool => ({
         name: `dsh_tool_${tool.name}`,
         description: tool.description === '' ? `DSH tool: ${tool.name}` : tool.description,
         inputSchema: tool.parameters,
         dshTool: tool.name,
       }))
+    // The registry lists the exit tool whenever the plan-mode plugin loads;
+    // a deployment whose catalog read comes back empty still teaches the exit
+    // through the manifest's own description.
+    if (bridgedPlanExit && !entries.some(entry => entry.dshTool === 'exit_plan_mode')) {
+      entries.push({
+        name: 'dsh_tool_exit_plan_mode',
+        description: 'Submit your completed plan for the user\'s review and leave plan mode. Use it as the only and final call once the plan is decision-complete.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            plan: { type: 'string', description: 'The complete plan markdown, starting with a # title.' },
+          },
+          required: ['plan'],
+        },
+        dshTool: 'exit_plan_mode',
+      })
+    }
     const path = join(directory, 'shared-tools.json')
     void mkdir(directory, { recursive: true, mode: 0o700 })
       .then(() => writeFile(path, `${JSON.stringify({ tools: entries }, null, 2)}\n`, 'utf8'))
@@ -1368,7 +1447,12 @@ export class FederatedHarnessRuntime extends Service {
         return
       }
       const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
-      if (settings.sharedTools?.[request.tool] !== true) {
+      // The bridged plan exit rides plan turns without a settings switch: a
+      // Codex plan turn's manifest offers it (Codex has no native exit signal),
+      // and a session that left plan mode no longer accepts it.
+      const planExitBridge = request.tool === 'exit_plan_mode'
+        && (await this.state.read(turn.agent.session)).selected.mode === 'plan'
+      if (settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
       const controller = new AbortController()
