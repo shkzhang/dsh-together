@@ -436,6 +436,22 @@ export function apply(ctx: Context, config: Config = {}): void {
   void autoApproveStore.read().catch((error: unknown) => {
     ctx.logger.warn('federated-harness: auto-approve settings preload failed: %s', String(error))
   })
+  // Each enabled harness's skill home, resolved once: the runtime materializes
+  // the settings' named DSH skills into every home on each external turn.
+  const homes = {
+    ...(codexEnabled ? {
+      codex: resolved.codex.provider.home
+        ?? resolved.codex.provider.env.CODEX_HOME
+        ?? process.env.CODEX_HOME
+        ?? join(homedir(), '.codex'),
+    } : {}),
+    ...(claudeEnabled ? {
+      claude: resolved.claude.provider.env.CLAUDE_CONFIG_DIR
+        ?? process.env.CLAUDE_CONFIG_DIR
+        ?? join(homedir(), '.claude'),
+    } : {}),
+    ...(zcodeEnabled ? { zcode: join(homedir(), '.agents') } : {}),
+  } as const
   const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
@@ -443,6 +459,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     handoffMode: resolved.handoff.mode,
     handoffLimits: resolved.handoff.limits,
     ...(codexEnabled ? { codexSessionsRoot: () => join(resolveCodexHome(resolved.codex.provider), 'sessions') } : {}),
+    skillHomes: () => Object.values(homes),
     handoffLlm: () => {
       const snapshot = autoApproveStore.snapshot()
       if (snapshot?.provider === undefined || snapshot.model === undefined) return undefined
@@ -483,20 +500,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     { enabled: resolved.handoff.injectUnifiedSkill, relative: join('dsh-federated-handoff', 'SKILL.md'), kind: 'unified skill', write: materializeUnifiedSkill },
     { enabled: resolved.handoff.injectNotesSkill, relative: join('dsh-federated-notes', 'SKILL.md'), kind: 'notes skill', write: materializeNotesSkill },
   ]
-  const homes = {
-    ...(codexEnabled ? {
-      codex: resolved.codex.provider.home
-        ?? resolved.codex.provider.env.CODEX_HOME
-        ?? process.env.CODEX_HOME
-        ?? join(homedir(), '.codex'),
-    } : {}),
-    ...(claudeEnabled ? {
-      claude: resolved.claude.provider.env.CLAUDE_CONFIG_DIR
-        ?? process.env.CLAUDE_CONFIG_DIR
-        ?? join(homedir(), '.claude'),
-    } : {}),
-    ...(zcodeEnabled ? { zcode: join(homedir(), '.agents') } : {}),
-  } as const
   if (Object.keys(homes).length > 0) {
     for (const skill of skillWrites) {
       if (!skill.enabled) continue

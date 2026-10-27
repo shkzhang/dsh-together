@@ -417,6 +417,17 @@ export class CodexManagedProvider implements HarnessProvider {
         stallMs: this.config.stallMs,
         streamAttempts: this.config.streamAttempts,
         ...(request.federatedMcp === undefined ? {} : { mcpServers: ['dsh_federated'] }),
+        ...(request.onBinding === undefined || request.binding !== undefined ? {} : {
+          // Only a fresh thread needs the early report: a resumed one is
+          // already durable, and this turn's settled binding supersedes it.
+          onThread: (facts: { nativeSessionId: string; model?: string; transcriptPath?: string }) => {
+            request.onBinding?.({
+              ...facts,
+              cursor: 0,
+              updatedAt: new Date().toISOString(),
+            })
+          },
+        }),
       },
     )
     const live: LiveTurn = { protocol, child }

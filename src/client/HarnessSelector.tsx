@@ -16,7 +16,7 @@ import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selec
 import type { ModelSelection, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
-import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
+import type { HarnessId, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
 import { harnessIcon, modelIconFor } from './icons.ts'
 import { seatPreviewing, seatRoute } from './decisions.ts'
 import { Mark } from './Mark.tsx'
@@ -70,10 +70,6 @@ const EFFORT_KEYS: Record<string, string> = {
 
 function harnessLabel(id: HarnessId, t: HarnessSelectorProps['t']): string {
   return t(`harness.${id}` as never)
-}
-
-function modeLabel(mode: HarnessMode, t: HarnessSelectorProps['t']): string {
-  return t(`mode.${mode}` as never)
 }
 
 function effortLabel(id: string, t: HarnessSelectorProps['t']): string {
@@ -168,7 +164,6 @@ export function HarnessSelector(
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
   const [open, setOpen] = useState(false)
   const [previewHarness, setPreviewHarness] = useState<HarnessId | undefined>(undefined)
-  const [previewMode, setPreviewMode] = useState<HarnessMode | undefined>(undefined)
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -186,14 +181,8 @@ export function HarnessSelector(
   )
   const shown = seatRoute(selected, open, {
     ...(previewHarness === undefined ? {} : { harness: previewHarness }),
-    ...(previewMode === undefined ? {} : { mode: previewMode }),
   })
   const activeHarness = shown.harness
-  const activeMode = shown.mode
-  // A mode the user previewed in THIS interaction is an explicit choice and
-  // rides the commit command; anything else stays unnamed, so the server keeps
-  // the session's mode instead of re-cementing an inherited one as remembered.
-  const explicitModeArg = previewMode === undefined ? '' : ` ${previewMode}`
   const previewing = seatPreviewing(selected, shown)
 
   const external = activeHarness === 'dsh'
@@ -363,11 +352,6 @@ export function HarnessSelector(
     setPreviewHarness(harness)
   }
 
-  const chooseMode = (mode: HarnessMode): void => {
-    if (mode === activeMode) return
-    setPreviewMode(mode)
-  }
-
   const chooseModel = (model: HarnessModelInfo): void => {
     // The row the user clicks is the row they see: the active row's displayed
     // level is the level to commit, not the model's default — otherwise
@@ -389,7 +373,7 @@ export function HarnessSelector(
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
             }))
           }
-          if (!await command(`/harness dsh${explicitModeArg}`)) throw new Error(t('error.select'))
+          if (!await command('/harness dsh')) throw new Error(t('error.select'))
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -402,7 +386,7 @@ export function HarnessSelector(
       const suffix = effort === undefined ? '' : ` ${effort}`
       // An unpreviewed mode stays unnamed: the server keeps the session's mode,
       // and the remembered default stops tracking a mode the user never chose.
-      await run(`/harness ${activeHarness}${explicitModeArg} ${model.id}${suffix}`)
+      await run(`/harness ${activeHarness} ${model.id}${suffix}`)
     })()
   }
 
@@ -417,7 +401,7 @@ export function HarnessSelector(
           if (group !== undefined) {
             assertSelectionOk(await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort }))
           }
-          await command(`/harness dsh${explicitModeArg}`)
+          await command('/harness dsh')
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -426,7 +410,7 @@ export function HarnessSelector(
       })()
       return
     }
-    void run(`/harness ${activeHarness}${explicitModeArg} ${model.id} ${effort}`)
+    void run(`/harness ${activeHarness} ${model.id} ${effort}`)
   }
 
   const status = catalog?.status
@@ -453,8 +437,12 @@ export function HarnessSelector(
             setOpen(false)
             return
           }
-          setPreviewHarness(selected.harness)
-          setPreviewMode(selected.mode)
+          // A fresh interaction previews nothing: absent previews render the
+          // committed route (seatRoute), and the commit command stays
+          // mode-less — re-seeding the current mode here made every model pick
+          // re-cement an inherited or remembered mode as the new-conversation
+          // default.
+          setPreviewHarness(undefined)
           setOpen(true)
         }}
       >
@@ -494,20 +482,6 @@ export function HarnessSelector(
                 <Mark svg={harnessIcon(id)} className={css.harnessMark} />
               </button>
             ))}
-            <span className={css.modeGroup}>
-              {(['default', 'plan'] as const).map(mode => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={css.modeButton}
-                  data-active={mode === activeMode}
-                  disabled={busy}
-                  onClick={() => chooseMode(mode)}
-                >
-                  {modeLabel(mode, t)}
-                </button>
-              ))}
-            </span>
           </div>
           {error === null ? null : <div className={css.error} role="status">{error}</div>}
           <div className={css.list}>

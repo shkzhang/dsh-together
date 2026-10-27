@@ -47,7 +47,10 @@ function activeSession() {
 }
 const enabledTools = sessionsRoot === undefined
   ? String(args.tools ?? "").split(",").map((t) => t.trim()).filter((t) => t !== "")
-  : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_notes_append", "dsh_open_file"];
+  : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_notes_append", "dsh_open_file", "dsh_goal_update", "dsh_skill_read", "dsh_job_run", "dsh_job_output", "dsh_job_kill"];
+
+/** 宿主代为执行的自有 DSH 工具：与 dsh_tool_<名称> 一样走请求文件桥。 */
+const OWNED_BRIDGE_TOOLS = new Set(["dsh_open_file", "dsh_goal_update", "dsh_skill_read", "dsh_job_run", "dsh_job_output", "dsh_job_kill"]);
 const httpOrigin = process.env.DSH_FEDERATED_HTTP;
 
 const initial = activeSession();
@@ -63,7 +66,11 @@ function handoffDir() {
 function sessionId() {
   return sessionsRoot === undefined ? args.session : activeSession().sessionId;
 }
-const transcriptPath = () => path.join(handoffDir() ?? ".", "transcript.md");
+const transcriptPath = () => {
+  const directory = handoffDir() ?? ".";
+  const current = path.join(directory, "context-transcript.md");
+  return fs.existsSync(current) ? current : path.join(directory, "transcript.md");
+};
 const envelopePath = () => path.join(handoffDir() ?? ".", "dsh.handoff.v2.json");
 const notesPath = () => path.join(handoffDir() ?? ".", "notes.md");
 
@@ -161,6 +168,73 @@ const TOOLS = [
     },
     "打开文件",
   ),
+  ...toolEntry(
+    "dsh_goal_update",
+    "向 DSH 的会话目标回报状态（目标更新）：complete 表示目标已达成并停止自动续跑；blocked 表示同一阻塞条件已连续多轮存在（须给 reason）；pause 表示请求暂停。仅在会话配置了目标且本工具被共享时可用。 / Report goal status back to DSH (goal update): complete ends automatic continuation with the objective met; blocked reports one blocking condition persisting across rounds (give a reason); pause requests a pause. Only available when the session has a goal and this tool is shared.",
+    {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["complete", "blocked", "pause"], description: "complete | blocked | pause" },
+        reason: { type: "string", description: "阻塞条件说明，action=blocked 时必填 / Concrete blocking condition; required with action blocked." },
+        expected_revision: { type: "number", description: "可选的目标修订号，不匹配时报 stale 并要求重读 / Optional goal revision; a mismatch returns a stale error so you can re-read." },
+      },
+      required: ["action"],
+    },
+    "目标更新",
+  ),
+  ...toolEntry(
+    "dsh_skill_read",
+    "读取一个 DSH 技能的完整说明（技能全文）。会话上下文里的技能目录只带一行描述；组件词汇表、字段规范、编排范式等完整内容都在技能体里。需要某个 DSH 技能的细节时先读它。 / Read one DSH skill's full instructions (skill body). The skill catalog in the context carries one description line only; the component vocabularies, field specs, and orchestration patterns live in the body. Read it before relying on a DSH skill's details.",
+    {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "技能名，与目录中列出的完全一致 / The skill name exactly as the catalog lists it." },
+      },
+      required: ["name"],
+    },
+    "技能全文",
+  ),
+  ...toolEntry(
+    "dsh_job_run",
+    "在 DSH 工作区启动一个后台命令，立即返回作业 id 后你就能继续别的步骤（后台作业）。命令在 DSH 侧执行（受审批与沙盒约束）；完成后 DSH 会以新回合通知你，届时用 dsh_job_output 读取输出。适合耗时的构建、测试、下载。 / Start a background command in the DSH workspace (background job); the call returns a job id at once and DSH notifies you in a later turn on completion — collect output with dsh_job_output. Suited to long builds, tests, and downloads.",
+    {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "要后台执行的命令 / The command to run in the background." },
+        description: { type: "string", description: "一句话说明用途（缺省取命令前 80 字符）/ Short purpose label; defaults to the first 80 characters of the command." },
+        workdir: { type: "string", description: "可选工作目录，相对会话工作区解析 / Optional working directory, relative to the session workspace." },
+      },
+      required: ["command"],
+    },
+    "后台作业",
+  ),
+  ...toolEntry(
+    "dsh_job_output",
+    "读取后台作业的输出与状态（作业输出）：流式作业只返回自上次读取后的新输出；wait=true 时最多阻塞 timeout_ms 等待结束。作业完成时 DSH 也会主动通知你。 / Read a background job's output and status (job output); stream jobs return only new output since the last read, and wait=true blocks up to timeout_ms for completion.",
+    {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "启动时返回的作业 id / Job id returned by dsh_job_run." },
+        wait: { type: "boolean", description: "是否阻塞等待结束 / Block until the job reaches a terminal status." },
+        timeout_ms: { type: "number", description: "wait 的最长等待毫秒数 / Max wait in milliseconds (only with wait)." },
+      },
+      required: ["job_id"],
+    },
+    "作业输出",
+  ),
+  ...toolEntry(
+    "dsh_job_kill",
+    "请求取消一个仍在运行的后台作业（作业终止）：立即返回，作业真正停止后结算为 killed。 / Request cancellation of a running background job (job kill); returns at once and the job settles as killed once it actually stops.",
+    {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "要取消的作业 id / Job id to cancel." },
+        reason: { type: "string", description: "可选的简短原因 / Optional short reason, recorded in the log." },
+      },
+      required: ["job_id"],
+    },
+    "作业终止",
+  ),
 ];
 
 function envelopeFacts() {
@@ -185,7 +259,8 @@ const toolHandlers = {
     const limit = Math.min(Math.max(Number(input.limit) > 0 ? Math.floor(Number(input.limit)) : PAGE_BYTES, 1), PAGE_BYTES);
     let body = "";
     try {
-      const fd = fs.openSync(transcriptPath(), "r");
+      const source = transcriptPath();
+      const fd = fs.openSync(source, "r");
       try {
         const total = fs.fstatSync(fd).size;
         const length = Math.max(0, Math.min(limit, total - offset));
@@ -194,7 +269,7 @@ const toolHandlers = {
         body = buffer.toString("utf8");
         const facts = envelopeFacts();
         const done = offset + length >= total;
-        const lines = [JSON.stringify({ envelope: facts, page: { offset, length, total, done } })];
+        const lines = [JSON.stringify({ envelope: facts, page: { source: path.basename(source), offset, length, total, done } })];
         if (body !== "") lines.push("", body);
         if (!done) {
           lines.push("", `[page ended at byte ${String(offset + length)} of ${String(total)} — continue with offset ${String(offset + length)}]`);
@@ -321,8 +396,8 @@ async function handleRequest(message) {
       });
     case "tools/call": {
       const name = params?.name;
-      if (String(name).startsWith("dsh_tool_") || name === "dsh_open_file") {
-        const tool = name === "dsh_open_file" ? "dsh_open_file" : String(name).slice("dsh_tool_".length);
+      if (String(name).startsWith("dsh_tool_") || OWNED_BRIDGE_TOOLS.has(String(name))) {
+        const tool = OWNED_BRIDGE_TOOLS.has(String(name)) ? String(name) : String(name).slice("dsh_tool_".length);
         const outcome = await callDshTool(tool, params?.arguments ?? {});
         return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }

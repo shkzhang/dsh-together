@@ -16,6 +16,7 @@ import {
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './FederatedToolCards.module.css'
+import { historicalMcpResultText } from '../mcp-result.ts'
 
 type CardState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
 
@@ -57,7 +58,7 @@ function resultText(block: FederatedBlock): string | null {
   return parts.join('\n') || null
 }
 
-function callModel(block: FederatedBlock): CallModel {
+function callModel(block: FederatedBlock, mcp = false): CallModel {
   const settled = 'kind' in block
   const argsRaw = settled
     ? (block.call?.argsRaw ?? '')
@@ -67,7 +68,8 @@ function callModel(block: FederatedBlock): CallModel {
     : block.error?.code === 'interrupted'
       ? 'stopped'
       : block.isError ? 'error' : 'ok'
-  const output = resultText(block)
+  const rawOutput = resultText(block)
+  const output = mcp && rawOutput !== null ? historicalMcpResultText(rawOutput) : rawOutput
   return {
     argsRaw,
     output,
@@ -238,7 +240,7 @@ const MCP_KINDS: Readonly<Record<string, McpToolKind>> = {
 function McpToolCardBody(
   { block, inspect, t, kind }: ToolCallViewProps & PropsLocale<'federatedHarness'> & { readonly kind: string },
 ) {
-  const model = callModel(block)
+  const model = callModel(block, true)
   const spec = MCP_KINDS[kind] ?? { titleKey: 'card.openFile.title' as const, icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: [] }
   const args = parseArgs(model.argsRaw) ?? {}
   const summarySource = spec.summaryKeys

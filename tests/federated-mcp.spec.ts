@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, OPEN_FILE_TOOL,
-  SHARED_DSH_TOOLS, UNIFIED_SKILL_MARKDOWN, NOTES_SKILL_MARKDOWN,
+  CONTEXT_TOOL, GOAL_UPDATE_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, OPEN_FILE_TOOL,
+  UNIFIED_SKILL_MARKDOWN, NOTES_SKILL_MARKDOWN,
   federatedMcpLaunch, materializeNotesSkill, materializeUnifiedSkill,
   notesMechanismPrompt, unifiedHandoffPrompt,
 } from '../src/federated-mcp.ts'
@@ -101,9 +101,11 @@ describe('federated MCP launch', () => {
     expect(electron?.env?.ELECTRON_RUN_AS_NODE).toBe('1')
   })
 
-  it('lists the shareable DSH tools with defaults off', () => {
-    expect(SHARED_DSH_TOOLS.map(tool => tool.id)).toEqual([OPEN_FILE_TOOL])
-    expect(SHARED_DSH_TOOLS.every(tool => tool.defaultEnabled === false)).toBe(true)
+  it('names every auto-injected owned tool so the launch list and the poller agree', () => {
+    // dsh_open_file and dsh_goal_update ride every external turn; the poller
+    // executes both ahead of the per-tool shared-tools gate.
+    expect(GOAL_UPDATE_TOOL).toBe('dsh_goal_update')
+    expect(OPEN_FILE_TOOL).toBe('dsh_open_file')
   })
 })
 

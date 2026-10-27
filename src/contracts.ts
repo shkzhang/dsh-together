@@ -326,6 +326,15 @@ export interface HarnessTurnRequest {
   readonly cwd: string
   readonly mode: HarnessMode
   /**
+   * Report the native session identity the moment the product owns it — right
+   * after thread creation or resume, long before the turn settles. The host
+   * persists it immediately, so a turn that later fails (product error,
+   * stream loss, abort) still leaves the binding behind and the next message
+   * resumes the same native session instead of handing off to a fresh one.
+   * Called at most once per turn; the settled turn's own binding supersedes it.
+   */
+  readonly onBinding?: (binding: HarnessBinding) => void
+  /**
    * Permission snapshot this turn runs under. Providers translate it into
    * their native sandbox and permission controls, never wider than the DSH
    * knob it came from.

@@ -1,3 +1,5 @@
+本地适配版支持官方 DSH 0.2.0-rc.2；通过插件依赖声明和公开扩展接口加载，无需修改 DSH 或 Desktop。
+
 ---
 description: "安装一个 DSH Session 路由器，使工作可通过原生 Codex 或 Claude Code 会话继续，同时让 DSH 保持共享记录与客户端显示中心。"
 kind: "package-bundle"
@@ -52,11 +54,12 @@ dsh --profile web
 /harness claude plan claude-sonnet-4
 /harness codex default gpt-6-astra high
 /harness dsh default
+/harness codex gpt-5-codex high
 ```
 
-模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
+模式可以省略：`default` 与 `plan` 是封闭词表，直接命名模型的命令（`codex gpt-5-codex high`）会保留会话当前模式而不是重置它。模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
-Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行会把预览中的 Harness、模式和该模型一起提交；释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行提交预览中的 Harness 与该模型——只有用户在本次交互中点过 Default/Plan 切换时模式才会随命令提交，未预览的选择保留会话当前模式，也不会把继承来的模式重新固化为新会话默认——释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 读取桌面应用缓存的端点注册表——账号选中的套餐贡献其模型行，在 ZCode 内配置的个人 provider 的模型随后加入，使用限定 id（`sub2api/glm-5.3`）并以 provider 名作为行描述。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 会把选中的行作为协议的 `modelSelection` 随轮次发送，个人 provider 的行同样生效。
@@ -64,7 +67,7 @@ Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 ch
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
 用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其协议拒绝在轮次运行期间注入第二个提示词）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
 
-`/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。DSH plan 模式需要 Profile 提供 plan-mode 插件；Codex 与 Claude Code 使用各自的原生 plan 控制。
+`/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。计划模式在所有 Harness 间是同一个状态：计划选择——无论 DSH 还是外部产品——都会驱动 DSH 自带的计划 UI（composer 占位符、计划 chip），每个外部产品按轮次收到各自的原生计划行为（ZCode 的续接会话通过 `session/setMode` 重述模式，因此退出计划不会继续以计划运行），而原生 `/plan` 或计划评审也会同样反向移动座位与路由。DSH 自身的计划轮次仍要求 Profile 提供 plan-mode 插件。
 
 ### 自动审批服务故障
 
@@ -184,6 +187,10 @@ Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具�
 
 ### 文件与恢复
 
+`dsh_context_read` 读取每个外部提供方轮次开始前原子写入、保留有界尾部的 `context-transcript.md` 快照，其中包含已接受的用户输入。它在首次交接前即可使用，并随续接轮次刷新。独立的 `transcript.md` 仍保留交接信封哈希描述的快照；MCP 分页结果会注明所读文件。Codex MCP 卡片显示正文或协议错误消息，保留原生结果元数据，并继续将失败调用标红。历史联邦 MCP 卡片会在显示时解开已存储的 JSON 封装，不改写会话日志。
+
+由外部 Harness 开始的 Session 会在首个 step 打开后、第一条用户消息之前写入受保护的系统首条消息。Projector 使用自己实际的 step 编号，不会向已有聊天记录重复添加首条消息。官方运行时升级后，可执行 `node --expose-internals scripts/check-session-replay.mjs /path/to/official/dsh` 检查持久化兼容性；对于 Desktop ASAR 运行时，使用应用的 Electron 可执行文件并设置 `ELECTRON_RUN_AS_NODE=1`。检查使用模拟提供方，在独立进程中重新加载序列化历史，不发起模型请求。
+
 默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v2.json`、`transcript.md`、`notes.md` 与 `state.v1.json`。信封携带策略记录、有界的摘要或笔记、带内容哈希的 transcript 事实、完整当前输入、路由元数据、原生绑定与能力元数据；固定的文件集合使交接目录在任意次数交接后保持恒定体积。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
 
 如果提供方在原生工具启动后失败，projector 会为每个未完成工具写入错误结果并关闭合成 step，然后再传播失败。外部轮次完成但没有可见 assistant 文本时会被拒绝。由于原生工具可能在取消或失败前修改文件，工作区与 Git 状态继续作为权威；此 Bundle 不会回滚这些更改。
@@ -220,7 +227,7 @@ Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
 
-ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。
+ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。子代理活动会被中继进父会话事件流两次——带完整生命周期的命名空间 id，以及永不结算的裸 id 重报——调用按原生 id 尾缀匹配，重报因此无法打开一个无人应答的调用；线上投递彻底丢失 result 的调用（长时 Agent 调用已观测到）在轮末按持久化时间线记录的状态补结算。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。
 
 ### 投影与进程生命周期
 

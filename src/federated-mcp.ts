@@ -23,22 +23,18 @@ export const FEDERATED_MCP_ID = 'dsh_federated'
 
 /** Tool ids the MCP server can expose. */
 export const CONTEXT_TOOL = 'dsh_context_read'
+
+/** Per-turn context snapshot; handoff transcripts retain their recorded hash. */
+export const CONTEXT_TRANSCRIPT_FILE = 'context-transcript.md'
 export const NOTES_READ_TOOL = 'dsh_notes_read'
 export const NOTES_WRITE_TOOL = 'dsh_notes_write'
 export const NOTES_APPEND_TOOL = 'dsh_notes_append'
 export const OPEN_FILE_TOOL = 'dsh_open_file'
-
-/** One shareable DSH tool row the settings page offers. */
-export interface SharedDshTool {
-  readonly id: string
-  /** Default enablement; the settings document is the live truth. */
-  readonly defaultEnabled: boolean
-}
-
-/** Tools a third-party harness may drive inside DSH. */
-export const SHARED_DSH_TOOLS: readonly SharedDshTool[] = [
-  { id: OPEN_FILE_TOOL, defaultEnabled: false },
-]
+export const GOAL_UPDATE_TOOL = 'dsh_goal_update'
+export const SKILL_READ_TOOL = 'dsh_skill_read'
+export const JOB_RUN_TOOL = 'dsh_job_run'
+export const JOB_OUTPUT_TOOL = 'dsh_job_output'
+export const JOB_KILL_TOOL = 'dsh_job_kill'
 
 /** Bytes the notes file may occupy; larger writes are refused with guidance. */
 export const NOTES_FILE_CAP_BYTES = 64 * 1024

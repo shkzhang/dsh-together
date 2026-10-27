@@ -21,12 +21,15 @@ import {
   timelineHasText,
   zcodeFallbackEvent,
   zcodeModelsFromEndpointRegistry,
+  zcodeNativeCallKey,
   zcodePersonalProviders,
   zcodeTimelineEvents,
+  zcodeTimelineToolStates,
   zcodeTurnFailure,
   zcodeUsage,
   object,
   type ZcodeTimelineRow,
+  type ZcodeTimelineToolState,
 } from './zcode-protocol.ts'
 import { zcodeToolDisplay } from './zcode-tools.ts'
 import {
@@ -375,13 +378,23 @@ interface StreamingMessage {
  * assistant event when its tools schedule or the turn ends; tool lifecycle
  * events publish DSH tool cards the moment the product itself shows them. The
  * durable per-turn projection then skips the timeline replay — its facts are
- * already on the DSH transcript.
+ * already on the DSH transcript — and settles the calls the live stream left
+ * open from the product's own persisted timeline instead.
  */
 class ZcodeLiveTurn {
   private message: StreamingMessage | undefined
   private sawFacts = false
-  /** Calls already published; the stream and the scheduler row both report one call. */
-  private readonly scheduled = new Set<string>()
+  /**
+   * Calls already published, by native call identity ({@link zcodeNativeCallKey}).
+   * The model stream, the scheduler row, the permission bridge, and the
+   * subagent relay all report one call — the relay as the namespaced
+   * `tool_subagent_agent_<agent>_call_<hex>` and then again as the bare
+   * `call_<hex>` with no result ever following — and a second start would
+   * open a call nothing settles, so the first id published for a call wins.
+   */
+  private readonly scheduled = new Map<string, string>()
+  /** Published calls this turn has not seen a result for. */
+  private readonly unsettled = new Set<string>()
   /** Native tool name per call, recorded when its arguments begin streaming. */
   private readonly toolNames = new Map<string, string>()
 
@@ -445,10 +458,18 @@ class ZcodeLiveTurn {
   /** The model scheduled one native call: the message's text precedes its calls. */
   toolCall(event: ZcodeToolCallEvent): void {
     // The model stream reports a call with its complete input first; the
-    // scheduler row and the permission bridge re-report the same call, and the
-    // projector would absorb the duplicate — dropping it here keeps one row.
-    if (this.scheduled.has(event.toolCallId)) return
-    this.scheduled.add(event.toolCallId)
+    // scheduler row, the permission bridge, and the subagent relay all
+    // re-report the same call, and the projector would absorb the duplicate —
+    // dropping it here keeps one row. The subagent relay's bare re-report is
+    // the one that matters: its start opens a call whose result is only ever
+    // delivered for the namespaced twin, so anything matching on the call's
+    // native identity instead of the wire string is what keeps the twin's
+    // completion settling it.
+    const key = zcodeNativeCallKey(event.toolCallId)
+    const published = this.scheduled.get(key)
+    if (published !== undefined) return
+    this.scheduled.set(key, event.toolCallId)
+    this.unsettled.add(event.toolCallId)
     this.sawFacts = true
     this.flush()
     const display = zcodeToolDisplay(event.toolName, event.input)
@@ -463,16 +484,52 @@ class ZcodeLiveTurn {
   /** One native call settled with the output the product itself displays. */
   toolResult(event: ZcodeToolResultEvent): void {
     this.sawFacts = true
+    // A result can arrive under the twin id shape of the start that was
+    // published; the call it settles is the one this turn opened.
+    const id = this.scheduled.get(zcodeNativeCallKey(event.toolCallId)) ?? event.toolCallId
+    this.unsettled.delete(id)
     const meta: Record<string, unknown> = { harness: 'zcode' }
     if (event.durationMs !== undefined) meta['durationMs'] = event.durationMs
     if (event.exitCode !== undefined) meta['exitCode'] = event.exitCode
     this.emit({
       type: 'tool-completed',
-      id: event.toolCallId,
+      id,
       output: event.output,
       isError: event.isError,
       meta: { federatedHarness: meta },
     })
+  }
+
+  /**
+   * Settle the calls this turn published that the live stream never resolved,
+   * from the state the product persisted for them. The app server's live
+   * delivery can drop a result outright (observed for Agent calls that
+   * outlive its event flow), and an open call would both hold every later
+   * fact back and fail the turn at finish — the timeline is the authority
+   * the product itself keeps for what those calls produced. A call still
+   * in flight there stays open, leaving the turn's own settle semantics in
+   * charge of it.
+   * @param states - timeline tool states of this turn's native session.
+   * @returns the settled `tool-completed` events, in publication order.
+   */
+  reconcileOpenCalls(
+    states: ReadonlyMap<string, ZcodeTimelineToolState>,
+  ): readonly HarnessEvent[] {
+    const events: HarnessEvent[] = []
+    for (const id of this.unsettled) {
+      const state = states.get(id)
+      if (state === undefined) continue
+      if (state.status === 'pending' || state.status === 'running') continue
+      this.unsettled.delete(id)
+      events.push({
+        type: 'tool-completed',
+        id,
+        output: state.output,
+        isError: state.status !== 'completed',
+        meta: { federatedHarness: { harness: 'zcode' } },
+      })
+    }
+    return events
   }
 
   /**
@@ -918,6 +975,15 @@ export class ZcodeManagedProvider implements HarnessProvider {
         workspace,
         ...(federatedServers.length === 0 ? {} : { mcpServers: federatedServers }),
       })
+      // The permission mode only rides session/create: a resumed session kept
+      // the one it was created with, so a seat that left plan mode still ran
+      // plan on the product side. Every turn restates the mode the DSH Session
+      // holds, the way the Codex turn restates its sandbox and approval
+      // policies.
+      await client.request('session/setMode', {
+        sessionId,
+        mode: zcodePermissionModeFor(request.permission, request.mode),
+      })
     } else {
       const created = await client.request('session/create', {
         workspace,
@@ -942,6 +1008,14 @@ export class ZcodeManagedProvider implements HarnessProvider {
       if (sessionId === undefined) {
         throw new Error('federated-harness: ZCode session/create reported no session id')
       }
+      // A fresh session reports its identity the moment the product owns it,
+      // so a turn that fails later still leaves the resume handle durable; a
+      // resumed one (binding present) already is durable.
+      request.onBinding?.({
+        nativeSessionId: sessionId,
+        cursor: 0,
+        updatedAt: new Date().toISOString(),
+      })
     }
     await client.request('session/subscribe', { sessionId, deliveryKind: 'desktop-continuous' })
 
@@ -1059,7 +1133,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
         const response = typeof payload.response === 'string' ? payload.response : ''
         throw new Error(`federated-harness: ZCode turn ended ${resultType}${response === '' ? '' : `: ${response.slice(0, 300)}`}`)
       }
-      return await this.project(request, sessionId!, payload, live.worked(), resultType === 'cancelled' ? 'interrupted' : 'completed')
+      return await this.project(request, sessionId!, payload, live, resultType === 'cancelled' ? 'interrupted' : 'completed')
     } finally {
       request.signal.removeEventListener('abort', onAbort)
       this.active.delete(sessionId!)
@@ -1068,8 +1142,9 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   /**
    * Project the settled turn. A turn whose live events arrived already holds
-   * its durable rows on the DSH transcript, so only the binding cursor moves;
-   * a turn whose event stream never delivered falls back to the persisted
+   * its durable rows on the DSH transcript, so only the binding cursor moves
+   * and the calls the live stream left open settle from the persisted
+   * timeline; a turn whose event stream never delivered falls back to the
    * timeline — tool cards, reasoning, settled text — and finally to the
    * completion's own response.
    */
@@ -1077,14 +1152,14 @@ export class ZcodeManagedProvider implements HarnessProvider {
     request: HarnessTurnRequest,
     sessionId: string,
     completion: Record<string, unknown>,
-    liveWorked: boolean,
+    live: ZcodeLiveTurn,
     status: HarnessTurnResult['status'],
   ): Promise<HarnessTurnResult> {
     const rows = await readZcodeTimeline(this.dbPath(), sessionId, request.binding?.cursor ?? 0)
     const cursor = rows === undefined || rows.length === 0
       ? (request.binding?.cursor ?? 0)
       : Math.max(...rows.map(row => row.rowid))
-    if (!liveWorked) {
+    if (!live.worked()) {
       const timeline = rows === undefined
         ? []
         : attachTurnUsage(zcodeTimelineEvents(rows), zcodeUsage(completion.usage))
@@ -1102,6 +1177,10 @@ export class ZcodeManagedProvider implements HarnessProvider {
         response,
         ...(zcodeUsage(completion.usage) === undefined ? {} : { usage: zcodeUsage(completion.usage)! }),
       }))
+      return { binding: this.binding(sessionId, cursor), status }
+    }
+    for (const event of live.reconcileOpenCalls(zcodeTimelineToolStates(rows ?? []))) {
+      request.emit(event)
     }
     return { binding: this.binding(sessionId, cursor), status }
   }

@@ -13,6 +13,15 @@ import {
 } from '../src/providers/codex-protocol.ts'
 
 describe('Codex item mapping', () => {
+  it('unwraps MCP text, preserves the native envelope and respects MCP isError', () => {
+    const result = { content: [{ type: 'text', text: 'transcript missing' }], structuredContent: null, _meta: { trace: 'native' }, isError: true }
+    expect(codexToolCompleted({ id: 'context-1', type: 'mcpToolCall', status: 'completed', result })).toMatchObject({
+      type: 'tool-completed', output: 'transcript missing', isError: true,
+      meta: { federatedHarness: { harness: 'codex', mcpResult: result, mcpError: null } },
+    })
+    expect(codexToolCompleted({ id: 'context-2', type: 'mcpToolCall', status: 'completed', result: { content: [{ type: 'text', text: 'shared context' }] } })).toMatchObject({ output: 'shared context', isError: false })
+  })
+
   it('maps image generation and MCP items without losing native result metadata', () => {
     expect(codexToolStarted({
       id: 'image-1',

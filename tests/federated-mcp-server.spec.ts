@@ -75,6 +75,24 @@ async function tempWorkspace(): Promise<string> {
 }
 
 describe('federated MCP server', () => {
+  it('reads a current-turn snapshot without requiring a prior handoff', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'context-transcript.md'), 'current conversation', 'utf8')
+    const server = await launch(directory, 'dsh_context_read')
+    try {
+      const first = await server.request('tools/call', { name: 'dsh_context_read', arguments: {} })
+      expect(first.result?.isError).toBeFalsy()
+      expect(first.result?.content?.[0]?.text).toContain('current conversation')
+      expect(first.result?.content?.[0]?.text).toContain('"source":"context-transcript.md"')
+      await writeFile(join(directory, 'transcript.md'), 'old handoff', 'utf8')
+      const next = await server.request('tools/call', { name: 'dsh_context_read', arguments: {} })
+      expect(next.result?.content?.[0]?.text).not.toContain('old handoff')
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('lists only the tools named on its command line', async () => {
     const server = await launch(await tempWorkspace(), 'dsh_context_read,dsh_notes_read')
     try {
@@ -197,6 +215,40 @@ describe('federated MCP server', () => {
       const reply = await call
       expect(reply.result?.content?.[0]?.text).toBe('已在 DSH 中请求打开该文件')
       expect((await server.request('ping')).error).toBeUndefined()
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('routes dsh_goal_update through the request file with its arguments intact', async () => {
+    const directory = await tempWorkspace()
+    const requestsDir = join(directory, 'dsh-tool-requests')
+    await mkdir(requestsDir, { recursive: true })
+    const server = await launch(directory, 'dsh_goal_update')
+    try {
+      const listed = await server.request('tools/list')
+      expect(listed.result?.tools?.map(tool => tool.name)).toEqual(['dsh_goal_update'])
+      const call = server.request('tools/call', {
+        name: 'dsh_goal_update',
+        arguments: { action: 'complete' },
+      })
+      let requestFile: string | undefined
+      for (let i = 0; i < 40 && requestFile === undefined; i += 1) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        try {
+          requestFile = (await readdir(requestsDir)).find(name => name.endsWith('.request.json'))
+        } catch { /* not yet */ }
+      }
+      expect(requestFile).toBeDefined()
+      const request = JSON.parse(await import('node:fs/promises').then(fs =>
+        fs.readFile(join(requestsDir, requestFile!), 'utf8'))) as { tool: string; arguments: unknown }
+      expect(request.tool).toBe('dsh_goal_update')
+      expect(request.arguments).toEqual({ action: 'complete' })
+      await writeFile(join(requestsDir, requestFile!.replace('.request.json', '.response.json')),
+        JSON.stringify({ ok: true, text: '{"id":"goal-1","phase":"complete"}' }), 'utf8')
+      const reply = await call
+      expect(reply.result?.content?.[0]?.text).toBe('{"id":"goal-1","phase":"complete"}')
     } finally {
       server.stop()
       await rm(directory, { recursive: true, force: true })

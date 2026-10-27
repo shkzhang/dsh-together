@@ -64,6 +64,13 @@ export interface RemoteBridgeSettings {
   /** Shareable DSH tools enabled for third-party harnesses, by tool id. */
   readonly sharedTools?: Readonly<Record<string, boolean>>
   /**
+   * DSH skill names materialized into every harness's own skills directory
+   * each external turn, managed-marker policy included. The skill catalog a
+   * federated leg carries names skills with one line only; a materialized
+   * skill gives the harness the full body as a native skill.
+   */
+  readonly materializedSkills?: readonly string[]
+  /**
    * User-configured system-prompt fragment appended to every harness's own
    * native system prompt (DSH included) once enabled.
    */
@@ -104,6 +111,10 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
     const handoff = parseHandoffSettings((parsed as { handoff?: unknown }).handoff)
     const sharedTools = parseSharedTools((parsed as { sharedTools?: unknown }).sharedTools)
+    const materializedSkills = (parsed as { materializedSkills?: unknown }).materializedSkills
+    const skills = Array.isArray(materializedSkills)
+      ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+      : undefined
     const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
@@ -117,6 +128,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ...(lastSelection === undefined ? {} : { lastSelection }),
       ...(handoff === undefined ? {} : { handoff }),
       ...(sharedTools === undefined ? {} : { sharedTools }),
+      ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
       ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
       ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
         ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }

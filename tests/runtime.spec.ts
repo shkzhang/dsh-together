@@ -8,15 +8,19 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { atomicWriteJson, parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
+/** The workspace root of the most recent mount: where its settings document lives. */
+let lastMountRoot = ''
 
 afterEach(async () => {
   await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+  lastMountRoot = ''
 })
 
 async function workspace(): Promise<string> {
@@ -27,6 +31,7 @@ async function workspace(): Promise<string> {
 
 async function mount(catalog?: HarnessCatalog): Promise<Context> {
   const root = await workspace()
+  lastMountRoot = root
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin((pluginCtx) => {
@@ -145,6 +150,110 @@ describe('FederatedHarnessRuntime', () => {
       selected: { harness: 'dsh', mode: 'plan' },
     })
     expect(selections).toEqual([true])
+  })
+
+  it('mirrors an external plan selection into the plan mode controller too', async () => {
+    const ctx = await mount()
+    const codex: HarnessProvider = {
+      info: info(),
+      runTurn: async () => { throw new Error('not called') },
+    }
+    ctx.federatedHarness.register(codex)
+    const session = testSession(await workspace(), 'runtime-external-plan')
+    const agent = testAgent(ctx, session)
+    const selections: boolean[] = []
+    await agent.ctx.plugin(agentCtx => { new TestPlanMode(agentCtx, selections) })
+
+    // The built-in plan UI keys off the controller, so an external Harness in
+    // plan mode shows it the same way DSH does.
+    await expect(ctx.federatedHarness.select(agent, 'codex', 'plan')).resolves.toMatchObject({
+      selected: { harness: 'codex', mode: 'plan' },
+    })
+    expect(selections).toEqual([true])
+    await expect(ctx.federatedHarness.select(agent, 'codex', 'default')).resolves.toMatchObject({
+      selected: { harness: 'codex', mode: 'default' },
+    })
+    expect(selections).toEqual([true, false])
+  })
+
+  it('reconciles a logged plan state into the sidecar before the turn routes', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const modes: string[] = []
+    const provider: HarnessProvider = {
+      info: info(),
+      runTurn: async (request) => {
+        modes.push(request.mode)
+        request.emit({
+          type: 'assistant',
+          id: 'fake-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'External answer.' }],
+          model: 'fake-gpt',
+        })
+        return {
+          status: 'completed',
+          binding: { nativeSessionId: 'native-plan-1', cursor: 1, updatedAt: 'x' },
+        }
+      },
+    }
+    await ctx.plugin(Object.assign(
+      (providerCtx: Context) => { providerCtx.federatedHarness.register(provider) },
+      { inject: ['federatedHarness'] },
+    ))
+    const session = testSession(cwd, 'runtime-plan-reconcile')
+    session.append('user/message', input('earlier question'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+
+    // The native /plan command moved the logged mode behind the runtime's
+    // back (a session resumed from an older host, say); the next turn adopts
+    // it instead of routing on the stale sidecar.
+    session.append('plan/mode', { active: true })
+    session.append('turn/start', { turn: 1 })
+    const message = input('continue')
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter' as const, messages: [message] }))
+
+    expect(modes).toEqual(['plan'])
+    const sidecar = parseFederatedState(
+      JSON.parse(await readFile(join(cwd, '.federated', encodeURIComponent('runtime-plan-reconcile'), 'state.v1.json'), 'utf8')),
+      'runtime-plan-reconcile',
+    )
+    expect(sidecar.selected).toMatchObject({ harness: 'codex', mode: 'plan' })
+  })
+
+  it('reconciles a live plan/mode append into the sidecar through the event feed', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const codex: HarnessProvider = {
+      info: info(),
+      runTurn: async () => { throw new Error('not called') },
+    }
+    ctx.federatedHarness.register(codex)
+    const session = testSession(cwd, 'runtime-plan-live')
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'plan')
+
+    // The native /plan off append feeds session/event; the sidecar follows so
+    // the next seat commit preserves the mode the user actually chose.
+    session.append('plan/mode', { active: false })
+    const off = session.snapshotEvents().at(-1)
+    ctx.emit('session/event', session, off!)
+    await vi.waitFor(() => {
+      const stored = readRemoteBridgeSettings(join(lastMountRoot, 'settings.json'))
+      expect(stored.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
+    })
+    const sidecar = parseFederatedState(
+      JSON.parse(await readFile(join(cwd, '.federated', encodeURIComponent('runtime-plan-live'), 'state.v1.json'), 'utf8')),
+      'runtime-plan-live',
+    )
+    expect(sidecar.selected).toMatchObject({ harness: 'codex', mode: 'default' })
   })
 
   it('routes one accepted turn through the selected provider and persists its binding', async () => {
@@ -417,6 +526,7 @@ describe('FederatedHarnessRuntime', () => {
     const provider: HarnessProvider = {
       info: info(),
       runTurn: async (request) => {
+        expect(await readFile(join(cwd, '.federated', 'runtime-empty-first', 'context-transcript.md'), 'utf8')).toContain('hello codex')
         handoffPath = request.handoffPath
         prompt = request.prompt
         request.emit({
@@ -462,6 +572,9 @@ describe('FederatedHarnessRuntime', () => {
     const provider: HarnessProvider = {
       info: info(),
       runTurn: async (request) => {
+        const context = await readFile(join(cwd, '.federated', 'runtime-direct', 'context-transcript.md'), 'utf8')
+        expect(context).toContain('first message')
+        if (prompts.length > 0) expect(context).toContain('second message')
         prompts.push(request.prompt)
         handoffs.push(request.handoffPath)
         request.emit({
@@ -503,11 +616,13 @@ describe('FederatedHarnessRuntime', () => {
     await runTurn('first message', 1)
     expect(handoffs[0]).toBeDefined()
     expect(prompts[0]).toContain('dsh.handoff.v2')
+    const originalHandoffTranscript = await readFile(join(cwd, '.federated', 'runtime-direct', 'transcript.md'), 'utf8')
 
     // …while the next one continues inside the product session with the user's own text.
     await runTurn('second message', 2)
     expect(handoffs[1]).toBeUndefined()
     expect(prompts[1]).toBe('second message')
+    expect(await readFile(join(cwd, '.federated', 'runtime-direct', 'transcript.md'), 'utf8')).toBe(originalHandoffTranscript)
   })
 
   it('pairs unfinished native tools before propagating a provider failure', async () => {
@@ -565,5 +680,34 @@ describe('FederatedHarnessRuntime', () => {
     await fiber.dispose()
 
     expect(ctx.federatedHarness.list()).toEqual([])
+  })
+
+  it('registers its pre-step listener as the outermost waterfall step', async () => {
+    // The external leg's empty `enter` must be the waterfall's final decision:
+    // a base listener that repopulates messages afterwards would defeat the
+    // loop's "step 0 with no messages ends the turn" gate and run a native
+    // model step with the DSH default model after the leg.
+    const root = await workspace()
+    const ctx = new Context()
+    contexts.push(ctx)
+    const preStepOptions: unknown[] = []
+    const original = ctx.on.bind(ctx)
+    const spied = vi.spyOn(ctx, 'on').mockImplementation(((name: string, listener: never, options?: never) => {
+      if (name === 'agent/pre-step') preStepOptions.push(options)
+      return original(name, listener, options)
+    }) as typeof ctx.on)
+    try {
+      await ctx.plugin((pluginCtx) => {
+        new FederatedHarnessRuntime(pluginCtx, {
+          handoffRoot: '.federated',
+          newConversationDefaults: { harness: 'dsh', mode: 'default' },
+          maxHistoryMessages: 20,
+          remoteSettingsPath: join(root, 'settings.json'),
+        })
+      })
+    } finally {
+      spied.mockRestore()
+    }
+    expect(preStepOptions).toEqual([{ prepend: true }])
   })
 })

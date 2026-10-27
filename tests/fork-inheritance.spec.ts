@@ -64,6 +64,37 @@ describe('fork inheritance', () => {
     })
   })
 
+  it('keeps a command-unnamed mode and lets logged plan/mode events move it', () => {
+    const cwd = '/tmp'
+    const session = testSession(cwd, 'fork-plan-modes')
+
+    runHarnessCommand(session, 'codex plan gpt-5.3')
+    // A mode-less model pick keeps the mode so far, mirroring select().
+    runHarnessCommand(session, 'codex gpt-5.3 max')
+    expect(inheritedHarnessSelection(session, new Map())).toMatchObject({
+      harness: 'codex',
+      mode: 'plan',
+      model: 'gpt-5.3',
+      effort: 'max',
+    })
+
+    // The native plan command owns the mode the same way: its logged state
+    // moves the inherited selection, and a later named mode overrides again.
+    session.append('plan/mode', { active: false })
+    expect(inheritedHarnessSelection(session, new Map())).toMatchObject({
+      harness: 'codex',
+      mode: 'default',
+    })
+    runHarnessCommand(session, 'claude plan')
+    const switched = inheritedHarnessSelection(session, new Map())
+    expect(switched).toMatchObject({
+      harness: 'claude',
+      mode: 'plan',
+    })
+    // A harness switch with no named model drops the previous harness's model.
+    expect(switched?.model).toBeUndefined()
+  })
+
   it('marks a Session without a sidecar unpersisted, and adoption persists the inherited selection without bindings', async () => {
     const cwd = await workspace()
     const parent = testSession(cwd, 'fork-parent')

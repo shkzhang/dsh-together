@@ -4,11 +4,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent, Inbox } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session as SessionType } from '@deepseek-ai/dsh-session'
 import type { HarnessProvider } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
+import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -163,3 +164,70 @@ describe('queued-message continuation after an external leg', () => {
     expect(idle).toBe(true)
   })
 })
+
+describe('protected system head', () => {
+  it('seeds the head on the first external turn so a later native switch stays loadable', async () => {
+    const ctx = await mount()
+    const session = testSession('/tmp', 'queue-head-seed')
+    const agent: Agent = {
+      id: session.id,
+      options: {},
+      session,
+      inbox: replayInbox(ctx, session),
+      status: 'idle',
+      ctx: ctx.plugin(() => {}).ctx,
+      cancel() {},
+      whenIdle: () => Promise.resolve(),
+      runMaintenance: task => task(new AbortController().signal),
+      send() {},
+      followup() {},
+      steer() {},
+      inject() {},
+    }
+    let calls = 0
+    ctx.effect(() => ctx.get('federatedHarness').register(provider(async (request) => {
+      calls += 1
+      request.emit({ type: 'assistant', id: `a${String(calls)}`, phase: 'final', content: [{ type: 'text', text: 'ok' }] })
+      return { status: 'completed', binding: { nativeSessionId: `t${String(calls)}`, cursor: calls, updatedAt: '2026-01-01T00:00:00.000Z' } }
+    })))
+    const runStep = async (message: UserMessage, turn: number) => {
+      session.append('turn/start', { turn })
+      await ctx.waterfall(ctx as never, 'agent/pre-step', {
+        agent, messages: [message], turn, step: 1, signal: new AbortController().signal,
+      }, async () => ({ kind: 'enter' as const, messages: [message] }))
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      expectColdReplay(session)
+    }
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    // first external turn: head must be seeded ahead of the user row
+    await runStep(input('第一条'), 1)
+    let events = session.snapshotEvents()
+    const surfaces = events.filter(e => ['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'].includes(e.type))
+    expect(surfaces[0]?.type).toBe('system/message')
+    expect(surfaces[0]?.surfaceOp).toBe('append')
+    expect(surfaces[0]?.data.message.role).toBe('system')
+    // a second external turn must not duplicate the head
+    await runStep(input('第二条'), 2)
+    events = session.snapshotEvents()
+    expect(events.filter(e => e.type === 'system/message')).toHaveLength(1)
+    session.append('turn/start', { turn: 3 })
+    session.append('step/start', { turn: 3, step: 1 })
+    session.append('system/message', {
+      turn: 3, step: 1,
+      message: createSystemMessage('You are an AI agent powered by DeepSeek Harness.'),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 3, step: 1 })
+    session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+    expectColdReplay(session)
+  })
+})
+
+/** Round-trip physical JSONL through the complete current-format validator. */
+function expectColdReplay(session: SessionType): void {
+  const header = sessionFormatCatalog.encodeCurrentHeader({ ...session.header, delegationDepth: 0 }, session.inheritedEventCount)
+  const reader = sessionFormatCatalog.createRestore(JSON.parse(JSON.stringify(header)), { recovery: 'strict', validation: 'current' })
+  for (const event of session.snapshotEvents()) {
+    reader.decodeRow(JSON.parse(JSON.stringify(event)))
+  }
+  expect(reader.finish().events).toHaveLength(session.snapshotEvents().length)
+}

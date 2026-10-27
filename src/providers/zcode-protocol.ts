@@ -109,6 +109,22 @@ export function parseZcodeTurnResult(stdout: string): ZcodeTurnResultPayload {
   }
 }
 
+/**
+ * Native identity of one ZCode tool-call id: the call hex every id shape
+ * carries. The app server relays a subagent's call into the parent session
+ * stream twice — once as `tool_subagent_agent_<agent>_call_<hex>` with its
+ * full lifecycle, and once as the bare `call_<hex>` with a start and no
+ * result ever following — so dedupe and settlement match on this shared tail
+ * rather than on the wire string.
+ * @param toolCallId - tool-call id exactly as the product reported it.
+ * @returns the call hex both shapes share.
+ */
+export function zcodeNativeCallKey(toolCallId: string): string {
+  const relayMarker = toolCallId.lastIndexOf('_call_')
+  const tail = relayMarker < 0 ? toolCallId : toolCallId.slice(relayMarker + '_call_'.length)
+  return tail.startsWith('call_') ? tail.slice('call_'.length) : tail
+}
+
 /** One assistant timeline row read from the CLI's session database. */
 export interface ZcodeTimelineRow {
   readonly rowid: number
@@ -118,6 +134,42 @@ export interface ZcodeTimelineRow {
   readonly role: string
   /** Parsed `part.data` value. */
   readonly data: unknown
+}
+
+/** Settled fact of one tool call as the session's persisted timeline holds it. */
+export interface ZcodeTimelineToolState {
+  /** The product's own state word (`completed`, `failed`, an in-flight one). */
+  readonly status: string | undefined
+  /** Output text the product persisted for the call. */
+  readonly output: string
+}
+
+/**
+ * Index one session's timeline rows by native call id, last row winning. The
+ * app server's live delivery can drop a call's `tool.updated` result
+ * (observed for Agent calls that outlive its event flow), while the timeline
+ * the CLI persists records what the call actually produced — this index is
+ * what reconciles the calls a live turn left open.
+ * @param rows - timeline rows in row order.
+ * @returns one entry per tool row, keyed by the row's native call id.
+ */
+export function zcodeTimelineToolStates(
+  rows: readonly ZcodeTimelineRow[],
+): ReadonlyMap<string, ZcodeTimelineToolState> {
+  const states = new Map<string, ZcodeTimelineToolState>()
+  for (const row of rows) {
+    if (row.role !== 'assistant') continue
+    const entry = object(row.data)
+    if (entry === undefined || entry.type !== 'tool') continue
+    const id = text(entry.callID)
+    if (id === undefined) continue
+    const state = object(entry.state)
+    states.set(id, {
+      status: text(state?.status),
+      output: state === undefined ? '' : toolText(state.output),
+    })
+  }
+  return states
 }
 
 function toolText(value: unknown): string {

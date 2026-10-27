@@ -67,6 +67,49 @@ describe('federated Harness projection', () => {
     })
   })
 
+  it('keeps the selection mode when a command names none, and folds plan/mode events', () => {
+    const definition = createFederatedHarnessProjectionDefinition(
+      { selected: { harness: 'codex', mode: 'plan', model: 'gpt-5-codex' } },
+      providers,
+    )
+    const initial = definition.init()
+    // A mode-less model pick (the seat's unpreviewed commit) preserves the
+    // session's mode instead of flipping the seat to the default mode.
+    const picked = definition.apply(initial, {
+      type: 'command/run',
+      seq: 0,
+      time: 1,
+      data: { commandId: 'command-1', name: 'harness', args: 'codex gpt-5-codex high', source: { kind: 'user' } },
+    })
+    expect(picked.selected).toMatchObject({ harness: 'codex', mode: 'plan', effort: 'high' })
+
+    // The logged plan state moves the mode for every Harness, and a later
+    // named mode overrides it again.
+    const off = definition.apply(picked, {
+      type: 'plan/mode',
+      seq: 1,
+      time: 2,
+      data: { active: false },
+    })
+    expect(off.selected).toMatchObject({ harness: 'codex', mode: 'default', model: 'gpt-5-codex' })
+
+    const renamed = definition.apply(off, {
+      type: 'command/run',
+      seq: 2,
+      time: 3,
+      data: { commandId: 'command-2', name: 'harness', args: 'codex plan', source: { kind: 'user' } },
+    })
+    expect(renamed.selected.mode).toBe('plan')
+
+    const idempotent = definition.apply(renamed, {
+      type: 'plan/mode',
+      seq: 3,
+      time: 4,
+      data: { active: true },
+    })
+    expect(idempotent).toBe(renamed)
+  })
+
   it('replays command events from a real Session log', () => {
     const session = testSession('/tmp/federated-projection', 'projection-replay')
     session.append('command/run', {

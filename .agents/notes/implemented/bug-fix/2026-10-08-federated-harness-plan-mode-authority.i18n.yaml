@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   git hash-object <note>.md <note>.zh.md
+2026-10-08-federated-harness-plan-mode-authority.md: 9516eaf917ce4c97e70e78d4eaacb399befd6069
+2026-10-08-federated-harness-plan-mode-authority.zh.md: b51594dd302c0172730e43b9fa9d781976fc454e

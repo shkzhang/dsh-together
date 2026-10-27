@@ -39,9 +39,14 @@ import {
 } from './handoff-v2.ts'
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from './handoff-projector.ts'
 import {
-  CONTEXT_TOOL, federatedMcpLaunch, NOTES_APPEND_TOOL, NOTES_READ_TOOL,
-  NOTES_WRITE_TOOL, notesMechanismPrompt, SHARED_DSH_TOOLS, unifiedHandoffPrompt,
+  CONTEXT_TOOL, CONTEXT_TRANSCRIPT_FILE, federatedMcpLaunch, GOAL_UPDATE_TOOL, JOB_KILL_TOOL, JOB_OUTPUT_TOOL,
+  JOB_RUN_TOOL, NOTES_APPEND_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, notesMechanismPrompt, OPEN_FILE_TOOL,
+  SKILL_READ_TOOL, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
+import { executeGoalUpdate } from './goal-update.ts'
+import { executeSharedJobTool } from './job-tools.ts'
+import { attachmentPathNote, saveTurnImages } from './image-files.ts'
+import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
@@ -95,6 +100,12 @@ export interface FederatedHarnessRuntimeConfig {
    * from it; absent, Codex subagents are not projected.
    */
   readonly codexSessionsRoot?: () => string | undefined
+  /**
+   * Harness skill homes (e.g. `~/.codex`) the materializer copies named DSH
+   * skills into, one directory per enabled provider. Absent disables
+   * materialization; the settings document names the skills.
+   */
+  readonly skillHomes?: () => readonly string[]
 }
 
 interface PreStepPayload {
@@ -107,10 +118,6 @@ interface PreStepPayload {
 
 function isHarness(value: string): value is HarnessId {
   return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
-}
-
-function isMode(value: string): value is HarnessMode {
-  return value === 'default' || value === 'plan'
 }
 
 /** Join the text blocks of the accepted user messages into one prompt. */
@@ -126,6 +133,8 @@ function userMessageText(messages: readonly UserMessage[]): string {
 
 /** How far back the transcript scan for the newest native item id looks. */
 const NATIVE_ITEM_SCAN_LIMIT = 2_000
+/** How far back the pre-step scan for the newest logged plan state looks. */
+const PLAN_MODE_SCAN_LIMIT = 5_000
 /**
  * Newest-character cap of the transcript evidence a DSH-authored summary
  * sees, so a long session cannot turn the summarize call into an unbounded
@@ -172,10 +181,11 @@ export function lastProjectedNativeItem(
 }
 
 /**
- * Reduce a Session's logged `/harness` commands (in order) into the selection
- * they leave behind — the same reduction the client projection renders. A fork
- * inherits these events from its parent while starting with no sidecar of its
- * own, so this is what reconciles the fork's send-time routing with its menu.
+ * Reduce a Session's logged `/harness` commands and `plan/mode` events (in
+ * order) into the selection they leave behind — the same reduction the client
+ * projection renders. A fork inherits these events from its parent while
+ * starting with no sidecar of its own, so this is what reconciles the fork's
+ * send-time routing with its menu.
  */
 export function inheritedHarnessSelection(
   session: Agent['session'],
@@ -183,6 +193,13 @@ export function inheritedHarnessSelection(
 ): HarnessSelection | undefined {
   let selected: HarnessSelection | undefined
   for (const event of session.snapshotEvents()) {
+    // The logged plan state moves the mode for every Harness; a later /harness
+    // command that names a mode overrides it again.
+    if (event.type === 'plan/mode') {
+      if (selected === undefined) continue
+      selected = { ...selected, mode: event.data.active ? 'plan' : 'default' }
+      continue
+    }
     if (event.type !== 'command/run' || event.data.name !== 'harness') continue
     const parsed = parseArgs(event.data.args)
     if (parsed === undefined) continue
@@ -196,9 +213,11 @@ export function inheritedHarnessSelection(
     const effort = parsed.harness === 'dsh' || parsed.resetEffort
       ? undefined
       : parsed.effort ?? (selected?.harness === parsed.harness ? selected?.effort : undefined)
+    // A command that named no mode keeps the mode so far, mirroring select().
+    const mode = parsed.mode ?? selected?.mode ?? 'default'
     selected = {
       harness: parsed.harness,
-      mode: parsed.mode,
+      mode,
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(selected === undefined ? {} : { previousHarness: selected.harness }),
@@ -213,6 +232,22 @@ function defaultExternalModel(
 ): string | undefined {
   const provider = providers.get(harness)
   return provider?.info.defaultModel ?? provider?.info.models?.[0]?.id
+}
+
+/**
+ * Newest logged plan-mode state, or undefined when the log names none. The
+ * first hit of a bounded reverse scan is the current state: plan/mode is a
+ * whole-value replace whose events are rare next to turn traffic.
+ */
+function loggedPlanMode(session: Agent['session']): boolean | undefined {
+  const events = session.snapshotEvents()
+  const first = Math.max(0, events.length - PLAN_MODE_SCAN_LIMIT)
+  for (let index = events.length - 1; index >= first; index -= 1) {
+    const event = events[index]
+    if (event === undefined || event.type !== 'plan/mode') continue
+    return event.data.active
+  }
+  return undefined
 }
 
 function parseSelection(rawInput: string):
@@ -237,12 +272,14 @@ function parseSelection(rawInput: string):
   if (harness === undefined || !isHarness(harness)) {
     return { kind: 'error', message: 'Harness must be one of dsh, codex, claude, or zcode.' }
   }
-  const rawMode = parts[1]
-  if (rawMode !== undefined && !isMode(rawMode)) {
-    return { kind: 'error', message: 'Mode must be default or plan.' }
-  }
-  const rawModel = parts[2]
-  const rawEffort = parts[3]
+  // The mode is a closed vocabulary, so the model may follow the harness
+  // directly: a non-mode token in the mode slot shifts the rest one position.
+  const rest = parts.slice(1)
+  const head = rest[0]
+  const rawMode: HarnessMode | undefined = head === 'default' || head === 'plan' ? head : undefined
+  if (rawMode !== undefined) rest.shift()
+  const rawModel = rest[0]
+  const rawEffort = rest[1]
   return {
     kind: 'select',
     harness,
@@ -301,9 +338,23 @@ export class FederatedHarnessRuntime extends Service {
       undefined,
       config.seedSelection,
     )
-    ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next))
+        // Prepend makes this the outermost pre-step listener, so the empty `enter`
+    // an external leg returns is the waterfall's final decision. Base listeners
+    // (plan-mode narration, hook contexts) still compose inside `next()` —
+    // their appends ride the leg prompt and its logged rows — but none of them
+    // can repopulate the emptied decision afterwards, which would defeat the
+    // loop's "step 0 with no messages ends the turn" gate and run a native
+    // model step (with the DSH default model) after the external leg.
+    ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next), { prepend: true })
     // 会话创建即应用记住的权限预设：选择器在首条消息之前就显示记住的值。
     ctx.on('session/created', (session) => { this.applyRememberedPermission(session) }, { global: true })
+    // 原生计划状态（/plan、计划评审退出）与 Harness 座位是同一个协作模式的
+    // 两个入口：plan/mode 落日志即回写 sidecar，路由与座位都跟着走。本调用
+    // 经 select() 触发的追加在此处读到相等值，天然无环。
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'plan/mode') return
+      void this.reconcileLoggedPlanMode(session, event.data.active)
+    }, { global: true })
     ctx.inject(['commands'], (commandCtx) => {
       commandCtx.commands.register({
         name: 'harness',
@@ -443,7 +494,12 @@ export class FederatedHarnessRuntime extends Service {
       ? current
       : await this.state.select(agent.session, harness, selectedMode, selectedModel, selectedEffort)
     this.recordLastSelection(selected.selected, options?.explicitMode === true)
-    if (harness === 'dsh' && planMode !== undefined) {
+    // Every Harness mirrors its plan selection into the DSH plan service, so
+    // the built-in plan UI (composer placeholder, plan chip) shows the mode
+    // the next turn runs — including external Harnesses, whose own product
+    // side enforces plan independently. `plan/mode` appends from this call
+    // reconcile back into the sidecar through the session/event listener.
+    if (planMode !== undefined) {
       planMode.set(agent, selectedMode === 'plan')
     }
     return selected
@@ -480,6 +536,36 @@ export class FederatedHarnessRuntime extends Service {
     } catch (error: unknown) {
       this.ctx.logger.debug(
         'federated-harness: could not record the last selection: %s',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  /**
+   * Fold one logged plan-mode state into the sidecar selection: the native
+   * `/plan` command and the plan review own the collaboration mode the same
+   * way the Harness seat does, so whichever moved last wins and the routing
+   * sidecar follows it. The flip is an explicit user choice and updates the
+   * remembered new-conversation default. A write failure only costs the
+   * cache: the log stays the authority, and the next pre-step reconciles.
+   */
+  private async reconcileLoggedPlanMode(session: Agent['session'], active: boolean): Promise<void> {
+    const mode: HarnessMode = active ? 'plan' : 'default'
+    try {
+      const current = await this.state.read(session)
+      if (current.selected.mode === mode) return
+      const selected = await this.state.select(
+        session,
+        current.selected.harness,
+        mode,
+        current.selected.model,
+        current.selected.effort,
+      )
+      this.recordLastSelection(selected.selected, true)
+    } catch (error: unknown) {
+      this.ctx.logger.debug(
+        'federated-harness: could not reconcile plan mode %s into the sidecar: %s',
+        mode,
         error instanceof Error ? error.message : String(error),
       )
     }
@@ -629,6 +715,13 @@ export class FederatedHarnessRuntime extends Service {
     next: () => Promise<PreStepDecision>,
   ): Promise<PreStepDecision> {
     const decision = await next()
+    // 诊断插桩：外部腿后若仍出现原生步（step 编号从 1 重计的日志损伤），
+    // 这两行能立刻区分"监听器没被调用"还是"返回值被链上改写"。
+    this.ctx.logger.info(
+      'federated-harness: pre-step session %s turn %s step %s: downstream decision kind=%s messages=%s',
+      String(payload.agent.session.id), String(payload.turn), String(payload.step),
+      decision.kind, String(decision.kind === 'enter' ? decision.messages.length : 'n/a'),
+    )
     if (decision.kind === 'reject' || payload.signal.aborted || decision.messages.length === 0) {
       return decision
     }
@@ -646,6 +739,42 @@ export class FederatedHarnessRuntime extends Service {
           || inherited.effort !== state.selected.effort)
       if (drift) {
         state = await this.state.adoptInheritedSelection(payload.agent.session, inherited!)
+      }
+    }
+    // A plan state logged outside this plugin while the sidecar lagged — a
+    // session last run by an older host, or an append no live listener
+    // observed — reconciles here, before the turn routes on a stale mode.
+    const planActive = loggedPlanMode(payload.agent.session)
+    if (planActive !== undefined && planActive !== (state.selected.mode === 'plan')) {
+      await this.reconcileLoggedPlanMode(payload.agent.session, planActive)
+      state = await this.state.read(payload.agent.session)
+    }
+    // A sidecar plan with no logged plan state behind it is a leftover from
+    // the retired selector switch (its plan wrote the sidecar while the
+    // official plan service never committed the event): the log is the plan
+    // authority, so the seat follows it back to the default mode instead of
+    // running plan turns no shipped UI can leave. A plan the service still
+    // holds as pending (an explicit `/harness … plan` queued behind an open
+    // turn) is a live choice and stays — and a deployment without the
+    // plan-mode service keeps the command's plan as its only mechanism.
+    if (planActive === undefined && state.selected.mode === 'plan') {
+      const planMode = payload.agent.ctx.get('planMode') as
+        | { get(agent: Agent): { active: boolean; pending?: boolean } }
+        | undefined
+      const planState = planMode?.get(payload.agent)
+      if (planMode !== undefined && planState?.pending !== true) {
+        await this.state.select(
+          payload.agent.session,
+          state.selected.harness,
+          'default',
+          state.selected.model,
+          state.selected.effort,
+        )
+        state = await this.state.read(payload.agent.session)
+        this.ctx.logger.info(
+          'federated-harness: session %s carried a sidecar plan with no logged plan state; routing the default mode',
+          String(payload.agent.session.id),
+        )
       }
     }
     this.syncRememberedPermission(payload.agent.session)
@@ -704,7 +833,21 @@ export class FederatedHarnessRuntime extends Service {
     const freshOnEmptySession = binding === undefined && priorHistory === 0
     const needsHandoff = !freshOnEmptySession
       && (state.handoffRequired === true || binding === undefined)
+    const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
     const images = await this.collectImages(decision.messages, payload.signal)
+    // Vision alone cannot place an image in a document: the bytes also land as
+    // files beside the handoff state, and the prompt names the paths so the
+    // harness can copy them into its work. Same content maps to one file, so
+    // re-sends overwrite instead of piling up.
+    const imageNote = attachmentPathNote(
+      await saveTurnImages(images, handoffDirectory).catch((error: unknown) => {
+        this.ctx.logger.warn(
+          'federated-harness: could not save the turn images as files: %s',
+          error instanceof Error ? error.message : String(error),
+        )
+        return []
+      }),
+    )
     // Live frames ride the agent's scoped dispatcher: the stream event is
     // scope-routed, and a plain ctx.emit never reaches the session controller's
     // listeners (the carrier would be missing entirely). Frame revisions count
@@ -722,7 +865,6 @@ export class FederatedHarnessRuntime extends Service {
     // product's own native system prompt on every external turn (and to DSH's
     // through the systemPrompt section the host registers).
     const customSystemPrompt = this.enabledSystemPromptAppend()
-    const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
     // The federated MCP server (context read, notes, shared DSH tools) and the
     // unified rules ride every external turn of a carrying mode, not only
     // handoffs: the notes stay fresh exactly because the tools are present
@@ -730,6 +872,7 @@ export class FederatedHarnessRuntime extends Service {
     const webOrigin = this.webOrigin()
     this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
     this.writeSharedToolsManifest(handoffDirectory)
+    this.materializeDshSkills()
     // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
     const sessionsRoot = dirname(handoffDirectory)
     void mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
@@ -868,7 +1011,16 @@ export class FederatedHarnessRuntime extends Service {
       void (async () => {
         try {
           const images = await this.collectImages([message], payload.signal)
-          await sink({ text: userMessageText([message]), images })
+          const steerNote = attachmentPathNote(
+            await saveTurnImages(images, handoffDirectory).catch((error: unknown) => {
+              this.ctx.logger.warn(
+                'federated-harness: could not save the steering image as a file: %s',
+                error instanceof Error ? error.message : String(error),
+              )
+              return []
+            }),
+          )
+          await sink({ text: userMessageText([message]) + steerNote, images })
           projector.steer(message)
         } catch (error: unknown) {
           // A refused or already finished native turn must not swallow input:
@@ -883,8 +1035,20 @@ export class FederatedHarnessRuntime extends Service {
       })()
     })
     try {
-      projector.begin(needsHandoff ? [] : decision.messages)
-      const prompt = handoff === undefined ? userMessageText(decision.messages) : handoff.prompt
+      projector.begin(
+        needsHandoff ? [] : decision.messages,
+        `This Session was started under the federated ${provider.info.name} Harness.`,
+      )
+      if (federatedMcp?.tools.includes(CONTEXT_TOOL) === true) {
+        await writeTranscriptExport(
+          join(handoffDirectory, CONTEXT_TRANSCRIPT_FILE),
+          payload.agent.session,
+          limits.transcriptTailKiB,
+        )
+      }
+      const prompt = handoff === undefined
+        ? userMessageText(decision.messages) + imageNote
+        : handoff.prompt + imageNote
       // ZCode has no system-prompt seam: on a handoff that creates its session,
       // the unified rules and the brief ride the native imported history.
       const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
@@ -922,6 +1086,19 @@ export class FederatedHarnessRuntime extends Service {
         currentMessages: decision.messages,
         ...(needsHandoff ? { handoffPath: join(handoffDirectory, ENVELOPE_FILE) } : {}),
         ...(binding === undefined ? {} : { binding }),
+        // The binding lands the moment the product owns its native session, so
+        // a turn that fails afterwards still leaves the resume handle behind
+        // and the next message continues the same thread instead of handing
+        // off to a fresh one. The settled turn re-commits the full binding.
+        onBinding: early => {
+          void this.state.bind(payload.agent.session, harness, early).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              'federated-harness: could not persist the early %s binding: %s',
+              harness,
+              error instanceof Error ? error.message : String(error),
+            )
+          })
+        },
         ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, projector),
@@ -957,6 +1134,10 @@ export class FederatedHarnessRuntime extends Service {
           }
         })()
       }
+      this.ctx.logger.info(
+        'federated-harness: external leg finished for session %s turn %s; returning the empty enter decision',
+        String(payload.agent.session.id), String(payload.turn),
+      )
       return { kind: 'enter', messages: [] }
     } catch (error: unknown) {
       try {
@@ -975,7 +1156,8 @@ export class FederatedHarnessRuntime extends Service {
       this.turnAgents.delete(String(payload.agent.session.id))
       // Close out subagent children the turn leaves unsettled (abort, failure).
       sidechainSink.dispose()
-    }  }
+    }
+  }
 
   /**
    * The user-configured system-prompt fragment, when the settings document
@@ -1022,18 +1204,55 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   /**
-   * Tool ids the federated MCP server exposes this turn: the handoff tools on
-   * every external turn (the unified prompt and the handoff prompt name them,
-   * so the target must always find them), plus every shared DSH tool the
-   * settings enabled.
+   * Tool ids the federated MCP server exposes this turn: the handoff tools and
+   * the owned DSH-side tools on every external turn (the auto-inject group in
+   * the settings card), plus every registry DSH tool the settings enabled.
    */
   private federatedToolIds(): string[] {
-    const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
-    const tools = [CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NOTES_APPEND_TOOL]
-    for (const shared of SHARED_DSH_TOOLS) {
-      if (settings.sharedTools?.[shared.id] === true) tools.push(shared.id)
+    return [
+      CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NOTES_APPEND_TOOL, OPEN_FILE_TOOL, GOAL_UPDATE_TOOL,
+      SKILL_READ_TOOL, JOB_RUN_TOOL, JOB_OUTPUT_TOOL, JOB_KILL_TOOL,
+    ]
+  }
+
+  /**
+   * Copy the settings' named DSH skills into every harness skill home, so the
+   * harnesses read them as their own native skills (the catalog's one-line
+   * descriptions name them; the bodies carry the vocabularies). Runs each
+   * external turn: a plugin update or a settings change applies on the next
+   * turn, and the managed-marker policy never touches a foreign file.
+   */
+  private materializeDshSkills(): void {
+    const homes = this.config.skillHomes?.() ?? []
+    if (homes.length === 0) return
+    const names = readRemoteBridgeSettings(this.config.remoteSettingsPath).materializedSkills ?? []
+    for (const name of names) {
+      void lookupDshSkill(this.ctx as unknown as ServiceLookup, name)
+        .then(async found => {
+          if (!found.ok) {
+            this.ctx.logger.warn('federated-harness: DSH skill "%s" not materialized: %s', name, found.reason)
+            return
+          }
+          const markdown = managedSkillMarkdown(found.skill)
+          for (const home of homes) {
+            const outcome = await materializeDshSkill(home, name, markdown)
+            if (outcome === 'foreign') {
+              this.ctx.logger.warn(
+                'federated-harness: a foreign skill occupies %s/skills/%s; the DSH skill stays unwritten',
+                home,
+                name,
+              )
+            }
+          }
+        })
+        .catch((error: unknown) => {
+          this.ctx.logger.warn(
+            'federated-harness: could not materialize the DSH skill "%s": %s',
+            name,
+            error instanceof Error ? error.message : String(error),
+          )
+        })
     }
-    return tools
   }
 
   /**
@@ -1105,17 +1324,52 @@ export class FederatedHarnessRuntime extends Service {
         readonly tool: string
         readonly arguments?: unknown
       }
-      const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
-      if (settings.sharedTools?.[request.tool] !== true) {
-        throw new Error(`tool "${request.tool}" is not shared to this harness`)
-      }
       if (request.tool === 'dsh_open_file') {
         // UI 动作：交给该会话的 Web 客户端执行（打开侧栏预览），不经工具管道。
+        // 自动注入组不受共享开关约束。
         const path = String((request.arguments as { path?: unknown })?.path ?? '')
         recordOpenFile(sessionKey, path)
         await writeFile(responsePath, `${JSON.stringify({ ok: true, text: '已在 DSH 中请求打开该文件' }, null, 2)}\n`, 'utf8')
         await rm(requestPath, { force: true }).catch(() => {})
         return
+      }
+      if (request.tool === GOAL_UPDATE_TOOL) {
+        // 目标回报：解析当前 goal 后走注册表里的 update_goal，授权规则与
+        // DSH 原生模型调用完全一致（open turn + direct-human 或精确轮次）。
+        // 自动注入组不受共享开关约束。
+        const outcome = await executeGoalUpdate(this.ctx as unknown as ServiceLookup, {
+          agent: turn.agent,
+          args: request.arguments ?? {},
+          signal: new AbortController().signal,
+          callId: `dsh-shared-${request.id}`,
+        })
+        await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
+        return
+      }
+      if (request.tool === SKILL_READ_TOOL) {
+        // 技能全文读取：目录行只带一句话描述，工具按名字取完整技能体。
+        const name = String((request.arguments as { name?: unknown } | undefined)?.name ?? '')
+        const outcome = await readDshSkill(this.ctx as unknown as ServiceLookup, name)
+        await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
+        return
+      }
+      const jobOutcome = await executeSharedJobTool(this.ctx as unknown as ServiceLookup, {
+        tool: request.tool,
+        args: request.arguments ?? {},
+        agent: turn.agent,
+        signal: new AbortController().signal,
+        callId: `dsh-shared-${request.id}`,
+      })
+      if (jobOutcome !== undefined) {
+        // 后台作业三件套：run 经注册表 bash 的 background 形态启动 DSH 侧作
+        // 业（owner = 本回合 agent），完成通知由 tool-jobs 投递并唤醒本会话；
+        // output/kill 透传注册表作业工具。自动注入组不受共享开关约束。
+        await writeFile(responsePath, `${JSON.stringify(jobOutcome, null, 2)}\n`, 'utf8')
+        return
+      }
+      const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+      if (settings.sharedTools?.[request.tool] !== true) {
+        throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
       const controller = new AbortController()
       const outcome = await executeDshTool(this.ctx as unknown as ServiceLookup, {

@@ -93,6 +93,9 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../packages/core/session
         version: link:../../packages/core/session
+      '@deepseek-ai/dsh-session-format-catalog':
+        specifier: link:../../packages/session/session-format-catalog
+        version: link:../../packages/session/session-format-catalog
       '@deepseek-ai/dsh-session-projection':
         specifier: link:../../packages/session/session-projection
         version: link:../../packages/session/session-projection

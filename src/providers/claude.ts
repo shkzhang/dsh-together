@@ -474,6 +474,22 @@ export class ClaudeManagedProvider implements HarnessProvider {
 
     let terminal: SDKResultMessage | undefined
     const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images, promptUuid))
+    // A fresh conversation reports its session id the moment the stream names
+    // it, so a turn that dies later still leaves the resume handle durable. A
+    // resumed conversation (binding present) already is durable, and a
+    // truncating fork would name a fork id the fallback path abandons.
+    let reportedSession = false
+    const reportSession = (): void => {
+      if (reportedSession || request.binding !== undefined) return
+      const sessionId = mapper.sessionId
+      if (sessionId === undefined) return
+      reportedSession = true
+      request.onBinding?.({
+        nativeSessionId: sessionId,
+        cursor: 0,
+        updatedAt: new Date().toISOString(),
+      })
+    }
     try {
       request.steering(async (message) => {
         input.push(claudeUserMessage(message.text, message.images, randomUUID()))
@@ -491,6 +507,7 @@ export class ClaudeManagedProvider implements HarnessProvider {
           throw new Error(failure)
         }
         for (const event of mapper.accept(message)) request.emit(event)
+        reportSession()
         if (message.type !== 'result') continue
         terminal = message
         // This turn is done: input pushed after the result belongs to the next

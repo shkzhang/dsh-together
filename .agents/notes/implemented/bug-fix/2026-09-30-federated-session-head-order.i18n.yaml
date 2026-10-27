@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-09-30-federated-session-head-order.md: 0745abab6f586878437f5ef360cc861654aba17d
+2026-09-30-federated-session-head-order.zh.md: 5a6be4e03325d0763e5b61d0309cc8450b388289

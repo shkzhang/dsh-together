@@ -1,3 +1,4 @@
+import { mcpResultText } from '../mcp-result.ts'
 import { Buffer } from 'node:buffer'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -56,6 +57,12 @@ export interface CodexProtocolConfig {
   readonly delivered?: readonly string[]
   /** MCP server names this connection's argv injected; run() waits for their ready before turn/start. */
   readonly mcpServers?: readonly string[]
+  /**
+   * Called once right after `thread/start`/`thread/resume` answers, with the
+   * thread identity the connection owns. The turn has not started yet; a turn
+   * that fails afterwards still leaves this identity durable.
+   */
+  readonly onThread?: (facts: { readonly nativeSessionId: string; readonly model?: string; readonly transcriptPath?: string }) => void
 }
 
 /**
@@ -524,8 +531,10 @@ export function codexToolCompleted(item: JsonObject, context?: CodexItemContext)
       break
     }
     case 'mcpToolCall':
-      output = item.error == null ? stringifyToolResult(item.result) : stringifyToolResult(item.error)
+      output = mcpResultText(item.error ?? item.result)
       isError = item.error != null || item.status === 'failed'
+        || (typeof item.result === 'object' && item.result !== null && !Array.isArray(item.result) && 'isError' in item.result && item.result.isError === true)
+      meta = { federatedHarness: { harness: 'codex', mcpResult: item.result ?? null, mcpError: item.error ?? null } }
       break
     case 'dynamicToolCall':
       output = stringifyToolResult(item.contentItems)
@@ -792,6 +801,11 @@ export class CodexAppServerProtocol {
     this.threadId = string(thread.id, 'thread id')
     this.model = optionalString(thread.model) ?? this.config.model ?? binding?.model
     this.transcriptPath = optionalString(thread.path) ?? binding?.transcriptPath
+    this.config.onThread?.({
+      nativeSessionId: this.threadId,
+      ...(this.model === undefined ? {} : { model: this.model }),
+      ...(this.transcriptPath === undefined ? {} : { transcriptPath: this.transcriptPath }),
+    })
   }
 
   /**

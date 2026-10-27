@@ -16,8 +16,8 @@
  * @module dsh-federated-harness/handoff-v2
  */
 
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -269,7 +269,13 @@ export async function writeTranscriptExport(
     ? `[… transcript truncated to the newest ${String(cap)} bytes …]\n\n${body.toString('utf8')}`
     : body.toString('utf8')
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  await writeFile(path, `${text}\n`, 'utf8')
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, `${text}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true })
+  }
   const events = session.snapshotEvents()
   const lastSeq = events.length === 0 ? 0 : Number(events[events.length - 1]?.seq ?? 0)
   return {

@@ -11,8 +11,10 @@ import {
   zcodeFallbackEvent,
   zcodeFamilySelection,
   zcodeModelsFromEndpointRegistry,
+  zcodeNativeCallKey,
   zcodePersonalProviders,
   zcodeTimelineEvents,
+  zcodeTimelineToolStates,
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
@@ -84,6 +86,48 @@ describe('parseZcodeTurnResult', () => {
 function row(rowid: number, partId: string, role: string, data: unknown): ZcodeTimelineRow {
   return { rowid, partId, role, data }
 }
+
+describe('zcodeNativeCallKey', () => {
+  it('reduces both id shapes of one call to the shared call hex', () => {
+    expect(zcodeNativeCallKey('call_c6abb02b42a44faaba8c75e9')).toBe('c6abb02b42a44faaba8c75e9')
+    expect(zcodeNativeCallKey(
+      'tool_subagent_agent_36a891ef-f826-440a-8a29-1b7436384313_call_c6abb02b42a44faaba8c75e9',
+    )).toBe('c6abb02b42a44faaba8c75e9')
+  })
+
+  it('passes an id of no known shape through unchanged', () => {
+    expect(zcodeNativeCallKey('toolu_01Abc')).toBe('toolu_01Abc')
+  })
+})
+
+describe('zcodeTimelineToolStates', () => {
+  it('indexes each tool row by its call id, last row winning', () => {
+    const states = zcodeTimelineToolStates([
+      row(1, 'p-1', 'assistant', {
+        type: 'tool', callID: 'call_1', tool: 'Agent',
+        state: { status: 'completed', input: {}, output: 'report' },
+      }),
+      row(2, 'p-2', 'assistant', {
+        type: 'tool', callID: 'call_1', tool: 'Agent',
+        state: { status: 'failed', input: {}, output: { note: 'denied' } },
+      }),
+      row(3, 'p-3', 'assistant', { type: 'text', text: 'prose' }),
+      row(4, 'p-4', 'user', { type: 'tool', callID: 'call_2', state: { status: 'completed' } }),
+    ])
+    expect(states.get('call_1')).toEqual({
+      status: 'failed',
+      output: expect.stringContaining('"note"'),
+    })
+    expect(states.has('call_2')).toBe(false)
+  })
+
+  it('keeps a tool row with no state as an empty output', () => {
+    const states = zcodeTimelineToolStates([
+      row(1, 'p-1', 'assistant', { type: 'tool', callID: 'call_3', tool: 'Bash' }),
+    ])
+    expect(states.get('call_3')).toEqual({ status: undefined, output: '' })
+  })
+})
 
 describe('zcodeTimelineEvents', () => {
   it('groups text and reasoning per step and expands each tool into its pair', () => {
@@ -269,6 +313,14 @@ function scriptedAppServer(script: {
   readonly crashAfterSend?: string
   /** The first session/send completes cancelled (a steering stop); later ones succeed. */
   readonly cancelFirstSend?: boolean
+  /**
+   * Relay one subagent's inner call twice, the app server's observed wire
+   * behavior: the namespaced id carries the full lifecycle while the bare
+   * re-report never settles — delivered here in either id order.
+   */
+  readonly subagentRelay?: 'namespaced-first' | 'bare-first'
+  /** Start this call and never deliver its result, the dropped Agent-call result. */
+  readonly droppedResult?: string
 }): {
   readonly handle: SubprocessHandle
   readonly written: () => readonly Record<string, unknown>[]
@@ -324,7 +376,8 @@ function scriptedAppServer(script: {
         return
       }
       if (method === 'session/subscribe') {
-        reply(2, { eventSeq: 0, events: [] })
+        // 回显真实 id：resume 与 setMode 之后 subscribe 的请求 id 不再固定。
+        reply(frame.id as number, { eventSeq: 0, events: [] })
         return
       }
       if (method === 'session/send') {
@@ -406,6 +459,41 @@ function scriptedAppServer(script: {
           })
           return
         }
+        if (script.subagentRelay !== undefined) {
+          const relay = 'tool_subagent_agent_36a891ef-f826-440a-8a29-1b7436384313_call_9f'
+          const bare = 'call_9f'
+          const first = script.subagentRelay === 'namespaced-first' ? relay : bare
+          const second = script.subagentRelay === 'namespaced-first' ? bare : relay
+          event('model.streaming', {
+            kind: 'tool_call',
+            toolCallId: first,
+            toolName: 'WebFetch',
+            input: { url: 'https://export.arxiv.org/api/query' },
+            assistantMessageId: 'msg_2',
+          })
+          // The lifecycle only ever rides the namespaced id.
+          event('tool.updated', {
+            kind: 'result',
+            toolCallId: relay,
+            result: { success: true, content: 'papers' },
+          })
+          event('model.streaming', {
+            kind: 'tool_call',
+            toolCallId: second,
+            toolName: 'WebFetch',
+            input: { url: 'https://export.arxiv.org/api/query' },
+            assistantMessageId: 'msg_2',
+          })
+        }
+        if (script.droppedResult !== undefined) {
+          event('model.streaming', {
+            kind: 'tool_call',
+            toolCallId: script.droppedResult,
+            toolName: 'Agent',
+            input: { description: 'research' },
+            assistantMessageId: 'msg_2',
+          })
+        }
         if (script.crashAfterSend !== undefined) {
           crash?.()
           return
@@ -425,7 +513,11 @@ function scriptedAppServer(script: {
         return
       }
       if (method === 'session/resume') {
-        reply(1, { messages: [] })
+        reply(frame.id as number, { messages: [] })
+        return
+      }
+      if (method === 'session/setMode') {
+        reply(frame.id as number, { mode: (frame.params as Record<string, unknown>).mode })
         return
       }
     }
@@ -479,6 +571,33 @@ function providerWith(
       ...config,
     },
   )
+}
+
+/**
+ * Session database holding one assistant message whose tool rows record the
+ * settled state the live delivery dropped: the Agent call completed with its
+ * report, another call still in flight.
+ */
+async function timelineFixture(dbPath: string, sessionId: string): Promise<void> {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, sequence INTEGER)')
+    db.exec('CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT, sequence INTEGER)')
+    db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)')
+      .run('m1', sessionId, JSON.stringify({ role: 'assistant' }), 1)
+    const part = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)')
+    part.run('p1', 'm1', sessionId, JSON.stringify({
+      type: 'tool', callID: 'call_agent_1', tool: 'Agent',
+      state: { status: 'completed', input: {}, output: 'the subagent report' },
+    }), 2)
+    part.run('p2', 'm1', sessionId, JSON.stringify({
+      type: 'tool', callID: 'call_live', tool: 'Bash',
+      state: { status: 'running', input: {}, output: '' },
+    }), 3)
+  } finally {
+    db.close()
+  }
 }
 
 
@@ -584,6 +703,69 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   })
 
+  it('keeps the subagent relay bare re-report from opening a call nothing settles', async () => {
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({ liveTools: true, subagentRelay: 'namespaced-first' })
+    const provider = providerWith(server.handle)
+    await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+    }))
+    const relay = 'tool_subagent_agent_36a891ef-f826-440a-8a29-1b7436384313_call_9f'
+    // The bare `call_9f` re-report is gone; the namespaced id carries the one
+    // started/completed pair, so the transcript never holds a phantom call.
+    expect(events.filter(event => event.type === 'tool-started').map(event => event.id))
+      .toEqual(['call_1', relay])
+    expect(events.filter(event => event.type === 'tool-completed').map(event => event.id))
+      .toEqual(['call_1', relay])
+    await provider.dispose()
+  })
+
+  it('settles a bare-started call when the relay result arrives under the namespaced id', async () => {
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({ liveTools: true, subagentRelay: 'bare-first' })
+    const provider = providerWith(server.handle)
+    await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+    }))
+    // The namespaced twin was dropped, and its result settles the call the
+    // turn actually opened instead of synthesizing an unknown one.
+    expect(events.filter(event => event.type === 'tool-started').map(event => event.id))
+      .toEqual(['call_1', 'call_9f'])
+    expect(events.filter(event => event.type === 'tool-completed').map(event => event.id))
+      .toEqual(['call_1', 'call_9f'])
+    await provider.dispose()
+  })
+
+  it('settles a dropped-result call from the persisted timeline at turn end', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-reconcile-'))
+    roots.push(home)
+    const dbPath = join(home, 'db.sqlite')
+    await timelineFixture(dbPath, 'sess_turn_1')
+    const events: HarnessEvent[] = []
+    const server = scriptedAppServer({ silentStream: true, droppedResult: 'call_agent_1' })
+    const provider = providerWith(server.handle, { dbPath })
+    const result = await provider.runTurn(turnRequest({
+      emit: (event: HarnessEvent) => { events.push(event) },
+    }))
+    expect(result.status).toBe('completed')
+    // The Agent call's result never rode the wire; the timeline's own settled
+    // state lands as the call's answer, while the still-running call stays
+    // with the turn's own settle semantics.
+    expect(events).toEqual([
+      { type: 'tool-started', id: 'call_agent_1', name: 'Agent', arguments: { description: 'research' } },
+      {
+        type: 'assistant', id: 'zcode-final', phase: 'final',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      },
+      {
+        type: 'tool-completed', id: 'call_agent_1', output: 'the subagent report',
+        isError: false, meta: { federatedHarness: { harness: 'zcode' } },
+      },
+    ])
+    await provider.dispose()
+  })
+
   it('bridges a permission ask through the DSH approval chain and marks the call visible', async () => {
     const events: HarnessEvent[] = []
     const server = scriptedAppServer({ permission: { allowed: false } })
@@ -644,15 +826,32 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   })
 
-  it('resumes the bound session instead of creating one', async () => {
+  it('resumes the bound session instead of creating one, and restates the mode', async () => {
     const server = scriptedAppServer({ sessionId: 'sess_bound' })
     const provider = providerWith(server.handle)
     const result = await provider.runTurn(turnRequest({
       binding: { nativeSessionId: 'sess_bound', cursor: 3, updatedAt: 'x' },
     }))
     const methods = server.written().map(frame => frame.method).filter(Boolean)
-    expect(methods).toEqual(['session/resume', 'session/subscribe', 'session/send'])
+    // The resumed session was created under an earlier mode: every turn
+    // restates the mode the DSH Session now holds, or the product side keeps
+    // running the one it was created with (a plan session never left plan).
+    expect(methods).toEqual(['session/resume', 'session/setMode', 'session/subscribe', 'session/send'])
+    const setMode = server.written().find(frame => frame.method === 'session/setMode')
+    expect(setMode).toMatchObject({ params: { sessionId: 'sess_bound', mode: 'edit' } })
     expect(result.binding).toMatchObject({ nativeSessionId: 'sess_bound' })
+    await provider.dispose()
+  })
+
+  it('restates plan mode on a resumed session that was created under default', async () => {
+    const server = scriptedAppServer({ sessionId: 'sess_bound' })
+    const provider = providerWith(server.handle)
+    await provider.runTurn(turnRequest({
+      mode: 'plan',
+      binding: { nativeSessionId: 'sess_bound', cursor: 3, updatedAt: 'x' },
+    }))
+    const setMode = server.written().find(frame => frame.method === 'session/setMode')
+    expect(setMode).toMatchObject({ params: { sessionId: 'sess_bound', mode: 'plan' } })
     await provider.dispose()
   })
 

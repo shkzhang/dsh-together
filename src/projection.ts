@@ -91,10 +91,13 @@ const projectionSchema = z.object({
   }).strict()),
 }).strict() as unknown as ZodType<FederatedHarnessProjection>
 
-/** Parse a `/harness` command argument string; also reused by the runtime's fork inheritance scan. */
+/** Parse a `/harness` command argument string; also reused by the runtime's fork inheritance scan.
+ * The mode is a closed vocabulary, so a command may omit it and name the model
+ * directly (`codex gpt-5.3 max`); anything after the optional mode shifts one
+ * slot. A missing mode means "keep the selection's mode", mirroring select(). */
 export function parseArgs(raw: string | undefined): {
   harness: HarnessId
-  mode: HarnessMode
+  mode?: HarnessMode
   model?: string
   resetModel?: boolean
   effort?: string
@@ -103,13 +106,15 @@ export function parseArgs(raw: string | undefined): {
   const parts = (raw ?? '').trim().split(/\s+/u).filter(Boolean)
   const harness = parts[0]
   if (harness !== 'dsh' && harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') return undefined
-  const mode = parts[1] ?? 'default'
-  if (mode !== 'default' && mode !== 'plan') return undefined
-  const model = parts[2]
-  const effort = parts[3]
+  const rest = parts.slice(1)
+  const head = rest[0]
+  const mode: HarnessMode | undefined = head === 'default' || head === 'plan' ? head : undefined
+  if (mode !== undefined) rest.shift()
+  const model = rest[0]
+  const effort = rest[1]
   return {
     harness,
-    mode,
+    ...(mode === undefined ? {} : { mode }),
     ...(model === '@native'
       ? { resetModel: true }
       : model === undefined ? {} : { model }),
@@ -181,7 +186,8 @@ export function createFederatedHarnessProjectionDefinition(
 
   const definition = {
     key: 'federatedHarness',
-    stateVersion: 2,
+    // v3: the fold keeps a command's unnamed mode and folds plan/mode events.
+    stateVersion: 3,
     stateSchema: projectionSchema,
     init: () => ({ selected: initialSelectedFor(), providers, answers: {} }),
     apply: (state, event: SessionEvent) => {
@@ -202,6 +208,17 @@ export function createFederatedHarnessProjectionDefinition(
           },
         }
       }
+      // The logged plan state is the mode authority the same way for every
+      // Harness: a native /plan or plan-review exit lands here and the seat
+      // follows it, exactly as the routing sidecar does.
+      if (event.type === 'plan/mode') {
+        const mode: HarnessMode = event.data.active ? 'plan' : 'default'
+        if (state.selected.mode === mode) return state
+        return {
+          ...state,
+          selected: { ...state.selected, mode },
+        }
+      }
       if (event.type !== 'command/run' || event.data.name !== 'harness') return state
       const parsed = parseArgs(event.data.args)
       if (parsed === undefined) return state
@@ -215,9 +232,13 @@ export function createFederatedHarnessProjectionDefinition(
       const selectedEffort = parsed.harness === 'dsh' || parsed.resetEffort
         ? undefined
         : parsed.effort ?? (state.selected.harness === parsed.harness ? state.selected.effort : undefined)
+      // A command that named no mode keeps the selection's mode — the same
+      // preservation the runtime's select() applies — so a mode-less model
+      // pick never flips the seat to the default mode.
+      const selectedMode = parsed.mode ?? state.selected.mode
       const selected: HarnessSelection = {
         harness: parsed.harness,
-        mode: parsed.mode,
+        mode: selectedMode,
         ...(selectedModel === undefined ? {} : { model: selectedModel }),
         ...(selectedEffort === undefined ? {} : { effort: selectedEffort }),
         previousHarness: state.selected.harness,

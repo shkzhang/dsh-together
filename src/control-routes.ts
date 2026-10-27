@@ -21,8 +21,20 @@ import {
 } from './remote-bridge.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { dshToolCatalog } from './shared-tool-catalog.ts'
+import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
+
+/**
+ * Extract the MCP server namespace from a registry tool's public name
+ * (`mcp__<server>__<tool>`); undefined for tools outside that namespace.
+ */
+function mcpServerOf(name: string): string | undefined {
+  if (!name.startsWith('mcp__')) return undefined
+  const rest = name.slice('mcp__'.length)
+  const separator = rest.indexOf('__')
+  return separator > 0 ? rest.slice(0, separator) : undefined
+}
 
 /** Minimal HTTP request shape the route handler reads. */
 interface RouteRequest {
@@ -275,26 +287,37 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       }
       const settings = readRemoteBridgeSettings()
       const catalog = dshToolCatalog(ctx as unknown as ServiceLookup)
-      // Plugin-owned shareable tools lead the catalog so the settings page
-      // lists them beside the DSH-registered ones instead of special-casing
-      // each in its own hand-built row.
-      const owned = [
-        { name: 'dsh_open_file', description: '在 DSH 侧边栏打开文件（Open a file in the DSH sidebar）' },
-      ]
+      // The auto-inject group owns dsh_open_file and dsh_goal_update (plugin
+      // tools, never listed here) and the curated job tools, which supersede
+      // the registry's own job_output/job_kill entries. The rest of the
+      // registry groups by its providing MCP server — `mcp__<server>__<tool>`
+      // public names — so one switch serves a whole server's tool set; tools
+      // outside that namespace are per-tool.
+      const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill'])
+      const servers = new Map<string, { name: string; description: string; shared: boolean }[]>()
+      const core: { name: string; description: string; shared: boolean }[] = []
+      for (const tool of catalog) {
+        if (autoInjected.has(tool.name)) continue
+        const entry = {
+          name: tool.name,
+          description: tool.description,
+          shared: settings.sharedTools?.[tool.name] === true,
+        }
+        const server = mcpServerOf(tool.name)
+        if (server === undefined) {
+          core.push(entry)
+          continue
+        }
+        const tools = servers.get(server)
+        if (tools === undefined) servers.set(server, [entry])
+        else tools.push(entry)
+      }
       json(response, 200, {
-        tools: [
-          ...owned.map(tool => ({
-            name: tool.name,
-            description: tool.description,
-            shared: settings.sharedTools?.[tool.name] === true,
-          })),
-          ...catalog
-            .filter(tool => !owned.some(entry => entry.name === tool.name))
-            .map(tool => ({
-              name: tool.name,
-              description: tool.description,
-              shared: settings.sharedTools?.[tool.name] === true,
-            })),
+        groups: [
+          ...[...servers.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([label, tools]) => ({ id: `mcp:${label}`, kind: 'mcp' as const, label, tools })),
+          { id: 'core', kind: 'core' as const, tools: core },
         ],
       })
     },

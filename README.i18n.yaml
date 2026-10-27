@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write plugins/federated-harness/README.md
-README.md: 4b9b834b9da8b36e0b4329455876229ab1f89ae2
-README.zh.md: 5ae11fcdc22b8376d05514ad4e20d23d6bc8a596
+README.md: 69157397c510cd767ecc05188db109a55e0acfbc
+README.zh.md: a56a5f7d905716a493c181506af31fdf20a2be56
