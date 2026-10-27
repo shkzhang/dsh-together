@@ -311,6 +311,12 @@ function scriptedAppServer(script: {
   readonly duplicateAsk?: boolean
   /** Exit the app-server process right after session/send, with this stderr. */
   readonly crashAfterSend?: string
+  /** Accept session/send, stream one delta, then exit: a mid-leg death with no turn event. */
+  readonly crashMidLeg?: string
+  /** Send one `interaction/requestUserInput` (plan approval or a generic ask) before completing. */
+  readonly userInput?: { readonly planApproval?: boolean }
+  /** Never answer session/stop: the stop watchdog must settle the turn. */
+  readonly silentStop?: boolean
   /** The first session/send completes cancelled (a steering stop); later ones succeed. */
   readonly cancelFirstSend?: boolean
   /**
@@ -334,8 +340,9 @@ function scriptedAppServer(script: {
     collected?: { stderr?: { readFrom(offset: number): { nextOffset: number; text: string } } }
   } = { done: new Promise(() => {}) }
   let crash: (() => void) | undefined
-  if (script.crashAfterSend !== undefined) {
-    const stderrText = script.crashAfterSend
+  const crashStderr = script.crashAfterSend ?? script.crashMidLeg
+  if (crashStderr !== undefined) {
+    const stderrText = crashStderr
     doneHandle.done = new Promise(resolve => {
       crash = () => resolve({ exitCode: 1, signal: null })
     })
@@ -383,13 +390,20 @@ function scriptedAppServer(script: {
       if (method === 'session/send') {
         // 回显真实 id：多腿回合（steering 重定向）的第二腿请求 id 不同。
         reply(frame.id as number, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
-        // cancelFirstSend: the FIRST leg stays pending until its stop arrives
-        // (the stop completes it cancelled); the redirect leg completes here.
-        if (script.cancelFirstSend === true
-          && frames.filter(earlier => earlier.method === 'session/send').length === 1) {
+        const firstSend = frames.filter(earlier => earlier.method === 'session/send').length === 1
+        const session = script.sessionId ?? 'sess_turn_1'
+        const event = (type: string, payload: Record<string, unknown>): void => {
+          send({ method: 'session/event', params: { sessionId: session, type, payload } })
+        }
+        if (script.silentStream !== true) {
+          event('model.streaming', { kind: 'reasoning_delta', delta: 'think ', assistantMessageId: 'msg_1', done: false })
+          event('model.streaming', { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false })
+        }
+        // cancelFirstSend: the FIRST leg stays pending (its streamed facts
+        // stay live) until its stop arrives; the redirect leg completes here.
+        if (script.cancelFirstSend === true && firstSend) {
           return
         }
-
         if (script.permission !== undefined) {
           const ask = (id: string): void => {
             send({
@@ -412,13 +426,52 @@ function scriptedAppServer(script: {
           ask('server-2')
           if (script.duplicateAsk === true) ask('server-3')
         }
-        const session = script.sessionId ?? 'sess_turn_1'
-        const event = (type: string, payload: Record<string, unknown>): void => {
-          send({ method: 'session/event', params: { sessionId: session, type, payload } })
+        if (script.crashMidLeg !== undefined) {
+          crash?.()
+          return
         }
-        if (script.silentStream !== true) {
-          event('model.streaming', { kind: 'reasoning_delta', delta: 'think ', assistantMessageId: 'msg_1', done: false })
-          event('model.streaming', { kind: 'text_delta', delta: 'he', assistantMessageId: 'msg_1', done: false })
+        if (script.userInput !== undefined) {
+          if (script.userInput.planApproval === true) {
+            send({
+              id: 'ask-plan',
+              method: 'interaction/requestUserInput',
+              params: {
+                sessionId: session,
+                requestId: 'req_plan',
+                toolCallId: 'call_plan',
+                toolName: 'ExitPlanMode',
+                turnId: 'turn_1',
+                prompt: 'Exit plan mode to proceed.',
+                input: { plan: 'the plan' },
+                questions: [{
+                  header: 'Plan',
+                  question: 'Review this implementation plan.',
+                  options: [{ label: 'Approve', value: 'approve', description: 'Exit plan mode and start implementation.' }],
+                }],
+                schema: { interaction: 'plan_approval', toolName: 'ExitPlanMode' },
+              },
+            })
+          } else {
+            send({
+              id: 'ask-generic',
+              method: 'interaction/requestUserInput',
+              params: {
+                sessionId: session,
+                requestId: 'req_ask',
+                toolCallId: 'call_ask',
+                toolName: 'AskUserQuestion',
+                turnId: 'turn_1',
+                prompt: '',
+                input: { questions: [{ question: 'Which?', header: 'Pick' }] },
+                questions: [{
+                  header: 'Pick',
+                  question: 'Which?',
+                  options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }],
+                }],
+                schema: { toolName: 'AskUserQuestion' },
+              },
+            })
+          }
         }
         if (script.liveTools === true) {
           event('model.streaming', {
@@ -506,6 +559,7 @@ function scriptedAppServer(script: {
         return
       }
       if (method === 'session/stop') {
+        if (script.silentStop === true) return
         reply(frame.id as number, {})
         if (script.cancelFirstSend === true) {
           send({ method: 'session/event', params: { sessionId: script.sessionId ?? 'sess_turn_1', type: 'turn.completed', payload: { response: '', resultType: 'cancelled' } } })
@@ -631,6 +685,81 @@ describe('ZcodeManagedProvider.runTurn', () => {
     expect(result.status).toBe('completed')
     expect(server.written().filter(frame => frame.method === 'session/send')).toHaveLength(2)
   }, 15000)
+
+  it('bridges the v4 plan-approval ask: the Approve option surfaces and answers the native action', async () => {
+    const server = scriptedAppServer({ userInput: { planApproval: true } })
+    const provider = providerWith(server.handle)
+    const asks: readonly { question: string; header?: string; options?: string[] }[] = []
+    const result = await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => true,
+        ask: async input => {
+          asks.push({ question: input.question, header: input.header, options: [...(input.options ?? [])] })
+          return { selected: ['Approve'] }
+        },
+      },
+    }))
+    expect(result.status).toBe('completed')
+    // The ask surfaced the structured question: header, text, and the Approve
+    // option the flat legacy fields cannot carry.
+    expect(asks).toEqual([{
+      question: 'Review this implementation plan.',
+      header: 'Plan',
+      options: ['Approve'],
+    }])
+    // The reply is the product's strict v4 shape, keyed by the option's native
+    // value — anything else the product rejects as "Permission request failed".
+    const reply = server.written().find(frame => frame.id === 'ask-plan')
+    expect(reply).toMatchObject({ id: 'ask-plan', result: { action: 'accept', content: { answer: 'approve' } } })
+    await provider.dispose()
+  })
+
+  it('answers a generic v4 ask with the selected option value and a skip as decline', async () => {
+    const server = scriptedAppServer({ userInput: {} })
+    const provider = providerWith(server.handle)
+    const result = await provider.runTurn(turnRequest({
+      interaction: { approve: async () => true, ask: async () => ({ selected: ['B'] }) },
+    }))
+    expect(result.status).toBe('completed')
+    expect(server.written().find(frame => frame.id === 'ask-generic'))
+      .toMatchObject({ result: { action: 'accept', content: { answer: 'b' } } })
+    await provider.dispose()
+
+    // 跳过（空选择）回答 decline，而不是把整个请求报错。
+    const skipped = scriptedAppServer({ userInput: {} })
+    const skippedProvider = providerWith(skipped.handle)
+    await skippedProvider.runTurn(turnRequest({
+      interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+    }))
+    expect(skipped.written().find(frame => frame.id === 'ask-generic'))
+      .toMatchObject({ result: { action: 'decline' } })
+    await skippedProvider.dispose()
+  })
+
+  it('fails the turn when the app server dies mid-leg instead of hanging it', async () => {
+    const server = scriptedAppServer({ crashMidLeg: 'Error: worker aborted' })
+    const provider = providerWith(server.handle)
+    // 修复前：turn.completed 永不到达、腿 promise 无死亡赛跑 → runTurn 永挂。
+    await expect(provider.runTurn(turnRequest())).rejects.toThrow(
+      /app server exited with code 1; stderr: Error: worker aborted/u,
+    )
+    await provider.dispose()
+  })
+
+  it('settles an aborted turn through the stop watchdog when the stop request is never answered', async () => {
+    vi.useRealTimers()
+    const server = scriptedAppServer({ silentStop: true, cancelFirstSend: true })
+    const provider = providerWith(server.handle)
+    const controller = new AbortController()
+    const run = provider.runTurn(turnRequest({ signal: controller.signal }))
+    await vi.waitFor(() => expect(server.written().some(frame => frame.method === 'session/send')).toBe(true))
+    controller.abort()
+    await vi.waitFor(() => expect(server.written().some(frame => frame.method === 'session/stop')).toBe(true))
+    // stop 无应答且无 turn 事件：5 秒看门狗仍须把回合结算为 interrupted。
+    const result = await run
+    expect(result.status).toBe('interrupted')
+    await provider.dispose()
+  }, 12000)
 
   it('drives one app-server turn from its live events: stream, tool cards, settle', async () => {
     const events: HarnessEvent[] = []

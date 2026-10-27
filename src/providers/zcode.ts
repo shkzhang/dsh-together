@@ -50,7 +50,9 @@ import {
   type ZcodePermissionRequest,
   type ZcodeToolCallEvent,
   type ZcodeToolResultEvent,
+  type ZcodeUserInputAnswer,
   type ZcodeUserInputRequest,
+  type ZcodeUserQuestion,
 } from './zcode-appserver.ts'
 
 /**
@@ -595,6 +597,19 @@ function messageContent(message: StreamingMessage): ContentBlock[] {
 }
 
 /**
+ * The native value one selected option label carries. The product keys its
+ * answer by the option's `value` ("approve" for the plan Approve button), so
+ * a bare label answers nothing when the two differ.
+ * @param question - the structured question the option belongs to.
+ * @param label - the option label the DSH answerer selected.
+ * @returns the option's native value, or the label itself when it carries none.
+ */
+function nativeOptionValue(question: ZcodeUserQuestion | undefined, label: string | undefined): string {
+  if (label === undefined) return ''
+  return question?.options.find(option => option.label === label)?.value ?? label
+}
+
+/**
  * Read the newest endpoint registry the installed app cached. Every app
  * version writes its own copy, so the newest `zcode-builtin.json` under the
  * provider runtime is the registry the installed app actually runs with.
@@ -805,26 +820,45 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   private async answerUserInput(
     request: ZcodeUserInputRequest,
-  ): Promise<{ readonly answer: string } | undefined> {
+  ): Promise<ZcodeUserInputAnswer | undefined> {
     const turn = this.active.get(request.sessionId)
     if (turn === undefined) return undefined
     const noAnswer = new Promise<undefined>(resolve => {
       if (turn.request.signal.aborted) resolve(undefined)
       else turn.request.signal.addEventListener('abort', () => resolve(undefined), { once: true })
     })
+    const question = request.questions?.[0]
     const answer = await Promise.race([
       turn.request.interaction.ask({
         id: request.requestId,
         question: request.question,
         ...(request.header === undefined ? {} : { header: request.header }),
         ...(request.options === undefined ? {} : { options: [...request.options] }),
+        ...(question?.multiSelect === true ? { multiSelect: true } : {}),
         signal: turn.request.signal,
       }),
       noAnswer,
     ])
-    if (answer === undefined) return undefined
-    const custom = answer.custom ?? answer.selected.join(', ')
-    return custom === '' ? undefined : { answer: custom }
+    if (answer === undefined) return { action: 'cancel' }
+    const custom = answer.custom ?? ''
+    const selected = [...answer.selected]
+    if (custom === '' && selected.length === 0) return { action: 'decline' }
+    if (request.interaction === 'plan_approval') {
+      // The plan ask accepts through `content.answer`: the Approve option's
+      // native value ("approve") or the reviewer's free-text conditions.
+      return {
+        action: 'accept',
+        content: { answer: custom !== '' ? custom : nativeOptionValue(question, selected[0]) },
+      }
+    }
+    // AskUserQuestion answers ride the same shape, and this bridge surfaces
+    // the ask's first question, so the single-question `answer` key is the
+    // one the product reads back; a multi-select answer stays an array.
+    const values = selected.map(label => nativeOptionValue(question, label))
+    return {
+      action: 'accept',
+      content: { answer: custom !== '' ? custom : values.length === 1 ? values[0] : values },
+    }
   }
 
   /**
@@ -1025,26 +1059,32 @@ export class ZcodeManagedProvider implements HarnessProvider {
     // The settle watchdog belongs to ONE stop: a steering redirect opens the
     // next leg immediately, and a stale watchdog would kill that new leg.
     let stopWatchdog: ReturnType<typeof setTimeout> | undefined
+    const settleInterrupted = (): void => {
+      if (settled) return
+      this.ctx.logger.warn(
+        'federated-harness: ZCode session/stop did not settle turn %s within 5s — settling locally as interrupted',
+        sessionId!,
+      )
+      settled = true
+      settleCompletion({ resultType: 'cancelled' })
+    }
+    const armStopWatchdog = (): void => {
+      clearTimeout(stopWatchdog)
+      stopWatchdog = setTimeout(settleInterrupted, 5_000)
+      stopWatchdog.unref?.()
+    }
     const onAbort = (): void => {
       this.ctx.logger.info(
         'federated-harness: ZCode turn %s aborted — sending session/stop',
         sessionId!,
       )
+      // The watchdog covers every stop outcome, not only an accepted one: a
+      // rejected or lost request (the app server died mid-turn) must still
+      // settle the leg, or the turn hangs with no way to stop it.
+      armStopWatchdog()
       void client.request('session/stop', { sessionId: sessionId! })
         .then(() => {
           this.ctx.logger.info('federated-harness: ZCode session/stop accepted for %s', sessionId!)
-          clearTimeout(stopWatchdog)
-          stopWatchdog = setTimeout(() => {
-            if (!settled) {
-              this.ctx.logger.warn(
-                'federated-harness: ZCode session/stop did not settle turn %s within 5s — settling locally as interrupted',
-                sessionId!,
-              )
-              settled = true
-              settleCompletion({ resultType: 'cancelled' })
-            }
-          }, 5_000)
-          stopWatchdog.unref?.()
         })
         .catch((error: unknown) => {
           this.ctx.logger.warn(
@@ -1082,6 +1122,17 @@ export class ZcodeManagedProvider implements HarnessProvider {
       const leg = new Promise<Record<string, unknown>>((resolve, reject) => {
         settleCompletion = (payload) => { settled = true; resolve(payload) }
         failCompletion = reject
+      })
+      // The leg's own rejection stays observed even when runTurn already left
+      // it behind through another throw, so the race below never surfaces as
+      // an unhandled rejection.
+      void leg.catch(() => {})
+      // A leg must never outlive the app server it runs on. A config reload
+      // disposes the provider mid-turn and a crash ends the process, and
+      // neither delivers a turn event: without this race the leg — and with
+      // it the DSH turn — hangs with no stop able to settle it.
+      client.whenDead().catch((error: unknown) => {
+        failCompletion(error instanceof Error ? error : new Error(String(error)))
       })
       this.active.set(sessionId, {
         request,
@@ -1195,7 +1246,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   /** Stop the app server and every turn it still drives, called on disposal. */
   async dispose(): Promise<void> {
-    this.client?.close()
+    this.client?.close(new Error('federated-harness: ZCode provider disposed while a turn may still run'))
     this.client = undefined
     this.clientChild?.terminate()
     this.clientChild = undefined

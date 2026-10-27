@@ -44,6 +44,32 @@ export interface ZcodePermissionDecision {
   readonly reason?: string
 }
 
+/** One answer option of a v4 question, carrying the native value it selects. */
+export interface ZcodeUserQuestionOption {
+  readonly label: string
+  readonly value?: string
+  readonly description?: string
+}
+
+/** One v4 question of an `interaction/requestUserInput` ask. */
+export interface ZcodeUserQuestion {
+  readonly question: string
+  readonly header?: string
+  readonly options: readonly ZcodeUserQuestionOption[]
+  readonly multiSelect?: boolean
+}
+
+/**
+ * Answer handed back for one {@link ZcodeUserInputRequest}, in the product's
+ * strict reply schema: `{action, content?, reason?}` with no other key. The
+ * product rejects any other shape (and a skipped ask must answer `decline`,
+ * not an error) or the whole ask surfaces as "Permission request failed".
+ */
+export interface ZcodeUserInputAnswer {
+  readonly action: 'accept' | 'decline' | 'cancel'
+  readonly content?: Record<string, unknown>
+}
+
 /** One structured question the app server asks the client to answer. */
 export interface ZcodeUserInputRequest {
   readonly requestId: string
@@ -51,6 +77,10 @@ export interface ZcodeUserInputRequest {
   readonly question: string
   readonly header?: string
   readonly options?: readonly string[]
+  /** v4 structured questions; the flat fields above are the legacy shape. */
+  readonly questions?: readonly ZcodeUserQuestion[]
+  /** Interaction marker the product attached (`plan_approval` for an ExitPlanMode ask). */
+  readonly interaction?: string
 }
 
 /** One native call the app server reported as scheduled, with its complete input. */
@@ -95,7 +125,7 @@ export interface ZcodeAppServerEvents {
   /** The product asked for a permission decision. */
   onPermission(request: ZcodePermissionRequest): Promise<ZcodePermissionDecision>
   /** The product asked the user a structured question. */
-  onUserInput(request: ZcodeUserInputRequest): Promise<{ readonly answer: string } | undefined>
+  onUserInput(request: ZcodeUserInputRequest): Promise<ZcodeUserInputAnswer | undefined>
   /** One turn settled; the payload is the `turn.completed` event. */
   onTurnCompleted(sessionId: string, payload: Record<string, unknown>): void
   /** One turn failed; the payload is the `turn.failed` event. */
@@ -124,6 +154,44 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
+}
+
+/**
+ * Parse the `questions[]` of an `interaction/requestUserInput` ask. Unknown
+ * members are dropped, so a newer option field costs nothing; an unparsable
+ * entry yields no questions and the caller falls back to the legacy fields.
+ * @param value - raw `questions` member of the request params.
+ * @returns the structured questions, possibly none.
+ */
+function zcodeUserQuestions(value: unknown): readonly ZcodeUserQuestion[] {
+  if (!Array.isArray(value)) return []
+  const questions: ZcodeUserQuestion[] = []
+  for (const member of value) {
+    const entry = record(member)
+    const question = text(entry?.question)
+    if (entry === undefined || question === undefined) continue
+    const options: ZcodeUserQuestionOption[] = []
+    for (const rawOption of Array.isArray(entry.options) ? entry.options : []) {
+      const option = record(rawOption)
+      const label = text(option?.label)
+      const optionValue = text(option?.value)
+      const description = text(option?.description)
+      if (label === undefined) continue
+      options.push({
+        label,
+        ...(optionValue === undefined ? {} : { value: optionValue }),
+        ...(description === undefined ? {} : { description }),
+      })
+    }
+    const header = text(entry.header)
+    questions.push({
+      question,
+      ...(header === undefined ? {} : { header }),
+      options,
+      ...(entry.multiSelect === true ? { multiSelect: true } : {}),
+    })
+  }
+  return questions
 }
 
 /**
@@ -280,18 +348,33 @@ export class ZcodeAppServerClient {
   private buffer = ''
   private closed = false
   private readonly dead: Promise<never>
+  private readonly deadReject: (error: Error) => void
 
   constructor(
     private readonly handle: SubprocessHandle,
     private readonly events: ZcodeAppServerEvents,
   ) {
-    this.dead = new Promise((_resolve, reject) => {
-      handle.done.then(
-        outcome => reject(new Error(describeServerExit(outcome, readCollectedStderr(handle)))),
-        (error: unknown) => reject(error instanceof Error ? error : new Error(String(error))),
-      )
-    })
+    const dead = Promise.withResolvers<never>()
+    this.dead = dead.promise
+    this.deadReject = dead.reject
+    // Keep the rejection observed even when no request or leg races it, so a
+    // client that dies idle never surfaces as an unhandled rejection.
+    void dead.promise.catch(() => {})
+    handle.done.then(
+      outcome => this.deadReject(new Error(describeServerExit(outcome, readCollectedStderr(handle)))),
+      (error: unknown) => this.deadReject(error instanceof Error ? error : new Error(String(error))),
+    )
     handle.stdout?.on('data', (chunk: unknown) => this.receive(Buffer.from(chunk as Uint8Array).toString('utf8')))
+  }
+
+  /**
+   * The promise that rejects when this client stops being usable — the child
+   * exited, or the owner closed the client. In-flight turns race this: a
+   * process death delivers no turn event, and nothing else would settle them.
+   * @returns a promise that never resolves.
+   */
+  whenDead(): Promise<never> {
+    return this.dead
   }
 
   /**
@@ -334,6 +417,7 @@ export class ZcodeAppServerClient {
       pending.reject(Object.assign(new Error(message), { code: -32000 }))
     }
     this.pending.clear()
+    this.deadReject(new Error(message))
   }
 
   private receive(chunk: string): void {
@@ -441,17 +525,29 @@ export class ZcodeAppServerClient {
           reply({ error: { code: -32602, message: 'unparsable user input request' } })
           return
         }
-        const question = text(entry.question) ?? text(entry.message) ?? text(entry.prompt) ?? 'ZCode asks for input'
-        const rawOptions = Array.isArray(entry.options)
-          ? entry.options.filter((option): option is string => typeof option === 'string')
-          : []
-        const header = text(entry.header)
+        // v4 asks carry their options inside `questions[]` (plan approval and
+        // AskUserQuestion both do); the flat top-level fields are the legacy
+        // shape. Reading only the flat fields loses every option button.
+        const questions = zcodeUserQuestions(entry.questions)
+        const first = questions[0]
+        const question = first?.question
+          ?? text(entry.question) ?? text(entry.message) ?? text(entry.prompt)
+          ?? 'ZCode asks for input'
+        const rawOptions = first !== undefined
+          ? first.options.map(option => option.label)
+          : Array.isArray(entry.options)
+            ? entry.options.filter((option): option is string => typeof option === 'string')
+            : []
+        const header = first?.header ?? text(entry.header)
+        const interaction = text(record(entry.schema)?.interaction)
         const answer = await this.events.onUserInput({
           requestId: text(entry.requestId) ?? 'unknown',
           sessionId: text(entry.sessionId) ?? 'unknown',
           question,
           ...(header === undefined ? {} : { header }),
           ...(rawOptions.length === 0 ? {} : { options: [...rawOptions] }),
+          ...(questions.length === 0 ? {} : { questions }),
+          ...(interaction === undefined ? {} : { interaction }),
         })
         if (answer === undefined) reply({ error: { code: -32001, message: 'no answer available' } })
         else reply({ result: { ...answer } })
