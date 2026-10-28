@@ -522,6 +522,18 @@ export class FederatedHarnessRuntime extends Service {
     // reconcile back into the sidecar through the session/event listener.
     if (planMode !== undefined) {
       planMode.set(agent, selectedMode === 'plan')
+      // The official service commits a set() only at an in-turn boundary, and
+      // an external leg never runs one — a remembered plan preselection then
+      // sits pending forever: the log names no plan state, the composer's exit
+      // toggle queues behind a boundary that never comes, and the residual
+      // degrade refuses while pending. The log is the plan authority, so an
+      // explicit selection commits its event right here (between turns, the
+      // same place the official service itself commits).
+      const logged = loggedPlanMode(agent.session)
+      const target = selectedMode === 'plan'
+      if ((target && logged !== true) || (!target && logged === true)) {
+        agent.session.append('plan/mode', { active: target })
+      }
     }
     return selected
   }

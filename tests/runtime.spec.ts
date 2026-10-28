@@ -176,6 +176,36 @@ describe('FederatedHarnessRuntime', () => {
     expect(selections).toEqual([true, false])
   })
 
+  it('commits the selected plan state to the log when the official service leaves it pending', async () => {
+    // session-ebae1c2d: a remembered plan preselection routes external turns
+    // without an in-turn boundary, so the official set() never commits and no
+    // plan/mode row ever lands — the composer's exit queues behind a boundary
+    // that never comes. An explicit selection now commits the event itself.
+    const ctx = await mount()
+    ctx.federatedHarness.register({
+      info: info(),
+      runTurn: async () => { throw new Error('not called') },
+    })
+    const session = testSession(await workspace(), 'runtime-plan-commit')
+    const agent = testAgent(ctx, session)
+    const selections: boolean[] = []
+    await agent.ctx.plugin(agentCtx => { new TestPlanMode(agentCtx, selections) })
+
+    await ctx.federatedHarness.select(agent, 'codex', 'plan')
+    const planRows = session.snapshotEvents().filter(event => event.type === 'plan/mode')
+    expect(planRows).toHaveLength(1)
+    expect(planRows[0]).toMatchObject({ type: 'plan/mode', data: { active: true } })
+    // Leaving plan commits the inactive row the exit toggle needs; a plain
+    // selection on a session with no plan history writes nothing extra.
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const session2 = testSession(await workspace(), 'runtime-plan-commit-2')
+    const agent2 = testAgent(ctx, session2)
+    await ctx.federatedHarness.select(agent2, 'codex', 'default')
+    expect(session2.snapshotEvents().filter(event => event.type === 'plan/mode')).toEqual([])
+    expect(session.snapshotEvents().filter(event => event.type === 'plan/mode').at(-1))
+      .toMatchObject({ data: { active: false } })
+  })
+
   it('reconciles a logged plan state into the sidecar before the turn routes', async () => {
     const cwd = await workspace()
     const ctx = await mount()
