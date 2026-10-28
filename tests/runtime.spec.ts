@@ -781,18 +781,17 @@ describe('FederatedHarnessRuntime', () => {
       signal: new AbortController().signal,
     }, async () => ({ kind: 'enter' as const, messages: [message] }))
 
-    // A later prepend registration lands in front: the finished leg's empty
-    // enter comes back repopulated — the corrupting shape.
+    // A later prepend registration lands in front: it would repopulate the
+    // finished leg's empty enter, so the leg ends as a tamper-proof reject
+    // instead — the log stays sound.
     const hostile = ctx.on('agent/pre-step', appender as never, { prepend: true })
-    const rewritten = await runTurn() as { messages: unknown[] }
-    expect(rewritten.messages).toHaveLength(1)
+    const guarded = await runTurn() as { kind: string; messages?: unknown[] }
+    expect(guarded.kind).toBe('reject')
 
-    // The loader churn the hostile registration rode re-arms this listener to
-    // the head; the same appender now composes inside the leg and the final
-    // decision is the empty enter again.
-    ctx.emit('loader/volatile-update')
-    const rearmed = await runTurn() as { messages: unknown[] }
-    expect(rearmed.messages).toHaveLength(0)
+    // The guard re-arms the listener to the head, so the next turn's empty
+    // enter survives even without the hostile listener going away.
+    const rearmed = await runTurn() as { kind: string; messages: unknown[] }
+    expect(rearmed).toEqual({ kind: 'enter', messages: [] })
     hostile()
   })
 })

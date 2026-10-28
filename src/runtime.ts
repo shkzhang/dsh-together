@@ -754,8 +754,30 @@ export class FederatedHarnessRuntime extends Service {
    */
   private rearmPreStepListener(): void {
     this.preStepDisposer?.()
-    this.preStepDisposer
-      = this.ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next), { prepend: true })
+    const listener = (payload: PreStepPayload, next: () => Promise<PreStepDecision>) =>
+      this.preStep(payload, next)
+    this.preStepDisposer = this.ctx.on('agent/pre-step', listener, { prepend: true })
+  }
+
+  /**
+   * Context names of the pre-step listeners registered in front of this
+   * runtime's own (identified by its registering context, since the stored
+   * callback may be wrapped). One of them receives the empty enter a finished
+   * leg returns and can repopulate it (time-context's interval append did),
+   * which makes the loop open a native step numbered from 1 and corrupts the
+   * turn's stored step numbering — so their presence downgrades the ending.
+   * @returns the outer listeners' context names, possibly none.
+   */
+  private outerPreStepListeners(): readonly string[] {
+    const hooks = (this.ctx.events as unknown as {
+      _hooks?: Record<string, readonly { readonly ctx?: Context & { name?: string } }[]>
+    })._hooks?.['agent/pre-step'] ?? []
+    const names: string[] = []
+    for (const hook of hooks) {
+      if (hook.ctx === this.ctx) break
+      names.push(hook.ctx?.name ?? 'unknown')
+    }
+    return names
   }
 
   private async preStep(
@@ -1229,6 +1251,20 @@ export class FederatedHarnessRuntime extends Service {
         'federated-harness: external leg finished for session %s turn %s; returning the empty enter decision',
         String(payload.agent.session.id), String(payload.turn),
       )
+      // An outer pre-step listener can repopulate the emptied decision — the
+      // loop then opens a native step numbered from 1 over the projector's
+      // steps and the stored turn corrupts. `reject` passes outer listeners
+      // through unchanged, so when any sit in front, end the turn with it,
+      // re-arm to the head, and name them; the next turn runs in order.
+      const outer = this.outerPreStepListeners()
+      if (outer.length > 0) {
+        this.ctx.logger.warn(
+          'federated-harness: pre-step listeners [%s] sit in front of the federated one; ending the external turn as rejected to keep the log sound',
+          outer.join(', '),
+        )
+        this.rearmPreStepListener()
+        return { kind: 'reject' }
+      }
       return { kind: 'enter', messages: [] }
     } catch (error: unknown) {
       try {
