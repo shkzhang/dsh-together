@@ -11,6 +11,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
 import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-plan-mode'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
@@ -358,7 +359,14 @@ export class FederatedHarnessRuntime extends Service {
     // can repopulate the emptied decision afterwards, which would defeat the
     // loop's "step 0 with no messages ends the turn" gate and run a native
     // model step (with the DSH default model) after the external leg.
-    ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next), { prepend: true })
+    this.rearmPreStepListener()
+    // Prepend order among prepend listeners is registration order, and a fiber
+    // that re-inits after this plugin loaded re-registers itself in FRONT —
+    // observed with time-context, whose interval append repopulated a finished
+    // leg's empty enter and restarted the turn's native step numbering at 1
+    // (session-384ab218, 2026-10-28 00:30:56). Re-arming on every loader churn
+    // puts this listener back outside everything re-registered earlier.
+    ctx.on('loader/volatile-update', () => this.rearmPreStepListener())
     // 会话创建即应用记住的权限预设：选择器在首条消息之前就显示记住的值。
     ctx.on('session/created', (session) => { this.applyRememberedPermission(session) }, { global: true })
     // 原生计划状态（/plan、计划评审退出）与 Harness 座位是同一个协作模式的
@@ -721,6 +729,21 @@ export class FederatedHarnessRuntime extends Service {
       }
     }
     return images
+  }
+
+  private preStepDisposer: (() => void) | undefined
+
+  /**
+   * (Re-)register the pre-step listener at the head of the chain. Prepend
+   * order is registration order, so any later prepend registration — a base
+   * fiber re-initing under loader churn — lands in front and can repopulate
+   * the empty enter a finished leg returns; re-arming restores this listener
+   * to the outermost slot.
+   */
+  private rearmPreStepListener(): void {
+    this.preStepDisposer?.()
+    this.preStepDisposer
+      = this.ctx.on('agent/pre-step', (payload, next) => this.preStep(payload, next), { prepend: true })
   }
 
   private async preStep(

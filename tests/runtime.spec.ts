@@ -710,4 +710,59 @@ describe('FederatedHarnessRuntime', () => {
     }
     expect(preStepOptions).toEqual([{ prepend: true }])
   })
+
+  it('recaptures the outermost pre-step slot after a loader churn re-registers a prepend appender', async () => {
+    // session-384ab218, 2026-10-28: a base fiber re-init registered time-context
+    // AFTER this plugin, putting its interval append in front; it repopulated a
+    // finished leg's empty enter and the loop restarted native step numbering
+    // at 1 on a turn whose steps 1..34 the projector already owned. The
+    // re-arm on loader/volatile-update must put this listener back outside.
+    const ctx = await mount()
+    ctx.federatedHarness.register({
+      info: info(),
+      runTurn: async request => {
+        request.emit({
+          type: 'assistant',
+          id: 'rearm-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'External answer.' }],
+          model: 'fake-gpt',
+        })
+        return {
+          status: 'completed',
+          binding: { nativeSessionId: 'native-rearm', cursor: 1, updatedAt: 'x' },
+        }
+      },
+    })
+    const session = testSession(lastMountRoot, 'runtime-rearm')
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const message = input('run')
+    const appender = async (_payload: unknown, next: () => Promise<unknown>) => {
+      const decision = await next() as { kind: string; messages?: unknown[] }
+      if (decision.kind !== 'enter') return decision
+      return { ...decision, messages: [...decision.messages ?? [], input('time sampled')] }
+    }
+    const runTurn = async (): Promise<unknown> => await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter' as const, messages: [message] }))
+
+    // A later prepend registration lands in front: the finished leg's empty
+    // enter comes back repopulated — the corrupting shape.
+    const hostile = ctx.on('agent/pre-step', appender as never, { prepend: true })
+    const rewritten = await runTurn() as { messages: unknown[] }
+    expect(rewritten.messages).toHaveLength(1)
+
+    // The loader churn the hostile registration rode re-arms this listener to
+    // the head; the same appender now composes inside the leg and the final
+    // decision is the empty enter again.
+    ctx.emit('loader/volatile-update')
+    const rearmed = await runTurn() as { messages: unknown[] }
+    expect(rearmed.messages).toHaveLength(0)
+    hostile()
+  })
 })
