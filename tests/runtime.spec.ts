@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -419,9 +420,10 @@ describe('FederatedHarnessRuntime', () => {
       step: 1,
       signal: new AbortController().signal,
     }, vi.fn(async () => ({ kind: 'enter' as const, messages: [message] })))
-    await new Promise(resolve => { setTimeout(resolve, 25) })
-    const cleared = JSON.parse(await readFile(statePath, 'utf8')) as { lastRunHarness?: string }
-    expect(cleared.lastRunHarness).toBeUndefined()
+    await vi.waitFor(() => {
+      const cleared = JSON.parse(readFileSync(statePath, 'utf8')) as { lastRunHarness?: string }
+      expect(cleared.lastRunHarness).toBeUndefined()
+    })
     const afterDshTurn = await ctx.federatedHarness.select(agent, 'claude', 'default')
     expect(afterDshTurn.handoffRequired).toBe(true)
   })

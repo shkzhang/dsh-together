@@ -51,6 +51,9 @@ const TestSubprocessPlugin = {
 
 async function boot(pluginConfig: readonly string[]): Promise<Context> {
   root = await mkdtemp(join(tmpdir(), 'dsh-federated-loader-'))
+  // Hermetic settings: the runtime's seed and last-selection records resolve
+  // through DSH_HOME, which must stay inside this temp root.
+  process.env.DSH_HOME = root
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
     "- name: '@deepseek-ai/dsh-commands'",

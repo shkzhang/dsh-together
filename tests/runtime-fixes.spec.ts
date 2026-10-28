@@ -290,7 +290,7 @@ describe('selection remembering', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('remembers an explicitly chosen mode but keeps an inherited one', async () => {
+  it('remembers the selection the last SENT turn ran with, not the last picker highlight', async () => {
     const { ctx, root } = await mountWithDefaultRoot()
     const { wf } = { wf: (await import('node:fs/promises')).writeFile }
     const settingsPath = join(root, 'settings.json')
@@ -299,15 +299,17 @@ describe('selection remembering', () => {
     }), 'utf8')
     const session = testSession(await newWorkspace(), 'fix-mode-memory')
     const agent = testAgent(ctx, session)
-    // The selector replays the session's inherited mode on every model pick:
-    // that replay must not re-cement plan as the remembered default.
+    // Picking without sending must not become the new-conversation default:
+    // the picker highlight is not what ran.
     await ctx.federatedHarness.select(agent, 'codex', 'plan', 'gpt-5.6-luna')
     const stored = readRemoteBridgeSettings(settingsPath)
-    expect(stored.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
-    // An explicit mode choice is the only one that updates the memory.
-    await ctx.federatedHarness.select(agent, 'codex', 'plan', 'gpt-5.6-luna', false, undefined, false, { explicitMode: true })
+    expect(stored.lastSelection).toMatchObject({ harness: 'claude', mode: 'default' })
+    // The turn that actually routes is the memory: its mode is the effective
+    // one, inherited or not.
+    session.append('turn/start', { turn: 1 })
+    await runPreStep(ctx, session, input('run on codex'))
     const updated = readRemoteBridgeSettings(settingsPath)
-    expect((updated.lastSelection as { mode: string }).mode).toBe('plan')
+    expect(updated.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
     await rm(root, { recursive: true, force: true })
   })
 })

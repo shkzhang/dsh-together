@@ -395,7 +395,6 @@ export class FederatedHarnessRuntime extends Service {
                   parsed.resetModel ?? false,
                   parsed.effort,
                   parsed.resetEffort ?? false,
-                  { explicitMode: parsed.mode !== undefined },
                 )
             return { kind: 'success', text: this.describe(agent, state) }
           } catch (error: unknown) {
@@ -460,10 +459,6 @@ export class FederatedHarnessRuntime extends Service {
    * @param resetModel Drop the carried model when true.
    * @param effort Optional native reasoning-effort override.
    * @param resetEffort Drop the carried effort when true.
-   * @param options Selection provenance: `explicitMode` marks a mode the user
-   * named on this very selection — only that may update the remembered mode,
-   * so a mode a session merely inherited (the selector replays it on every
-   * model pick) never re-cements itself as the new-conversation default.
    * @returns Persisted sidecar state after the selection.
    */
   async select(
@@ -474,7 +469,6 @@ export class FederatedHarnessRuntime extends Service {
     resetModel = false,
     effort?: string,
     resetEffort = false,
-    options?: { readonly explicitMode?: boolean },
   ): Promise<FederatedSessionState> {
     if (harness !== 'dsh' && !this.providers.has(harness)) {
       throw new Error(`federated-harness: ${harness} is not enabled in this profile`)
@@ -514,7 +508,6 @@ export class FederatedHarnessRuntime extends Service {
       && current.selected.effort === selectedEffort
       ? current
       : await this.state.select(agent.session, harness, selectedMode, selectedModel, selectedEffort)
-    this.recordLastSelection(selected.selected, options?.explicitMode === true)
     // Every Harness mirrors its plan selection into the DSH plan service, so
     // the built-in plan UI (composer placeholder, plan chip) shows the mode
     // the next turn runs — including external Harnesses, whose own product
@@ -850,6 +843,13 @@ export class FederatedHarnessRuntime extends Service {
     this.syncRememberedPermission(payload.agent.session)
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)
+    // The remembered selection is what the last SENT turn actually ran with,
+    // not whatever the picker last highlighted: a selection that never sent
+    // must not become the new-conversation default. pre-step's first call of
+    // a turn is that moment (external legs route their whole turn here).
+    if (payload.step === 1) {
+      this.recordLastSelection(state.selected, true)
+    }
     // A DSH-routed turn runs inside the loop that owns it: no handoff, no
     // projection, and no plugin-appended message. Serving a DSH turn also ends
     // the currency of the last external leg: the conversation has content that
