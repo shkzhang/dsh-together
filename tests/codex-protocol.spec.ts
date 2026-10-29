@@ -56,6 +56,25 @@ describe('Codex item mapping', () => {
       },
     })
 
+    // The wire result carries the whole PNG inline; the transcript must show
+    // the saved path and the revised prompt, never the base64 wall.
+    expect(codexToolStarted({
+      id: 'image-2',
+      type: 'imageGeneration',
+      revisedPrompt: null,
+      transparentBackground: null,
+    })).toMatchObject({ arguments: {} })
+    expect(codexToolCompleted({
+      id: 'image-2',
+      type: 'imageGeneration',
+      status: 'completed',
+      savedPath: '/workspace/big.png',
+      revisedPrompt: null,
+      result: { data: 'iVBORw0KGgoAAAANSUhEUg' },
+    })).toMatchObject({
+      output: 'Generated image: /workspace/big.png',
+    })
+
     expect(codexToolCompleted({
       id: 'mcp-1',
       type: 'mcpToolCall',

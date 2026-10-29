@@ -353,8 +353,9 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
       return {
         name: 'codex.image_generation',
         arguments: {
-          revisedPrompt: item.revisedPrompt,
-          transparentBackground: item.transparentBackground,
+          ...(item.prompt === undefined ? {} : { prompt: item.prompt }),
+          ...(item.revisedPrompt == null ? {} : { revisedPrompt: item.revisedPrompt }),
+          ...(item.transparentBackground == null ? {} : { transparentBackground: item.transparentBackground }),
         },
       }
     case 'collabAgentToolCall':
@@ -549,9 +550,13 @@ export function codexToolCompleted(item: JsonObject, context?: CodexItemContext)
       break
     case 'imageGeneration': {
       const savedPath = optionalString(item.savedPath)
+      // The wire result carries the whole PNG as base64; inlining it drowns
+      // the transcript (and every later request) in a wall of data. The card
+      // shows the saved path — a local link — and the portable facts only.
+      const revised = optionalString(item.revisedPrompt)
       output = savedPath === undefined
-        ? stringifyToolResult(item.failure ?? item.result)
-        : `Generated image: ${savedPath}\n${stringifyToolResult(item.result)}`
+        ? stringifyToolResult(item.failure)
+        : `Generated image: ${savedPath}${revised === undefined ? '' : `\nRevised prompt: ${revised}`}`
       isError = item.failure != null || item.status === 'failed'
       meta = {
         federatedHarness: {
