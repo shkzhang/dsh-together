@@ -33,7 +33,7 @@ import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
-import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, isEffectfulTool, requestReview } from './tool-gate.ts'
+import { DEFAULT_GATED_TOOL_PREFIXES, actionText, bashIsReadonly, gatedTool, isEffectfulTool, requestReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
@@ -580,6 +580,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['tools'], (toolCtx) => {
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
+      // A bash command whose every sub-command is a known-safe reader
+      // (`ls`, `grep`, `git diff`, `cat …`) changes nothing the reviewer
+      // would care about; sending it to the LLM taxes every turn for zero
+      // gain. This is the deterministic fast path Codex CLI and Claude
+      // Code also apply before any classifier.
+      if (decision.kind === 'allow' && exec.name === 'bash') {
+        const command = typeof (exec.arguments as { command?: unknown } | undefined)?.command === 'string'
+          ? (exec.arguments as { command: string }).command
+          : ''
+        if (command !== '' && bashIsReadonly(command)) return decision
+      }
       const gated = (resolved.reviewNativeTools && isEffectfulTool(exec.name))
         || gatedTool(exec.name, resolved.gatedToolPrefixes)
         // Network is an authorization question on every route, so a route
