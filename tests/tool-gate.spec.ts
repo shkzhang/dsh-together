@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_GATED_TOOL_PREFIXES, MAX_ACTION_TEXT, actionText, gatedTool, requestReview,
+  DEFAULT_GATED_TOOL_PREFIXES, MAX_ACTION_TEXT, READ_TOOLS, actionText, gatedTool, isEffectfulTool, requestReview,
 } from '../src/tool-gate.ts'
 
 describe('tool gate', () => {
@@ -10,6 +10,21 @@ describe('tool gate', () => {
     expect(gatedTool('mcp__x__y', [])).toBe(false)
     // An empty prefix must never gate every tool.
     expect(gatedTool('bash', [''])).toBe(false)
+  })
+
+  it('classifies pure-read tools outside the review pipeline and everything else inside', () => {
+    // Reads change nothing the sandbox cannot already account for.
+    for (const tool of ['read', 'glob', 'grep', 'todo_write']) {
+      expect(isEffectfulTool(tool)).toBe(false)
+    }
+    // Every effectful tool enters the pipeline, including names this build
+    // has never seen: an unknown tool is reviewed rather than passed.
+    for (const tool of ['bash', 'write', 'edit', 'subagent', 'mcp__x__y', 'web_fetch', 'future_tool']) {
+      expect(isEffectfulTool(tool)).toBe(true)
+    }
+    // The read list is a live contract: adding a tool here removes it from
+    // review, so a future pure-read addition updates both sides.
+    expect(READ_TOOLS.has('bash')).toBe(false)
   })
 
   it('names the tool in the ask the approval chain shows', () => {

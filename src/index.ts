@@ -33,7 +33,7 @@ import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
-import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, requestReview } from './tool-gate.ts'
+import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, isEffectfulTool, requestReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
@@ -207,6 +207,15 @@ export interface Config {
    */
   readonly gatedToolPrefixes?: string[]
   /**
+   * Whether the auto-approval gate also reviews native DSH effectful tools
+   * (bash, write, edit, subagent). A bash command whose effects the local
+   * sandbox cannot see — an SSH command whose `rm -rf` runs on a remote
+   * machine — passes the sandbox silently, so only the reviewer can judge
+   * it. Pure-read tools (read, glob, grep) are never gated. Defaults to
+   * true; `false` restores the MCP-and-network-only gate.
+   */
+  readonly reviewNativeTools?: boolean
+  /**
    * Whether a sandboxed turn may reach the network without asking.
    * Defaults to false: every route asks DSH before a network call.
    */
@@ -288,6 +297,7 @@ export const Config: z<Config> = z.object({
   modelProbeWarmup: z.boolean().default(true),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
+  reviewNativeTools: z.boolean().default(true),
   network: z.boolean().default(false),
   handoff: z.object({
     mode: z.union(['auto', 'summary', 'notes', 'minimal'] as const),
@@ -312,6 +322,7 @@ interface ResolvedConfig {
   readonly modelProbeWarmup: boolean
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
+  readonly reviewNativeTools: boolean
   readonly network: boolean
   readonly handoff: {
     readonly mode: HandoffMode
@@ -340,6 +351,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     modelProbeWarmup: config.modelProbeWarmup ?? true,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
+    reviewNativeTools: config.reviewNativeTools ?? true,
     network: config.network ?? false,
     handoff: {
       mode: config.handoff?.mode ?? 'auto',
@@ -558,11 +570,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   // DSH-native tool families match Codex's own review surface: a managed MCP
   // tool call has no product-side approval, so the gate turns the downstream
   // allow into an ask that the DSH approval chain answers — the reviewer under
-  // the auto-approval preset, the user otherwise.
+  // the auto-approval preset, the user otherwise. The comprehensive gate also
+  // covers native effectful tools (bash, write, edit): a bash command whose
+  // effects the local sandbox cannot see — an SSH command whose `rm -rf`
+  // runs on a remote machine — passes the sandbox silently, so only the
+  // reviewer can judge it. Pure-read tools stay outside the gate; the
+  // denyList/allowList fast paths inside `authorize` keep known-safe
+  // commands from paying the LLM round trip.
   ctx.inject(['tools'], (toolCtx) => {
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
-      const gated = gatedTool(exec.name, resolved.gatedToolPrefixes)
+      const gated = (resolved.reviewNativeTools && isEffectfulTool(exec.name))
+        || gatedTool(exec.name, resolved.gatedToolPrefixes)
         // Network is an authorization question on every route, so a route
         // without a sandbox gates its own network tools here.
         || (!(autoApproveStore.snapshot()?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
