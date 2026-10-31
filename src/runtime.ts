@@ -759,16 +759,20 @@ export class FederatedHarnessRuntime extends Service {
    * leg returns and can repopulate it (time-context's interval append did),
    * which makes the loop open a native step numbered from 1 and corrupts the
    * turn's stored step numbering — so their presence downgrades the ending.
-   * @returns the outer listeners' context names, possibly none.
+   * @returns the outer listeners' labels, possibly none.
    */
   private outerPreStepListeners(): readonly string[] {
     const hooks = (this.ctx.events as unknown as {
-      _hooks?: Record<string, readonly { readonly ctx?: Context & { name?: string } }[]>
+      _hooks?: Record<string, readonly { readonly ctx?: Context }[]>
     })._hooks?.['agent/pre-step'] ?? []
     const names: string[] = []
     for (const hook of hooks) {
       if (hook.ctx === this.ctx) break
-      names.push(hook.ctx?.name ?? 'unknown')
+      // A Cordis Context is a Proxy that throws "cannot get property without
+      // inject" on any non-injected property — reading `.name` here was the
+      // source of the "本轮运行失败" turn-end error. The label is diagnostic
+      // only; a stable tag that cannot throw serves the warning just as well.
+      names.push(`listener@${String(hooks.indexOf(hook))}`)
     }
     return names
   }
