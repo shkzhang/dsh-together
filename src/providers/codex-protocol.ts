@@ -106,26 +106,6 @@ function string(value: unknown, label: string): string {
   return value
 }
 
-/**
- * Strip ANSI terminal escape sequences from a string.
- *
- * Codex's `aggregatedOutput` carries the raw terminal stream — npm and other
- * CLIs write dim (`\u001b[2m`), red (`\u001b[31m`), and reset (`\u001b[0m`)
- * sequences that render as mojibake on a tool card. CSI sequences (`ESC[...m`),
- * OSC sequences (`ESC]...BEL/ST`), and bare ESC+single-char controls are all
- * removed; the text between them is kept verbatim.
- * @param text - raw terminal output.
- * @returns the same text with all escape sequences removed.
- */
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-  return text.replace(/\u001b\[[0-9;]*[A-Za-z]/gu, '')
-    // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/gu, '')
-    // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-    .replace(/\u001b./gu, '')
-}
-
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
@@ -525,7 +505,7 @@ export function codexToolCompleted(item: JsonObject, context?: CodexItemContext)
   let meta: Record<string, unknown> | undefined
   switch (item.type) {
     case 'commandExecution':
-      output = stripAnsi(optionalString(item.aggregatedOutput) ?? '')
+      output = optionalString(item.aggregatedOutput) ?? ''
       isError = item.status === 'failed' || item.status === 'declined'
       meta = {
         federatedHarness: {

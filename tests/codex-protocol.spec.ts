@@ -22,16 +22,18 @@ describe('Codex item mapping', () => {
     expect(codexToolCompleted({ id: 'context-2', type: 'mcpToolCall', status: 'completed', result: { content: [{ type: 'text', text: 'shared context' }] } })).toMatchObject({ output: 'shared context', isError: false })
   })
 
-  it('strips ANSI escape sequences from command output', () => {
-    // Codex's aggregatedOutput carries the raw terminal stream; npm writes
-    // dim/red/reset sequences that render as mojibake on a tool card.
+  it('preserves ANSI escape sequences in command output for the client renderer', () => {
+    // The client's AnsiText component parses these into styled spans; the
+    // host sends the raw terminal stream so the session log keeps the
+    // original colors and the card reproduces the terminal appearance.
+    const raw = '\u001b[2m2026-11-01T08:31:02.907Z\u001b[0m \u001b[31mnpm WARN deprecated\u001b[0m left-pad'
     expect(codexToolCompleted({
       id: 'ansi-1',
       type: 'commandExecution',
       status: 'completed',
-      aggregatedOutput: '\u001b[2m2026-11-01T08:31:02.907Z\u001b[0m \u001b[2m175\u001b[0m \u001b[31mnpm WARN deprecated\u001b[0m left-pad@1.0.0',
+      aggregatedOutput: raw,
     })).toMatchObject({
-      output: '2026-11-01T08:31:02.907Z 175 npm WARN deprecated left-pad@1.0.0',
+      output: raw,
       isError: false,
     })
   })

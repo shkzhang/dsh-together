@@ -8,7 +8,7 @@
  * @module dsh-federated-harness/client/FederatedToolCards
  */
 
-import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   IconBrowseOutlineRegular, IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
   IconEditOutlineRegular, IconInspectOutlineRegular, IconSkillOutlineRegular, StateDot,
@@ -17,6 +17,77 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './FederatedToolCards.module.css'
 import { historicalMcpResultText } from '../mcp-result.ts'
+
+/** One SGR parameter-to-class mapping for the ANSI renderer. */
+const ANSI_SGR_CLASSES: Readonly<Record<number, string>> = {
+  1: css.ansiBold ?? '',
+  2: css.ansiDim ?? '',
+  3: css.ansiItalic ?? '',
+  4: css.ansiUnderline ?? '',
+  9: css.ansiStrikethrough ?? '',
+  30: '', 31: css.ansiRed ?? '', 32: css.ansiGreen ?? '', 33: css.ansiYellow ?? '',
+  34: css.ansiBlue ?? '', 35: css.ansiMagenta ?? '', 36: css.ansiCyan ?? '', 37: css.ansiWhite ?? '',
+  90: '', 91: css.ansiBrightRed ?? '', 92: css.ansiBrightGreen ?? '', 93: css.ansiBrightYellow ?? '',
+  94: css.ansiBrightBlue ?? '', 95: css.ansiBrightMagenta ?? '', 96: css.ansiBrightCyan ?? '', 97: css.ansiBrightWhite ?? '',
+}
+
+/**
+ * Render one string with embedded ANSI SGR sequences as styled inline spans.
+ *
+ * Codex's `aggregatedOutput` carries the raw terminal stream; npm and other
+ * CLIs write dim, red, and reset sequences. Splitting by `ESC[…m` and
+ * accumulating active classes per span reproduces the terminal's appearance
+ * without a DOM pass — this is a React render, not a mutation observer.
+ */
+function AnsiText({ text }: { readonly text: string }) {
+  if (!text.includes('\u001b[')) return <>{text}</>
+  const parts = text.split(/(\u001b\[[0-9;]*m)/gu)
+  const spans: ReactNode[] = []
+  let active = new Set<string>()
+  let buffer = ''
+  const flush = (key: string): void => {
+    if (buffer === '') return
+    const classes = [...active].filter(name => name !== '').join(' ')
+    spans.push(classes === ''
+      ? <Fragment key={key}>{buffer}</Fragment>
+      : <span key={key} className={classes}>{buffer}</span>)
+    buffer = ''
+  }
+  let spanIndex = 0
+  for (const part of parts) {
+    const match = /^\u001b\[([0-9;]*)m$/u.exec(part)
+    if (match === null) {
+      buffer += part
+      continue
+    }
+    flush(String(spanIndex++))
+    const params = match[1] === '' ? ['0'] : match[1]!.split(';')
+    for (const raw of params) {
+      const code = Number(raw)
+      if (code === 0) {
+        active = new Set()
+      } else if (code === 22) {
+        active.delete(css.ansiBold ?? '')
+        active.delete(css.ansiDim ?? '')
+      } else if (code === 23) {
+        active.delete(css.ansiItalic ?? '')
+      } else if (code === 24) {
+        active.delete(css.ansiUnderline ?? '')
+      } else if (code === 29) {
+        active.delete(css.ansiStrikethrough ?? '')
+      } else if (code === 39) {
+        for (const key of [30, 31, 32, 33, 34, 35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 97]) {
+          active.delete(ANSI_SGR_CLASSES[key] ?? '')
+        }
+      } else {
+        const className = ANSI_SGR_CLASSES[code]
+        if (className !== undefined && className !== '') active.add(className)
+      }
+    }
+  }
+  flush(String(spanIndex))
+  return <>{spans}</>
+}
 
 type CardState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
 
@@ -85,7 +156,7 @@ function PreSection(
   return (
     <section className={css.section} aria-label={caption}>
       <div className={css.sectionHeader}>{caption}</div>
-      <pre className={css.pre} data-error={error === true || undefined}>{text}</pre>
+      <pre className={css.pre} data-error={error === true || undefined}><AnsiText text={text} /></pre>
     </section>
   )
 }

@@ -207,3 +207,30 @@
   color: var(--dsw-alias-label-secondary);
   background: color-mix(in srgb, var(--dsw-alias-label-caption) 14%, transparent);
 }
+
+/* ---- ANSI terminal styling (rendered from Codex's raw command output) ---- */
+
+/* Foreground colors; dark-theme-first, light-theme readable via color-mix. */
+.ansiRed { color: #f87171; }
+.ansiGreen { color: #4ade80; }
+.ansiYellow { color: #facc15; }
+.ansiBlue { color: #60a5fa; }
+.ansiMagenta { color: #f472b6; }
+.ansiCyan { color: #22d3ee; }
+.ansiWhite { color: #e5e7eb; }
+
+/* Bright variants share the base hue at higher luminance. */
+.ansiBrightRed { color: #fca5a5; }
+.ansiBrightGreen { color: #86efac; }
+.ansiBrightYellow { color: #fde047; }
+.ansiBrightBlue { color: #93c5fd; }
+.ansiBrightMagenta { color: #f9a8d4; }
+.ansiBrightCyan { color: #67e8f9; }
+.ansiBrightWhite { color: #f9fafb; }
+
+/* Text attributes. */
+.ansiBold { font-weight: 700; }
+.ansiDim { opacity: 0.55; }
+.ansiItalic { font-style: italic; }
+.ansiUnderline { text-decoration: underline; }
+.ansiStrikethrough { text-decoration: line-through; }
