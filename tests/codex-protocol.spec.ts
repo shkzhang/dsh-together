@@ -22,6 +22,21 @@ describe('Codex item mapping', () => {
     expect(codexToolCompleted({ id: 'context-2', type: 'mcpToolCall', status: 'completed', result: { content: [{ type: 'text', text: 'shared context' }] } })).toMatchObject({ output: 'shared context', isError: false })
   })
 
+  it('strips ANSI escape sequences from command output', () => {
+    // Codex's aggregatedOutput carries the raw terminal stream; npm writes
+    // dim/red/reset sequences that render as mojibake on a tool card.
+    expect(codexToolCompleted({
+      id: 'ansi-1',
+      type: 'commandExecution',
+      status: 'completed',
+      aggregatedOutput: '\u001b[2m2026-11-01T08:31:02.907Z\u001b[0m \u001b[2m175\u001b[0m \u001b[31mnpm WARN deprecated\u001b[0m left-pad@1.0.0',
+    })).toMatchObject({
+      output: '2026-11-01T08:31:02.907Z 175 npm WARN deprecated left-pad@1.0.0',
+      isError: false,
+    })
+  })
+
+
   it('maps image generation and MCP items without losing native result metadata', () => {
     expect(codexToolStarted({
       id: 'image-1',
