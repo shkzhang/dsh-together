@@ -24,7 +24,7 @@ describe('notes mechanism prompt', () => {
     for (const fragment of ['dsh_notes_append', 'dsh_notes_read', 'dsh_notes_write', 'dsh_context_read']) {
       expect(prompt).toContain(fragment)
     }
-    expect(prompt).toContain('internal bookkeeping')
+    expect(prompt).toContain('session notes')
     expect(prompt).not.toContain('take over')
     expect(prompt).not.toContain('another assistant')
   })

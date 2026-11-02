@@ -130,7 +130,7 @@ describe('federated MCP server', () => {
     const server = await launch(directory, 'dsh_notes_read,dsh_notes_write')
     try {
       const empty = await server.request('tools/call', { name: 'dsh_notes_read', arguments: {} })
-      expect(empty.result?.content?.[0]?.text).toContain('no notes exist yet')
+      expect(empty.result?.content?.[0]?.text).toContain('no session notes exist yet')
       const written = await server.request('tools/call', {
         name: 'dsh_notes_write',
         arguments: { content: '# Notes\n- goal: ship' },

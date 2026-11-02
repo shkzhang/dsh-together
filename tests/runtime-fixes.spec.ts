@@ -171,7 +171,7 @@ describe('live-feedback fixes', () => {
     expect(requests[1]?.handoffPath).toBeUndefined()
     expect(requests[1]?.prompt).toBe('keep going on codex')
     expect(requests[1]?.unifiedPrompt).toContain('dsh_notes_append')
-    expect(requests[1]?.unifiedPrompt).toContain('internal bookkeeping')
+    expect(requests[1]?.unifiedPrompt).toContain('session notes')
     expect(requests[1]?.unifiedPrompt).not.toContain('may continue on another assistant')
     // The handoff turn itself still carries the full handoff rules.
     expect(requests[0]?.unifiedPrompt).toContain('may continue on another assistant')
