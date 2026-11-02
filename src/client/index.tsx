@@ -1,5 +1,4 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import { readRemoteBridgeSettings } from '../remote-bridge.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
@@ -116,10 +115,10 @@ export function apply(ctx: ClientContext): void {
             return true
           },
           loadModels,
-          // Per-model effort memory: the selector shows each model's
-          // last-used effort as the slider's initial value and applies it
-          // when the row is clicked without touching the slider.
-          modelEfforts: readRemoteBridgeSettings().modelEfforts ?? {},
+          // Per-model effort memory: read from the remote-bridge settings
+          // API (the runtime records it; the client must not import the
+          // Node-side settings reader, which pulls node:fs into the bundle).
+          modelEfforts: {},
         }
       },
     }, HarnessSelector))
