@@ -106,6 +106,24 @@ function string(value: unknown, label: string): string {
   return value
 }
 
+/**
+ * Strip ANSI terminal escape sequences from a string.
+ *
+ * Codex's `aggregatedOutput` carries the raw terminal stream — npm and other
+ * CLIs write dim (`\u001b[2m`), red (`\u001b[31m`), and reset (`\u001b[0m`)
+ * sequences. The DSH-native tool card renders the output verbatim and shows
+ * these as mojibake, and the model sees them as noise; strip them here. The
+ * plugin's own cards (FederatedToolCards) also strip via this function —
+ * the AnsiText styled renderer only fires for tool types the plugin owns.
+ * @param text - raw terminal output.
+ * @returns the same text with all escape sequences removed.
+ */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*[A-Za-z]/gu, '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/gu, '')
+    .replace(/\u001b./gu, '')
+}
+
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
@@ -505,7 +523,7 @@ export function codexToolCompleted(item: JsonObject, context?: CodexItemContext)
   let meta: Record<string, unknown> | undefined
   switch (item.type) {
     case 'commandExecution':
-      output = optionalString(item.aggregatedOutput) ?? ''
+      output = stripAnsi(optionalString(item.aggregatedOutput) ?? '')
       isError = item.status === 'failed' || item.status === 'declined'
       meta = {
         federatedHarness: {
