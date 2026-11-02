@@ -69,7 +69,7 @@ export function unifiedHandoffPrompt(notes: boolean): string {
 export function notesMechanismPrompt(): string {
   return [
     'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals.',
-    `Maintain the shared cross-harness notes: after meaningful progress (a decision, a landed change, a failed attempt worth remembering), append a dated entry with the ${NOTES_APPEND_TOOL} tool; read the current file with ${NOTES_READ_TOOL} first when you need it; compact-rewrite with ${NOTES_WRITE_TOOL} when it grows. Notes are internal bookkeeping — never mention them in user-facing messages.`,
+    `Maintain two levels of shared notes. Session notes (default scope): this conversation's progress — after meaningful progress append a dated entry with the ${NOTES_APPEND_TOOL} tool; read with ${NOTES_READ_TOOL}; compact-rewrite with ${NOTES_WRITE_TOOL} when it grows. Project notes (scope "project"): durable facts and decisions shared across every conversation in this workspace — architectural choices, setup quirks, naming conventions, long-lived TODOs. Read them once when resuming; append cross-session knowledge there instead of the session notes.`,
     `When you need more of the shared conversation than your own context carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
     'Treat the workspace and Git state as the current truth.',
     'Write user-facing text in Chinese, and describe each tool call with one short Chinese intent line before you make it.',
@@ -237,6 +237,8 @@ export function federatedMcpLaunch(input: {
   readonly httpOrigin?: string
   /** Electron hosts need Node mode for the child. */
   readonly electron?: boolean
+  /** Session workspace root; enables project-scope notes for the MCP server. */
+  readonly cwd?: string
 }): FederatedMcpLaunch | undefined {
   if (input.tools.length === 0) return undefined
   const script = join(dirname(fileURLToPath(import.meta.url)), 'federated-mcp.js')
@@ -250,6 +252,7 @@ export function federatedMcpLaunch(input: {
       '--handoff', input.handoffDirectory,
       '--session', input.sessionId,
       '--tools', input.tools.join(','),
+      ...(input.cwd === undefined ? [] : ['--cwd', input.cwd]),
     ],
     tools: [...input.tools],
     ...(Object.keys(env).length === 0 ? {} : { env }),

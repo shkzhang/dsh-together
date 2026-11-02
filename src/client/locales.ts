@@ -1,5 +1,15 @@
 /** `federatedHarness` namespace dictionaries. */
 export const zh = {
+  'notes.title': '共享笔记',
+  'notes.sessionTab': '对话笔记',
+  'notes.projectTab': '项目笔记',
+  'notes.loading': '正在加载…',
+  'notes.empty': '（空）',
+  'notes.updated': '更新于',
+  'notes.save': '保存',
+  'notes.saving': '保存中…',
+  'notes.sessionPlaceholder': '本会话的共享笔记（跨 Harness 的目标、决策、进展）',
+  'notes.projectPlaceholder': '项目级笔记（同工作区所有对话共享的长期事实与决策）',
   'trigger.aria': '选择 Harness、模式和模型',
   'trigger.loading': '正在加载 Harness',
   'menu.title': 'Harness 与模型',
@@ -140,6 +150,16 @@ export const zh = {
 export type FederatedHarnessKey = keyof typeof zh
 
 export const en = {
+  'notes.title': 'Shared Notes',
+  'notes.sessionTab': 'Conversation',
+  'notes.projectTab': 'Project',
+  'notes.loading': 'Loading…',
+  'notes.empty': '(empty)',
+  'notes.updated': 'Updated',
+  'notes.save': 'Save',
+  'notes.saving': 'Saving…',
+  'notes.sessionPlaceholder': 'Session notes shared across harnesses (goal, decisions, progress)',
+  'notes.projectPlaceholder': 'Project notes shared across all conversations in this workspace',
   'trigger.aria': 'Choose Harness, mode, and model',
   'trigger.loading': 'Loading Harnesses',
   'menu.title': 'Harness and model',

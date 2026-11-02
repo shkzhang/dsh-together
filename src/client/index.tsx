@@ -22,6 +22,8 @@ import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { HarnessManagePanel } from './HarnessManagePanel.tsx'
 import { FederatedHandoffCard, federatedMcpToolCard } from './FederatedToolCards.tsx'
+import { createElement } from 'react'
+import { NotesPanel } from './NotesPanel.tsx'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
@@ -212,6 +214,42 @@ export function apply(ctx: ClientContext): void {
         federatedMcpToolCard(entry.kind),
       ))
     }
+  })
+  // ---- Sidebar notes panel (session + project scopes) ----
+  // Two-stage registration: the tab type goes into sidebarRightTabs first
+  // (the seat declares the slot before it provides the service, so a
+  // declaration-time registration would silently register nothing — the
+  // dsh-better-sidebar precedent), then the body claims the keyed tab slot.
+  const NOTES_TAB_ID = 'dsh-federated-harness:notes'
+  const NOTES_TAB_KIND = 'federated-notes'
+  ctx.inject(['locale'], scope => {
+    const t = scope.locale.bind(NS)
+    ctx.inject(['sidebarRightTabs'], tabsScope => {
+      const tabs = (tabsScope as unknown as { get?: (name: string) => unknown })
+        .get?.('sidebarRightTabs') as
+        | { register(definition: {
+            readonly id: string
+            readonly kind: string
+            readonly title: (address: string) => string
+            readonly guide?: readonly { readonly id: string; readonly order: number; readonly title: () => string }[]
+          }): () => void }
+        | undefined
+      if (tabs === undefined) return
+      ctx.effect(() => tabs.register({
+        id: NOTES_TAB_ID,
+        kind: NOTES_TAB_KIND,
+        title: () => t('notes.title'),
+        guide: [{ id: 'federated-notes', order: 200, title: () => t('notes.title') }],
+      }), 'federated-harness: notes sidebar tab type')
+    })
+    ctx.effect(() => scope.slots.inject('sidebar.right.pane.tab', () =>
+      scope.slots.register(
+        { name: 'sidebar.right.pane.tab', key: NOTES_TAB_ID, locale: NS,
+          inject: (sessionId: string) => ({ sessionId }) } as never,
+        ((props: unknown) =>
+          createElement(NotesPanel, props as Parameters<typeof NotesPanel>[0])) as never,
+      ),
+    ), 'federated-harness: notes sidebar tab body')
   })
   // The reviewer's settings join the settings sections beside Models.
   ctx.inject(['slots', 'locale'], scope => {

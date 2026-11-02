@@ -72,7 +72,29 @@ const transcriptPath = () => {
   return fs.existsSync(current) ? current : path.join(directory, "transcript.md");
 };
 const envelopePath = () => path.join(handoffDir() ?? ".", "dsh.handoff.v2.json");
+
+/** 会话笔记路径：每个 session 独立。 */
 const notesPath = () => path.join(handoffDir() ?? ".", "notes.md");
+
+/** 项目笔记目录：同工作区所有会话共享。 */
+const projectsRoot = args.cwd !== undefined
+  ? path.join(path.dirname(path.dirname(handoffDir() ?? ".")), "projects")
+  : path.join(path.dirname(sessionsRoot ?? path.dirname(handoffDir() ?? ".")), "projects");
+const projectNotesPath = () => path.join(projectsRoot, encodeURIComponent(args.cwd ?? ""), "notes.md");
+
+/**
+ * 按 scope 解析笔记路径与所属目录。
+ * scope="session"（默认）→ 会话笔记；scope="project" → 项目笔记（需 --cwd）。
+ */
+function notesTarget(scope) {
+  if (scope === "project") {
+    if (args.cwd === undefined) {
+      return { path: null, dir: null, error: "project notes need the session workspace (--cwd was not provided); use session notes instead" };
+    }
+    return { path: projectNotesPath(), dir: path.dirname(projectNotesPath()), error: null };
+  }
+  return { path: notesPath(), dir: handoffDir() ?? ".", error: null };
+}
 
 function toolEntry(id, description, inputSchema, title) {
   return enabledTools.includes(id) ? [{ id, description, inputSchema, title }] : [];
@@ -127,8 +149,14 @@ const TOOLS = [
   ),
   ...toolEntry(
     "dsh_notes_read",
-    "读取跨 Harness 共享笔记（笔记读取）：目标、关键决策、进展、下一步，以及文件大小与更新时间等元数据。 / Read the shared cross-harness notes (goal, decisions, progress, next steps) with size/updated metadata.",
-    { type: "object", properties: {}, required: [] },
+    "读取跨 Harness 共享笔记（笔记读取）：目标、关键决策、进展、下一步，以及文件大小与更新时间等元数据。scope 省略或 \"session\" 读当前会话笔记；\"project\" 读项目级笔记（同工作区所有会话共享）。 / Read the shared cross-harness notes (goal, decisions, progress, next steps) with metadata; scope \"project\" reads the project-level notes shared across all sessions in the workspace.",
+    {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["session", "project"], description: "笔记范围：session（默认，当前会话）或 project（同工作区共享）/ Notes scope: session (default, this conversation) or project (shared across the workspace)." },
+      },
+      required: [],
+    },
     "笔记读取",
   ),
   ...toolEntry(
@@ -138,6 +166,7 @@ const TOOLS = [
       type: "object",
       properties: {
         content: { type: "string", description: "完整的新版笔记内容 / Full replacement content of the notes file." },
+        scope: { type: "string", enum: ["session", "project"], description: "笔记范围：session（默认）或 project / Notes scope: session (default) or project." },
       },
       required: ["content"],
     },
@@ -145,12 +174,13 @@ const TOOLS = [
   ),
   ...toolEntry(
     "dsh_notes_append",
-    "向共享笔记追加一条带时间戳的条目（笔记追加）：写清本次进展与下一步；文件达到 64 KiB 上限时改用 dsh_notes_write 紧凑重写。 / Append one timestamped entry (what changed, what is next) to the shared notes; when the file is at its 64 KiB cap, rewrite compactly with dsh_notes_write instead.",
+    "向共享笔记追加一条带时间戳的条目（笔记追加）：写清本次进展与下一步；文件达到 64 KiB 上限时改用 dsh_notes_write 紧凑重写。跨会话的长期事实/决策应写入项目笔记（scope=project），当前会话的进展记录写入会话笔记。 / Append one timestamped entry (what changed, what is next) to the shared notes; durable cross-session facts belong in project notes (scope=project), this conversation's progress in session notes.",
     {
       type: "object",
       properties: {
         entry: { type: "string", description: "要追加的条目内容 / Entry text to append." },
         heading: { type: "string", description: "可选的小节标题 / Optional section heading." },
+        scope: { type: "string", enum: ["session", "project"], description: "笔记范围：session（默认）或 project / Notes scope: session (default) or project." },
       },
       required: ["entry"],
     },
@@ -284,21 +314,26 @@ const toolHandlers = {
       return { text: `the transcript export is not readable: ${String(error?.message ?? error)}`, isError: true };
     }
   },
-  async dsh_notes_read() {
+  async dsh_notes_read(_info, input) {
+    const target = notesTarget(String(input?.scope ?? "session"));
+    if (target.error !== null) return { text: target.error, isError: true };
     let stats;
     try {
-      stats = fs.statSync(notesPath());
+      stats = fs.statSync(target.path);
     } catch {
-      return { text: "(no notes exist yet — append the first entry with dsh_notes_append or write a full version with dsh_notes_write)" };
+      return { text: `(no ${target.path === notesPath() ? "session" : "project"} notes exist yet — append the first entry with dsh_notes_append or write a full version with dsh_notes_write)` };
     }
-    const content = fs.readFileSync(notesPath(), "utf8");
+    const content = fs.readFileSync(target.path, "utf8");
     const bytes = Buffer.byteLength(content, "utf8");
-    const facts = { bytes, cap: NOTES_CAP_BYTES, updatedAt: stats.mtime.toISOString() };
+    const facts = { bytes, cap: NOTES_CAP_BYTES, updatedAt: stats.mtime.toISOString(), scope: input?.scope === "project" ? "project" : "session" };
     const lines = [JSON.stringify(facts), ""];
     lines.push(content.trim() === "" ? "(the notes file is empty)" : content);
     return { text: lines.join("\n") };
   },
   async dsh_notes_write(_info, input) {
+    const scope = String(input?.scope ?? "session");
+    const target = notesTarget(scope);
+    if (target.error !== null) return { text: target.error, isError: true };
     const content = String(input.content ?? "");
     if (content.trim() === "") return { text: "refusing to write empty notes; pass the full updated content", isError: true };
     if (Buffer.byteLength(content, "utf8") > NOTES_CAP_BYTES) {
@@ -307,18 +342,21 @@ const toolHandlers = {
         isError: true,
       };
     }
-    fs.mkdirSync(handoffDir() ?? ".", { recursive: true, mode: 0o700 });
-    const temporary = path.join(handoffDir() ?? ".", ".notes.tmp");
+    fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
+    const temporary = path.join(target.dir, ".notes.tmp");
     fs.writeFileSync(temporary, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-    fs.renameSync(temporary, notesPath());
-    return { text: `notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)` };
+    fs.renameSync(temporary, target.path);
+    return { text: `${scope} notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)` };
   },
   async dsh_notes_append(_info, input) {
+    const scope = String(input?.scope ?? "session");
+    const target = notesTarget(scope);
+    if (target.error !== null) return { text: target.error, isError: true };
     const entry = String(input.entry ?? "").trim();
     if (entry === "") return { text: "refusing to append an empty entry; pass the entry text", isError: true };
     let existing = "";
     try {
-      existing = fs.readFileSync(notesPath(), "utf8");
+      existing = fs.readFileSync(target.path, "utf8");
     } catch {
       // First entry: the append creates the file.
     }
@@ -327,16 +365,16 @@ const toolHandlers = {
     const addition = `\n## ${stamp}${heading === "" ? "" : ` · ${heading}`}\n\n${entry}\n`;
     if (Buffer.byteLength(existing, "utf8") + Buffer.byteLength(addition, "utf8") > NOTES_CAP_BYTES) {
       return {
-        text: `the notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`,
+        text: `the ${scope} notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`,
         isError: true,
       };
     }
-    fs.mkdirSync(handoffDir() ?? ".", { recursive: true, mode: 0o700 });
+    fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
     const body = existing.trim() === ""
       ? `${addition.trimStart()}\n`
       : `${existing.trimEnd()}\n\n${addition.trimStart()}\n`;
-    fs.writeFileSync(notesPath(), body, "utf8");
-    return { text: `entry appended (${String(Buffer.byteLength(entry, "utf8"))} bytes); the file now holds ${String(Buffer.byteLength(body, "utf8"))} of ${String(NOTES_CAP_BYTES)} bytes` };
+    fs.writeFileSync(target.path, body, "utf8");
+    return { text: `${scope} notes entry appended (${String(Buffer.byteLength(entry, "utf8"))} bytes); the file now holds ${String(Buffer.byteLength(body, "utf8"))} of ${String(NOTES_CAP_BYTES)} bytes` };
   },
   async dsh_open_file(_info, input) {
     if (httpOrigin === undefined) {

@@ -1001,6 +1001,8 @@ export class FederatedHarnessRuntime extends Service {
       tools: federatedTools,
       ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
       electron: process.versions.electron !== undefined,
+      // The workspace root lets the MCP server resolve project-scope notes.
+      ...(cwd === undefined ? {} : { cwd }),
     })
     this.ctx.logger.warn(
       'federated-harness: %s turn — shared MCP tools injected: %s',

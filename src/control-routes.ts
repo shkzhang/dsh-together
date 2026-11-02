@@ -6,6 +6,9 @@
  * @module dsh-federated-harness/control-routes
  */
 
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ServiceLookup } from './permissions.ts'
 import {
@@ -13,7 +16,7 @@ import {
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
 } from './auto-approve.ts'
 import {
-  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE,
+  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, CONTROL_ROUTE_PREFIX,
 } from './invocations.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
@@ -348,6 +351,57 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       const reviews = found
 
       json(response, 200, { reviews })
+    },
+  }))
+
+  // ---- Notes panel routes (session + project scopes) ----
+  const NOTES_ROUTE = `${CONTROL_ROUTE_PREFIX}/notes`
+  const NOTES_CAP_BYTES = 64 * 1024
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: NOTES_ROUTE,
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      const url = new URL(request.url ?? '/', 'http://local')
+      const sessionId = url.searchParams.get('sessionId') ?? ''
+      const scope = url.searchParams.get('scope') === 'project' ? 'project' : 'session'
+      const cwd = url.searchParams.get('cwd') ?? ''
+      if (sessionId === '') { json(response, 400, { error: 'sessionId is required' }); return }
+      if (scope === 'project' && cwd === '') { json(response, 400, { error: 'cwd is required for project scope' }); return }
+
+      const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+      const federatedRoot = join(dshHome, 'federated-harness')
+      const filePath = scope === 'project'
+        ? join(federatedRoot, 'projects', encodeURIComponent(cwd), 'notes.md')
+        : join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'notes.md')
+
+      if (method === 'GET' || method === 'HEAD') {
+        try {
+          const content = await readFile(filePath, 'utf8')
+          const stats = await stat(filePath)
+          json(response, 200, { content, updatedAt: stats.mtime.toISOString(), scope })
+        } catch {
+          json(response, 200, { content: '', updatedAt: null, scope })
+        }
+        return
+      }
+      if (method === 'PUT') {
+        const body = await readBody(request) as { content?: unknown }
+        const content = typeof body?.content === 'string' ? body.content : ''
+        if (Buffer.byteLength(content, 'utf8') > NOTES_CAP_BYTES) {
+          json(response, 413, { error: `notes are capped at ${String(NOTES_CAP_BYTES)} bytes` })
+          return
+        }
+        try {
+          await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
+          await writeFile(filePath, content.endsWith('\n') || content === '' ? content : `${content}\n`, 'utf8')
+          json(response, 200, { ok: true, bytes: Buffer.byteLength(content, 'utf8') })
+        } catch (error: unknown) {
+          json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+        return
+      }
+      json(response, 405, { error: 'method not allowed' })
     },
   }))
   return disposers

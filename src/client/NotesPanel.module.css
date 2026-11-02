@@ -1,0 +1,104 @@
+/* Notes sidebar panel: two-scope viewer and editor. */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 8px 0;
+  border-bottom: 1px solid color-mix(in oklab, currentColor 12%, transparent);
+  flex: none;
+}
+
+.tab,
+.tabActive {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  font: inherit;
+  font-size: 0.875em;
+  cursor: pointer;
+  color: inherit;
+}
+
+.tab { opacity: 0.55; }
+.tab:hover { opacity: 0.8; }
+
+.tabActive {
+  opacity: 1;
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  font-weight: 600;
+}
+
+.error {
+  margin: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: color-mix(in oklab, #f87171 15%, transparent);
+  color: #f87171;
+  font-size: 0.8125em;
+  flex: none;
+}
+
+.hint {
+  padding: 24px;
+  text-align: center;
+  opacity: 0.5;
+  font-size: 0.875em;
+}
+
+.editor {
+  flex: 1;
+  min-height: 0;
+  margin: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in oklab, currentColor 15%, transparent);
+  border-radius: 6px;
+  background: color-mix(in oklab, currentColor 3%, transparent);
+  color: inherit;
+  font-family: var(--ds-font-family-code, monospace);
+  font-size: 0.8125em;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.editor:focus-visible {
+  border-color: color-mix(in oklab, currentColor 35%, transparent);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px 10px;
+  flex: none;
+}
+
+.meta {
+  font-size: 0.75em;
+  opacity: 0.5;
+}
+
+.saveButton {
+  padding: 4px 14px;
+  border: 1px solid color-mix(in oklab, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  font: inherit;
+  font-size: 0.8125em;
+  color: inherit;
+  cursor: pointer;
+}
+
+.saveButton:hover:not(:disabled) {
+  background: color-mix(in oklab, currentColor 14%, transparent);
+}
+
+.saveButton:disabled { opacity: 0.4; cursor: default; }
