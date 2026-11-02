@@ -80,6 +80,12 @@ export interface RemoteBridgeSettings {
   }
   /** The permission preset the user last chose in any session. */
   readonly lastPermissionPreset?: string
+  /**
+   * Last-chosen reasoning effort per model, keyed `<harness>/<model-id>`.
+   * Recorded when a turn actually runs with that model and an explicit
+   * effort; consulted when a model is re-selected without naming one.
+   */
+  readonly modelEfforts?: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
@@ -116,6 +122,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
       : undefined
     const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
+    const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
       ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
@@ -133,10 +140,21 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
         ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
         : {}),
+      ...(parsedModelEfforts === undefined ? {} : { modelEfforts: parsedModelEfforts }),
     }
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }
+}
+
+/** Validate per-model effort memory; a malformed record reads as absent. */
+function parseModelEfforts(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const parsed: Record<string, string> = {}
+  for (const [key, effort] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof effort === 'string' && effort !== '' && key.includes('/')) parsed[key] = effort
+  }
+  return Object.keys(parsed).length === 0 ? undefined : parsed
 }
 
 /** Validate the system-prompt fragment; a malformed record reads as absent. */

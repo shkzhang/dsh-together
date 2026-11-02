@@ -39,6 +39,8 @@ export interface HarnessSelectorInjected {
   }
   readonly command: (line: string) => Promise<boolean>
   readonly loadModels: (harness: string, refresh: boolean) => Promise<FederatedModelsResult>
+  /** Last-used effort per `<harness>/<model-id>`; shown on sliders and applied on click. */
+  readonly modelEfforts: Readonly<Record<string, string>>
 }
 
 /** Runtime props, injected face, and the plugin's locale dictionaries. */
@@ -158,7 +160,7 @@ function EffortSlider(
  * @returns the trigger chip and, while open, the model card.
  */
 export function HarnessSelector(
-  { locked, sessionId, useProjection, directory, command, loadModels, t }: HarnessSelectorProps,
+  { locked, sessionId, useProjection, directory, command, loadModels, modelEfforts, t }: HarnessSelectorProps,
 ) {
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
@@ -355,8 +357,12 @@ export function HarnessSelector(
   const chooseModel = (model: HarnessModelInfo): void => {
     // The row the user clicks is the row they see: the active row's displayed
     // level is the level to commit, not the model's default — otherwise
-    // re-selecting a highlighted low row would silently become medium.
+    // re-selecting a highlighted low row would silently become medium. For a
+    // non-active row the last-used effort for this model wins over the
+    // model's own default, so a remembered "max" follows the user back.
+    const remembered = modelEfforts[`${activeHarness}/${model.id}`]
     const effort = (model.id === previewModel ? previewEffort : undefined)
+      ?? remembered
       ?? model.defaultReasoningEffort
       ?? model.reasoningEfforts?.[0]?.id
     if (activeHarness === 'dsh') {
@@ -515,7 +521,9 @@ export function HarnessSelector(
                     {levels.length === 0 ? null : (
                       <EffortSlider
                         levels={levels}
-                        value={active ? previewEffort : model.defaultReasoningEffort}
+                        value={active
+                          ? previewEffort
+                          : modelEfforts[`${activeHarness}/${model.id}`] ?? model.defaultReasoningEffort}
                         disabled={busy}
                         onCommit={effort => chooseEffort(model, effort)}
                       />

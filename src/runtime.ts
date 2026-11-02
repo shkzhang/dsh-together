@@ -496,11 +496,18 @@ export class FederatedHarnessRuntime extends Service {
         : model ?? (sameHarness
           ? current.selected.model
           : defaultExternalModel(harness, this.providers))
+    // Effort resolution: an explicit token wins; staying on the same harness
+    // carries the session's prior effort; otherwise the per-model memory from
+    // the last turn that actually ran with this model fills the gap; the
+    // model's own default is the final fallback inside supportedEffort.
+    const rememberedEffort = harness === 'dsh' || resetEffort || selectedModel === undefined
+      ? undefined
+      : readRemoteBridgeSettings(this.config.remoteSettingsPath).modelEfforts?.[`${harness}/${selectedModel}`]
     const requestedEffort = harness === 'dsh'
       ? undefined
       : resetEffort
         ? undefined
-        : effort ?? (sameHarness ? current.selected.effort : undefined)
+        : effort ?? (sameHarness ? current.selected.effort : undefined) ?? rememberedEffort
     const selectedEffort = this.supportedEffort(harness, selectedModel, requestedEffort)
     const selected = current.selected.harness === harness
       && current.selected.mode === selectedMode
@@ -562,6 +569,32 @@ export class FederatedHarnessRuntime extends Service {
     } catch (error: unknown) {
       this.ctx.logger.debug(
         'federated-harness: could not record the last selection: %s',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  /**
+   * Remember the effort this model last ran with, so re-selecting the model
+   * without naming an effort restores it instead of the model's own default.
+   * Only an explicit effort is recorded: a turn that ran on the model default
+   * leaves any earlier explicit memory in place.
+   * @param selected - the selection the turn is about to run with.
+   */
+  private recordModelEffort(selected: FederatedSessionState['selected']): void {
+    if (selected.harness === 'dsh' || selected.model === undefined || selected.effort === undefined) return
+    const path = this.config.remoteSettingsPath
+    const key = `${selected.harness}/${selected.model}`
+    try {
+      const settings = readRemoteBridgeSettings(path)
+      if (settings.modelEfforts?.[key] === selected.effort) return
+      writeRemoteBridgeSettings({
+        dshRemoteMode: settings.dshRemoteMode,
+        modelEfforts: { ...settings.modelEfforts, [key]: selected.effort },
+      }, path)
+    } catch (error: unknown) {
+      this.ctx.logger.debug(
+        'federated-harness: could not record the model effort: %s',
         error instanceof Error ? error.message : String(error),
       )
     }
@@ -853,6 +886,7 @@ export class FederatedHarnessRuntime extends Service {
     // a turn is that moment (external legs route their whole turn here).
     if (payload.step === 1) {
       this.recordLastSelection(state.selected, true)
+      this.recordModelEffort(state.selected)
     }
     // A DSH-routed turn runs inside the loop that owns it: no handoff, no
     // projection, and no plugin-appended message. Serving a DSH turn also ends
