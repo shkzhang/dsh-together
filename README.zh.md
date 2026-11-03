@@ -173,13 +173,15 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 - `minimal` —— 仅指针 + 最新输入；目标通过 `dsh_context_read` MCP 工具（或其自身文件工具）分页读取导出 transcript，自行取舍上下文。
 - `auto` —— 笔记新鲜则用笔记，否则请前一个 Harness 摘要。
 
+每次交接还携带 `projectNotes`：工作区项目笔记的有界 4 KiB 摘录，附带完整文件路径、`bytes` 与 `truncated`。同一工作区的项目笔记被其中所有会话共享，目标 Harness 因此直接带着工作区的长期决策开局，不必先读文件；提示词给出路径以便读取摘录之外的内容，笔记一经修改 memo 键即变化，下一次交接引用的就是新文本。
+
 所有策略共享同一条稳定底线：当所配置的载体失败——前一个 Harness 已死、额度耗尽、或超过 `summaryTurnTimeoutMs` 仍未完成——信封回落到由 DSH 自身会话日志构建的确定性摘要（近期用户请求 + 最新助手回答），记录 `fellBackFrom` 与原因，目标轮照常进行。前一个 Harness 的失败永远不会阻塞下一个。载体尺寸由 `handoff.*` 字段限定，交接成本不随会话长度增长：每会话固定文件名、一份按 token 预算封顶的摘要、一份封顶的笔记文件、一份尾部封顶的 transcript。
 
 与信封一起，凡承载交接的模式都会向目标会话注入联邦 MCP 服务器（`dsh_federated`）与一段简短的统一提示词：Codex 以 `developerInstructions`（`thread/start`/`thread/resume`）收到规则，Claude Code 以 preset `append` 收到，ZCode 通过原生 imported history 导入、MCP 服务器以会话隔离逐会话挂载。托管 Skill（`dsh-federated-handoff`）按托管标记策略物化到各 Harness 自己的 skills 目录——同路径的外来文件绝不覆盖，也绝不向工作区写任何说明文件。
 
 ### DSH 工具共享
 
-Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一卡片中列出但开关锁定——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。
+Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一卡片中列出但开关锁定——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。`dsh_notes_read` 按字节 `offset`/`limit` 分页（16 KiB 一页），并可用 `query` 过滤整个 `## ` 条目：笔记很大的 Harness 只读一页或一个主题，而不是整份文件；DSH 原生工具提供同样两个参数与同样的元数据行。
 
 ### DSH 客户端会收到什么
 
@@ -190,6 +192,8 @@ Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具�
 `dsh_context_read` 读取每个外部提供方轮次开始前原子写入、保留有界尾部的 `context-transcript.md` 快照，其中包含已接受的用户输入。它在首次交接前即可使用，并随续接轮次刷新。独立的 `transcript.md` 仍保留交接信封哈希描述的快照；MCP 分页结果会注明所读文件。Codex MCP 卡片显示正文或协议错误消息，保留原生结果元数据，并继续将失败调用标红。历史联邦 MCP 卡片会在显示时解开已存储的 JSON 封装，不改写会话日志。
 
 由外部 Harness 开始的 Session 会在首个 step 打开后、第一条用户消息之前写入受保护的系统首条消息。Projector 使用自己实际的 step 编号，不会向已有聊天记录重复添加首条消息。官方运行时升级后，可执行 `node --expose-internals scripts/check-session-replay.mjs /path/to/official/dsh` 检查持久化兼容性；对于 Desktop ASAR 运行时，使用应用的 Electron 可执行文件并设置 `ELECTRON_RUN_AS_NODE=1`。检查使用模拟提供方，在独立进程中重新加载序列化历史，不发起模型请求。
+
+侧边栏笔记面板读的是同一批文件，分两个范围：会话笔记（本次对话）与项目笔记（工作区）。项目范围先按运行中会话的 header 解析工作区——原生与会话交接两种对话同样精确——再依次回落到该解析结果写在会话旁的 workspace 记录、交接信封，最后才回落到存有项目笔记文件的工作区目录；返回里带解析出的 `cwd` 与来源 `source`，解析不到工作区时项目范围拒绝写入，而不是写进一个无名目录。
 
 默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v2.json`、`transcript.md`、`notes.md` 与 `state.v1.json`。信封携带策略记录、有界的摘要或笔记、带内容哈希的 transcript 事实、完整当前输入、路由元数据、原生绑定与能力元数据；固定的文件集合使交接目录在任意次数交接后保持恒定体积。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
 

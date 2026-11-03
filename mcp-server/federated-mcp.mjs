@@ -96,6 +96,92 @@ function notesTarget(scope) {
   return { path: notesPath(), dir: handoffDir() ?? ".", error: null };
 }
 
+/** UTF-8 续字节（0b10xxxxxx）：落在它上的偏移会把一个码点切成两半。 */
+function isUtf8Continuation(byte) {
+  return (byte & 0xc0) === 0x80;
+}
+
+/** 把起始位置向后收缩到码点边界（跳过一个被切开的码点的续字节）。 */
+function utf8Start(buffer, start) {
+  let index = start;
+  while (index < buffer.length && isUtf8Continuation(buffer[index])) index += 1;
+  return index;
+}
+
+/** 把结束位置向前收缩到码点边界（排除末尾被切开的码点）。 */
+function utf8End(buffer, end) {
+  let index = Math.min(end, buffer.length);
+  while (index > 0 && index < buffer.length && isUtf8Continuation(buffer[index])) index -= 1;
+  return index;
+}
+
+/**
+ * 计算笔记的分页窗口：offset/limit 均为字节，limit clamp 到 [256, PAGE_BYTES]，
+ * 两端都收缩到 UTF-8 码点边界，保证返回文本不含被切断的字符。
+ * @param {Buffer} buffer 选中文本的 UTF-8 字节。
+ * @param {unknown} offsetArgument 调用方给的起始字节偏移。
+ * @param {unknown} limitArgument 调用方给的字节上限。
+ */
+function notesPage(buffer, offsetArgument, limitArgument) {
+  const bytes = buffer.length;
+  const requestedOffset = Math.floor(Number(offsetArgument));
+  const requestedLimit = Math.floor(Number(limitArgument));
+  const requestedStart = Number.isFinite(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
+  const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+    ? Math.min(Math.max(requestedLimit, 256), PAGE_BYTES)
+    : PAGE_BYTES;
+  const start = Math.min(requestedStart, bytes);
+  const begin = utf8Start(buffer, start);
+  const end = Math.max(begin, utf8End(buffer, Math.min(begin + limit, bytes)));
+  return {
+    bytes,
+    offset: begin,
+    end,
+    returned: end - begin,
+    hasMore: end < bytes,
+    text: buffer.subarray(begin, end).toString("utf8"),
+  };
+}
+
+/**
+ * 把笔记全文按行首 `## ` 切成条目；首个标题之前的前言作为 heading 为空的一条
+ * （内容为空则省略）。
+ * @param {string} content 笔记全文。
+ * @returns {{ heading: string, body: string }[]} 条目，按文件顺序。
+ */
+function notesEntries(content) {
+  const starts = [];
+  const pattern = /^## /gm;
+  for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) starts.push(match.index);
+  const entries = [];
+  const preamble = content.slice(0, starts.length === 0 ? content.length : starts[0]).trim();
+  if (preamble !== "") entries.push({ heading: "", body: preamble });
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i];
+    const lineEnd = content.indexOf("\n", start);
+    const headEnd = lineEnd === -1 ? content.length : lineEnd;
+    const next = i + 1 < starts.length ? starts[i + 1] : content.length;
+    entries.push({
+      heading: content.slice(start + 3, headEnd).trim(),
+      body: content.slice(headEnd, next).trim(),
+    });
+  }
+  return entries;
+}
+
+/** 按不区分大小写的子串过滤条目：标题或正文命中即保留。 */
+function notesMatching(entries, query) {
+  const needle = query.toLowerCase();
+  return entries.filter((entry) => entry.heading.toLowerCase().includes(needle) || entry.body.toLowerCase().includes(needle));
+}
+
+/** 把条目重新序列化为 `## 标题\n\n正文`（无标题的条目只保留正文），以 `\n\n` 连接并补结尾换行。 */
+function serializeNotes(entries) {
+  if (entries.length === 0) return "";
+  const blocks = entries.map((entry) => (entry.heading === "" ? entry.body : `## ${entry.heading}\n\n${entry.body}`));
+  return `${blocks.join("\n\n")}\n`;
+}
+
 function toolEntry(id, description, inputSchema, title) {
   return enabledTools.includes(id) ? [{ id, description, inputSchema, title }] : [];
 }
@@ -149,11 +235,14 @@ const TOOLS = [
   ),
   ...toolEntry(
     "dsh_notes_read",
-    "读取跨 Harness 共享笔记（笔记读取）：目标、关键决策、进展、下一步，以及文件大小与更新时间等元数据。scope 省略或 \"session\" 读当前会话笔记；\"project\" 读项目级笔记（同工作区所有会话共享）。 / Read the shared cross-harness notes (goal, decisions, progress, next steps) with metadata; scope \"project\" reads the project-level notes shared across all sessions in the workspace.",
+    "读取跨 Harness 共享笔记（笔记读取）：目标、关键决策、进展、下一步，以及文件大小与更新时间等元数据。scope 省略或 \"session\" 读当前会话笔记；\"project\" 读项目级笔记（同工作区所有会话共享）。按字节分页（offset/limit，limit 上限 16384）；query 按 `## ` 条目过滤（不区分大小写的子串，标题或正文命中即保留）。 / Read the shared cross-harness notes (goal, decisions, progress, next steps) with metadata; scope \"project\" reads the project-level notes shared across all sessions in the workspace. Pages by byte offset/limit (max 16384) and filters whole `## ` entries by a case-insensitive substring query.",
     {
       type: "object",
       properties: {
         scope: { type: "string", enum: ["session", "project"], description: "笔记范围：session（默认，当前会话）或 project（同工作区共享）/ Notes scope: session (default, this conversation) or project (shared across the workspace)." },
+        query: { type: "string", description: "可选的不区分大小写子串；只返回标题或正文命中的 `## ` 条目 / Optional case-insensitive substring; keeps only `## ` entries whose heading or body matches." },
+        offset: { type: "number", description: "起始字节偏移（默认 0）/ Byte offset to read from (default 0)." },
+        limit: { type: "number", description: "单次返回的最大字节数（默认 16384，clamp 到 256–16384）/ Maximum bytes to return (default 16384, clamped to 256–16384)." },
       },
       required: [],
     },
@@ -324,10 +413,38 @@ const toolHandlers = {
       return { text: `(no ${target.path === notesPath() ? "session" : "project"} notes exist yet — append the first entry with dsh_notes_append or write a full version with dsh_notes_write)` };
     }
     const content = fs.readFileSync(target.path, "utf8");
-    const bytes = Buffer.byteLength(content, "utf8");
-    const facts = { bytes, cap: NOTES_CAP_BYTES, updatedAt: stats.mtime.toISOString(), scope: input?.scope === "project" ? "project" : "session" };
+    const query = typeof input?.query === "string" && input.query !== "" ? input.query : undefined;
+    let selected = content;
+    let matched = 0;
+    if (query !== undefined) {
+      const hits = notesMatching(notesEntries(content), query);
+      matched = hits.length;
+      selected = serializeNotes(hits);
+    }
+    const page = notesPage(Buffer.from(selected, "utf8"), input?.offset, input?.limit);
+    const facts = {
+      bytes: page.bytes,
+      offset: page.offset,
+      returned: page.returned,
+      hasMore: page.hasMore,
+      cap: NOTES_CAP_BYTES,
+      updatedAt: stats.mtime.toISOString(),
+      scope: input?.scope === "project" ? "project" : "session",
+      ...(query === undefined ? {} : { query, matched }),
+    };
     const lines = [JSON.stringify(facts), ""];
-    lines.push(content.trim() === "" ? "(the notes file is empty)" : content);
+    if (content.trim() === "") {
+      lines.push("(the notes file is empty)");
+    } else if (query !== undefined && matched === 0) {
+      lines.push(`(no entries match ${JSON.stringify(query)})`);
+    } else if (page.text !== "") {
+      lines.push(page.text);
+    }
+    if (page.hasMore) {
+      lines.push("", `[page ended at byte ${String(page.end)} of ${String(page.bytes)} — continue with offset ${String(page.end)}]`);
+    } else if (page.offset >= page.bytes && page.bytes > 0) {
+      lines.push("", "(the offset is past the end — start over at 0)");
+    }
     return { text: lines.join("\n") };
   },
   async dsh_notes_write(_info, input) {

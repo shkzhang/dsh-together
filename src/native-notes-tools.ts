@@ -8,22 +8,24 @@
  * @module dsh-federated-harness/native-notes-tools
  */
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 
 /** Shared byte ceiling with the MCP server's notes tools. */
 const NOTES_CAP_BYTES = 64 * 1024
+
+/** Shared page size ceiling with the MCP server's notes read. */
+const NOTES_PAGE_BYTES = 16 * 1024
 
 interface NotesFileIdentity {
   readonly sessionId: string
   readonly cwd: string | undefined
 }
 
-function notesFile(identity: NotesFileIdentity, scope: string): string {
-  const root = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'federated-harness')
+function notesFile(identity: NotesFileIdentity, scope: string, root: string): string {
   return scope === 'project' && identity.cwd !== undefined && identity.cwd !== ''
-    ? join(root, 'projects', encodeURIComponent(identity.cwd), 'notes.md')
-    : join(root, 'sessions', encodeURIComponent(identity.sessionId), 'notes.md')
+    ? projectNotesFile(root, identity.cwd)
+    : sessionNotesFile(root, identity.sessionId)
 }
 
 function identityOf(exec: { readonly agent?: { readonly session?: { readonly id?: unknown; readonly header?: { readonly cwd?: unknown } } } }): NotesFileIdentity {
@@ -39,18 +41,113 @@ function scopeOf(args: unknown): string {
   return scope === 'project' ? 'project' : 'session'
 }
 
+/** One `## `-headed notes entry; the text before the first heading has heading ''. */
+interface NotesEntry {
+  readonly heading: string
+  readonly body: string
+}
+
+/** One byte window of the selected notes text. */
+interface NotesPage {
+  readonly bytes: number
+  readonly offset: number
+  readonly end: number
+  readonly returned: number
+  readonly hasMore: boolean
+  readonly text: string
+}
+
+/** UTF-8 continuation byte (0b10xxxxxx): an offset landing on it splits a code point. */
+function isUtf8Continuation(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80
+}
+
+/** Move a start offset forward to a code-point boundary. */
+function utf8Start(buffer: Buffer, start: number): number {
+  let index = start
+  while (index < buffer.length && isUtf8Continuation(buffer[index])) index += 1
+  return index
+}
+
+/** Move an end offset backward to a code-point boundary. */
+function utf8End(buffer: Buffer, end: number): number {
+  let index = Math.min(end, buffer.length)
+  while (index > 0 && index < buffer.length && isUtf8Continuation(buffer[index])) index -= 1
+  return index
+}
+
+/**
+ * Resolve a byte window over the selected notes text. Both ends shrink to
+ * UTF-8 code-point boundaries, and `limit` clamps to [256, 16384].
+ * @param buffer - UTF-8 bytes of the selected text.
+ * @param offsetArgument - Requested start byte offset.
+ * @param limitArgument - Requested maximum byte count.
+ * @returns The window plus the facts the metadata head reports.
+ */
+function notesPage(buffer: Buffer, offsetArgument: unknown, limitArgument: unknown): NotesPage {
+  const bytes = buffer.length
+  const requestedOffset = Math.floor(Number(offsetArgument))
+  const requestedLimit = Math.floor(Number(limitArgument))
+  const requestedStart = Number.isFinite(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0
+  const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+    ? Math.min(Math.max(requestedLimit, 256), NOTES_PAGE_BYTES)
+    : NOTES_PAGE_BYTES
+  const start = Math.min(requestedStart, bytes)
+  const begin = utf8Start(buffer, start)
+  const end = Math.max(begin, utf8End(buffer, Math.min(begin + limit, bytes)))
+  return { bytes, offset: begin, end, returned: end - begin, hasMore: end < bytes, text: buffer.subarray(begin, end).toString('utf8') }
+}
+
+/**
+ * Split notes text into entries at line-start `## ` headings. The text before
+ * the first heading is one entry whose heading is '' (omitted when blank).
+ * @param content - Full notes text.
+ * @returns Entries in file order.
+ */
+function notesEntries(content: string): NotesEntry[] {
+  const starts: number[] = []
+  const pattern = /^## /gm
+  for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) starts.push(match.index)
+  const entries: NotesEntry[] = []
+  const preamble = content.slice(0, starts.at(0) ?? content.length).trim()
+  if (preamble !== '') entries.push({ heading: '', body: preamble })
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i] ?? 0
+    const lineEnd = content.indexOf('\n', start)
+    const headEnd = lineEnd === -1 ? content.length : lineEnd
+    entries.push({
+      heading: content.slice(start + 3, headEnd).trim(),
+      body: content.slice(headEnd, starts[i + 1] ?? content.length).trim(),
+    })
+  }
+  return entries
+}
+
+/** Keep entries whose heading or body contains `query`, case-insensitively. */
+function notesMatching(entries: NotesEntry[], query: string): NotesEntry[] {
+  const needle = query.toLowerCase()
+  return entries.filter(entry => entry.heading.toLowerCase().includes(needle) || entry.body.toLowerCase().includes(needle))
+}
+
+/** Re-serialize entries as `## heading` plus body, `\n\n`-joined with a trailing newline. */
+function serializeNotes(entries: NotesEntry[]): string {
+  if (entries.length === 0) return ''
+  const blocks = entries.map(entry => (entry.heading === '' ? entry.body : `## ${entry.heading}\n\n${entry.body}`))
+  return `${blocks.join('\n\n')}\n`
+}
+
 /**
  * Record the session's workspace in `active-session.json` so the notes API
  * can resolve the project-scope path. The runtime writes this during external
  * turns only; a DSH-native notes call is the other writer.
  */
-async function recordActiveSession(identity: NotesFileIdentity): Promise<void> {
+async function recordActiveSession(identity: NotesFileIdentity, root: string): Promise<void> {
   if (identity.sessionId === '' || identity.cwd === undefined) return
   try {
-    const root = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'federated-harness', 'sessions')
-    await mkdir(root, { recursive: true, mode: 0o700 })
+    const sessionsRoot = join(root, 'sessions')
+    await mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
     await writeFile(
-      join(root, 'active-session.json'),
+      join(sessionsRoot, 'active-session.json'),
       `${JSON.stringify({ sessionId: identity.sessionId, cwd: identity.cwd }, null, 2)}\n`,
       'utf8',
     )
@@ -99,7 +196,11 @@ export function registerNativeNotesTools(ctx: {
     }
     readonly execute: (args: unknown, exec: unknown) => Promise<unknown>
   }): () => void }
+}, options?: {
+  /** Federated root the notes files live under; defaults to the DSH home. */
+  readonly federatedRoot?: string
 }): () => void {
+  const root = options?.federatedRoot ?? federatedRoot()
   const scopeParam = {
     type: 'string',
     enum: ['session', 'project'],
@@ -115,19 +216,54 @@ export function registerNativeNotesTools(ctx: {
 
   disposers.push(ctx.tools.register({
     name: 'dsh_notes_read',
-    description: '读取跨 Harness 共享笔记（目标、决策、进展、下一步）及元数据。scope="project" 读项目级笔记。 / Read shared cross-harness notes with metadata; scope "project" reads project-level notes.',
-    parameters: { type: 'object', properties: { scope: scopeParam }, required: [] },
+    description: '读取跨 Harness 共享笔记（目标、决策、进展、下一步）及元数据。scope="project" 读项目级笔记；按字节分页（offset/limit，limit 上限 16384），query 按 `## ` 条目过滤（不区分大小写的子串，标题或正文命中即保留）。 / Read shared cross-harness notes with metadata; scope "project" reads project-level notes; pages by byte offset/limit (max 16384) and filters whole `## ` entries by a case-insensitive substring query.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: scopeParam,
+        query: { type: 'string', description: '可选的不区分大小写子串；只返回标题或正文命中的 `## ` 条目 / Optional case-insensitive substring; keeps only `## ` entries whose heading or body matches.' },
+        offset: { type: 'number', description: '起始字节偏移（默认 0）/ Byte offset to read from (default 0).' },
+        limit: { type: 'number', description: '单次返回的最大字节数（默认 16384，clamp 到 256–16384）/ Maximum bytes to return (default 16384, clamped to 256–16384).' },
+      },
+      required: [],
+    },
     output: textOutput,
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity)
-      const path = notesFile(identity, scopeOf(args))
+      void recordActiveSession(identity, root)
+      const input = (args ?? {}) as { readonly scope?: unknown; readonly query?: unknown; readonly offset?: unknown; readonly limit?: unknown }
+      const scope = scopeOf(input)
+      const path = notesFile(identity, scope, root)
       try {
         const stats = await stat(path)
         const content = await readFile(path, 'utf8')
-        const facts = { bytes: Buffer.byteLength(content, 'utf8'), cap: NOTES_CAP_BYTES, updatedAt: stats.mtime.toISOString() }
-        return { text: `${JSON.stringify(facts)}\n\n${content.trim() === '' ? '(the notes file is empty)' : content}` }
+        const query = typeof input.query === 'string' && input.query !== '' ? input.query : undefined
+        let selected = content
+        let matched = 0
+        if (query !== undefined) {
+          const hits = notesMatching(notesEntries(content), query)
+          matched = hits.length
+          selected = serializeNotes(hits)
+        }
+        const page = notesPage(Buffer.from(selected, 'utf8'), input.offset, input.limit)
+        const facts = {
+          bytes: page.bytes,
+          offset: page.offset,
+          returned: page.returned,
+          hasMore: page.hasMore,
+          cap: NOTES_CAP_BYTES,
+          updatedAt: stats.mtime.toISOString(),
+          scope,
+          ...(query === undefined ? {} : { query, matched }),
+        }
+        const lines = [JSON.stringify(facts), '']
+        if (content.trim() === '') lines.push('(the notes file is empty)')
+        else if (query !== undefined && matched === 0) lines.push(`(no entries match ${JSON.stringify(query)})`)
+        else if (page.text !== '') lines.push(page.text)
+        if (page.hasMore) lines.push('', `[page ended at byte ${String(page.end)} of ${String(page.bytes)} — continue with offset ${String(page.end)}]`)
+        else if (page.offset >= page.bytes && page.bytes > 0) lines.push('', '(the offset is past the end — start over at 0)')
+        return { text: lines.join('\n') }
       } catch {
         return { text: '(no notes exist yet — append the first entry with dsh_notes_append or write a full version with dsh_notes_write)' }
       }
@@ -146,13 +282,13 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity)
+      void recordActiveSession(identity, root)
       const content = String((args as { content?: unknown })?.content ?? '')
       if (content.trim() === '') return { text: 'refusing to write empty notes; pass the full updated content' }
       if (Buffer.byteLength(content, 'utf8') > NOTES_CAP_BYTES) {
         return { text: `the notes file is capped at ${String(NOTES_CAP_BYTES)} bytes; your write was ${String(Buffer.byteLength(content, 'utf8'))} bytes. Rewrite compactly.` }
       }
-      const path = notesFile(identity, scopeOf(args))
+      const path = notesFile(identity, scopeOf(args), root)
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
       const tmp = join(dirname(path), '.notes.tmp')
       await writeFile(tmp, content.endsWith('\n') ? content : `${content}\n`, 'utf8')
@@ -178,11 +314,11 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity)
+      void recordActiveSession(identity, root)
       const entry = String((args as { entry?: unknown })?.entry ?? '').trim()
       if (entry === '') return { text: 'refusing to append an empty entry; pass the entry text' }
       const heading = String((args as { heading?: unknown })?.heading ?? '').trim()
-      const path = notesFile(identity, scopeOf(args))
+      const path = notesFile(identity, scopeOf(args), root)
       const result = await appendEntry(path, entry, heading)
       return { text: result }
     },

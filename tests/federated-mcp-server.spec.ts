@@ -74,6 +74,51 @@ async function tempWorkspace(): Promise<string> {
   return directory
 }
 
+interface NotesMeta {
+  readonly bytes: number
+  readonly offset: number
+  readonly returned: number
+  readonly hasMore: boolean
+  readonly cap: number
+  readonly updatedAt: string
+  readonly scope: string
+  readonly query?: string
+  readonly matched?: number
+}
+
+/** Split a notes-read reply into its JSON metadata head and the page body. */
+function readReply(text: string): { meta: NotesMeta; body: string } {
+  const headEnd = text.indexOf('\n\n')
+  const meta = JSON.parse(headEnd < 0 ? text : text.slice(0, headEnd)) as NotesMeta
+  let body = headEnd < 0 ? '' : text.slice(headEnd + 2)
+  const marker = body.lastIndexOf('\n\n[')
+  if (marker >= 0) body = body.slice(0, marker)
+  return { meta, body }
+}
+
+/** Page through one notes file, accumulating bodies until hasMore is false. */
+async function readAllPages(
+  server: Server,
+  argumentsFor: (offset: number) => Record<string, unknown>,
+  limit: number,
+): Promise<{ bodies: string[]; meta: NotesMeta }> {
+  const bodies: string[] = []
+  let offset = 0
+  for (let page = 0; page < 64; page += 1) {
+    const reply = await server.request('tools/call', {
+      name: 'dsh_notes_read',
+      arguments: { ...argumentsFor(offset), offset, limit },
+    })
+    const text = reply.result?.content?.[0]?.text ?? ''
+    const { meta, body } = readReply(text)
+    bodies.push(body)
+    if (!meta.hasMore) return { bodies, meta }
+    expect(text).toContain(`continue with offset ${String(meta.offset + meta.returned)}`)
+    offset = meta.offset + meta.returned
+  }
+  throw new Error('notes read never reached the end')
+}
+
 describe('federated MCP server', () => {
   it('reads a current-turn snapshot without requiring a prior handoff', async () => {
     const directory = await tempWorkspace()
@@ -249,6 +294,107 @@ describe('federated MCP server', () => {
         JSON.stringify({ ok: true, text: '{"id":"goal-1","phase":"complete"}' }), 'utf8')
       const reply = await call
       expect(reply.result?.content?.[0]?.text).toBe('{"id":"goal-1","phase":"complete"}')
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('filters notes entries by a case-insensitive query', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'notes.md'), [
+      '## 2026-01-01 10:00 · 开题',
+      '',
+      '目标：接入 Command Code。',
+      '',
+      '## 2026-01-02 11:00 · 后端',
+      '',
+      '协议分派已完成。',
+      '',
+    ].join('\n'), 'utf8')
+    const server = await launch(directory, 'dsh_notes_read')
+    try {
+      const hit = await server.request('tools/call', {
+        name: 'dsh_notes_read',
+        arguments: { query: 'command code' },
+      })
+      const hitText = hit.result?.content?.[0]?.text ?? ''
+      const hitReply = readReply(hitText)
+      expect(hitReply.meta).toMatchObject({ query: 'command code', matched: 1 })
+      expect(hitReply.body).toBe('## 2026-01-01 10:00 · 开题\n\n目标：接入 Command Code。\n')
+      expect(hitText).not.toContain('协议分派已完成。')
+
+      // A query with no hits is metadata plus one line, not an error.
+      const miss = await server.request('tools/call', {
+        name: 'dsh_notes_read',
+        arguments: { query: 'nothing here' },
+      })
+      expect(miss.result?.isError).toBeFalsy()
+      const missText = miss.result?.content?.[0]?.text ?? ''
+      expect(missText).toContain('(no entries match "nothing here")')
+      expect(readReply(missText).meta).toMatchObject({
+        query: 'nothing here', matched: 0, bytes: 0, returned: 0, hasMore: false,
+      })
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('pages notes by byte offset and reports the remaining bytes', async () => {
+    const directory = await tempWorkspace()
+    const content = `# notes\n\n${'x'.repeat(1200)}\n`
+    await writeFile(join(directory, 'notes.md'), content, 'utf8')
+    const server = await launch(directory, 'dsh_notes_read')
+    try {
+      const { bodies, meta } = await readAllPages(server, () => ({}), 400)
+      expect(bodies.length).toBeGreaterThan(1)
+      expect(bodies.join('')).toBe(content)
+      expect(meta).toMatchObject({
+        bytes: Buffer.byteLength(content, 'utf8'),
+        hasMore: false,
+        cap: 65_536,
+        scope: 'session',
+      })
+      expect(typeof meta.updatedAt).toBe('string')
+      expect(meta.returned).toBeLessThanOrEqual(400)
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('tells the reader when the offset is past the end of the notes', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'notes.md'), `## entry\n\n${'y'.repeat(200)}\n`, 'utf8')
+    const server = await launch(directory, 'dsh_notes_read')
+    try {
+      const reply = await server.request('tools/call', {
+        name: 'dsh_notes_read',
+        arguments: { offset: 10_000 },
+      })
+      const text = reply.result?.content?.[0]?.text ?? ''
+      expect(reply.result?.isError).toBeFalsy()
+      expect(text).toContain('(the offset is past the end — start over at 0)')
+      expect(readReply(text).meta.hasMore).toBe(false)
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('never splits a multi-byte character across notes pages', async () => {
+    const directory = await tempWorkspace()
+    // 800 CJK code points are 2400 bytes, so a 256-byte window pages many times.
+    const content = `## 中文条目\n\n${'汉字'.repeat(400)}\n`
+    await writeFile(join(directory, 'notes.md'), content, 'utf8')
+    const server = await launch(directory, 'dsh_notes_read')
+    try {
+      const { bodies, meta } = await readAllPages(server, () => ({}), 256)
+      expect(bodies.length).toBeGreaterThan(1)
+      for (const body of bodies) expect(body).not.toContain('\uFFFD')
+      expect(bodies.join('')).toBe(content)
+      expect(meta.bytes).toBe(Buffer.byteLength(content, 'utf8'))
     } finally {
       server.stop()
       await rm(directory, { recursive: true, force: true })

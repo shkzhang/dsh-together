@@ -5,7 +5,8 @@ import { createAssistantMessage, createToolResultMessage, createUserMessage, Too
 import type { FederatedSessionState } from '../src/contracts.ts'
 import {
   createHandoffEnvelope, deterministicDigest, handoffV2Prompt,
-  readNotes, replaceHandoffFiles, renderTranscript,
+  PROJECT_NOTES_EXCERPT_BYTES, readNotes, readProjectNotes,
+  replaceHandoffFiles, renderTranscript,
   writeTranscriptExport, DEFAULT_HANDOFF_LIMITS,
 } from '../src/handoff-v2.ts'
 import { testSession } from './harness.ts'
@@ -291,5 +292,87 @@ describe('transcript tool results', () => {
     expect(text).toContain('[tool-call bash]')
     expect(text).toContain('[tool-result')
     expect(text).toContain('7 dirs, 26 files')
+  })
+})
+
+describe('project notes injection', () => {
+  it('reports a missing project notes file as absence', async () => {
+    const directory = await mkdtemp('handoff-project-notes-missing')
+    expect(await readProjectNotes(join(directory, 'notes.md'))).toBeUndefined()
+  })
+
+  it('caps the excerpt on a UTF-8 boundary and keeps the full size', async () => {
+    const directory = await mkdtemp('handoff-project-notes-cap')
+    const path = join(directory, 'notes.md')
+    // 3 bytes per character: a 4096-byte cap always lands inside one.
+    const body = `# 工作区项目笔记\n${'项目笔记内容'.repeat(600)}\n`
+    const total = Buffer.byteLength(body, 'utf8')
+    expect(total).toBeGreaterThan(PROJECT_NOTES_EXCERPT_BYTES)
+    await writeFile(path, body, 'utf8')
+    const excerpt = await readProjectNotes(path)
+    expect(excerpt?.truncated).toBe(true)
+    expect(excerpt?.bytes).toBe(total)
+    expect(excerpt?.path).toBe(path)
+    const contentBytes = Buffer.byteLength(excerpt?.content ?? '', 'utf8')
+    expect(contentBytes).toBeLessThanOrEqual(PROJECT_NOTES_EXCERPT_BYTES)
+    expect(contentBytes).toBeGreaterThan(0)
+    expect(excerpt?.content).not.toContain('\uFFFD')
+  })
+
+  it('names the injected project notes and their file path in the prompt', async () => {
+    const session = filledSession()
+    const directory = await mkdtemp('handoff-project-notes-prompt')
+    const transcript = await writeTranscriptExport(join(directory, 'transcript.md'), session, 256)
+    const path = '/tmp/federated-workspace/projects/%2Ftmp%2Ffederated-workspace/notes.md'
+    const envelope = createHandoffEnvelope({
+      session, state: state(), target: 'claude', currentMessages: [],
+      providers: [], limits: DEFAULT_HANDOFF_LIMITS,
+      requestedMode: 'summary', strategy: 'summary', transcript,
+      projectNotes: {
+        content: '# 工作区项目笔记\n- 使用 Node 22',
+        updatedAt: '2026-11-03T00:00:00.000Z',
+        bytes: 42,
+        truncated: false,
+        path,
+      },
+    })
+    expect(envelope.projectNotes?.content).toContain('工作区项目笔记')
+    const prompt = handoffV2Prompt(directory, envelope, true)
+    expect(prompt).toContain('project notes')
+    expect(prompt).toContain(path)
+    expect(prompt).toContain('dsh_notes_read({scope:"project"})')
+  })
+
+  it('trims the excerpt to fit the envelope cap and stays serializable', async () => {
+    const session = filledSession()
+    const directory = await mkdtemp('handoff-project-notes-trim')
+    const transcript = await writeTranscriptExport(join(directory, 'transcript.md'), session, 256)
+    const full = '项目笔记'.repeat(20_000)
+    const total = Buffer.byteLength(full, 'utf8')
+    const envelope = createHandoffEnvelope({
+      session, state: state(), target: 'claude', currentMessages: [],
+      providers: [],
+      limits: { ...DEFAULT_HANDOFF_LIMITS, envelopeCapKiB: 8 },
+      requestedMode: 'summary', strategy: 'summary',
+      summary: 'brief that stays',
+      transcript,
+      projectNotes: {
+        content: full,
+        updatedAt: '2026-11-03T00:00:00.000Z',
+        bytes: total,
+        truncated: false,
+        path: '/tmp/federated-workspace/projects/notes.md',
+      },
+    })
+    const content = envelope.projectNotes?.content ?? ''
+    expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(total)
+    expect(Buffer.byteLength(content, 'utf8')).toBeGreaterThan(0)
+    // The envelope cap is measured in serialized characters, the same unit the
+    // trimmer uses; the trimmed envelope fits it.
+    expect(JSON.stringify(envelope).length).toBeLessThanOrEqual(8 * 1024)
+    expect(envelope.projectNotes?.truncated).toBe(true)
+    // The recorded file size is the full file, not the excerpt.
+    expect(envelope.projectNotes?.bytes).toBe(total)
+    expect(JSON.stringify(envelope)).toContain('projectNotes')
   })
 })

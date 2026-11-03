@@ -8,7 +8,6 @@
 
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ServiceLookup } from './permissions.ts'
 import {
@@ -22,6 +21,7 @@ import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
   writeRemoteBridgeSettings, type RemoteBridgeSettings,
 } from './remote-bridge.ts'
+import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { dshToolCatalog } from './shared-tool-catalog.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
@@ -52,6 +52,11 @@ interface RouteRequest {
 interface RouteResponse {
   writeHead(status: number, headers: Record<string, string>): void
   end(body?: string): void
+}
+
+/** The live sessions the notes route reads the workspace from. */
+interface LiveSessionLookup {
+  get(id: string): { readonly header?: { readonly cwd?: string } } | undefined
 }
 
 /** Registrar the DSH web server exposes for host-owned routes. */
@@ -140,7 +145,11 @@ async function readBody(request: RouteRequest): Promise<unknown> {
  * @param reviewer - reviewer the routes read and write.
  * @returns disposers for every registered route.
  */
-export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewer): readonly (() => void)[] {
+export function registerControlRoutes(
+  ctx: Context,
+  reviewer: AutoApproveReviewer,
+  options?: { readonly federatedRoot?: string },
+): readonly (() => void)[] {
   const webServer = (ctx as unknown as { get(key: string): unknown }).get('webServer') as
     | ControlRouteHost
     | undefined
@@ -353,11 +362,118 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       json(response, 200, { reviews })
     },
   }))
+  disposers.push(registerNotesRoute(ctx, webServer, options))
+  return disposers
+}
 
-  // ---- Notes panel routes (session + project scopes) ----
+/**
+ * Register the notes panel route (session and project scopes).
+ *
+ * Session notes path off the session id; project notes need the workspace
+ * the session belongs to, which the live session store names exactly.
+ * @param ctx - owning Cordis Context; the `sessions` service is optional.
+ * @param webServer - web server registrar the route lands on.
+ * @param options - federated root the notes files live under; defaults to
+ *   the DSH home so a bare registration reads the standard location.
+ * @returns the route disposer.
+ */
+export function registerNotesRoute(
+  ctx: Context,
+  webServer: ControlRouteHost,
+  options?: { readonly federatedRoot?: string },
+): () => void {
   const NOTES_ROUTE = `${CONTROL_ROUTE_PREFIX}/notes`
   const NOTES_CAP_BYTES = 64 * 1024
-  disposers.push(webServer.register({
+  const notesRoot = options?.federatedRoot ?? federatedRoot()
+  /**
+   * Session id → workspace record last written by this route. The record only
+   * exists so a later open of the same session (a restart, an inactive tab)
+   * resolves the same workspace without a live session.
+   */
+  const rememberedWorkspaces = new Map<string, string>()
+
+  /** Read a JSON record and return its non-empty string `cwd`. */
+  const recordCwd = async (path: string): Promise<string | undefined> => {
+    try {
+      const record = JSON.parse(await readFile(path, 'utf8')) as { cwd?: unknown }
+      return typeof record.cwd === 'string' && record.cwd !== '' ? record.cwd : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Persist the resolved workspace next to the session so a later read finds
+   * it without a live session. Best effort: the answer never depends on it.
+   */
+  const rememberWorkspace = async (sessionId: string, cwd: string): Promise<void> => {
+    if (rememberedWorkspaces.get(sessionId) === cwd) return
+    rememberedWorkspaces.set(sessionId, cwd)
+    try {
+      const directory = join(notesRoot, 'sessions', encodeURIComponent(sessionId))
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      await writeFile(join(directory, 'workspace.json'), `${JSON.stringify({ sessionId, cwd }, null, 2)}\n`, 'utf8')
+    } catch {
+      // Diagnostics only: the live session answers every read while it exists.
+    }
+  }
+
+  /**
+   * Resolve the workspace a session's project notes belong to. The live
+   * session store is authoritative — its header carries the absolute cwd the
+   * session was created with, for native and federated turns alike. The file
+   * records are older writers' hints and only trusted when they name this
+   * session; the directory scan is a last resort for sessions that never ran.
+   */
+  const resolveProjectCwd = async (sessionId: string): Promise<{ readonly cwd: string; readonly source: string } | undefined> => {
+    const sessions: LiveSessionLookup | undefined = ctx.get('sessions')
+    const liveCwd = sessions?.get(sessionId)?.header?.cwd
+    if (typeof liveCwd === 'string' && liveCwd !== '') {
+      await rememberWorkspace(sessionId, liveCwd)
+      return { cwd: liveCwd, source: 'live-session' }
+    }
+    const directory = join(notesRoot, 'sessions', encodeURIComponent(sessionId))
+    for (const [file, source] of [
+      ['workspace.json', 'workspace-record'],
+      ['dsh.handoff.v2.json', 'handoff-envelope'],
+    ] as const) {
+      const cwd = await recordCwd(join(directory, file))
+      if (cwd !== undefined) return { cwd, source }
+    }
+    try {
+      const active = JSON.parse(await readFile(join(notesRoot, 'sessions', 'active-session.json'), 'utf8')) as {
+        readonly sessionId?: unknown
+        readonly cwd?: unknown
+      }
+      // One shared record across sessions: only this session's entry counts.
+      if (active.sessionId === sessionId && typeof active.cwd === 'string' && active.cwd !== '') {
+        return { cwd: active.cwd, source: 'active-session' }
+      }
+    } catch {
+      // No active-session record.
+    }
+    // Last resort: the projects directory is keyed by the encoded workspace
+    // path, so a notes file in it names a workspace even when no record does.
+    try {
+      const projectsRoot = join(notesRoot, 'projects')
+      const dirs = await readdir(projectsRoot)
+      let newest: { readonly dir: string; readonly mtime: number } | undefined
+      for (const dir of dirs) {
+        try {
+          const stats = await stat(join(projectsRoot, dir, 'notes.md'))
+          if (newest === undefined || stats.mtimeMs > newest.mtime) newest = { dir, mtime: stats.mtimeMs }
+        } catch {
+          // No notes.md in this workspace directory.
+        }
+      }
+      if (newest !== undefined) return { cwd: decodeURIComponent(newest.dir), source: 'notes-scan' }
+    } catch {
+      // No projects directory at all.
+    }
+    return undefined
+  }
+
+  return webServer.register({
     kind: 'exact',
     path: NOTES_ROUTE,
     handler: async (request, response) => {
@@ -367,73 +483,39 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       const scope = url.searchParams.get('scope') === 'project' ? 'project' : 'session'
       if (sessionId === '') { json(response, 400, { error: 'sessionId is required' }); return }
 
-      const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-      const federatedRoot = join(dshHome, 'federated-harness')
+      // A caller that already knows the workspace (the panel pass-through for
+      // a future workspace-aware client) wins over resolution.
+      const requestedCwd = url.searchParams.get('cwd') ?? ''
+      const resolved = scope !== 'project' || requestedCwd !== ''
+        ? undefined
+        : await resolveProjectCwd(sessionId)
+      const cwd = requestedCwd !== '' ? requestedCwd : resolved?.cwd ?? ''
+      const facts = resolved === undefined
+        ? {}
+        : { cwd: resolved.cwd, source: resolved.source }
 
-      // Resolve the workspace cwd: the query param wins, else the handoff
-      // envelope in the session's directory names it (the client cannot
-      // know it without a workspace service).
-      let cwd = url.searchParams.get('cwd') ?? ''
       if (scope === 'project' && cwd === '') {
-        // The handoff envelope names the cwd for federated turns; for native
-        // turns the runtime's active-session record is the other writer.
-        for (const source of [
-          join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'dsh.handoff.v2.json'),
-          join(federatedRoot, 'sessions', 'active-session.json'),
-        ]) {
-          try {
-            const record = JSON.parse(await readFile(source, 'utf8')) as { cwd?: unknown }
-            if (typeof record.cwd === 'string' && record.cwd !== '') { cwd = record.cwd; break }
-          } catch {
-            // Try the next source.
-          }
-        }
-      }
-      if (scope === 'project' && cwd === '') {
-        // Last-resort fallback: scan the projects directory for any notes.md
-        // and use the most recently modified one. This handles sessions that
-        // have never run a federated turn (no envelope) and where the native
-        // tools haven't fired yet (active-session.json has no cwd). When only
-        // one workspace uses project notes — the common case — this is exact.
-        try {
-          const projectsRoot = join(federatedRoot, 'projects')
-          const dirs = await readdir(projectsRoot)
-          let newest: { path: string; mtime: number } | undefined
-          for (const dir of dirs) {
-            const candidate = join(projectsRoot, dir, 'notes.md')
-            try {
-              const stats = await stat(candidate)
-              if (newest === undefined || stats.mtimeMs > newest.mtime) {
-                newest = { path: candidate, mtime: stats.mtimeMs }
-              }
-            } catch {
-              // No notes.md in this workspace directory.
-            }
-          }
-          if (newest !== undefined) {
-            const content = await readFile(newest.path, 'utf8')
-            const stats = await stat(newest.path)
-            json(response, 200, { content, updatedAt: stats.mtime.toISOString(), scope })
-            return
-          }
-        } catch {
-          // No projects directory at all.
+        // Nothing saved yet for an unresolved workspace: a write has no file
+        // to land in, so it fails loud instead of silently dropping the edit.
+        if (method === 'PUT') {
+          json(response, 409, { error: 'the workspace of this session is unknown; open a turn first so its workspace can be resolved' })
+          return
         }
         json(response, 200, { content: '', updatedAt: null, scope, note: 'no workspace resolved yet — run a turn first' })
         return
       }
 
       const filePath = scope === 'project'
-        ? join(federatedRoot, 'projects', encodeURIComponent(cwd), 'notes.md')
-        : join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'notes.md')
+        ? projectNotesFile(notesRoot, cwd)
+        : sessionNotesFile(notesRoot, sessionId)
 
       if (method === 'GET' || method === 'HEAD') {
         try {
           const content = await readFile(filePath, 'utf8')
           const stats = await stat(filePath)
-          json(response, 200, { content, updatedAt: stats.mtime.toISOString(), scope })
+          json(response, 200, { content, updatedAt: stats.mtime.toISOString(), scope, ...facts })
         } catch {
-          json(response, 200, { content: '', updatedAt: null, scope })
+          json(response, 200, { content: '', updatedAt: null, scope, ...facts })
         }
         return
       }
@@ -455,6 +537,5 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       }
       json(response, 405, { error: 'method not allowed' })
     },
-  }))
-  return disposers
+  })
 }

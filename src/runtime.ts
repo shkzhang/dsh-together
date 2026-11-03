@@ -33,8 +33,8 @@ import type {
 import type { HarnessCatalog } from './catalog.ts'
 import {
   createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2Prompt,
-  ATTACHMENTS_DIR, MAX_EXPORTED_ATTACHMENTS, mediaExtension, NOTES_FILE, readNotes, renderTranscript,
-  replaceHandoffFiles, TRANSCRIPT_FILE, writeTranscriptExport,
+  ATTACHMENTS_DIR, MAX_EXPORTED_ATTACHMENTS, mediaExtension, NOTES_FILE, readNotes, readProjectNotes,
+  renderTranscript, replaceHandoffFiles, TRANSCRIPT_FILE, writeTranscriptExport,
   type HandoffAttachment, type HandoffEnvelope, type HandoffLimits, type HandoffMode,
   type HandoffStrategy,
 } from './handoff-v2.ts'
@@ -59,6 +59,7 @@ import {
   type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
+import { federatedRoot, projectNotesFile } from './notes-paths.ts'
 import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -312,6 +313,20 @@ function bindingLine(id: ExternalHarnessId, state: FederatedSessionState): strin
   if (binding === undefined) return `- ${id}: no native session`
   const model = binding.model === undefined ? '' : `, model ${binding.model}`
   return `- ${id}: ${binding.nativeSessionId}${model}, cursor ${binding.cursor}`
+}
+
+/**
+ * Absolute path of one workspace's project notes — the file every
+ * conversation in that workspace shares, next to the per-session handoff
+ * directories. The native notes tools and the control routes resolve the same
+ * path, so a note written through any channel lands in the injected excerpt.
+ * @param cwd - Session workspace root.
+ * @param handoffRoot - Configured handoff root; the project directory sits
+ * beside it, so a custom root keeps one notes location across every channel.
+ * @returns `projects/<workspace>/notes.md` under the plugin's federated root.
+ */
+function workspaceProjectNotesFile(cwd: string, handoffRoot: string): string {
+  return projectNotesFile(federatedRoot(handoffRoot), cwd)
 }
 
 /** Federated Harness controller mounted once in the DSH Host. */
@@ -1044,6 +1059,9 @@ export class FederatedHarnessRuntime extends Service {
         limits,
         requestedMode,
         directory: handoffDirectory,
+        // The workspace root keys the project notes every conversation in it
+        // shares; the handoff injects a bounded excerpt of them.
+        workspaceCwd: cwd,
         emitFrame,
         nextRevision,
         contextTool: federatedMcp?.tools.includes(CONTEXT_TOOL) === true,
@@ -1672,7 +1690,9 @@ export class FederatedHarnessRuntime extends Service {
    * Prepare one handoff: resolve the strategy, let the source harness write
    * the summary when the strategy is `summary`, and fall back to the
    * deterministic digest whenever that fails — a dead, quota-exhausted, or
-   * slow source harness can never block the target turn.
+   * slow source harness can never block the target turn. The workspace
+   * project notes ride as a bounded excerpt; the memo is keyed on their
+   * modification time so an edited notes file always yields a fresh envelope.
    * @param input - Session facts, limits, and the live-frame hooks the
    * summarization turn shares with the target turn.
    * @returns The envelope, its transfer prompt, and the steps consumed.
@@ -1688,10 +1708,18 @@ export class FederatedHarnessRuntime extends Service {
     readonly limits: HandoffLimits
     readonly requestedMode: HandoffMode
     readonly directory: string
+    /** Session workspace root; keys the project notes injected into the envelope. */
+    readonly workspaceCwd: string
     readonly emitFrame: (frame: AssistantStreamFrame) => void
     readonly nextRevision: () => number
     readonly contextTool: boolean
   }): Promise<{ readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number }> {
+    // The workspace's project notes ride every handoff as a bounded excerpt.
+    // A missing or unreadable file is ordinary absence — readProjectNotes
+    // reports it as undefined, and the handoff proceeds without the carrier.
+    const projectNotes = await readProjectNotes(
+      workspaceProjectNotesFile(input.workspaceCwd, this.config.handoffRoot ?? DEFAULT_HANDOFF_ROOT),
+    )
     const memoKey = [
       input.target,
       input.requestedMode,
@@ -1701,6 +1729,10 @@ export class FederatedHarnessRuntime extends Service {
       // envelope would hand the target a brief the newer turns already
       // superseded. Event count is monotonic per Session and cheap to read.
       String(input.agent.session.snapshotEvents().length),
+      // Project-notes freshness: the envelope quotes the file, so an edit
+      // between turns must not be masked by a memoized envelope that carries
+      // the previous excerpt.
+      projectNotes?.updatedAt ?? 'no-project-notes',
     ].join('|')
     const memo = this.handoffMemo.get(String(input.agent.session.id))
     if (memo !== undefined && memo.inputKey === memoKey) {
@@ -1768,6 +1800,7 @@ export class FederatedHarnessRuntime extends Service {
       strategy,
       ...(summary === undefined ? {} : { summary }),
       ...((strategy === 'notes' || input.requestedMode === 'auto') && notes !== undefined ? { notes } : {}),
+      ...(projectNotes === undefined ? {} : { projectNotes }),
       transcript,
       ...(exported.length === 0 ? {} : { attachments: exported }),
       ...(fellBackFrom === undefined ? {} : { fellBackFrom }),

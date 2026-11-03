@@ -25,6 +25,10 @@ describe('notes mechanism prompt', () => {
       expect(prompt).toContain(fragment)
     }
     expect(prompt).toContain('session notes')
+    // Handoffs inject the workspace project notes as a bounded excerpt; the
+    // prompt must name that carrier so a harness trusts it without a read.
+    expect(prompt).toContain('projectNotes')
+    expect(prompt).toContain('dsh_notes_read({scope:"project"})')
     expect(prompt).not.toContain('take over')
     expect(prompt).not.toContain('another assistant')
   })

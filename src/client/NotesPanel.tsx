@@ -30,9 +30,11 @@ interface NotesState {
   readonly updatedAt: string | null
   readonly loading: boolean
   readonly error: string | null
+  /** Server-side hint for an empty scope (for example an unresolved workspace). */
+  readonly note: string | null
 }
 
-const EMPTY: NotesState = { entries: [], raw: '', updatedAt: null, loading: false, error: null }
+const EMPTY: NotesState = { entries: [], raw: '', updatedAt: null, loading: false, error: null, note: null }
 const POLL_MS = 3_000
 
 const LABELS: Record<string, string> = {
@@ -127,8 +129,15 @@ export function NotesPanel(props: NotesPanelProps) {
         headers: { accept: 'application/json' },
       })
       if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
-      const body = await response.json() as { content: string; updatedAt: string | null }
-      setter({ entries: parseEntries(body.content), raw: body.content, updatedAt: body.updatedAt, loading: false, error: null })
+      const body = await response.json() as { content: string; updatedAt: string | null; note?: string }
+      setter({
+        entries: parseEntries(body.content),
+        raw: body.content,
+        updatedAt: body.updatedAt,
+        loading: false,
+        error: null,
+        note: body.note ?? null,
+      })
     } catch (error: unknown) {
       if (!silent) setter(prev => ({ ...prev, loading: false, error: error instanceof Error ? error.message : String(error) }))
     }
@@ -211,18 +220,20 @@ export function NotesPanel(props: NotesPanelProps) {
     <div className={css.panel}>
       <div className={css.tabs}>
         <button type="button" className={scope === 'session' ? css.tabActive : css.tab}
-          onClick={() => { setScope('session'); setExpanded(new Set()); setEditingIndex(null) }}>
+          onClick={() => { setScope('session'); setExpanded(new Set()); setEditingIndex(null); void load('session') }}>
           {t('notes.sessionTab')}
         </button>
         <button type="button" className={scope === 'project' ? css.tabActive : css.tab}
-          onClick={() => { setScope('project'); setExpanded(new Set()); setEditingIndex(null) }}>
+          onClick={() => { setScope('project'); setExpanded(new Set()); setEditingIndex(null); void load('project') }}>
           {t('notes.projectTab')}
         </button>
       </div>
       {current.error !== null ? <div className={css.error}>{current.error}</div> : null}
       {current.loading ? <div className={css.hint}>{t('notes.loading')}</div> : (
         <div className={css.entryList}>
-          {current.entries.length === 0 && !adding ? <div className={css.hint}>{t('notes.empty')}</div> : null}
+          {current.entries.length === 0 && !adding
+            ? <div className={css.hint}>{current.note ?? t('notes.empty')}</div>
+            : null}
           {current.entries.map((entry, index) => (
             <div key={index} className={css.entryCard} data-expanded={expanded.has(index) || undefined}>
               <button type="button" className={css.entryHeader} onClick={() => { toggleExpand(index) }}>

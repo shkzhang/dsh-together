@@ -26,6 +26,7 @@ import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodePr
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill } from './federated-mcp.ts'
 import { registerNativeNotesTools } from './native-notes-tools.ts'
+import { federatedRoot } from './notes-paths.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
@@ -418,6 +419,9 @@ function resolveConfig(config: Config): ResolvedConfig {
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const resolved = resolveConfig(config)
+  // The notes files (native tools, the panel route, the handoff injection)
+  // resolve from one root so every channel reads and writes the same files.
+  const notesRoot = federatedRoot(resolved.handoffRoot)
   if (resolved.newConversationDefaults.harness === 'codex' && !resolved.codex.enabled) {
     throw new Error('federated-harness: defaultHarness codex requires codex.enabled')
   }
@@ -584,7 +588,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     // ctx.tools so a DSH-native turn can maintain them too. Both routes
     // read and write the same notes.md files.
     ctx.effect(
-      () => registerNativeNotesTools(toolCtx as unknown as Parameters<typeof registerNativeNotesTools>[0]),
+      () => registerNativeNotesTools(
+        toolCtx as unknown as Parameters<typeof registerNativeNotesTools>[0],
+        { federatedRoot: notesRoot },
+      ),
       'federated-harness: native notes tools',
     )
     toolCtx.on('tools/pre-execute', async (exec, next) => {
@@ -642,7 +649,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
   ctx.inject(['webServer'], (routeCtx) => {
-    const disposers = registerControlRoutes(routeCtx, autoApprove)
+    const disposers = registerControlRoutes(routeCtx, autoApprove, { federatedRoot: notesRoot })
     routeCtx.effect(() => () => {
       for (const dispose of disposers) dispose()
     }, 'federated-harness: auto-approve control routes')

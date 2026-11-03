@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -12,6 +11,7 @@ import type {
   HarnessSelection,
   NewConversationDefaults,
 } from './contracts.ts'
+import { federatedRoot } from './notes-paths.ts'
 
 /**
  * Default handoff root: the plugin's own directory under the DSH home, keyed
@@ -20,11 +20,7 @@ import type {
  * them into the workspace would leak DSH internals into every repository the
  * user opens.
  */
-export const DEFAULT_HANDOFF_ROOT = join(
-  process.env.DSH_HOME ?? join(homedir(), '.dsh'),
-  'federated-harness',
-  'sessions',
-)
+export const DEFAULT_HANDOFF_ROOT = join(federatedRoot(), 'sessions')
 
 /** Convert an opaque Session id to one path component without path traversal. */
 function sessionComponent(id: SessionId): string {

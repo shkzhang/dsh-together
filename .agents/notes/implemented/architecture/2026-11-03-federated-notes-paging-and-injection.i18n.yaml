@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   git hash-object <note>.md <note>.zh.md
+2026-11-03-federated-notes-paging-and-injection.md: 92c78457376b56685db2ce12595901e6fa8da53e
+2026-11-03-federated-notes-paging-and-injection.zh.md: 2eabc73407445c7036e1c68c847051e57b250d4a

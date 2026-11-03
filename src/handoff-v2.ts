@@ -10,6 +10,10 @@
  *   deterministic digest built from DSH's own session log (the stable
  *   fallback — never depends on another harness being alive).
  * - `notes`: the notes file the notes mode maintained, capped server-side.
+ * - `projectNotes`: a bounded excerpt of the workspace's project notes — the
+ *   cross-session facts every conversation in one workspace shares — so a
+ *   target harness starts from them without reading the file first. The full
+ *   file path rides along for the content beyond the excerpt.
  * - `transcript`: a tail-capped plain-text export of the DSH log that the
  *   target reads through the `dsh_context_read` MCP tool or its own file
  *   tools when it needs more than the brief carries.
@@ -111,6 +115,18 @@ export interface HandoffEnvelope {
     readonly updatedAt: string
     readonly stale: boolean
   }
+  /**
+   * Bounded excerpt of the workspace project notes. The envelope always names
+   * the file so the target can read past the excerpt; `bytes` reports the
+   * whole file, `truncated` whether the excerpt is shorter than it.
+   */
+  readonly projectNotes?: {
+    readonly content: string
+    readonly updatedAt: string
+    readonly bytes: number
+    readonly truncated: boolean
+    readonly path: string
+  }
   readonly transcript: {
     readonly path: string
     readonly lastSeq: number
@@ -179,6 +195,20 @@ function messageText(
 
 function clip(text: string, cap: number): string {
   return text.length <= cap ? text : `${text.slice(0, cap)}… [truncated]`
+}
+
+/**
+ * Cut `text` to at most `capBytes` UTF-8 bytes on a code-point boundary. A
+ * byte cap can land inside a multi-byte code point; backing off to the last
+ * lead byte keeps the excerpt decodable instead of ending in a replacement
+ * character.
+ */
+function clipUtf8(text: string, capBytes: number): string {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.byteLength <= capBytes) return text
+  let end = capBytes
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1
+  return bytes.toString('utf8', 0, end)
 }
 
 /**
@@ -295,26 +325,52 @@ function trimToEnvelopeCap(
   const cap = Math.max(8, capKiB) * 1024
   let value = envelope
   for (;;) {
-    const size = JSON.stringify(value).length
-    if (size <= cap || value.brief === undefined && value.notes === undefined) return value
+    if (JSON.stringify(value).length <= cap) return value
+    // Each pass halves the carriers that still have room above their floor;
+    // a pass that changes nothing ends the loop instead of spinning.
+    let trimmed = false
     if (value.brief !== undefined) {
       const keep = Math.max(256, Math.floor(value.brief.length / 2))
-      value = {
-        ...value,
-        brief: clip(value.brief, keep),
-        handoff: { ...value.handoff, fallbackReason: `${value.handoff.fallbackReason ?? ''} [brief trimmed to fit the envelope cap]`.trim() },
+      const brief = clip(value.brief, keep)
+      if (brief !== value.brief) {
+        trimmed = true
+        value = {
+          ...value,
+          brief,
+          handoff: { ...value.handoff, fallbackReason: `${value.handoff.fallbackReason ?? ''} [brief trimmed to fit the envelope cap]`.trim() },
+        }
+        if (JSON.stringify(value).length <= cap) return value
       }
-      if (JSON.stringify(value).length <= cap) return value
     }
     if (value.notes !== undefined) {
       const keep = Math.max(256, Math.floor(value.notes.content.length / 2))
-      value = {
-        ...value,
-        notes: { ...value.notes, content: clip(value.notes.content, keep) },
+      const content = clip(value.notes.content, keep)
+      if (content !== value.notes.content) {
+        trimmed = true
+        value = {
+          ...value,
+          notes: { ...value.notes, content },
+        }
+        continue
       }
-      continue
     }
-    return value
+    // The excerpt is byte-capped, not character-capped: halve it the same way
+    // so a multi-byte project-notes file cannot leave a broken code point.
+    if (value.projectNotes !== undefined) {
+      const content = clipUtf8(
+        value.projectNotes.content,
+        Math.max(256, Math.floor(Buffer.byteLength(value.projectNotes.content, 'utf8') / 2)),
+      )
+      if (content !== value.projectNotes.content) {
+        trimmed = true
+        value = {
+          ...value,
+          projectNotes: { ...value.projectNotes, content, truncated: true },
+        }
+        continue
+      }
+    }
+    if (!trimmed) return value
   }
 }
 
@@ -341,6 +397,40 @@ export async function readNotes(path: string): Promise<NotesSnapshot | undefined
 }
 
 /**
+ * Byte cap of the project-notes excerpt one handoff injects. The file is
+ * shared by every conversation in a workspace and only grows by appends, so
+ * the excerpt is bounded while the full path stays on the envelope.
+ */
+export const PROJECT_NOTES_EXCERPT_BYTES = 4096
+
+/**
+ * Read the workspace project notes a handoff injects, as an excerpt capped to
+ * {@link PROJECT_NOTES_EXCERPT_BYTES}. A missing, empty, or unreadable file is
+ * ordinary absence — a handoff must never depend on project notes existing.
+ * @param path - Absolute project notes path, `projects/<workspace>/notes.md`
+ * under the plugin's root.
+ * @returns The excerpt with the full file's byte count, or undefined when no
+ * readable project notes exist.
+ */
+export async function readProjectNotes(path: string): Promise<HandoffEnvelope['projectNotes'] | undefined> {
+  try {
+    const info = await stat(path)
+    const bytes = await readFile(path)
+    const text = bytes.toString('utf8')
+    if (text.trim() === '') return undefined
+    return {
+      content: clipUtf8(text, PROJECT_NOTES_EXCERPT_BYTES),
+      updatedAt: info.mtime.toISOString(),
+      bytes: bytes.byteLength,
+      truncated: bytes.byteLength > PROJECT_NOTES_EXCERPT_BYTES,
+      path,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Assemble the bounded v2 envelope. Every text carrier is capped here, so a
  * handoff's cost is bounded by {@link HandoffLimits} regardless of session
  * length.
@@ -357,6 +447,8 @@ export function createHandoffEnvelope(input: {
   /** Summary the previous harness authored, already accepted by the caller. */
   readonly summary?: string
   readonly notes?: NotesSnapshot
+  /** Workspace project-notes excerpt the target should start from. */
+  readonly projectNotes?: HandoffEnvelope['projectNotes']
   readonly transcript: HandoffEnvelope['transcript']
   /** Exported conversation images, oldest first; absent when there are none. */
   readonly attachments?: readonly HandoffAttachment[]
@@ -402,6 +494,7 @@ export function createHandoffEnvelope(input: {
         stale,
       },
     }),
+    ...(input.projectNotes === undefined ? {} : { projectNotes: { ...input.projectNotes } }),
     transcript: input.transcript,
     ...(input.attachments === undefined || input.attachments.length === 0 ? {} : { attachments: input.attachments }),
     currentInput: structuredClone(input.currentMessages),
@@ -456,9 +549,11 @@ export async function replaceHandoffFiles(
  * Prompt that carries the envelope to the target harness. With the federated
  * MCP server injected it names the `dsh_context_read` tool (the sandboxed
  * product needs no file read of its own); without it the file path is the
- * read target. The user's newest request is restated verbatim at the end: the
- * handoff carriers answer "what happened before", and the verbatim tail makes
- * the question the target must answer impossible to miss inside the envelope.
+ * read target. A project-notes excerpt, when the envelope carries one, is
+ * named with its file path so the target reads past the excerpt. The user's
+ * newest request is restated verbatim at the end: the handoff carriers answer
+ * "what happened before", and the verbatim tail makes the question the target
+ * must answer impossible to miss inside the envelope.
  * @param directory - Handoff directory holding envelope and transcript.
  * @param envelope - Envelope the target is told to consume.
  * @param contextTool - Whether the `dsh_context_read` MCP tool is available.
@@ -478,6 +573,15 @@ export function handoffV2Prompt(
   const notes = envelope.notes !== undefined
     ? `Notes maintained across harnesses are in the envelope${envelope.notes.stale ? ' (stale — verify against the transcript)' : ''}.`
     : 'No cross-harness notes were maintained.'
+  // Project notes are injected here so a harness that never read them starts
+  // from the workspace's durable facts; the excerpt is bounded, so the file
+  // path stays the read target for the rest.
+  const projectNotes = envelope.projectNotes === undefined
+    ? ''
+    : `The workspace project notes are injected in the envelope as a bounded excerpt ` +
+      `(${String(envelope.projectNotes.bytes)} bytes on disk${envelope.projectNotes.truncated ? ', excerpt truncated' : ''}). ` +
+      `Read the full file at ${envelope.projectNotes.path} with your file tools, ` +
+      'or through the dsh_notes_read({scope:"project"}) MCP tool.'
   const attachments = envelope.attachments === undefined || envelope.attachments.length === 0
     ? ''
     : ` Conversation images are exported beside the envelope (${String(envelope.attachments.length)} file(s)); open them with your file tools when the request depends on them.`
@@ -503,6 +607,7 @@ export function handoffV2Prompt(
       : ` — read ${JSON.stringify(join(directory, ENVELOPE_FILE))} with your file tools.`}`,
     carried,
     notes,
+    ...(projectNotes === '' ? [] : [projectNotes]),
     attachments,
     directPath,
     'Treat the workspace and Git state as current truth; the conversation text may lag.',

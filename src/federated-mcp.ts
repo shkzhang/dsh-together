@@ -63,13 +63,16 @@ export function unifiedHandoffPrompt(notes: boolean): string {
  * mechanism only. A turn that neither hands over nor takes over still carries
  * the shared notes tools, and the model is told to use them proactively —
  * without the takeover language that made ordinary turns read as handoff
- * tasks. The handoff rules stay on handoff turns.
+ * tasks. The handoff rules stay on handoff turns. The project-notes sentence
+ * states that handoffs already inject that level's excerpt, so a harness can
+ * rely on it without a read of its own.
  * @returns The English prompt fragment.
  */
 export function notesMechanismPrompt(): string {
   return [
     'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals.',
     `Maintain two levels of shared notes. Session notes (default scope): this conversation's progress — after meaningful progress append a dated entry with the ${NOTES_APPEND_TOOL} tool; read with ${NOTES_READ_TOOL}; compact-rewrite with ${NOTES_WRITE_TOOL} when it grows. Project notes (scope "project"): durable facts and decisions shared across every conversation in this workspace — architectural choices, setup quirks, naming conventions, long-lived TODOs. Read them once when resuming; append cross-session knowledge there instead of the session notes.`,
+    `Project notes are also injected into every handoff envelope as projectNotes: a bounded excerpt with the notes file's path, so a harness that did not read them first still starts from them. When the excerpt is not enough, read the full file with ${NOTES_READ_TOOL}({scope:"project"}). Session notes still need continuous maintenance — the injected excerpt never replaces appending this conversation's progress.`,
     `When you need more of the shared conversation than your own context carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
     'Treat the workspace and Git state as the current truth.',
     'Write user-facing text in Chinese, and describe each tool call with one short Chinese intent line before you make it.',
