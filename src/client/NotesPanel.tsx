@@ -58,7 +58,10 @@ function notesRoute(sessionId: string, scope: Scope): string {
 
 function origin(): string {
   const value = globalThis.location?.origin
-  return value !== undefined && value !== '' && value !== 'null' ? value : 'http://dsh.internal'
+  // Only an HTTP(S) origin is fetchable directly; the desktop's dsh-app://
+  // scheme and the null-origin carrier need the intercepted dsh.internal host
+  // that routes to the same web server every browser-side plugin uses.
+  return typeof value === 'string' && /^https?:/u.test(value) ? value : 'http://dsh.internal'
 }
 
 /** Parse `## stamp · heading` sections into entries; preamble text is kept on the first entry. */
