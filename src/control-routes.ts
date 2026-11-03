@@ -6,7 +6,7 @@
  * @module dsh-federated-harness/control-routes
  */
 
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
@@ -390,6 +390,35 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
         }
       }
       if (scope === 'project' && cwd === '') {
+        // Last-resort fallback: scan the projects directory for any notes.md
+        // and use the most recently modified one. This handles sessions that
+        // have never run a federated turn (no envelope) and where the native
+        // tools haven't fired yet (active-session.json has no cwd). When only
+        // one workspace uses project notes — the common case — this is exact.
+        try {
+          const projectsRoot = join(federatedRoot, 'projects')
+          const dirs = await readdir(projectsRoot)
+          let newest: { path: string; mtime: number } | undefined
+          for (const dir of dirs) {
+            const candidate = join(projectsRoot, dir, 'notes.md')
+            try {
+              const stats = await stat(candidate)
+              if (newest === undefined || stats.mtimeMs > newest.mtime) {
+                newest = { path: candidate, mtime: stats.mtimeMs }
+              }
+            } catch {
+              // No notes.md in this workspace directory.
+            }
+          }
+          if (newest !== undefined) {
+            const content = await readFile(newest.path, 'utf8')
+            const stats = await stat(newest.path)
+            json(response, 200, { content, updatedAt: stats.mtime.toISOString(), scope })
+            return
+          }
+        } catch {
+          // No projects directory at all.
+        }
         json(response, 200, { content: '', updatedAt: null, scope, note: 'no workspace resolved yet — run a turn first' })
         return
       }

@@ -95,8 +95,12 @@ function serializeEntries(entries: readonly NoteEntry[]): string {
 }
 
 export function NotesPanel(props: NotesPanelProps) {
-  const { sessionId: sid, t: translate } = props
-  const t = useCallback((key: string) => translate?.(key) ?? LABELS[key] ?? key, [translate])
+  const { sessionId: sid } = props
+  // The locale seat does not inject t into keyed sidebar tabs (the registration
+  // locale field is a declaration hint, not a prop source), so the panel uses
+  // its own Chinese labels directly — the app's UI language follows the same
+  // convention for sidebar content the user manages by hand.
+  const t = useCallback((key: string) => LABELS[key] ?? key, [])
   const sessionId = sid ?? ''
   const [scope, setScope] = useState<Scope>('session')
   const [session, setSession] = useState<NotesState>(EMPTY)
