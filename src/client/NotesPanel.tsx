@@ -57,11 +57,11 @@ function notesRoute(sessionId: string, scope: Scope): string {
 }
 
 function origin(): string {
-  const value = globalThis.location?.origin
-  // Only an HTTP(S) origin is fetchable directly; the desktop's dsh-app://
-  // scheme and the null-origin carrier need the intercepted dsh.internal host
-  // that routes to the same web server every browser-side plugin uses.
-  return typeof value === 'string' && /^https?:/u.test(value) ? value : 'http://dsh.internal'
+  // The desktop's dsh-app:// protocol handler proxies /api/ paths to the
+  // host's HTTP server; dsh.internal only resolves inside the Electron
+  // carrier's network layer (not from renderer fetch), and hardcoding
+  // 127.0.0.1 breaks when the port changes on restart.
+  return globalThis.location?.origin ?? 'http://127.0.0.1'
 }
 
 /** Parse `## stamp · heading` sections into entries; preamble text is kept on the first entry. */
