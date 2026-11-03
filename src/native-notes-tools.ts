@@ -39,6 +39,26 @@ function scopeOf(args: unknown): string {
   return scope === 'project' ? 'project' : 'session'
 }
 
+/**
+ * Record the session's workspace in `active-session.json` so the notes API
+ * can resolve the project-scope path. The runtime writes this during external
+ * turns only; a DSH-native notes call is the other writer.
+ */
+async function recordActiveSession(identity: NotesFileIdentity): Promise<void> {
+  if (identity.sessionId === '' || identity.cwd === undefined) return
+  try {
+    const root = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'federated-harness', 'sessions')
+    await mkdir(root, { recursive: true, mode: 0o700 })
+    await writeFile(
+      join(root, 'active-session.json'),
+      `${JSON.stringify({ sessionId: identity.sessionId, cwd: identity.cwd }, null, 2)}\n`,
+      'utf8',
+    )
+  } catch {
+    // The API falls back to envelope sources; a failed record is not fatal.
+  }
+}
+
 async function appendEntry(path: string, entry: string, heading: string): Promise<string> {
   let existing = ''
   try {
@@ -101,6 +121,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
+      void recordActiveSession(identity)
       const path = notesFile(identity, scopeOf(args))
       try {
         const stats = await stat(path)
@@ -125,6 +146,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
+      void recordActiveSession(identity)
       const content = String((args as { content?: unknown })?.content ?? '')
       if (content.trim() === '') return { text: 'refusing to write empty notes; pass the full updated content' }
       if (Buffer.byteLength(content, 'utf8') > NOTES_CAP_BYTES) {
@@ -156,6 +178,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
+      void recordActiveSession(identity)
       const entry = String((args as { entry?: unknown })?.entry ?? '').trim()
       if (entry === '') return { text: 'refusing to append an empty entry; pass the entry text' }
       const heading = String((args as { heading?: unknown })?.heading ?? '').trim()
