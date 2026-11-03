@@ -375,12 +375,18 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       // know it without a workspace service).
       let cwd = url.searchParams.get('cwd') ?? ''
       if (scope === 'project' && cwd === '') {
-        try {
-          const envelopePath = join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'dsh.handoff.v2.json')
-          const envelope = JSON.parse(await readFile(envelopePath, 'utf8')) as { cwd?: unknown }
-          if (typeof envelope.cwd === 'string' && envelope.cwd !== '') cwd = envelope.cwd
-        } catch {
-          // No envelope yet; the session has not run a federated turn.
+        // The handoff envelope names the cwd for federated turns; for native
+        // turns the runtime's active-session record is the other writer.
+        for (const source of [
+          join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'dsh.handoff.v2.json'),
+          join(federatedRoot, 'sessions', 'active-session.json'),
+        ]) {
+          try {
+            const record = JSON.parse(await readFile(source, 'utf8')) as { cwd?: unknown }
+            if (typeof record.cwd === 'string' && record.cwd !== '') { cwd = record.cwd; break }
+          } catch {
+            // Try the next source.
+          }
         }
       }
       if (scope === 'project' && cwd === '') {

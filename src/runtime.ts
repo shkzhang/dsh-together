@@ -988,7 +988,7 @@ export class FederatedHarnessRuntime extends Service {
     const sessionsRoot = dirname(handoffDirectory)
     void mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
       .then(() => writeFile(join(sessionsRoot, 'active-session.json'),
-        `${JSON.stringify({ sessionId: String(payload.agent.session.id), handoffDir: handoffDirectory }, null, 2)}\n`, 'utf8'))
+        `${JSON.stringify({ sessionId: String(payload.agent.session.id), handoffDir: handoffDirectory, ...(cwd === undefined ? {} : { cwd }) }, null, 2)}\n`, 'utf8'))
       .catch((error: unknown) => {
         this.ctx.logger.warn('federated-harness: could not write the active-session record: %s',
           error instanceof Error ? error.message : String(error))
