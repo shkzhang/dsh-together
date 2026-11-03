@@ -4,17 +4,23 @@
  * notes every conversation in the workspace shares. The panel fetches and
  * saves through the host's notes API routes; edits are local until saved.
  *
+ * The component is defensive about its slot props (`t`, `tab`, `sessionId`
+ * may each be absent during the sidebar's first render or after a hot
+ * reload), so it never throws during render — the worst case is default
+ * labels and an empty editor.
+ *
  * @module dsh-federated-harness/client/NotesPanel
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './NotesPanel.module.css'
 
-export type NotesPanelProps =
-  SidebarRightTabInfo
-  & PropsLocale<'federatedHarness'>
-  & { readonly sessionId: string }
+interface NotesPanelOwnProps {
+  readonly sessionId?: string
+  readonly t?: (key: string) => string
+}
+
+type NotesPanelProps = Partial<SidebarRightTabInfo> & NotesPanelOwnProps
 
 type Scope = 'session' | 'project'
 
@@ -28,6 +34,19 @@ interface NotesState {
 
 const EMPTY: NotesState = { content: '', updatedAt: null, loading: false, saving: false, error: null }
 
+/** Default labels for when the locale seat has not injected `t`. */
+const LABELS: Record<string, string> = {
+  'notes.sessionTab': '对话笔记',
+  'notes.projectTab': '项目笔记',
+  'notes.loading': '正在加载…',
+  'notes.empty': '（空）',
+  'notes.updated': '更新于',
+  'notes.save': '保存',
+  'notes.saving': '保存中…',
+  'notes.sessionPlaceholder': '本会话的共享笔记',
+  'notes.projectPlaceholder': '项目级笔记（同工作区共享）',
+}
+
 function notesRoute(sessionId: string, scope: Scope, cwd: string): string {
   const params = new URLSearchParams({ sessionId, scope })
   if (scope === 'project' && cwd !== '') params.set('cwd', cwd)
@@ -39,17 +58,24 @@ function origin(): string {
   return value !== undefined && value !== '' && value !== 'null' ? value : 'http://dsh.internal'
 }
 
-export function NotesPanel({ tab, sessionId, t }: NotesPanelProps) {
+export function NotesPanel(props: NotesPanelProps) {
+  const { tab, sessionId: sid, t: translate } = props
+  const t = useCallback(
+    (key: string) => translate?.(key) ?? LABELS[key] ?? key,
+    [translate],
+  )
+  const sessionId = sid ?? ''
   const [scope, setScope] = useState<Scope>('session')
   const [session, setSession] = useState<NotesState>(EMPTY)
   const [project, setProject] = useState<NotesState>(EMPTY)
-  const cwd = typeof tab.navigation.params === 'object' && tab.navigation.params !== null
+  const cwd = typeof tab?.navigation?.params === 'object' && tab.navigation.params !== null
     ? String((tab.navigation.params as { cwd?: unknown }).cwd ?? '')
     : ''
   const current = scope === 'session' ? session : project
   const loadedFor = useRef('')
 
   const load = useCallback(async (target: Scope) => {
+    if (sessionId === '') return
     const setter = target === 'session' ? setSession : setProject
     setter(prev => ({ ...prev, loading: true, error: null }))
     try {
@@ -66,13 +92,14 @@ export function NotesPanel({ tab, sessionId, t }: NotesPanelProps) {
 
   useEffect(() => {
     const key = `${sessionId}:${cwd}`
-    if (loadedFor.current === key) return
+    if (loadedFor.current === key || sessionId === '') return
     loadedFor.current = key
     void load('session')
     void load('project')
   }, [load, sessionId, cwd])
 
   const save = useCallback(async () => {
+    if (sessionId === '') return
     const setter = scope === 'session' ? setSession : setProject
     setter(prev => ({ ...prev, saving: true, error: null }))
     try {
@@ -136,7 +163,7 @@ export function NotesPanel({ tab, sessionId, t }: NotesPanelProps) {
               <button
                 type="button"
                 className={css.saveButton}
-                disabled={current.saving || current.loading}
+                disabled={current.saving || current.loading || sessionId === ''}
                 onClick={() => { void save() }}
               >
                 {current.saving ? t('notes.saving') : t('notes.save')}
