@@ -25,6 +25,7 @@ import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexPr
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill } from './federated-mcp.ts'
+import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
@@ -578,6 +579,14 @@ export function apply(ctx: Context, config: Config = {}): void {
   // denyList/allowList fast paths inside `authorize` keep known-safe
   // commands from paying the LLM round trip.
   ctx.inject(['tools'], (toolCtx) => {
+    // The DSH-native notes tools: the same session/project notes the
+    // federated MCP server exposes to external harnesses, registered through
+    // ctx.tools so a DSH-native turn can maintain them too. Both routes
+    // read and write the same notes.md files.
+    ctx.effect(
+      () => registerNativeNotesTools(toolCtx as unknown as Parameters<typeof registerNativeNotesTools>[0]),
+      'federated-harness: native notes tools',
+    )
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
       // A bash command whose every sub-command is a known-safe reader
