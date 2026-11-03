@@ -1,18 +1,12 @@
 /**
- * Sidebar panel for viewing and editing the federated-harness notes at both
- * scopes: the session-level notes this conversation owns, and the project-level
- * notes every conversation in the workspace shares. The panel fetches and
- * saves through the host's notes API routes; edits are local until saved.
- *
- * The component is defensive about its slot props (`t`, `tab`, `sessionId`
- * may each be absent during the sidebar's first render or after a hot
- * reload), so it never throws during render — the worst case is default
- * labels and an empty editor.
+ * Sidebar panel for the federated-harness notes at both scopes. Entries are
+ * parsed from the `## timestamp · heading` sections and rendered as
+ * expandable cards with per-entry edit and delete; a polling refresh keeps
+ * the list current while the model's notes tools write to the same files.
  *
  * @module dsh-federated-harness/client/NotesPanel
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import css from './NotesPanel.module.css'
 
 interface NotesPanelOwnProps {
@@ -20,37 +14,46 @@ interface NotesPanelOwnProps {
   readonly t?: (key: string) => string
 }
 
-type NotesPanelProps = Partial<SidebarRightTabInfo> & NotesPanelOwnProps
+type NotesPanelProps = Partial<{ tab?: { navigation?: { params?: unknown } } }> & NotesPanelOwnProps
 
 type Scope = 'session' | 'project'
 
+interface NoteEntry {
+  readonly heading: string
+  readonly stamp: string
+  readonly body: string
+}
+
 interface NotesState {
-  readonly content: string
+  readonly entries: readonly NoteEntry[]
+  readonly raw: string
   readonly updatedAt: string | null
   readonly loading: boolean
-  readonly saving: boolean
   readonly error: string | null
 }
 
-const EMPTY: NotesState = { content: '', updatedAt: null, loading: false, saving: false, error: null }
+const EMPTY: NotesState = { entries: [], raw: '', updatedAt: null, loading: false, error: null }
+const POLL_MS = 3_000
 
-/** Default labels for when the locale seat has not injected `t`. */
 const LABELS: Record<string, string> = {
   'notes.sessionTab': '对话笔记',
   'notes.projectTab': '项目笔记',
   'notes.loading': '正在加载…',
-  'notes.empty': '（空）',
+  'notes.empty': '暂无笔记',
   'notes.updated': '更新于',
   'notes.save': '保存',
   'notes.saving': '保存中…',
-  'notes.sessionPlaceholder': '本会话的共享笔记',
-  'notes.projectPlaceholder': '项目级笔记（同工作区共享）',
+  'notes.delete': '删除',
+  'notes.edit': '编辑',
+  'notes.cancel': '取消',
+  'notes.addEntry': '＋ 添加条目',
+  'notes.deleteConfirm': '删除这条笔记？',
+  'notes.entryPlaceholder': '条目内容…',
+  'notes.headingPlaceholder': '标题（可选）',
 }
 
-function notesRoute(sessionId: string, scope: Scope, cwd: string): string {
-  const params = new URLSearchParams({ sessionId, scope })
-  if (scope === 'project' && cwd !== '') params.set('cwd', cwd)
-  return `/api/federated-harness/notes?${params.toString()}`
+function notesRoute(sessionId: string, scope: Scope): string {
+  return `/api/federated-harness/notes?${new URLSearchParams({ sessionId, scope }).toString()}`
 }
 
 function origin(): string {
@@ -58,119 +61,211 @@ function origin(): string {
   return value !== undefined && value !== '' && value !== 'null' ? value : 'http://dsh.internal'
 }
 
+/** Parse `## stamp · heading` sections into entries; preamble text is kept on the first entry. */
+function parseEntries(raw: string): NoteEntry[] {
+  const lines = raw.split('\n')
+  const entries: NoteEntry[] = []
+  let current: { heading: string; stamp: string; body: string[] } | undefined
+  let preamble: string[] = []
+  for (const line of lines) {
+    const match = /^## (.+)$/u.exec(line.trim())
+    if (match !== null) {
+      if (current !== undefined) entries.push({ ...current, body: current.body.join('\n').trim() })
+      const [stamp, ...headingParts] = match[1]!.split(' · ')
+      current = { stamp: (stamp ?? '').trim(), heading: headingParts.join(' · ').trim(), body: [] }
+    } else if (current !== undefined) {
+      current.body.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  if (current !== undefined) entries.push({ ...current, body: current.body.join('\n').trim() })
+  const pre = preamble.join('\n').trim()
+  if (pre !== '' && entries.length > 0) entries[0] = { ...entries[0]!, body: `${pre}\n\n${entries[0]!.body}` }
+  else if (pre !== '') entries.push({ heading: '', stamp: '', body: pre })
+  return entries
+}
+
+/** Serialise entries back to the `## stamp · heading` markdown format. */
+function serializeEntries(entries: readonly NoteEntry[]): string {
+  return entries.map(entry => {
+    const header = entry.stamp === '' && entry.heading === '' ? '## 未标注' : `## ${entry.stamp}${entry.heading === '' ? '' : ` · ${entry.heading}`}`
+    return entry.body.trim() === '' ? header : `${header}\n\n${entry.body.trim()}`
+  }).join('\n\n') + '\n'
+}
+
 export function NotesPanel(props: NotesPanelProps) {
-  const { tab, sessionId: sid, t: translate } = props
-  const t = useCallback(
-    (key: string) => translate?.(key) ?? LABELS[key] ?? key,
-    [translate],
-  )
+  const { sessionId: sid, t: translate } = props
+  const t = useCallback((key: string) => translate?.(key) ?? LABELS[key] ?? key, [translate])
   const sessionId = sid ?? ''
   const [scope, setScope] = useState<Scope>('session')
   const [session, setSession] = useState<NotesState>(EMPTY)
   const [project, setProject] = useState<NotesState>(EMPTY)
-  const cwd = typeof tab?.navigation?.params === 'object' && tab.navigation.params !== null
-    ? String((tab.navigation.params as { cwd?: unknown }).cwd ?? '')
-    : ''
+  const [expanded, setExpanded] = useState<Set<number>>(new Set())
+  const [editingIndex, setEditingIndex] = useState<number | null>(null)
+  const [editText, setEditText] = useState('')
+  const [editHeading, setEditHeading] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [newText, setNewText] = useState('')
+  const [newHeading, setNewHeading] = useState('')
   const current = scope === 'session' ? session : project
   const loadedFor = useRef('')
 
-  const load = useCallback(async (target: Scope) => {
+  const load = useCallback(async (target: Scope, silent = false) => {
     if (sessionId === '') return
     const setter = target === 'session' ? setSession : setProject
-    setter(prev => ({ ...prev, loading: true, error: null }))
+    if (!silent) setter(prev => ({ ...prev, loading: true, error: null }))
     try {
-      const response = await fetch(new URL(notesRoute(sessionId, target, cwd), origin()), {
+      const response = await fetch(new URL(notesRoute(sessionId, target), origin()), {
         headers: { accept: 'application/json' },
       })
       if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
       const body = await response.json() as { content: string; updatedAt: string | null }
-      setter({ content: body.content, updatedAt: body.updatedAt, loading: false, saving: false, error: null })
+      setter({ entries: parseEntries(body.content), raw: body.content, updatedAt: body.updatedAt, loading: false, error: null })
     } catch (error: unknown) {
-      setter(prev => ({ ...prev, loading: false, error: error instanceof Error ? error.message : String(error) }))
+      if (!silent) setter(prev => ({ ...prev, loading: false, error: error instanceof Error ? error.message : String(error) }))
     }
-  }, [sessionId, cwd])
+  }, [sessionId])
 
   useEffect(() => {
-    const key = `${sessionId}:${cwd}`
+    const key = sessionId
     if (loadedFor.current === key || sessionId === '') return
     loadedFor.current = key
     void load('session')
     void load('project')
-  }, [load, sessionId, cwd])
+  }, [load, sessionId])
 
-  const save = useCallback(async () => {
+  // Poll the active scope so model-side notes tool calls reflect here.
+  useEffect(() => {
     if (sessionId === '') return
+    const timer = setInterval(() => { void load(scope, true) }, POLL_MS)
+    return () => { clearInterval(timer) }
+  }, [load, scope, sessionId])
+
+  const save = useCallback(async (content: string) => {
     const setter = scope === 'session' ? setSession : setProject
-    setter(prev => ({ ...prev, saving: true, error: null }))
     try {
-      const response = await fetch(new URL(notesRoute(sessionId, scope, cwd), origin()), {
+      const response = await fetch(new URL(notesRoute(sessionId, scope), origin()), {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content: current.content }),
+        body: JSON.stringify({ content }),
       })
       if (!response.ok) {
         const body = await response.json().catch(() => ({ error: `HTTP ${String(response.status)}` }))
         throw new Error(String(body.error ?? response.statusText))
       }
-      setter(prev => ({ ...prev, saving: false, error: null }))
       void load(scope)
     } catch (error: unknown) {
-      setter(prev => ({ ...prev, saving: false, error: error instanceof Error ? error.message : String(error) }))
+      setter(prev => ({ ...prev, error: error instanceof Error ? error.message : String(error) }))
     }
-  }, [scope, sessionId, cwd, current.content, load])
+  }, [scope, sessionId, load])
 
-  const update = useCallback((text: string) => {
-    const setter = scope === 'session' ? setSession : setProject
-    setter(prev => ({ ...prev, content: text }))
-  }, [scope])
+  const toggleExpand = (index: number): void => {
+    setExpanded(prev => {
+      const next = new Set(prev)
+      if (next.has(index)) next.delete(index)
+      else next.add(index)
+      return next
+    })
+  }
+
+  const startEdit = (index: number): void => {
+    const entry = current.entries[index]
+    if (entry === undefined) return
+    setEditingIndex(index)
+    setEditText(entry.body)
+    setEditHeading(entry.heading)
+  }
+
+  const commitEdit = (): void => {
+    if (editingIndex === null) return
+    const updated = current.entries.map((entry, i) =>
+      i === editingIndex ? { ...entry, heading: editHeading.trim(), body: editText.trim() } : entry)
+    void save(serializeEntries(updated))
+    setEditingIndex(null)
+  }
+
+  const deleteEntry = (index: number): void => {
+    if (!globalThis.confirm(LABELS['notes.deleteConfirm']!)) return
+    const updated = current.entries.filter((_, i) => i !== index)
+    void save(serializeEntries(updated))
+    setExpanded(prev => { const next = new Set(prev); next.delete(index); return next })
+  }
+
+  const addEntry = (): void => {
+    if (newText.trim() === '') return
+    const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16)
+    const entry: NoteEntry = { stamp, heading: newHeading.trim(), body: newText.trim() }
+    void save(`${current.raw.trim() === '' ? '' : `${current.raw.trimEnd()}\n\n`}${serializeEntries([entry])}`)
+    setAdding(false); setNewText(''); setNewHeading('')
+  }
 
   return (
     <div className={css.panel}>
       <div className={css.tabs}>
-        <button
-          type="button"
-          className={scope === 'session' ? css.tabActive : css.tab}
-          onClick={() => { setScope('session') }}
-        >
+        <button type="button" className={scope === 'session' ? css.tabActive : css.tab}
+          onClick={() => { setScope('session'); setExpanded(new Set()); setEditingIndex(null) }}>
           {t('notes.sessionTab')}
         </button>
-        <button
-          type="button"
-          className={scope === 'project' ? css.tabActive : css.tab}
-          onClick={() => { setScope('project') }}
-        >
+        <button type="button" className={scope === 'project' ? css.tabActive : css.tab}
+          onClick={() => { setScope('project'); setExpanded(new Set()); setEditingIndex(null) }}>
           {t('notes.projectTab')}
         </button>
       </div>
       {current.error !== null ? <div className={css.error}>{current.error}</div> : null}
-      {current.loading
-        ? <div className={css.hint}>{t('notes.loading')}</div>
-        : (
-          <>
-            <textarea
-              className={css.editor}
-              value={current.content}
-              onChange={event => { update(event.target.value) }}
-              spellCheck={false}
-              placeholder={scope === 'session' ? t('notes.sessionPlaceholder') : t('notes.projectPlaceholder')}
-            />
-            <div className={css.footer}>
-              <span className={css.meta}>
-                {current.updatedAt !== null
-                  ? `${t('notes.updated')} ${current.updatedAt.slice(0, 16).replace('T', ' ')}`
-                  : t('notes.empty')}
-              </span>
-              <button
-                type="button"
-                className={css.saveButton}
-                disabled={current.saving || current.loading || sessionId === ''}
-                onClick={() => { void save() }}
-              >
-                {current.saving ? t('notes.saving') : t('notes.save')}
+      {current.loading ? <div className={css.hint}>{t('notes.loading')}</div> : (
+        <div className={css.entryList}>
+          {current.entries.length === 0 && !adding ? <div className={css.hint}>{t('notes.empty')}</div> : null}
+          {current.entries.map((entry, index) => (
+            <div key={index} className={css.entryCard} data-expanded={expanded.has(index) || undefined}>
+              <button type="button" className={css.entryHeader} onClick={() => { toggleExpand(index) }}>
+                <span className={css.entryHeading}>{entry.heading === '' ? entry.stamp : entry.heading}</span>
+                <span className={css.entryStamp}>{entry.stamp}</span>
               </button>
+              {expanded.has(index) ? (
+                editingIndex === index ? (
+                  <div className={css.entryEdit}>
+                    <input className={css.headingInput} value={editHeading} placeholder={LABELS['notes.headingPlaceholder']}
+                      onChange={e => { setEditHeading(e.target.value) }} />
+                    <textarea className={css.entryTextarea} value={editText} rows={Math.min(12, Math.max(3, editText.split('\n').length))}
+                      onChange={e => { setEditText(e.target.value) }} />
+                    <div className={css.entryActions}>
+                      <button type="button" className={css.actionSave} onClick={commitEdit}>{t('notes.save')}</button>
+                      <button type="button" className={css.actionCancel} onClick={() => { setEditingIndex(null) }}>{t('notes.cancel')}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={css.entryBody}>
+                    <pre className={css.entryPre}>{entry.body}</pre>
+                    <div className={css.entryActions}>
+                      <button type="button" className={css.actionEdit} onClick={() => { startEdit(index) }}>{t('notes.edit')}</button>
+                      <button type="button" className={css.actionDelete} onClick={() => { deleteEntry(index) }}>{t('notes.delete')}</button>
+                    </div>
+                  </div>
+                )
+              ) : null}
             </div>
-          </>
-        )}
+          ))}
+          {adding ? (
+            <div className={css.entryCard}>
+              <div className={css.entryEdit}>
+                <input className={css.headingInput} value={newHeading} placeholder={LABELS['notes.headingPlaceholder']}
+                  onChange={e => { setNewHeading(e.target.value) }} />
+                <textarea className={css.entryTextarea} value={newText} rows={4} placeholder={LABELS['notes.entryPlaceholder']}
+                  onChange={e => { setNewText(e.target.value) }} />
+                <div className={css.entryActions}>
+                  <button type="button" className={css.actionSave} onClick={addEntry}>{t('notes.save')}</button>
+                  <button type="button" className={css.actionCancel} onClick={() => { setAdding(false) }}>{t('notes.cancel')}</button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className={css.addButton} onClick={() => { setAdding(true) }}>
+              {t('notes.addEntry')}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

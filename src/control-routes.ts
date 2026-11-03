@@ -365,12 +365,29 @@ export function registerControlRoutes(ctx: Context, reviewer: AutoApproveReviewe
       const url = new URL(request.url ?? '/', 'http://local')
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const scope = url.searchParams.get('scope') === 'project' ? 'project' : 'session'
-      const cwd = url.searchParams.get('cwd') ?? ''
       if (sessionId === '') { json(response, 400, { error: 'sessionId is required' }); return }
-      if (scope === 'project' && cwd === '') { json(response, 400, { error: 'cwd is required for project scope' }); return }
 
       const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
       const federatedRoot = join(dshHome, 'federated-harness')
+
+      // Resolve the workspace cwd: the query param wins, else the handoff
+      // envelope in the session's directory names it (the client cannot
+      // know it without a workspace service).
+      let cwd = url.searchParams.get('cwd') ?? ''
+      if (scope === 'project' && cwd === '') {
+        try {
+          const envelopePath = join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'dsh.handoff.v2.json')
+          const envelope = JSON.parse(await readFile(envelopePath, 'utf8')) as { cwd?: unknown }
+          if (typeof envelope.cwd === 'string' && envelope.cwd !== '') cwd = envelope.cwd
+        } catch {
+          // No envelope yet; the session has not run a federated turn.
+        }
+      }
+      if (scope === 'project' && cwd === '') {
+        json(response, 200, { content: '', updatedAt: null, scope, note: 'no workspace resolved yet — run a turn first' })
+        return
+      }
+
       const filePath = scope === 'project'
         ? join(federatedRoot, 'projects', encodeURIComponent(cwd), 'notes.md')
         : join(federatedRoot, 'sessions', encodeURIComponent(sessionId), 'notes.md')
