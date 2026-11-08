@@ -19,6 +19,23 @@ function json(value: unknown): string {
   }
 }
 
+/**
+ * Rendering of a call's arguments as the transcript stores them. A
+ * `tool/call` row is one line of a JSONL log, and the projector writes call
+ * arguments with `JSON.stringify`, so this is the same rendering — a pretty
+ * one would differ from the row and make the stored log unreadable.
+ * @param value - the call's arguments as the DSH tool sees them.
+ * @returns the compact JSON text the session log carries.
+ */
+function compactJson(value: unknown): string {
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value) ?? 'null'
+  } catch {
+    return String(value)
+  }
+}
+
 function contentText(value: unknown): string {
   if (typeof value === 'string') return value
   if (!Array.isArray(value)) return json(value)
@@ -255,10 +272,21 @@ export class ClaudeMessageMapper {
         && typeof block.id === 'string'
         && typeof block.name === 'string') {
         const callId = ToolCallId(`claude:${block.id}`)
-        blocks.push({ type: 'tool-call', id: callId, name: block.name, arguments: json(block.input ?? {}) })
+        // One mapping produces both halves of this call. The session format
+        // pairs a `tool/call` row with the advertisement it continues and
+        // rejects the log when the two spellings differ, so the message block
+        // and the tool event cannot each render the call their own way: the
+        // DSH-shaped name and arguments below are the ones the card and the row
+        // are built from.
+        const display = dshToolCall(block.name, block.input ?? {})
+        blocks.push({
+          type: 'tool-call',
+          id: callId,
+          name: display.name,
+          arguments: compactJson(display.arguments),
+        })
         if (!this.startedTools.has(block.id)) {
           this.startedTools.add(block.id)
-          const display = dshToolCall(block.name, block.input ?? {})
           toolStarts.push({
             type: 'tool-started',
             id: block.id,

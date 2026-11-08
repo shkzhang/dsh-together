@@ -176,6 +176,16 @@ export class DshTurnProjector {
   private stepModel: string | undefined
   private stepUsage: HarnessAssistantEvent['usage']
   private readonly representedCalls = new Set<string>()
+  /**
+   * Name and argument text of every call an assistant message already
+   * advertised, keyed by call id. The `tool/call` row repeats them verbatim:
+   * the session format pairs a call row with the advertisement it continues,
+   * and a product that reports the call twice (its own assistant item, then
+   * its tool event) may render the two differently — a native name in the
+   * message and a DSH display name in the event. Writing both spellings is
+   * what makes a stored log unreadable, so the advertisement wins.
+   */
+  private readonly advertisedCalls = new Map<string, { readonly name: string; readonly arguments: string }>()
   private readonly tools = new Map<string, ToolTrace>()
   /**
    * Native calls whose result already reached the transcript. Two sources
@@ -664,6 +674,11 @@ export class DshTurnProjector {
     for (const block of content) {
       if (block.type !== 'tool-call') continue
       const id = String(block.id)
+      // The advertisement is what a later call row has to repeat; the first one
+      // for an id is the one the message surface carries.
+      if (!this.advertisedCalls.has(id)) {
+        this.advertisedCalls.set(id, { name: block.name, arguments: block.arguments })
+      }
       if (this.representedCalls.has(id)) continue
       this.representedCalls.add(id)
     }
@@ -730,10 +745,15 @@ export class DshTurnProjector {
     if (this.settledCalls.has(event.id)) return
     this.openStep()
     const callId = this.callIdFor(event.id)
-    const argumentsText = json(event.arguments)
+    // An assistant message that already advertised this call owns its name and
+    // argument text; the row continues that advertisement, and repeating a
+    // second rendering of the same call is what the format rejects on reload.
+    const advertised = this.advertisedCalls.get(String(callId))
+    const name = advertised?.name ?? event.name
+    const argumentsText = advertised?.arguments ?? json(event.arguments)
     if (!this.representedCalls.has(String(callId))) {
       this.representedCalls.add(String(callId))
-      this.unflushed.push({ type: 'tool-call', id: callId, name: event.name, arguments: argumentsText })
+      this.unflushed.push({ type: 'tool-call', id: callId, name, arguments: argumentsText })
     }
     this.stepNativeId ??= `synthetic-tool-${event.id}`
     this.publishStep()
@@ -741,18 +761,18 @@ export class DshTurnProjector {
       turn: this.turn,
       step: this.step,
       callId,
-      name: event.name,
+      name,
       arguments: argumentsText,
     })
     this.lastNativeItemId = event.id
     this.tools.set(event.id, {
       callId,
-      name: event.name,
+      name,
       arguments: argumentsText,
       callSeq: call.seq,
       openedAt: Date.now(),
     })
-    this.options.sidechain?.opened(event.id, event.name, argumentsText)
+    this.options.sidechain?.opened(event.id, name, argumentsText)
   }
 
   private toolCompleted(event: HarnessToolCompletedEvent): void {

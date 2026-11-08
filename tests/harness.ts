@@ -16,6 +16,9 @@ export function testSession(cwd: string, value = 'federated-test'): SessionType 
     createdAt: 1,
     cwd,
     isSeeded: false,
+    // The v4 header requires it; a Session the storage reader can reopen needs
+    // the same fields a real one carries.
+    delegationDepth: 0,
   })
 }
 

@@ -174,10 +174,12 @@ describe('ClaudeMessageMapper', () => {
           { type: 'reasoning', text: 'Inspect the repository.' },
           { type: 'text', text: 'I will inspect it.' },
           {
+            // 广告块与 tool-started 必须同源：session 格式要求 tool/call 行逐字
+            // 复制它继续的那条广告，两份不同拼写会让日志无法重放。
             type: 'tool-call',
             id: 'claude:tool-1',
-            name: 'Read',
-            arguments: '{\n  "file_path": "/workspace/a.ts"\n}',
+            name: 'read',
+            arguments: '{"file_path":"/workspace/a.ts"}',
           },
         ],
         model: 'claude-test-2',

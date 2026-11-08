@@ -33,7 +33,8 @@
     ".agents/notes/**/*.md",
     ".agents/notes/**/*.yaml",
     "LICENSE",
-    "scripts/check-session-replay.mjs"
+    "scripts/check-session-replay.mjs",
+    "scripts/repair-advertised-calls.mjs"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -41,7 +42,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build",
-    "test:session-replay": "node --expose-internals scripts/check-session-replay.mjs"
+    "test:session-replay": "node --expose-internals scripts/check-session-replay.mjs",
+    "repair:advertised-calls": "node scripts/repair-advertised-calls.mjs"
   },
   "dsh": {
     "bundle": {

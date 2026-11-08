@@ -236,7 +236,7 @@ ZCode drives the `app-server --stdio` process the installed desktop app itself r
 
 ### Projection and process lifetime
 
-The projector emits standard model-history and tool lifecycle events. Native ids become `codex:<native-id>` or `claude:<native-id>` tool-call ids, and each `tool/result` references its exact `tool/call`. One Step publishes exactly one assistant message: narration a product reports as its own item merges with the tool calls that follow it in that Step, which is the shape DSH's own loop produces and what its chat surface keeps. Assistant messages contain compact DSH stream records and provider replay metadata. Teardown closes the product protocol, requests managed termination, waits for the process range to exit, and drains the provider handle.
+The projector emits standard model-history and tool lifecycle events. Native ids become `codex:<native-id>` or `claude:<native-id>` tool-call ids, and each `tool/result` references its exact `tool/call`. One Step publishes exactly one assistant message: narration a product reports as its own item merges with the tool calls that follow it in that Step, which is the shape DSH's own loop produces and what its chat surface keeps. Assistant messages contain compact DSH stream records and provider replay metadata. A `tool/call` row repeats the name and argument text of the `tool-call` block that advertised it verbatim — the Session format pairs the two and refuses to load a log where they differ — so a product that reports one call twice is rendered once, by the DSH tool mapping, and the row carries that single rendering. Teardown closes the product protocol, requests managed termination, waits for the process range to exit, and drains the provider handle.
 
 </details>
 

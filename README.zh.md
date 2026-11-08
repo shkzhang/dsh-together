@@ -235,7 +235,7 @@ ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：�
 
 ### 投影与进程生命周期
 
-Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>`、`claude:<native-id>` 或 `zcode:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，这正是 DSH 自身循环产生的形态，也是其聊天界面保留的形态。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
+Projector 会发出标准模型历史事件与工具生命周期事件。原生 id 会转为 `codex:<native-id>`、`claude:<native-id>` 或 `zcode:<native-id>` 工具调用 id，而且每个 `tool/result` 都引用其准确的 `tool/call`。一个 step 只发布一条 assistant 消息：产品作为独立 item 报告的旁白会与同一 step 中随后的工具调用合并，这正是 DSH 自身循环产生的形态，也是其聊天界面保留的形态。Assistant 消息包含紧凑 DSH stream 记录和提供方 replay 元数据。`tool/call` 行逐字复制广播它的 `tool-call` 块的名字与参数文本——Session 格式把这两者配对，一旦拼写不同整份日志就拒绝加载——因此同一调用被产品上报两次时也只按 DSH 工具映射渲染一次，行携带这一份渲染。清理会关闭产品协议、请求受管终止、等待进程范围退出，并排空提供方句柄。
 
 </details>
 

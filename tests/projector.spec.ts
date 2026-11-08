@@ -6,9 +6,28 @@ import {
   expandAssistantStream,
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
+import { sessionFormatCatalog as catalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
+
+/**
+ * Reopen the finished Session through the shipped storage reader: encode its
+ * header and rows exactly as the JSONL log stores them, then restore.
+ *
+ * This is the check a person's history load performs, so a projection that
+ * produces rows the current format rejects fails here instead of in the GUI on
+ * the next restart.
+ * @param session - the projected Session to encode and restore.
+ * @returns the restored Session.
+ */
+function reopen(session: Session): Session {
+  const rows = [catalog.encodeCurrentHeader(session.header, session.inheritedEventCount), ...session.snapshotEvents()]
+  const restore = catalog.createRestore(rows[0], { recovery: 'strict', validation: 'current' })
+  for (const row of rows.slice(1)) restore.decodeRow(row)
+  const artifact = restore.finish()
+  return Session.fromRestore(SessionId(artifact.header.id), artifact.events, artifact.header, artifact.inheritedEventCount, 'detached')
+}
 
 function user(text: string) {
   return createUserMessage({
@@ -514,6 +533,56 @@ describe('DshTurnProjector', () => {
 
     expect(() => projector.finish()).toThrow('without an assistant response')
     projector.fail(new Error('invalid native result'))
+  })
+
+  it('writes the advertised call verbatim when the tool event renders it differently', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-advertisement-wins')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'claude:native')
+
+    projector.begin([user('check the working tree')])
+    // A product reports one call twice: its assistant item carries the native
+    // name and pretty-printed input, its tool event carries the DSH display
+    // name and the normalized arguments. The row has to repeat the message it
+    // continues, or the stored log cannot be read back.
+    projector.accept({
+      type: 'assistant',
+      id: 'native-1',
+      phase: 'commentary',
+      content: [{
+        type: 'tool-call',
+        id: ToolCallId('claude:call_1'),
+        name: 'bash',
+        arguments: '{"command":"git status"}',
+      }],
+    })
+    projector.accept({
+      type: 'tool-started',
+      id: 'call_1',
+      name: 'bash',
+      arguments: { command: 'git', description: 'Show the working tree' },
+    })
+    projector.accept({ type: 'tool-completed', id: 'call_1', output: 'clean', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'native-2',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Clean.' }],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const call = session.snapshotEvents().find(event => event.type === 'tool/call')
+    expect(call?.type === 'tool/call' ? call.data : undefined).toMatchObject({
+      name: 'bash',
+      arguments: '{"command":"git status"}',
+    })
+    // The history load runs the strict current-format validation; a row that
+    // disagrees with its advertisement throws there.
+    const restored = reopen(session)
+    expect(restored.deriveMessages().map(message => message.role)).toEqual([
+      'user', 'assistant', 'tool', 'assistant',
+    ])
   })
 })
 
