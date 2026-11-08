@@ -134,7 +134,7 @@ describe('live-feedback fixes', () => {
     session.append('turn/start', { turn: 1 })
     session.append('user/message', input('earlier'), { surfaceOp: 'append' })
     const { decision } = await runPreStep(ctx, session, input('switch to codex'))
-    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(decision).toEqual({ kind: 'reject' })
     expect(requests[0]?.handoffPath).toBeDefined()
     expect(requests[0]?.handoffPath).toContain(join(root, 'federated-harness', 'sessions'))
     expect(existsSync(join(workspace, '.dsh'))).toBe(false)

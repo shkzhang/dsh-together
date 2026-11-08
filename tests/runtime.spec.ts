@@ -339,7 +339,7 @@ describe('FederatedHarnessRuntime', () => {
       signal: new AbortController().signal,
     }, next)
 
-    expect(decision).toEqual({ kind: 'enter', messages: [] })
+    expect(decision).toEqual({ kind: 'reject' })
     expect(next).toHaveBeenCalledOnce()
     expect(provider.runTurn).toHaveBeenCalledOnce()
     expect(handoff).toMatchObject({
@@ -715,10 +715,9 @@ describe('FederatedHarnessRuntime', () => {
   })
 
   it('registers its pre-step listener as the outermost waterfall step', async () => {
-    // The external leg's empty `enter` must be the waterfall's final decision:
-    // a base listener that repopulates messages afterwards would defeat the
-    // loop's "step 0 with no messages ends the turn" gate and run a native
-    // model step with the DSH default model after the leg.
+    // Prepend at boot keeps base listeners composing inside `next()` so their
+    // appends ride the leg prompt. The leg's `reject` ending needs no position
+    // to stay sound — this registration is ordering hygiene, not the guard.
     const root = await workspace()
     const ctx = new Context()
     contexts.push(ctx)
@@ -743,12 +742,14 @@ describe('FederatedHarnessRuntime', () => {
     expect(preStepOptions).toEqual([{ prepend: true }])
   })
 
-  it('recaptures the outermost pre-step slot after a loader churn re-registers a prepend appender', async () => {
+  it('ends a finished leg as a reject that no prepend appender can repopulate', async () => {
     // session-384ab218, 2026-10-28: a base fiber re-init registered time-context
     // AFTER this plugin, putting its interval append in front; it repopulated a
     // finished leg's empty enter and the loop restarted native step numbering
-    // at 1 on a turn whose steps 1..34 the projector already owned. The
-    // re-arm on loader/volatile-update must put this listener back outside.
+    // at 1 on a turn whose steps 1..34 the projector already owned. Cordis
+    // 4.1.0 records every hook under the root context, so detecting the outer
+    // listener by ctx identity no longer works (session-bb8b8cb2, 2026-11-08)
+    // — the ending itself must be repopulation-proof instead.
     const ctx = await mount()
     ctx.federatedHarness.register({
       info: info(),
@@ -783,17 +784,16 @@ describe('FederatedHarnessRuntime', () => {
       signal: new AbortController().signal,
     }, async () => ({ kind: 'enter' as const, messages: [message] }))
 
-    // A later prepend registration lands in front: it would repopulate the
-    // finished leg's empty enter, so the leg ends as a tamper-proof reject
-    // instead — the log stays sound.
+    // A later prepend registration lands in front, exactly as the loader churn
+    // produced: the reject ending passes through it untouched, so the loop can
+    // never open a native step over the projector's numbering.
     const hostile = ctx.on('agent/pre-step', appender as never, { prepend: true })
     const guarded = await runTurn() as { kind: string; messages?: unknown[] }
     expect(guarded.kind).toBe('reject')
 
-    // The guard re-arms the listener to the head, so the next turn's empty
-    // enter survives even without the hostile listener going away.
-    const rearmed = await runTurn() as { kind: string; messages: unknown[] }
-    expect(rearmed).toEqual({ kind: 'enter', messages: [] })
+    // The reject is positional, not armed: it holds on the next turn too.
+    const again = await runTurn() as { kind: string; messages?: unknown[] }
+    expect(again.kind).toBe('reject')
     hostile()
   })
 })

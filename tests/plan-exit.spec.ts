@@ -79,7 +79,7 @@ async function runPlanTurn(ctx: Context, root: string, key: string, id: 'claude'
   const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
     agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
   }, async () => ({ kind: 'enter' as const, messages: [message] }))
-  expect(decision).toEqual({ kind: 'enter', messages: [] })
+  expect(decision).toEqual({ kind: 'reject' })
   return { session, agent }
 }
 

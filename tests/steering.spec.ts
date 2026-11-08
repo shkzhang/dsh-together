@@ -218,7 +218,7 @@ describe('mid-turn steering', () => {
     await registered.promise
     steer(input('also update the docs'))
 
-    await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
+    await expect(running).resolves.toEqual({ kind: 'reject' })
     // The product took the message, so its claim splice removed it from the
     // inbox…
     expect(agent.inbox.nextStep).toEqual([])
@@ -286,7 +286,7 @@ describe('mid-turn steering', () => {
     const guidance = input('also update the docs')
     steer(guidance)
 
-    await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
+    await expect(running).resolves.toEqual({ kind: 'reject' })
     await vi.waitFor(() => { expect(agent.inbox.nextStep).toEqual([guidance]) })
     expect(session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [textOf(event.data)] : [])).toEqual(['start the refactor'])
@@ -316,7 +316,7 @@ describe('mid-turn steering', () => {
     const guidance = input('also update the docs')
     steer(guidance)
 
-    await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
+    await expect(running).resolves.toEqual({ kind: 'reject' })
     expect(agent.inbox.nextStep).toEqual([guidance])
     expect(session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [textOf(event.data)] : [])).toEqual(['start the refactor'])
@@ -361,7 +361,7 @@ describe('mid-turn steering', () => {
     steer(input('first mid-turn note'))
     steer(input('second mid-turn note'))
 
-    await expect(running).resolves.toEqual({ kind: 'enter', messages: [] })
+    await expect(running).resolves.toEqual({ kind: 'reject' })
     expect(agent.inbox.nextStep).toEqual([])
     const events = session.snapshotEvents()
     const rowIndex = (text: string): number =>

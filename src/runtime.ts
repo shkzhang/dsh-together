@@ -380,21 +380,19 @@ export class FederatedHarnessRuntime extends Service {
       undefined,
       config.seedSelection,
     )
-        // Prepend makes this the outermost pre-step listener, so the empty `enter`
-    // an external leg returns is the waterfall's final decision. Base listeners
-    // (plan-mode narration, hook contexts) still compose inside `next()` —
-    // their appends ride the leg prompt and its logged rows — but none of them
-    // can repopulate the emptied decision afterwards, which would defeat the
-    // loop's "step 0 with no messages ends the turn" gate and run a native
-    // model step (with the DSH default model) after the external leg.
+        // Prepend makes this the outermost pre-step listener among those
+    // registered at boot, but ordering is not a soundness guarantee anymore:
+    // a fiber that re-inits after this plugin loaded re-registers itself in
+    // FRONT (observed with time-context after a mid-leg plugin-manager
+    // operation), and Cordis 4.1.0's hook registry records every hook under
+    // the root context, so the old "detect outer listeners by ctx identity"
+    // guard can no longer see anyone. The leg therefore ends its turn with
+    // `reject`: pre-step listeners pass a reject through untouched (an empty
+    // `enter` is what time-context repopulates), and the loop ends the turn
+    // without opening a native step, whose numbering from 1 over the
+    // projector's steps corrupted the stored log (session-bb8b8cb2,
+    // 2026-11-08, repaired by renumbering).
     this.rearmPreStepListener()
-    // Prepend order among prepend listeners is registration order, and a fiber
-    // that re-inits after this plugin loaded re-registers itself in FRONT —
-    // observed with time-context, whose interval append repopulated a finished
-    // leg's empty enter and restarted the turn's native step numbering at 1
-    // (session-384ab218, 2026-10-28 00:30:56). Re-arming on every loader churn
-    // puts this listener back outside everything re-registered earlier.
-    ctx.on('loader/volatile-update', () => this.rearmPreStepListener())
     // 会话创建即应用记住的权限预设：选择器在首条消息之前就显示记住的值。
     ctx.on('session/created', (session) => { this.applyRememberedPermission(session) }, { global: true })
     // 原生计划状态（/plan、计划评审退出）与 Harness 座位是同一个协作模式的
@@ -814,42 +812,18 @@ export class FederatedHarnessRuntime extends Service {
   private preStepDisposer: (() => void) | undefined
 
   /**
-   * (Re-)register the pre-step listener at the head of the chain. Prepend
-   * order is registration order, so any later prepend registration — a base
-   * fiber re-initing under loader churn — lands in front and can repopulate
-   * the empty enter a finished leg returns; re-arming restores this listener
-   * to the outermost slot.
+   * Register the pre-step listener at the head of the chain. Prepend order is
+   * registration order, so base fibers that boot after this plugin compose
+   * inside `next()`; their appends ride the leg prompt and its logged rows.
+   * The leg's ending no longer depends on this position: a settled leg ends
+   * its turn with `reject`, which every pre-step listener passes through
+   * unchanged.
    */
   private rearmPreStepListener(): void {
     this.preStepDisposer?.()
     const listener = (payload: PreStepPayload, next: () => Promise<PreStepDecision>) =>
       this.preStep(payload, next)
     this.preStepDisposer = this.ctx.on('agent/pre-step', listener, { prepend: true })
-  }
-
-  /**
-   * Context names of the pre-step listeners registered in front of this
-   * runtime's own (identified by its registering context, since the stored
-   * callback may be wrapped). One of them receives the empty enter a finished
-   * leg returns and can repopulate it (time-context's interval append did),
-   * which makes the loop open a native step numbered from 1 and corrupts the
-   * turn's stored step numbering — so their presence downgrades the ending.
-   * @returns the outer listeners' labels, possibly none.
-   */
-  private outerPreStepListeners(): readonly string[] {
-    const hooks = (this.ctx.events as unknown as {
-      _hooks?: Record<string, readonly { readonly ctx?: Context }[]>
-    })._hooks?.['agent/pre-step'] ?? []
-    const names: string[] = []
-    for (const hook of hooks) {
-      if (hook.ctx === this.ctx) break
-      // A Cordis Context is a Proxy that throws "cannot get property without
-      // inject" on any non-injected property — reading `.name` here was the
-      // source of the "本轮运行失败" turn-end error. The label is diagnostic
-      // only; a stable tag that cannot throw serves the warning just as well.
-      names.push(`listener@${String(hooks.indexOf(hook))}`)
-    }
-    return names
   }
 
   private async preStep(
@@ -1363,24 +1337,18 @@ export class FederatedHarnessRuntime extends Service {
         })()
       }
       this.ctx.logger.info(
-        'federated-harness: external leg finished for session %s turn %s; returning the empty enter decision',
+        'federated-harness: external leg finished for session %s turn %s; ending the turn as rejected',
         String(payload.agent.session.id), String(payload.turn),
       )
-      // An outer pre-step listener can repopulate the emptied decision — the
-      // loop then opens a native step numbered from 1 over the projector's
-      // steps and the stored turn corrupts. `reject` passes outer listeners
-      // through unchanged, so when any sit in front, end the turn with it,
-      // re-arm to the head, and name them; the next turn runs in order.
-      const outer = this.outerPreStepListeners()
-      if (outer.length > 0) {
-        this.ctx.logger.warn(
-          'federated-harness: pre-step listeners [%s] sit in front of the federated one; ending the external turn as rejected to keep the log sound',
-          outer.join(', '),
-        )
-        this.rearmPreStepListener()
-        return { kind: 'reject' }
-      }
-      return { kind: 'enter', messages: [] }
+      // End with `reject` unconditionally: the empty `enter` this returned
+      // before is repopulated by any pre-step listener that re-registered in
+      // front (time-context after a mid-leg plugin reload), and the loop then
+      // opens a native step numbered from 1 over the projector's steps,
+      // corrupting the stored turn. A reject passes every pre-step listener
+      // through unchanged whatever the ordering, and the loop ends the turn
+      // the same way it ends the empty-enter one — no native model step, the
+      // queue-continuation wake above still carries queued messages.
+      return { kind: 'reject' }
     } catch (error: unknown) {
       try {
         projector.fail(error)
