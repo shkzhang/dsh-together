@@ -329,6 +329,31 @@ export function applySessionEvent(
   }
 }
 
+/**
+ * One ask's answer, with the instant it settled. The app server re-sends every
+ * unanswered interaction — first after one second, then backing off by doubling
+ * to a ten-second cap — and a re-send already on the wire can land after the
+ * answer went out, so the settled answer has to stay readable for a while.
+ */
+interface AskedAnswer<T> {
+  readonly answer: Promise<T>
+  /** Wall-clock instant {@link answer} settled; absent while it is still open. */
+  settledAt?: number
+}
+
+/** How long a settled answer keeps replying to re-sends that were already in flight. */
+const SETTLED_ANSWER_REUSE_MS = 30_000
+
+/**
+ * @param error - a rejection from the answerer chain.
+ * @returns whether the person answering the ask walked away from it, which the
+ * product expresses as its own `cancel` result rather than a failure.
+ */
+function userWithdrew(error: unknown): boolean {
+  const code = record(error)?.code
+  return code === 'ASK_CANCELLED' || code === 'ASK_ABORTED'
+}
+
 /** App-server client over one managed subprocess. One client serves many
  * sessions; each DSH turn addresses its own `sessionId` through it.
  */
@@ -339,12 +364,24 @@ export class ZcodeAppServerClient {
     reject: (error: ZcodeAppServerError) => void
   }>()
   /**
-   * Permission decisions still being answered, keyed by the call they govern.
-   * The app server re-sends an ask after roughly one second of silence, so a
-   * slow decision would otherwise answer twice — and the duplicate answer walks
-   * the approval chain a second time.
+   * Permission decisions on their way (or just settled), keyed by the
+   * interaction's request id. A re-send of the same ask answers with this
+   * decision instead of walking the approval chain a second time.
    */
-  private readonly answeringPermissions = new Map<string, Promise<ZcodePermissionDecision>>()
+  private readonly permissionAsks = new Map<string, AskedAnswer<ZcodePermissionDecision>>()
+  /**
+   * Permission decisions still being answered, keyed by the call they govern:
+   * the product can ask about one call again under a fresh request id while the
+   * first ask is open, and both frames are one decision. The entry ends with
+   * the decision, so a later ask for that call is its own decision again.
+   */
+  private readonly openPermissionCalls = new Map<string, Promise<ZcodePermissionDecision>>()
+  /**
+   * User-input answers on their way (or just settled), keyed by the
+   * interaction's request id. A re-send of the same ask replies with this
+   * answer instead of opening a second question.
+   */
+  private readonly userInputAsks = new Map<string, AskedAnswer<ZcodeUserInputAnswer | undefined>>()
   private buffer = ''
   private closed = false
   private readonly dead: Promise<never>
@@ -458,16 +495,78 @@ export class ZcodeAppServerClient {
     // computer-use operation events carry no turn fact this client needs.
   }
 
-  /** Answer one ask, folding a re-ask for the same call into the decision already on its way. */
+  /**
+   * Fold one ask into the answer already on its way — or into the answer that
+   * settled moments ago, when the re-send was already on the wire. Without the
+   * fold every re-send reaches the answerer as a fresh ask: approvals stack up
+   * one prompt per second, and a question opened twice replaces the visible one
+   * (losing the draft) and outlives the answer the user gave.
+   * @param asks - the ask kind's settled and in-flight answers.
+   * @param key - stable interaction identity across re-sends.
+   * @param start - starts the answer when no reusable one exists.
+   * @returns the answer every frame of this interaction replies with.
+   */
+  private foldAsk<T>(
+    asks: Map<string, AskedAnswer<T>>,
+    key: string,
+    start: () => Promise<T>,
+  ): Promise<T> {
+    const previous = asks.get(key)
+    if (previous !== undefined) {
+      if (previous.settledAt === undefined || Date.now() - previous.settledAt < SETTLED_ANSWER_REUSE_MS) {
+        return previous.answer
+      }
+      asks.delete(key)
+    }
+    // The map only holds asks whose re-sends can still arrive; anything older
+    // is a settled ask nothing will ask again.
+    const staleBefore = Date.now() - SETTLED_ANSWER_REUSE_MS
+    for (const [other, answer] of asks) {
+      if (answer.settledAt !== undefined && answer.settledAt < staleBefore) asks.delete(other)
+    }
+    // `start` runs inside an async arrow so a synchronous throw still becomes
+    // the folded answer instead of escaping before the entry exists.
+    const entry: AskedAnswer<T> = { answer: (async () => await start())() }
+    const settle = (): void => { entry.settledAt = Date.now() }
+    void entry.answer.then(settle, settle)
+    asks.set(key, entry)
+    return entry.answer
+  }
+
+  /**
+   * Answer one permission ask, folding every frame of the same interaction into
+   * the decision already on its way — or into the decision that settled moments
+   * ago, when the re-send was already on the wire.
+   * @param request - the ask one server frame carried.
+   * @returns the decision that frame replies with.
+   */
   private permissionDecision(request: ZcodePermissionRequest): Promise<ZcodePermissionDecision> {
-    const key = request.toolCallId ?? request.requestId
-    const inFlight = this.answeringPermissions.get(key)
-    if (inFlight !== undefined) return inFlight
-    const decision = this.events.onPermission(request).finally(() => {
-      this.answeringPermissions.delete(key)
-    })
-    this.answeringPermissions.set(key, decision)
+    const open = request.toolCallId === undefined
+      ? undefined
+      : this.openPermissionCalls.get(request.toolCallId)
+    if (open !== undefined) return open
+    const decision = this.foldAsk(
+      this.permissionAsks,
+      request.requestId,
+      async () => await this.events.onPermission(request),
+    )
+    const callId = request.toolCallId
+    if (callId !== undefined) {
+      this.openPermissionCalls.set(callId, decision)
+      const release = (): void => {
+        if (this.openPermissionCalls.get(callId) === decision) this.openPermissionCalls.delete(callId)
+      }
+      void decision.then(release, release)
+    }
     return decision
+  }
+
+  /** Answer one user-input ask, folding a re-send of the same request into the answer already on its way. */
+  private userInputAnswer(
+    key: string,
+    request: ZcodeUserInputRequest,
+  ): Promise<ZcodeUserInputAnswer | undefined> {
+    return this.foldAsk(this.userInputAsks, key, async () => await this.events.onUserInput(request))
   }
 
   private async answerServerRequest(
@@ -540,15 +639,30 @@ export class ZcodeAppServerClient {
             : []
         const header = first?.header ?? text(entry.header)
         const interaction = text(record(entry.schema)?.interaction)
-        const answer = await this.events.onUserInput({
-          requestId: text(entry.requestId) ?? 'unknown',
+        const requestId = text(entry.requestId)
+        const request: ZcodeUserInputRequest = {
+          requestId: requestId ?? 'unknown',
           sessionId: text(entry.sessionId) ?? 'unknown',
           question,
           ...(header === undefined ? {} : { header }),
           ...(rawOptions.length === 0 ? {} : { options: [...rawOptions] }),
           ...(questions.length === 0 ? {} : { questions }),
           ...(interaction === undefined ? {} : { interaction }),
-        })
+        }
+        // A re-send repeats the request id; a frame without one cannot be
+        // matched against anything, so it asks directly.
+        let answer: ZcodeUserInputAnswer | undefined
+        try {
+          answer = requestId === undefined
+            ? await this.events.onUserInput(request)
+            : await this.userInputAnswer(requestId, request)
+        } catch (error: unknown) {
+          // Closing the question withdraws the ask; the product's own `cancel`
+          // result settles it cleanly, where an error reply fails the ask tool
+          // and the model starts another one.
+          if (!userWithdrew(error)) throw error
+          answer = { action: 'cancel' }
+        }
         if (answer === undefined) reply({ error: { code: -32001, message: 'no answer available' } })
         else reply({ result: { ...answer } })
         return

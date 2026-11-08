@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   git hash-object <note>.md <note>.zh.md
+2026-11-08-federated-zcode-ask-reannounce-folding.md: 6ebad31b511da554b005cae8562eb375f8ed1544
+2026-11-08-federated-zcode-ask-reannounce-folding.zh.md: aacfd01e50b9dee3f805d8be474e8c8d68ccb6f5

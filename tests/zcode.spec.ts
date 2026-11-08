@@ -19,7 +19,7 @@ import {
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, writeZcodeWorkspaceMcp, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
-import { applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
+import { ZcodeAppServerClient, applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
 import type { SubprocessHandle, SubprocessSpawnSpec, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
@@ -314,7 +314,7 @@ function scriptedAppServer(script: {
   /** Accept session/send, stream one delta, then exit: a mid-leg death with no turn event. */
   readonly crashMidLeg?: string
   /** Send one `interaction/requestUserInput` (plan approval or a generic ask) before completing. */
-  readonly userInput?: { readonly planApproval?: boolean }
+  readonly userInput?: { readonly planApproval?: boolean; readonly duplicate?: boolean }
   /** Never answer session/stop: the stop watchdog must settle the turn. */
   readonly silentStop?: boolean
   /** The first session/send completes cancelled (a steering stop); later ones succeed. */
@@ -452,25 +452,26 @@ function scriptedAppServer(script: {
               },
             })
           } else {
-            send({
-              id: 'ask-generic',
-              method: 'interaction/requestUserInput',
-              params: {
-                sessionId: session,
-                requestId: 'req_ask',
-                toolCallId: 'call_ask',
-                toolName: 'AskUserQuestion',
-                turnId: 'turn_1',
-                prompt: '',
-                input: { questions: [{ question: 'Which?', header: 'Pick' }] },
-                questions: [{
-                  header: 'Pick',
-                  question: 'Which?',
-                  options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }],
-                }],
-                schema: { toolName: 'AskUserQuestion' },
-              },
-            })
+            const params = {
+              sessionId: session,
+              requestId: 'req_ask',
+              toolCallId: 'call_ask',
+              toolName: 'AskUserQuestion',
+              turnId: 'turn_1',
+              prompt: '',
+              input: { questions: [{ question: 'Which?', header: 'Pick' }] },
+              questions: [{
+                header: 'Pick',
+                question: 'Which?',
+                options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }],
+              }],
+              schema: { toolName: 'AskUserQuestion' },
+            }
+            send({ id: 'ask-generic', method: 'interaction/requestUserInput', params })
+            // 真实 app server 在无应答时按 1s、2s、4s… 重发同一 params，帧 id 换新。
+            if (script.userInput.duplicate === true) {
+              send({ id: 'ask-generic-2', method: 'interaction/requestUserInput', params })
+            }
           }
         }
         if (script.liveTools === true) {
@@ -655,6 +656,64 @@ async function timelineFixture(dbPath: string, sessionId: string): Promise<void>
 }
 
 
+describe('ZcodeAppServerClient ask folding', () => {
+  /** @returns one permission ask frame the app server re-sends under a fresh transport id. */
+  function permissionFrame(id: string, requestId: string): Record<string, unknown> {
+    return {
+      id,
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId: 'sess_ask',
+        requestId,
+        toolCallId: 'call_1',
+        toolName: 'Write',
+        input: { file_path: '/w/a' },
+        riskLevel: 'medium',
+        options: [
+          { kind: 'allow_once', optionId: 'allow_once' },
+          { kind: 'deny', optionId: 'deny' },
+        ],
+      },
+    }
+  }
+
+  it('replies to re-sent frames from one decision and to a fresh request id from a new one', async () => {
+    const server = scriptedAppServer({})
+    const asked: string[] = []
+    const events: ZcodeAppServerEvents = {
+      onDelta: () => {},
+      onReasoningDelta: () => {},
+      onToolInputStart: () => {},
+      onToolInputDelta: () => {},
+      onToolCall: () => {},
+      onToolResult: () => {},
+      onPermission: async request => {
+        asked.push(request.requestId)
+        return { decision: asked.length === 1 ? 'allow' : 'deny' }
+      },
+      onUserInput: async () => undefined,
+      onTurnCompleted: () => {},
+      onTurnFailed: () => {},
+    }
+    const client = new ZcodeAppServerClient(server.handle, events)
+    const written = (id: string): Record<string, unknown> | undefined =>
+      server.written().find(frame => frame.id === id)
+    server.push(permissionFrame('server-1', 'perm_one'))
+    await vi.waitFor(() => expect(written('server-1')).toBeDefined())
+    // 同一 requestId 的重发是同一个交互：沿用已给的决定，不再走一次审批链。
+    server.push(permissionFrame('server-2', 'perm_one'))
+    await vi.waitFor(() => expect(written('server-2')).toBeDefined())
+    expect(asked).toEqual(['perm_one'])
+    expect(written('server-2')).toMatchObject({ result: { decision: 'allow' } })
+    // 同一 call 的新 requestId 是一次新决定：不能拿上一次的 allow 顶上。
+    server.push(permissionFrame('server-3', 'perm_two'))
+    await vi.waitFor(() => expect(written('server-3')).toBeDefined())
+    expect(asked).toEqual(['perm_one', 'perm_two'])
+    expect(written('server-3')).toMatchObject({ result: { decision: 'deny' } })
+    client.close()
+  })
+})
+
 describe('ZcodeManagedProvider.runTurn', () => {
   it('steering interrupts the native leg and redirects with the interjection, surviving the stop watchdog', async () => {
     vi.useRealTimers()
@@ -734,6 +793,91 @@ describe('ZcodeManagedProvider.runTurn', () => {
     expect(skipped.written().find(frame => frame.id === 'ask-generic'))
       .toMatchObject({ result: { action: 'decline' } })
     await skippedProvider.dispose()
+  })
+
+  it('folds a re-announced user-input ask into the answer already on its way', async () => {
+    const server = scriptedAppServer({ userInput: { duplicate: true } })
+    const provider = providerWith(server.handle)
+    let asked = 0
+    const result = await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => true,
+        ask: async () => {
+          asked += 1
+          return { selected: ['B'] }
+        },
+      },
+    }))
+    expect(result.status).toBe('completed')
+    // 一次提问、两个帧都按同一个答案回复；修复前每帧都会再问一次。
+    expect(asked).toBe(1)
+    const replies = server.written()
+      .filter(frame => frame.id === 'ask-generic' || frame.id === 'ask-generic-2')
+    expect(replies).toHaveLength(2)
+    for (const reply of replies) {
+      expect(reply).toMatchObject({ result: { action: 'accept', content: { answer: 'b' } } })
+    }
+    await provider.dispose()
+  })
+
+  it('replies to a re-announce that arrives after the answer settled without asking again', async () => {
+    const server = scriptedAppServer({ userInput: {} })
+    const provider = providerWith(server.handle)
+    let asked = 0
+    const result = await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => true,
+        ask: async () => {
+          asked += 1
+          return { selected: ['A'] }
+        },
+      },
+    }))
+    expect(result.status).toBe('completed')
+    // 迟到的重发（已在线上）沿用落定答案，而不是把弹窗再开一次。
+    server.push({
+      id: 'ask-generic-late',
+      method: 'interaction/requestUserInput',
+      params: {
+        sessionId: 'sess_turn_1',
+        requestId: 'req_ask',
+        toolCallId: 'call_ask',
+        toolName: 'AskUserQuestion',
+        turnId: 'turn_1',
+        prompt: '',
+        input: { questions: [{ question: 'Which?', header: 'Pick' }] },
+        questions: [{
+          header: 'Pick',
+          question: 'Which?',
+          options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }],
+        }],
+        schema: { toolName: 'AskUserQuestion' },
+      },
+    })
+    await vi.waitFor(() => expect(server.written()
+      .some(frame => frame.id === 'ask-generic-late')).toBe(true))
+    expect(asked).toBe(1)
+    expect(server.written().find(frame => frame.id === 'ask-generic-late'))
+      .toMatchObject({ result: { action: 'accept', content: { answer: 'a' } } })
+    await provider.dispose()
+  })
+
+  it('answers a closed question with the product own cancel result instead of a failure', async () => {
+    const server = scriptedAppServer({ userInput: {} })
+    const provider = providerWith(server.handle)
+    await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => true,
+        // 用户点「x」：DSH 的提问以 ASK_CANCELLED 拒绝，产品侧应收到它自己的 cancel 结果。
+        ask: async () => await Promise.reject(Object.assign(
+          new Error('the user cancelled ask_user_question'),
+          { name: 'UserQuestionError', code: 'ASK_CANCELLED' },
+        )),
+      },
+    }))
+    expect(server.written().find(frame => frame.id === 'ask-generic'))
+      .toMatchObject({ result: { action: 'cancel' } })
+    await provider.dispose()
   })
 
   it('fails the turn when the app server dies mid-leg instead of hanging it', async () => {
@@ -936,6 +1080,44 @@ describe('ZcodeManagedProvider.runTurn', () => {
     for (const answer of answers) {
       expect(answer).toMatchObject({ result: { decision: 'allow' } })
     }
+    await provider.dispose()
+  })
+
+  it('answers a permission re-send that lands after the decision with that settled decision', async () => {
+    const server = scriptedAppServer({ permission: { allowed: true } })
+    const provider = providerWith(server.handle)
+    let asked = 0
+    await provider.runTurn(turnRequest({
+      interaction: {
+        approve: async () => {
+          asked += 1
+          return true
+        },
+        ask: async () => ({ selected: [] }),
+      },
+    }))
+    expect(asked).toBe(1)
+    // 落定后才到的重发（同一 requestId）沿用已给的决定，不再弹一次授权。
+    server.push({
+      id: 'server-9',
+      method: 'interaction/requestPermission',
+      params: {
+        sessionId: 'sess_turn_1',
+        requestId: 'perm_server-2',
+        toolCallId: 'call_1',
+        toolName: 'Write',
+        input: { file_path: '/w/a' },
+        riskLevel: 'medium',
+        options: [
+          { kind: 'allow_once', optionId: 'allow_once' },
+          { kind: 'deny', optionId: 'deny' },
+        ],
+      },
+    })
+    await vi.waitFor(() => expect(server.written().some(frame => frame.id === 'server-9')).toBe(true))
+    expect(asked).toBe(1)
+    expect(server.written().find(frame => frame.id === 'server-9'))
+      .toMatchObject({ result: { decision: 'allow' } })
     await provider.dispose()
   })
 
