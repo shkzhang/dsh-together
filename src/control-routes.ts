@@ -6,8 +6,8 @@
  * @module dsh-federated-harness/control-routes
  */
 
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ServiceLookup } from './permissions.ts'
 import {
@@ -423,7 +423,10 @@ export function registerNotesRoute(
    * session store is authoritative — its header carries the absolute cwd the
    * session was created with, for native and federated turns alike. The file
    * records are older writers' hints and only trusted when they name this
-   * session; the directory scan is a last resort for sessions that never ran.
+   * session. There is deliberately no directory-wide guess: a workspace that
+   * cannot be named answers "unknown" instead of another workspace's notes,
+   * because showing the wrong project's notes reads as if every project shared
+   * one file.
    */
   const resolveProjectCwd = async (sessionId: string): Promise<{ readonly cwd: string; readonly source: string } | undefined> => {
     const sessions: LiveSessionLookup | undefined = ctx.get('sessions')
@@ -452,24 +455,8 @@ export function registerNotesRoute(
     } catch {
       // No active-session record.
     }
-    // Last resort: the projects directory is keyed by the encoded workspace
-    // path, so a notes file in it names a workspace even when no record does.
-    try {
-      const projectsRoot = join(notesRoot, 'projects')
-      const dirs = await readdir(projectsRoot)
-      let newest: { readonly dir: string; readonly mtime: number } | undefined
-      for (const dir of dirs) {
-        try {
-          const stats = await stat(join(projectsRoot, dir, 'notes.md'))
-          if (newest === undefined || stats.mtimeMs > newest.mtime) newest = { dir, mtime: stats.mtimeMs }
-        } catch {
-          // No notes.md in this workspace directory.
-        }
-      }
-      if (newest !== undefined) return { cwd: decodeURIComponent(newest.dir), source: 'notes-scan' }
-    } catch {
-      // No projects directory at all.
-    }
+    // No workspace-wide guess. An unresolved workspace answers "unknown" below
+    // instead of borrowing the most recently touched project's notes.
     return undefined
   }
 
@@ -483,16 +470,26 @@ export function registerNotesRoute(
       const scope = url.searchParams.get('scope') === 'project' ? 'project' : 'session'
       if (sessionId === '') { json(response, 400, { error: 'sessionId is required' }); return }
 
-      // A caller that already knows the workspace (the panel pass-through for
-      // a future workspace-aware client) wins over resolution.
+      // The panel names the workspace it is showing: the client reads the cwd
+      // from the session list it already holds, which is the only side that
+      // knows which project the user is looking at. Host-side resolution is
+      // the fallback for callers that do not send one.
       const requestedCwd = url.searchParams.get('cwd') ?? ''
-      const resolved = scope !== 'project' || requestedCwd !== ''
+      const clientCwd = scope === 'project' && isAbsolute(requestedCwd) ? requestedCwd : ''
+      const resolved = clientCwd !== ''
         ? undefined
-        : await resolveProjectCwd(sessionId)
-      const cwd = requestedCwd !== '' ? requestedCwd : resolved?.cwd ?? ''
-      const facts = resolved === undefined
-        ? {}
-        : { cwd: resolved.cwd, source: resolved.source }
+        : scope !== 'project'
+          ? undefined
+          : await resolveProjectCwd(sessionId)
+      // Remember the panel's workspace before answering: the record is what a
+      // later read (or a notes tool call) resolves without a live session.
+      if (clientCwd !== '') await rememberWorkspace(sessionId, clientCwd)
+      const cwd = clientCwd !== '' ? clientCwd : resolved?.cwd ?? ''
+      const facts = clientCwd !== ''
+        ? { cwd: clientCwd, source: 'client-cwd' }
+        : resolved === undefined
+          ? {}
+          : { cwd: resolved.cwd, source: resolved.source }
 
       if (scope === 'project' && cwd === '') {
         // Nothing saved yet for an unresolved workspace: a write has no file

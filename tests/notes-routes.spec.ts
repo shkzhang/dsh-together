@@ -140,11 +140,11 @@ describe('notes route', () => {
     expect(body.content).toContain('remembered project notes')
   })
 
-  it('never follows an active-session record that names another session', async () => {
+  it('never borrows another workspace through a directory-wide guess', async () => {
     const mine = join(root, 'workspace-mine')
     const other = join(root, 'workspace-other')
     await seedProjectNotes(other, 'other workspace secret\n')
-    // Newest first: the directory scan is left to pick the most recent file.
+    // Newest first: an answer that scans the projects directory would pick this.
     await seedProjectNotes(mine, 'mine\n')
     const sessions = join(federated(), 'sessions')
     await mkdir(sessions, { recursive: true })
@@ -155,17 +155,39 @@ describe('notes route', () => {
     )
 
     const answer = response()
-    // No live session and no per-session record: only the directory scan is
-    // left, and it names a workspace by path rather than borrowing another
-    // session's cwd.
+    // No live session, no per-session record, and no workspace from the client:
+    // the route answers "unknown" rather than another workspace's notes.
     await routeFor(contextWith()).handler(
       request('GET', '/federated-harness/api/notes?sessionId=session-mine&scope=project'),
       answer,
     )
 
-    const body = JSON.parse(answer.body) as { content: string; source: string }
-    expect(body.source).toBe('notes-scan')
-    expect(body.content).toContain('mine')
+    const body = JSON.parse(answer.body) as { content: string; source?: string; note?: string }
+    expect(body.content).toBe('')
+    expect(body.source).toBeUndefined()
+    expect(body.note).toContain('no workspace resolved')
+  })
+
+  it('uses the workspace the panel names and remembers it for later reads', async () => {
+    const cwd = join(root, 'workspace-from-client')
+    await seedProjectNotes(cwd, 'client-named project notes\n')
+
+    const answer = response()
+    await routeFor(contextWith()).handler(
+      request('GET', `/federated-harness/api/notes?sessionId=session-c&scope=project&cwd=${encodeURIComponent(cwd)}`),
+      answer,
+    )
+
+    const body = JSON.parse(answer.body) as { content: string; source: string; cwd: string }
+    expect(body.content).toBe('client-named project notes\n')
+    expect(body.source).toBe('client-cwd')
+    expect(body.cwd).toBe(cwd)
+    // The record makes a later read — and the notes tools — resolve the same
+    // workspace without any live session.
+    const record = JSON.parse(
+      await readFile(join(federated(), 'sessions', 'session-c', 'workspace.json'), 'utf8'),
+    ) as { sessionId: string; cwd: string }
+    expect(record).toMatchObject({ sessionId: 'session-c', cwd })
   })
 
   it('refuses a project write when the workspace is unknown', async () => {

@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import css from './NotesPanel.module.css'
+import { sessionCwdOf } from './sessionCwd.ts'
 
 interface NotesPanelOwnProps {
   readonly sessionId?: string
@@ -54,8 +55,12 @@ const LABELS: Record<string, string> = {
   'notes.headingPlaceholder': '标题（可选）',
 }
 
-function notesRoute(sessionId: string, scope: Scope): string {
-  return `/api/federated-harness/notes?${new URLSearchParams({ sessionId, scope }).toString()}`
+function notesRoute(sessionId: string, scope: Scope, cwd?: string): string {
+  const params: Record<string, string> = { sessionId, scope }
+  // The Host cannot see which project the user is looking at; this panel can,
+  // so every project-scope request names the workspace outright.
+  if (cwd !== undefined && cwd !== '') params.cwd = cwd
+  return `/api/federated-harness/notes?${new URLSearchParams(params).toString()}`
 }
 
 function origin(): string {
@@ -125,7 +130,8 @@ export function NotesPanel(props: NotesPanelProps) {
     const setter = target === 'session' ? setSession : setProject
     if (!silent) setter(prev => ({ ...prev, loading: true, error: null }))
     try {
-      const response = await fetch(new URL(notesRoute(sessionId, target), origin()), {
+      const cwd = target === 'project' ? sessionCwdOf(sessionId) : undefined
+      const response = await fetch(new URL(notesRoute(sessionId, target, cwd), origin()), {
         headers: { accept: 'application/json' },
       })
       if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
@@ -151,17 +157,28 @@ export function NotesPanel(props: NotesPanelProps) {
     void load('project')
   }, [load, sessionId])
 
-  // Poll the active scope so model-side notes tool calls reflect here.
+  // Poll the active scope so model-side notes tool calls reflect here. The
+  // session list can learn the workspace after the first render, so a changed
+  // cwd also refreshes the project scope while the session tab is showing.
+  const projectCwd = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (sessionId === '') return
-    const timer = setInterval(() => { void load(scope, true) }, POLL_MS)
+    const timer = setInterval(() => {
+      void load(scope, true)
+      const cwd = sessionCwdOf(sessionId)
+      if (cwd !== projectCwd.current) {
+        projectCwd.current = cwd
+        if (scope !== 'project') void load('project', true)
+      }
+    }, POLL_MS)
     return () => { clearInterval(timer) }
   }, [load, scope, sessionId])
 
   const save = useCallback(async (content: string) => {
     const setter = scope === 'session' ? setSession : setProject
     try {
-      const response = await fetch(new URL(notesRoute(sessionId, scope), origin()), {
+      const cwd = scope === 'project' ? sessionCwdOf(sessionId) : undefined
+      const response = await fetch(new URL(notesRoute(sessionId, scope, cwd), origin()), {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content }),

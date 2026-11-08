@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ToolCallId,
   createAssistantMessage,
@@ -369,6 +369,49 @@ describe('DshTurnProjector', () => {
     const texts = session.deriveMessages().flatMap(message => message.content
       .flatMap(block => block.type === 'text' ? [block.text] : []))
     expect(texts).toContain('Finished the review.')
+  })
+
+  it('releases a stalled call from the timer while the product stays silent', () => {
+    vi.useFakeTimers()
+    const session = testSession('/tmp/federated-projector', 'projector-timer-release')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'zcode', 'zcode:native', { stalledCallMs: 200 })
+    try {
+      projector.begin([user('plan the migration')])
+      projector.startStallTimer()
+      projector.accept({ type: 'tool-started', id: 'call-lost', name: 'bash', arguments: { command: 'ls' } })
+      // The result never arrives and nothing else is reported either — the
+      // silence of a turn suspended on an ask. Only the timer can surface the
+      // call and the facts already held behind it.
+      projector.accept({
+        type: 'assistant',
+        id: 'later-1',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Waiting for the approval before continuing.' }],
+      })
+      vi.advanceTimersByTime(150)
+      expect(session.snapshotEvents().some(event => event.type === 'tool/result'
+        && String(event.data.message.toolCallId) === 'zcode:call-lost')).toBe(false)
+      vi.advanceTimersByTime(100)
+      const released = session.snapshotEvents()
+        .find(event => event.type === 'tool/result' && String(event.data.message.toolCallId) === 'zcode:call-lost')
+      expect(released?.type === 'tool/result' ? released.data.message.isError : undefined).toBe(true)
+      // A result that finally arrives after the release must not reopen the
+      // pair or duplicate the row; the held message publishes at the settle
+      // like every drained fact does.
+      projector.accept({ type: 'tool-completed', id: 'call-lost', output: 'late output', isError: false })
+      projector.finish()
+      const rows = session.snapshotEvents()
+        .filter(event => event.type === 'tool/result' && String(event.data.message.toolCallId) === 'zcode:call-lost')
+      expect(rows).toHaveLength(1)
+      expect(session.deriveMessages().flatMap(message => message.content
+        .flatMap(block => block.type === 'text' ? [block.text] : [])))
+        .toContain('Waiting for the approval before continuing.')
+      expectAdjacentCallResults(messageShape(session))
+    } finally {
+      projector.stopStallTimer()
+      vi.useRealTimers()
+    }
   })
 
   it('holds one mid-turn user message until the open call has its result', () => {

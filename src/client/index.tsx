@@ -23,6 +23,7 @@ import { HarnessManagePanel } from './HarnessManagePanel.tsx'
 import { FederatedHandoffCard, federatedMcpToolCard } from './FederatedToolCards.tsx'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
+import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
@@ -62,6 +63,9 @@ function mountedModels(ctx: ClientContext): RemoteModelsHandle | undefined {
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'federated-harness: dictionaries')
   const sessions = ctx.sessions as unknown as ISessions
+  // The notes panel resolves its project scope from this list, so one workspace
+  // never reads another's notes when the host cannot see a live session.
+  bindSessionCwd(sessions as unknown as SessionCwdSource)
   let mounted: RemoteModelsHandle | undefined
   let mounting: Promise<RemoteModelsHandle> | undefined
   const mountModels = (): Promise<RemoteModelsHandle> => {

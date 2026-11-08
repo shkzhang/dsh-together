@@ -135,6 +135,19 @@ const PLAN_EXIT_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> = 
   zcode: ['exit_plan_mode', 'ExitPlanMode'],
 }
 
+/**
+ * Native tools whose successful start puts the product itself into plan mode.
+ * ZCode's model calls `EnterPlanMode`; the DSH seat never chose that mode, so
+ * without the logged enter event the transcript shows the product planning
+ * while the composer stays in default mode and the native exit never logs its
+ * matching inactive event.
+ */
+const PLAN_ENTER_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> = {
+  codex: [],
+  claude: [],
+  zcode: ['EnterPlanMode'],
+}
+
 /** Join the text blocks of the accepted user messages into one prompt. */
 function userMessageText(messages: readonly UserMessage[]): string {
   const parts: string[] = []
@@ -735,6 +748,13 @@ export class FederatedHarnessRuntime extends Service {
         if (userQuestions === undefined) {
           throw new Error('federated-harness: no user-questions provider is available')
         }
+        const askedAt = Date.now()
+        this.ctx.logger.info(
+          'federated-harness: ask %s opened for session %s: %s',
+          input.id,
+          String(agent.session.id),
+          input.question.slice(0, 80),
+        )
         const answer = await userQuestions.ask({
           questions: [{
             id: input.id,
@@ -750,6 +770,13 @@ export class FederatedHarnessRuntime extends Service {
           signal: input.signal,
         })
         const item = answer.answers.find(candidate => candidate.id === input.id)
+        this.ctx.logger.info(
+          'federated-harness: ask %s answered in %sms: selected=%s custom=%s',
+          input.id,
+          String(Date.now() - askedAt),
+          JSON.stringify(item?.selected ?? []),
+          JSON.stringify(item?.custom ?? ''),
+        )
         return item === undefined
           ? { selected: [] }
           : {
@@ -1125,6 +1152,10 @@ export class FederatedHarnessRuntime extends Service {
         },
       },
     )
+    // Held facts must surface even when the product goes quiet behind one
+    // unanswered call — a suspended ask is exactly that silence, and without
+    // the timer the whole turn stays invisible until the settle replays it.
+    projector.startStallTimer()
     // A message the user sends while this turn runs arrives as next-step
     // inbox input. A product that accepts steering takes it inside the same
     // turn: the message stays pending until the projector lands its row, where
@@ -1136,6 +1167,9 @@ export class FederatedHarnessRuntime extends Service {
     // the live stream and a timeline catch-up, and one inactive append moves
     // every seat. Started call names back the completion's id-only shape.
     let planExitLogged = false
+    // The enter twin of that flag, set when the product's own enter tool put
+    // it into plan mode mid-turn.
+    let planEnterLogged = false
     const startedToolNames = new Map<string, string>()
     const forwardSteer = (sink: HarnessSteerSink): void => { steer = sink }
     const watchSteer = this.ctx.on('agent/inbox/inserted', (event) => {
@@ -1250,9 +1284,32 @@ export class FederatedHarnessRuntime extends Service {
           // next turn's mode — without teaching the model any DSH-side tool.
           // Completion carries only the call id, so the wrapper remembers each
           // started call's name and decides on the settled result.
-          if (event.type === 'tool-started') startedToolNames.set(event.id, event.name)
+          if (event.type === 'tool-started') {
+            startedToolNames.set(event.id, event.name)
+            // The mirror case: the product's own enter call plans while the
+            // DSH seat still holds default mode. The logged active event moves
+            // every seat, and the flag keeps the exit branch below armed even
+            // though `state` here is the pre-turn snapshot.
+            if (!planExitLogged && !planEnterLogged
+              && PLAN_ENTER_TOOLS[harness].includes(event.name)) {
+              planEnterLogged = true
+              try {
+                payload.agent.session.append('plan/mode', { active: true })
+                this.ctx.logger.info(
+                  'federated-harness: %s entered plan mode through its native %s; the seat follows',
+                  harness,
+                  event.name,
+                )
+              } catch (error: unknown) {
+                this.ctx.logger.warn(
+                  'federated-harness: could not log the native plan enter: %s',
+                  error instanceof Error ? error.message : String(error),
+                )
+              }
+            }
+          }
           if (event.type === 'tool-completed' && !event.isError
-            && state.selected.mode === 'plan' && !planExitLogged) {
+            && (state.selected.mode === 'plan' || planEnterLogged) && !planExitLogged) {
             const exitTool = startedToolNames.get(event.id) ?? ''
             if (PLAN_EXIT_TOOLS[harness].includes(exitTool)) {
               planExitLogged = true

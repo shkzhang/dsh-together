@@ -215,6 +215,8 @@ export class DshTurnProjector {
   private lastAssistantSeq: SessionSeq | undefined
   /** Grace for a call the product never answered; see {@link releaseStalledCalls}. */
   private readonly stalledCallMs: number
+  /** Interval driving {@link releaseStalledCalls} between arrivals; see {@link startStallTimer}. */
+  private stallTimer: ReturnType<typeof setInterval> | undefined
   /** Fallback frame-revision source when no Agent-lifecycle counter is injected. */
   private readonly nextRevision: () => number
 
@@ -410,6 +412,28 @@ export class DshTurnProjector {
   }
 
   /**
+   * Begin releasing stalled calls on a timer instead of only on the next
+   * arrival. A product that stops reporting while a call owes its result — a
+   * suspended ask, a dropped result — otherwise leaves every held fact
+   * invisible until something new arrives, which for a quiet turn is the
+   * settle itself: minutes of real work stay off the transcript. The interval
+   * stops itself in {@link finish} and {@link fail}; `stopStallTimer` covers
+   * early abandonment by the caller.
+   */
+  startStallTimer(): void {
+    if (this.stallTimer !== undefined) return
+    this.stallTimer = setInterval(() => this.releaseStalledCalls(), Math.ceil(this.stalledCallMs / 2))
+    this.stallTimer.unref?.()
+  }
+
+  /** Stop the {@link startStallTimer} interval; safe to call more than once. */
+  stopStallTimer(): void {
+    if (this.stallTimer === undefined) return
+    clearInterval(this.stallTimer)
+    this.stallTimer = undefined
+  }
+
+  /**
    * Newest native item this projector published, and the calls still open.
    * A resume uses it to replay only what DSH never projected.
    * @returns Progress facts for the caller's own durable record.
@@ -551,6 +575,7 @@ export class DshTurnProjector {
 
   /** Close the last complete step after a successful provider turn. */
   finish(): void {
+    this.stopStallTimer()
     // Facts held behind an open call still belong to this turn, and settling
     // them can open further calls of their own.
     this.requireSettledCalls()
@@ -579,6 +604,7 @@ export class DshTurnProjector {
    * @param error - failure the provider reported for this turn.
    */
   fail(error: unknown): void {
+    this.stopStallTimer()
     const message = error instanceof Error ? error.message : String(error)
     for (;;) {
       for (const [nativeId, tool] of [...this.tools]) {
