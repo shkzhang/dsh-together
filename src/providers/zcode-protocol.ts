@@ -51,27 +51,31 @@ export function zcodeTurnFailure(payload: Record<string, unknown>): Error {
 }
 
 /**
- * Convert one ZCode usage object into DSH's token accounting. The CLI's own
- * numbers are kept verbatim — its `inputTokens` and `totalTokens` fields are
- * the product's accounting, not parts DSH should re-derive.
+ * Convert one ZCode usage object into DSH's token accounting. ZCode reports
+ * `inputTokens` as the whole prompt including cache traffic, while DSH's
+ * `TokenUsage.inputTokens` is the uncached share only: the cache columns are
+ * subtracted out and the total recomputed from the published buckets, so a
+ * stated product total never contradicts the per-bucket split.
  * @param value - `usage` member of the final JSON.
  * @returns the mapped usage, or undefined when the numbers are unusable.
  */
 export function zcodeUsage(value: unknown): TokenUsage | undefined {
   const entry = object(value)
   if (entry === undefined) return
-  const input = Number(entry.inputTokens)
+  const prompt = Number(entry.inputTokens)
   const output = Number(entry.outputTokens)
-  const total = Number(entry.totalTokens)
-  if (![input, output, total].every(Number.isFinite)) return
+  if (![prompt, output].every(Number.isFinite)) return
   const cacheRead = Number(entry.cacheReadTokens)
   const cacheWrite = Number(entry.cacheWriteTokens)
+  const read = Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0
+  const written = Number.isFinite(cacheWrite) && cacheWrite > 0 ? cacheWrite : 0
+  const inputTokens = Math.max(0, prompt - read - written)
   return {
-    inputTokens: input,
+    inputTokens,
     outputTokens: output,
-    totalTokens: total,
-    ...(Number.isFinite(cacheRead) && cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
-    ...(Number.isFinite(cacheWrite) && cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+    totalTokens: inputTokens + read + written + output,
+    ...(read === 0 ? {} : { cacheReadTokens: read }),
+    ...(written === 0 ? {} : { cacheWriteTokens: written }),
   }
 }
 
@@ -372,6 +376,24 @@ export function zcodePersonalProviders(config: unknown): readonly ZcodePersonalP
 }
 
 /** Reasoning levels one model accepts, matched against the registry's site rules. */
+function zcodeContextWindow(modelId: string, siteRules: readonly unknown[]): number | undefined {
+  const lower = modelId.toLowerCase()
+  for (const entry of siteRules) {
+    const rule = object(entry)
+    if (rule === undefined || typeof rule.modelMatch !== 'string') continue
+    let pattern: RegExp | undefined
+    try {
+      pattern = new RegExp(rule.modelMatch, 'u')
+    } catch {
+      continue
+    }
+    if (!pattern.test(lower)) continue
+    const raw = Number(object(object(rule.config)?.properties)?.contextWindow)
+    if (Number.isFinite(raw) && raw > 0) return raw
+  }
+  return undefined
+}
+
 function zcodeEfforts(modelId: string, siteRules: readonly unknown[]): readonly HarnessReasoningEffort[] {
   const lower = modelId.toLowerCase()
   for (const entry of siteRules) {
@@ -418,11 +440,16 @@ export function zcodeModelsFromEndpointRegistry(input: {
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '')
     for (const modelId of provider.models) {
       const efforts = zcodeEfforts(modelId, siteRules)
+      // ZCode resolves capacity inside its own registry rather than reporting
+      // it per turn, so the row carries it and the turn publishes it: without
+      // a window the context meter stays hidden for every ZCode turn.
+      const contextWindow = zcodeContextWindow(modelId, siteRules)
       rows.push({
         id: `${slug}/${modelId}`,
         name: modelId,
         description: label,
         providerId: provider.providerId,
+        ...(contextWindow === undefined ? {} : { contextWindow }),
         ...(efforts.length === 0 ? {} : { reasoningEfforts: efforts }),
       })
     }

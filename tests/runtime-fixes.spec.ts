@@ -216,6 +216,10 @@ describe('live-feedback fixes', () => {
     void requests
     const applied: string[] = []
     let currentPreset = 'workspace-write'
+    // The store refuses appends while a Session's creation announcement is
+    // still dispatching, so the fake service rejects a synchronous write and
+    // the test only passes when the plugin defers past the dispatch.
+    let announcing = false
     await ctx.plugin((pluginCtx) => {
       new runtime.FederatedHarnessRuntime(pluginCtx, {
         newConversationDefaults: { harness: 'dsh', mode: 'default' },
@@ -224,7 +228,10 @@ describe('live-feedback fixes', () => {
       class FakePresets extends Service {
         constructor() { super(pluginCtx, 'permissionPresets') }
         current(): string { return currentPreset }
-        set(_session: unknown, name: string): void { applied.push(name); currentPreset = name }
+        set(_session: unknown, name: string): void {
+          if (announcing) throw new Error('session "fix-permission" cannot append before session/created completes')
+          applied.push(name); currentPreset = name
+        }
         resolve(): unknown { return {} }
       }
       new FakePresets()
@@ -248,8 +255,10 @@ describe('live-feedback fixes', () => {
     session.append('user/message', input('earlier'), { surfaceOp: 'append' })
     // 会话启动时只有一条引导默认预设事件
     session.append('permission/preset', { preset: 'workspace-write' })
-    // 新会话创建时即应用（session/created 钩子）
+    // 新会话创建时即应用（session/created 钩子）；派发期间追加会被存储层拒绝
+    announcing = true
     ctx.emit('session/created', session)
+    announcing = false
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(applied).toEqual(['auto-approve'])
     expect(currentPreset).toBe('auto-approve')

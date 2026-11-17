@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-11-federated-claude-background-lifetime.md
+2026-11-11-federated-claude-background-lifetime.md: 403d00c4e10b5a5bbbd1111ac90558dd0171fd40
+2026-11-11-federated-claude-background-lifetime.zh.md: 5b2866973c9f74a2cdafc4120612370ba0a2168e

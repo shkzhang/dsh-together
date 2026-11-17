@@ -211,7 +211,15 @@ async function callDshTool(tool, toolArguments) {
     try {
       const response = JSON.parse(fs.readFileSync(responsePath, "utf8"));
       try { fs.rmSync(responsePath, { force: true }); } catch {}
-      const text = response.ok === true ? response.text : `DSH tool failed: ${response.error ?? "unknown error"}`;
+      // A refused call explains itself in `text` on some paths and in `error`
+      // on others; reading only one of them threw away the reason the user
+      // needs, leaving a bare "unknown error".
+      const reason = typeof response.error === "string" && response.error !== ""
+        ? response.error
+        : typeof response.text === "string" && response.text !== ""
+          ? response.text
+          : "unknown error";
+      const text = response.ok === true ? response.text : `DSH tool failed: ${reason}`;
       return { text, isError: response.ok !== true };
     } catch {}
   }

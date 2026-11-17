@@ -2,6 +2,8 @@
 
 Date: 2026-09-21
 
+Remote launch translation remains supported explicitly; automatic attachment is disabled by the [collaboration defaults decision](../feature/2026-11-17-harness-collaboration-defaults.md). The selection and sandbox decisions below remain active.
+
 ## Decision 1: remote MCP injection stays per-provider; there is no unified seam
 
 The three supported products expose no common tool-injection interface, so the

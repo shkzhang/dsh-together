@@ -81,9 +81,20 @@ function subagentAnswerOf(output: string): string | undefined {
   return texts.length > 0 ? texts.join('\n\n') : undefined
 }
 
-function usage(message: SDKResultMessage): TokenUsage | undefined {
-  if (message.subtype !== 'success') return
-  const value = message.usage as unknown as JsonObject
+/**
+ * Read one Anthropic usage object into DSH's accounting. `input_tokens` counts
+ * only the uncached prompt, which is exactly DSH's `inputTokens`, so the cache
+ * columns are added to the total instead of being subtracted from the input.
+ * @param value - an Anthropic `usage` object, from a message or a result.
+ * @returns the accounting, or undefined when the counts are unusable.
+ */
+function usageFromAnthropic(value: JsonObject): TokenUsage | undefined {
+  // A usage object that names none of the four counters carries no accounting.
+  // Reading it as zeros is not harmless: the caller marks its API message id as
+  // billed, so the same message's later, real usage is skipped as a duplicate
+  // and the turn reports empty totals.
+  const counters = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'] as const
+  if (!counters.some(key => typeof value[key] === 'number')) return
   const input = Number(value.input_tokens ?? 0)
   const cacheRead = Number(value.cache_read_input_tokens ?? 0)
   const cacheWrite = Number(value.cache_creation_input_tokens ?? 0)
@@ -98,6 +109,37 @@ function usage(message: SDKResultMessage): TokenUsage | undefined {
   }
 }
 
+/**
+ * Usage an assistant message reports for its own request.
+ * @param apiMessage - the SDK's Messages-API message object.
+ * @returns its per-request accounting, or undefined when it carries none.
+ */
+function apiMessageUsage(apiMessage: JsonObject): TokenUsage | undefined {
+  const value = object(apiMessage.usage)
+  return value === undefined ? undefined : usageFromAnthropic(value)
+}
+
+/**
+ * Context capacity the turn's route advertises. `modelUsage` is the only
+ * carrier: the result's own `usage` block is main-loop tokens alone and says
+ * nothing about the window.
+ * @param message - the SDK's terminal result message.
+ * @returns the largest advertised window across the models this turn used.
+ */
+function contextWindowOf(message: SDKResultMessage): number | undefined {
+  if (!('modelUsage' in message)) return undefined
+  const perModel = message.modelUsage
+  if (typeof perModel !== 'object' || perModel === null) return undefined
+  let widest: number | undefined
+  for (const entry of Object.values(perModel)) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const value = Number((entry as JsonObject).contextWindow)
+    if (!Number.isFinite(value) || value <= 0) continue
+    if (widest === undefined || value > widest) widest = value
+  }
+  return widest
+}
+
 /** Stateful normalization of official Claude Agent SDK messages. */
 export class ClaudeMessageMapper {
   private cursorValue = 0
@@ -110,6 +152,13 @@ export class ClaudeMessageMapper {
   private chainUuidValue: string | undefined
   private assistantText = ''
   private readonly startedTools = new Set<string>()
+  /**
+   * API message ids whose per-request usage this mapper already projected.
+   * One response can arrive as several SDK messages carrying the same usage,
+   * and the request is billed once, so only the first one reports it.
+   */
+  private readonly billedMessages = new Set<string>()
+  private readonly notices = new Set<string>()
 
   /** Number of native messages observed in this provider invocation. */
   get cursor(): number {
@@ -182,6 +231,17 @@ export class ClaudeMessageMapper {
     if (message.type === 'system' && message.subtype === 'init') {
       this.modelValue = productModel(message.model) ?? this.modelValue
       return [{ type: 'status', status: 'initialized', detail: `Claude Code ${message.claude_code_version}` }]
+    }
+    if (message.type === 'system' && (message.subtype === 'background_tasks_changed'
+      || message.subtype === 'task_started' || message.subtype === 'task_progress'
+      || message.subtype === 'task_updated' || message.subtype === 'task_notification'
+      || message.subtype === 'session_state_changed')) {
+      const summary = 'summary' in message && typeof message.summary === 'string'
+        ? message.summary
+        : 'description' in message && typeof message.description === 'string'
+          ? message.description
+          : message.subtype
+      return this.notice(String(message.uuid), summary, JSON.stringify(message), false)
     }
     if (message.type === 'system' && message.subtype === 'api_retry') {
       // The CLI retries a transient upstream failure several times before the
@@ -298,12 +358,23 @@ export class ClaudeMessageMapper {
     }
     const events: HarnessEvent[] = []
     if (blocks.length > 0) {
+      // Each assistant message carries the usage of the request that produced
+      // it, so accounting survives even when the terminal result adds no text
+      // and is therefore dropped as a duplicate of what already streamed. One
+      // response may stream as several messages sharing one API id, and that
+      // request is billed once, so only its first appearance reports usage.
+      const apiId = typeof apiMessage.id === 'string' ? apiMessage.id : undefined
+      const messageUsage = apiId !== undefined && this.billedMessages.has(apiId)
+        ? undefined
+        : apiMessageUsage(apiMessage)
+      if (apiId !== undefined && messageUsage !== undefined) this.billedMessages.add(apiId)
       events.push({
         type: 'assistant',
         id: typeof message.uuid === 'string' ? message.uuid : `claude-message-${this.cursorValue}`,
         phase: 'unknown',
         content: blocks,
         ...(this.modelValue === undefined ? {} : { model: this.modelValue }),
+        ...(messageUsage === undefined ? {} : { usage: messageUsage }),
       })
     }
     return [...events, ...toolStarts]
@@ -312,9 +383,20 @@ export class ClaudeMessageMapper {
   private user(message: JsonObject): HarnessEvent[] {
     const apiMessage = object(message.message)
     if (apiMessage === undefined) return []
-    const content = typeof apiMessage.content === 'string' ? [] : apiMessage.content
+    const content = typeof apiMessage.content === 'string'
+      ? [{ type: 'text', text: apiMessage.content }]
+      : apiMessage.content
     if (!Array.isArray(content)) return []
     const events: HarnessEvent[] = []
+    const notification = content.flatMap(raw => {
+      const block = object(raw)
+      return block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []
+    }).join('\n')
+    if (notification.includes('<task-notification>')) {
+      const summary = /<summary>([\s\S]*?)<\/summary>/u.exec(notification)?.[1] ?? 'task-notification'
+      const id = typeof message.uuid === 'string' ? message.uuid : `claude-notice-${this.cursorValue}`
+      events.push(...this.notice(id, summary, notification, true))
+    }
     for (const raw of content) {
       const block = object(raw)
       if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
@@ -334,6 +416,12 @@ export class ClaudeMessageMapper {
       })
     }
     return events
+  }
+
+  private notice(id: string, summary: string, text: string, modelInput: boolean): HarnessEvent[] {
+    if (this.notices.has(id)) return []
+    this.notices.add(id)
+    return [{ type: 'native-notice', id, summary, text, modelInput }]
   }
 
   /**
@@ -402,24 +490,39 @@ export class ClaudeMessageMapper {
   }
 
   private result(message: SDKResultMessage): HarnessEvent[] {
-    if (message.subtype !== 'success' || message.is_error) return []
+    // Capacity rides `modelUsage`, which settles only here, so the route row
+    // is published from the result even when its text is a duplicate.
+    const capacity = contextWindowOf(message)
+    const capacityEvent: HarnessEvent[] = capacity === undefined
+      ? []
+      : [{ type: 'accounting', ...(this.modelValue === undefined ? {} : { model: this.modelValue }), contextWindow: capacity }]
+    if (message.subtype !== 'success' || message.is_error) {
+      this.assistantText = ''
+      return [...capacityEvent, { type: 'run-settled' }]
+    }
     const answer = message.result.trim()
-    if (answer === '' || this.assistantText.trim().endsWith(answer)) return []
-    this.assistantText += message.result
-    const tokenUsage = usage(message)
-    return [{
+    // Each assistant message already carries the usage of its own request, so
+    // the result's turn-wide aggregate would count those requests a second
+    // time. Only text this turn never streamed becomes its own message.
+    const duplicate = answer === '' || this.assistantText.trim().endsWith(answer)
+    this.assistantText = ''
+    if (duplicate) return [...capacityEvent, { type: 'run-settled' }]
+    return [...capacityEvent, {
       type: 'assistant',
       id: String(message.uuid),
       phase: 'final',
       content: [{ type: 'text', text: message.result }],
       ...(this.modelValue === undefined ? {} : { model: this.modelValue }),
-      ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
-    }]
+    }, { type: 'run-settled' }]
   }
 }
 
-/** Upstream rejections the CLI prints as assistant text before it gives up. */
-const CLAUDE_GATEWAY_FAILURE = /^API Error:\s*5\d\d\b|no available .*accounts supporting model/iu
+/**
+ * Upstream rejections the CLI prints as assistant text before it gives up:
+ * gateway status codes, an empty model pool, and the connectivity failures the
+ * CLI reports the same way when it cannot reach the API at all.
+ */
+const CLAUDE_UPSTREAM_FAILURE = /^API Error:\s*5\d\d\b|no available .*accounts supporting model|API Error:.*(?:reach the API server|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up)|fetch failed/iu
 
 /**
  * Read an upstream gateway rejection out of one CLI message. The CLI surfaces
@@ -435,7 +538,7 @@ export function claudeApiFailure(message: SDKMessage): string | undefined {
     .flatMap(block => block.type === 'text' ? [block.text] : [])
     .join('\n')
     .trim()
-  return CLAUDE_GATEWAY_FAILURE.test(text) ? text : undefined
+  return CLAUDE_UPSTREAM_FAILURE.test(text) ? text : undefined
 }
 
 /**
@@ -474,6 +577,13 @@ export function assertClaudeResult(message: SDKResultMessage): 'completed' | 'in
   }
   const subtype = message.subtype
   const details = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('; ') : ''
+  if (subtype === 'success' && !message.is_error) {
+    // A success result with no answer means the CLI gave up quietly, usually
+    // because it could not reach the API; name that instead of echoing a
+    // subtype that reads like a contradiction.
+    throw new Error('federated-harness: Claude Code finished without an answer'
+      + (details === '' ? ' (the CLI could not reach the API)' : `: ${details}`))
+  }
   throw new Error(`federated-harness: Claude Code turn failed (${subtype})${details === '' ? '' : `: ${details}`}`)
 }
 /**

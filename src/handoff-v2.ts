@@ -26,7 +26,6 @@ import { dirname, join } from 'node:path'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {
-  ExternalHarnessId,
   FederatedSessionState,
   HarnessId,
   HarnessMode,
@@ -85,7 +84,7 @@ const TRANSCRIPT_SYSTEM_CAP_CHARS = 1_500
 /** How the brief on one envelope was produced. */
 export type HandoffBriefSource = 'harness-summary' | 'deterministic' | 'none'
 
-/** Bounded envelope written before an external turn that needs a handoff. */
+/** Bounded envelope written before a routed turn that needs a handoff. */
 export interface HandoffEnvelope {
   readonly schema: 'dsh.handoff.v2'
   readonly generatedAt: string
@@ -93,7 +92,7 @@ export interface HandoffEnvelope {
   readonly cwd: string
   readonly route: {
     readonly from: HarnessId
-    readonly to: ExternalHarnessId
+    readonly to: HarnessId
     readonly mode: HarnessMode
   }
   readonly handoff: {
@@ -438,7 +437,7 @@ export async function readProjectNotes(path: string): Promise<HandoffEnvelope['p
 export function createHandoffEnvelope(input: {
   readonly session: Session
   readonly state: FederatedSessionState
-  readonly target: ExternalHarnessId
+  readonly target: HarnessId
   readonly currentMessages: readonly UserMessage[]
   readonly providers: readonly HarnessProviderInfo[]
   readonly limits: HandoffLimits

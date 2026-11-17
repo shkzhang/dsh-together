@@ -10,13 +10,13 @@ v1 交接把最多 `maxHistoryMessages` 条 DSH 消息原样复制进 `dsh.hando
 
 ## 决策
 
-`dsh.handoff.v2.json` 用三个有界载体替换历史数组：`brief`（授权摘要或确定性摘要）、`notes`（封顶的跨 Harness 笔记文件）、指向尾部封顶 `transcript.md` 导出（带内容哈希）的指针。固定文件名使交接目录恒定体积。四种策略选择载体——`summary` 在前一个 Harness 自己的原生会话上跑一轮摘要（短英文提示词，Codex-compact 风格，不复制上下文）、`notes` 携带共享笔记、`minimal` 仅指针、`auto` 按新鲜笔记→摘要降级。摘要轮投影为单张合成 `federated_handoff` 工具卡（参数携带提示词、结果携带摘要、增量以参数片段流式呈现），与本轮共享帧修订计数器，并向目标投影器偏移步号。
+`dsh.handoff.v2.json` 用三个有界载体替换历史数组：`brief`（授权摘要或确定性摘要）、`notes`（封顶的跨 Harness 笔记文件）、指向尾部封顶 `transcript.md` 导出（带内容哈希）的指针。固定文件名使交接目录恒定体积。四种策略选择载体——`summary` 在前一个 Harness 自己的原生会话上跑一轮摘要（短英文提示词，Codex-compact 风格，不复制上下文）、`notes` 携带共享笔记、`minimal` 仅指针、`auto` 按新鲜笔记→摘要降级。目标为外部 Harness 时，摘要轮投影为单张合成 `federated_handoff` 工具卡（参数携带提示词、结果携带摘要、增量以参数片段流式呈现），与本轮共享帧修订计数器，并向目标投影器偏移步号。原生 DSH 通过[替换历史的检查点](../bug-fix/2026-11-13-federated-native-handoff.zh.md)采用相同策略，不创建合成 step 或注入外部 MCP。
 
 所有策略共享同一条底线：载体失败（Harness 已死、额度耗尽、超过 `summaryTurnTimeoutMs`）时，信封回落到由 DSH 自身日志构建的确定性摘要，记录 `fellBackFrom` 与原因，目标轮照常进行——边界已在实测中以 1.5 秒超时验证，Claude 仍凭摘要正确作答。
 
 注入走三条按已安装版本核实的产品缝：Codex `thread/start`/`thread/resume` 的 `developerInstructions`（0.153.4 接受该参数，但未知参数被静默忽略，探针必须验证语义而非仅验证接受）、Claude Code SDK 的 `systemPrompt: { preset: 'claude_code', append }`、以及 ZCode `session/create` 的 `isolation: 'session'` `mcpServers` 加原生 `importedHistory`（claudeCode 格式消息）——ZCode 无系统提示词缝，规则随导入的首条消息进入。联邦 MCP 服务器（`lib/federated-mcp.js`，零依赖 stdio JSON-RPC，同 dsh-remote-ssh）暴露 `dsh_context_read`（分页 transcript）、`dsh_notes_read`/`dsh_notes_write`（64 KiB 上限、重写而非追加）与共享的 `dsh_open_file`——它回传 web 路由，由会话客户端轮询取回并转成 `sidebarRight.openResource`。托管 Skill（`dsh-federated-handoff`）按托管标记策略物化到各 Harness 的 skills 目录；绝不覆盖外来文件，也绝不向工作区写入任何说明文件。
 
-模式存于设置文档（`handoff.mode`），设置页可实时切换；Profile 的 `handoff` 块是部署默认值与全部数值上限。共享卡片中交接工具的开关锁定为开——它们按设计跟随模式，因为注入正确性（提示词点名 `dsh_context_read`）与模式耦合。
+模式存于设置文档（`handoff.mode`），设置页可实时切换；Profile 的 `handoff` 块是部署默认值与全部数值上限。共享列表将交接工具标为自动提供，不设置开关——它们按设计跟随模式，因为注入正确性（提示词点名 `dsh_context_read`）与模式耦合。
 
 ## 验证
 

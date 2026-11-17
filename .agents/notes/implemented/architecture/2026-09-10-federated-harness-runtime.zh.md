@@ -14,7 +14,7 @@ Status: implemented
 
 插件使用联邦 Session。根 DSH Session 负责共享聊天记录与客户端同步。Codex 负责一个可恢复的原生 thread，Claude Code 负责一个可恢复的原生 session，工作区与 Git 状态负责文件事实。工作区 sidecar 连接这些权威来源：`dsh.handoff.v1.json` 携带有界 DSH 历史与完整当前输入，`state.v1.json` 携带所选 Harness、模式、cursor 和原生 binding。
 
-`/harness` 命令为下一轮选择 `dsh`、`codex` 或 `claude`，以及 `default` 或 `plan`。路由器在下游 listener 之后参与 `agent/pre-step`。DSH 路由会原样委托。外部路由会写入交接文件、运行一个原生轮次、把产品流投影为标准 DSH `step/*`、`user/message`、`assistant/message`、`tool/call` 和 `tool/result` 事件、保存返回的原生 binding，并返回空的 enter 决定。Agent loop 仍负责 `turn/*`，空输入则防止重复的 DSH 模型请求。
+`/harness` 命令为下一轮选择 `dsh`、`codex` 或 `claude`，以及 `default` 或 `plan`。路由器在下游 listener 之前参与 `agent/pre-step`。返回 DSH 时，通过[原生交接检查点](../bug-fix/2026-11-13-federated-native-handoff.zh.md)缩减超大的外部历史，再委托输入准入。已接受的外部路由会写入交接文件、运行一个原生轮次、把产品流投影为标准 DSH `step/*`、`user/message`、`assistant/message`、`tool/call` 和 `tool/result` 事件、保存返回的原生 binding，并返回 reject 决定。Agent loop 仍负责 `turn/*`，拒绝则防止重复的 DSH 模型请求。
 
 Codex 使用锁定的 `@openai/codex` app-server 协议与持久 `thread/start` 或 `thread/resume`。Claude Code 使用官方 Agent SDK 和持久 session，并把 SDK 启动的每个进程都交给 `ctx.subprocess`。两个提供方都保留原生配置与身份验证。其审批和结构化输入回调会在可用时使用 DSH approval 与 question 服务。
 
@@ -40,6 +40,6 @@ Projector 会分配带提供方前缀的工具 id，把每个结果与准确的�
 
 ## 后果
 
-DSH 客户端会收到一条包含外部 assistant 与工具活动的持久对话，同时 Codex 与 Claude Code 保留依赖原生 Harness 的上下文与能力。切换回 DSH 后，后续模型历史会包含已投影的外部消息；切换回某个产品后，则恢复其原生 binding。
+DSH 客户端会收到一条包含外部 assistant 与工具活动的持久对话，同时 Codex 与 Claude Code 保留依赖原生 Harness 的上下文与能力。切换回 DSH 后，保留短的投影历史，超大历史则由所配置的交接检查点替换；原事件仍在日志中。切换回某个产品后，恢复其原生 binding。
 
 首版仅同步从 DSH 发起的轮次。它不会 tail 原生客户端独立产生的轮次，不会发布 token 级 live chunk，不会把生成图片路径接纳为持久 DSH attachment，不会从原生 transcript 文件修复缺口，也不会连接 Codex Desktop。取消或失败后不会回滚原生工具副作用。这些取舍使当前行为保持单一明确的责任方，并为 transcript synchronizer、客户端 renderer、attachment 与 attached native host 留下兼容扩展点。

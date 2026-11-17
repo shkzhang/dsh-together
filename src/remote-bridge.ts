@@ -1,22 +1,14 @@
 /**
- * Remote-workspace settings and the third-party MCP injection seam.
- *
- * One JSON document under `$DSH_HOME/federated-harness/settings.json` chooses
- * how remote SSH workspaces reach every harness:
- * - `native` (方案1): DSH sessions keep dsh-remote-ssh's own `remote_ssh_*`
- *   tool mapping.
- * - `mcp` (方案2): DSH sessions switch to the unified MCP tool surface
- *   (`remote_exec` & co), matching what third-party harnesses always see.
- *
- * Third-party providers (codex / claude / zcode) are ALWAYS injected with the
- * dsh-remote-ssh MCP server when the turn's workspace is a remote mirror —
- * that part is not a setting.
+ * Persisted Harness selection, prompt additions, and tool-sharing settings.
+ * Legacy remote-workspace fields and explicit MCP launch helpers remain
+ * readable; the runtime does not automatically attach a remote SSH server.
  * @module dsh-federated-harness/remote-bridge
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DEFAULT_SYSTEM_PROMPT, PROMPT_HARNESSES, type SystemPromptSettings } from './system-prompts.ts'
 
 /** Default model/effort a harness starts with when a session picks it. */
 export interface HarnessDefaults {
@@ -41,7 +33,7 @@ export interface SeededSelection {
 }
 
 /** The stored settings shape; unknown fields survive a round-trip. */
-export interface RemoteBridgeSettings {
+export interface RemoteBridgeSettings extends SystemPromptSettings {
   /** How DSH's own sessions operate remote workspaces. */
   dshRemoteMode: 'native' | 'mcp'
   /** Product adapters the runtime should leave unregistered (host reload applies). */
@@ -70,14 +62,6 @@ export interface RemoteBridgeSettings {
    * skill gives the harness the full body as a native skill.
    */
   readonly materializedSkills?: readonly string[]
-  /**
-   * User-configured system-prompt fragment appended to every harness's own
-   * native system prompt (DSH included) once enabled.
-   */
-  readonly systemPromptAppend?: {
-    readonly enabled?: boolean
-    readonly text?: string
-  }
   /** The permission preset the user last chose in any session. */
   readonly lastPermissionPreset?: string
   /**
@@ -88,7 +72,10 @@ export interface RemoteBridgeSettings {
   readonly modelEfforts?: Readonly<Record<string, string>>
 }
 
-export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = { dshRemoteMode: 'native' }
+export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = {
+  dshRemoteMode: 'native',
+  systemPromptAppend: { enabled: true, text: DEFAULT_SYSTEM_PROMPT },
+}
 
 /** Marker file dsh-remote-ssh leaves in every mirror workspace. */
 export interface RemoteSshMarker {
@@ -122,6 +109,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
       : undefined
     const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
+    const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
     const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
     return {
       dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
@@ -136,7 +124,8 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ...(handoff === undefined ? {} : { handoff }),
       ...(sharedTools === undefined ? {} : { sharedTools }),
       ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
-      ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
+      systemPromptAppend: { ...DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend, ...systemPromptAppend },
+      ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
       ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
         ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
         : {}),
@@ -145,6 +134,18 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }
+}
+
+/** Parse independent additions only for supported Harness ids. */
+function parseHarnessSystemPrompts(value: unknown): RemoteBridgeSettings['harnessSystemPrompts'] {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  const result: Partial<Record<typeof PROMPT_HARNESSES[number], NonNullable<RemoteBridgeSettings['systemPromptAppend']>>> = {}
+  for (const harness of PROMPT_HARNESSES) {
+    const addition = parseSystemPromptAppend(input[harness])
+    if (addition !== undefined) result[harness] = addition
+  }
+  return Object.keys(result).length === 0 ? undefined : result
 }
 
 /** Validate per-model effort memory; a malformed record reads as absent. */

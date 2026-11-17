@@ -1,30 +1,26 @@
-/**
- * Handoff settings in the shipped settings anatomy: the envelope strategy
- * (auto / summary / notes / minimal) as a cube row, then the tool-sharing
- * groups — always-injected handoff and remote tools first, then the
- * searchable DSH tool catalog (which includes the plugin-owned dsh_open_file).
- * @module dsh-federated-harness/client/HandoffPanel
- */
-
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+/** Handoff strategy and tool sharing; remote tools are never automatically attached. */
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import css from './HandoffPanel.module.css'
-
-const SETTINGS_ROUTE = '/federated-harness/api/remote-bridge/settings'
+import { SHARED_TOOLS_CATALOG_ROUTE } from '../invocations.ts'
+import { Mark } from './Mark.tsx'
+import type { HarnessSettingsModel } from './settingsState.ts'
+import css from './SettingsRows.module.css'
 
 type HandoffMode = 'auto' | 'summary' | 'notes' | 'minimal'
-
-interface BridgeSettings {
-  readonly dshRemoteMode: 'native' | 'mcp'
-  readonly handoff?: {
-    readonly mode?: HandoffMode
-  }
-  readonly sharedTools?: Readonly<Record<string, boolean>>
-}
-
 const MODES: readonly HandoffMode[] = ['auto', 'summary', 'notes', 'minimal']
-const CATALOG_ROUTE = '/federated-harness/api/shared-tools/catalog'
+
+/**
+ * One glyph per mode, so the four choices read as pictures instead of another
+ * row of equal-width labels: a sparkle for the automatic pick, a document for
+ * the written summary, stacked cards for the notes, an arrow for the pointer.
+ */
+const MODE_MARKS: Record<HandoffMode, string> = {
+  auto: '<svg fill="none" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 4.2l1.85 5.95L19.8 12l-5.95 1.85L12 19.8l-1.85-5.95L4.2 12l5.95-1.85z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.7"/></svg>',
+  summary: '<svg fill="none" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect height="15" rx="2.6" stroke="currentColor" stroke-width="1.7" width="14" x="5" y="4.5"/><path d="M8.6 9.2h6.8M8.6 12.2h6.8M8.6 15.2h4.2" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"/></svg>',
+  notes: '<svg fill="none" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><rect height="12.4" rx="2.4" stroke="currentColor" stroke-width="1.7" width="12.4" x="4.2" y="7.4"/><path d="M8 4.4h9.6A2.4 2.4 0 0 1 20 6.8v9.6" stroke="currentColor" stroke-linecap="round" stroke-width="1.7"/></svg>',
+  minimal: '<svg fill="none" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M5.5 12h10M12.2 7.6 16.6 12l-4.4 4.4" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/></svg>',
+}
 
 interface CatalogTool {
   readonly name: string
@@ -32,7 +28,6 @@ interface CatalogTool {
   readonly shared: boolean
 }
 
-/** One catalog group: a whole MCP server's tools, or the per-tool remainder. */
 interface CatalogGroup {
   readonly id: string
   readonly kind: 'mcp' | 'core'
@@ -40,187 +35,155 @@ interface CatalogGroup {
   readonly tools: readonly CatalogTool[]
 }
 
-/** Fixed rows of tools the runtime injects on its own; never switchable. */
-const AUTO_INJECTED: readonly { readonly label: string }[] = [
-  { label: 'dsh_context_read' },
-  { label: 'dsh_notes_read · dsh_notes_write · dsh_notes_append' },
-  { label: 'dsh_open_file' },
-  { label: 'dsh_goal_update' },
-  { label: 'dsh_job_run' },
-  { label: 'dsh_job_output · dsh_job_kill' },
-]
+const AUTO_INJECTED = [
+  'dsh_context_read', 'dsh_notes_read · dsh_notes_write · dsh_notes_append',
+  'dsh_open_file', 'dsh_goal_update', 'dsh_skill_read', 'dsh_job_run', 'dsh_job_output · dsh_job_kill',
+  'dsh_tool_present',
+] as const
+
+interface Props extends PropsLocale<'federatedHarness'> {
+  readonly model: HarnessSettingsModel
+}
 
 /**
- * The handoff strategy row plus the tool-sharing groups, over the shared
- * settings document.
- * @param props - locale seat from the settings section.
- * @returns the rendered settings groups.
+ * Render the handoff strategy and optional tool catalog with explicit failure states.
+ * @param props Locale and confirmed settings.
+ * @returns Strategy controls, automatic tools, and searchable sharing controls.
  */
-export function HandoffPanel({ t }: PropsLocale<'federatedHarness'>) {
-  const [mode, setMode] = useState<HandoffMode>('auto')
+export function HandoffPanel({ t, model }: Props) {
   const [groups, setGroups] = useState<readonly CatalogGroup[]>([])
   const [query, setQuery] = useState('')
-  const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const lifecycle = useRef<AbortController | undefined>(undefined)
+  const disabled = model.loading || model.saving || model.error === 'load'
+  const mode = model.settings.handoff?.mode ?? 'auto'
+
+  const loadCatalog = useCallback(async () => {
+    const signal = lifecycle.current?.signal
+    if (signal === undefined || signal.aborted) return
+    setLoading(true)
+    try {
+      const response = await fetch(SHARED_TOOLS_CATALOG_ROUTE, { signal })
+      if (!response.ok) throw new Error(`tool catalog failed: ${String(response.status)}`)
+      const body = await response.json() as { groups: CatalogGroup[] }
+      if (!signal.aborted) { setGroups(body.groups); setFailed(false) }
+    } catch (failure: unknown) {
+      // Retain the last catalog when a refresh fails; unmounted panels stay silent.
+      if (!signal.aborted) setFailed(true)
+    } finally {
+      if (!signal.aborted) setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
-    void fetch(SETTINGS_ROUTE, { signal: controller.signal })
-      .then(async response => (response.ok ? await response.json() as { settings?: BridgeSettings } : undefined))
-      .then(async settingsBody => {
-        if (settingsBody?.settings !== undefined) {
-          setMode(settingsBody.settings.handoff?.mode ?? 'auto')
-        }
-        setLoaded(true)
-        return await fetch(CATALOG_ROUTE, { signal: controller.signal })
-          .then(async catalogResponse => (catalogResponse.ok ? await catalogResponse.json() as { groups?: CatalogGroup[] } : undefined))
-          .then(catalogBody => { if (catalogBody?.groups !== undefined) setGroups(catalogBody.groups) })
-      })
-      .catch(() => { setLoaded(true) })
+    lifecycle.current = controller
+    void loadCatalog()
     return () => { controller.abort() }
-  }, [])
+  }, [loadCatalog])
 
-  const persist = useCallback((patch: {
-    readonly handoff?: { readonly mode: HandoffMode }
-    readonly sharedTools?: Readonly<Record<string, boolean>>
-  }) => {
-    setBusy(true)
-    void fetch(SETTINGS_ROUTE, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patch),
-    })
-      .then(async response => (response.ok ? await response.json() as BridgeSettings : undefined))
-      .then(async saved => {
-        if (saved?.handoff?.mode !== undefined) setMode(saved.handoff.mode)
-        // The settings document is the shared state truth; re-read the catalog
-        // so a group flip elsewhere (or clamped writes) shows as it landed.
-        return await fetch(CATALOG_ROUTE, { signal: new AbortController().signal })
-          .then(async catalogResponse => (catalogResponse.ok ? await catalogResponse.json() as { groups?: CatalogGroup[] } : undefined))
-          .then(catalogBody => { if (catalogBody?.groups !== undefined) setGroups(catalogBody.groups) })
-      })
-      .finally(() => { setBusy(false) })
-  }, [])
-
-  const chooseMode = useCallback((next: HandoffMode) => {
-    setMode(next)
-    persist({ handoff: { mode: next } })
-  }, [persist])
-
-  const toggleGroup = useCallback((group: CatalogGroup, value: boolean) => {
-    persist({ sharedTools: Object.fromEntries(group.tools.map(tool => [tool.name, value])) })
-  }, [persist])
-
-  const toggleSharedTool = useCallback((tool: string, value: boolean) => {
-    persist({ sharedTools: { [tool]: value } })
-  }, [persist])
+  const toggleTools = (tools: readonly CatalogTool[], enabled: boolean) => {
+    void model.save({ sharedTools: Object.fromEntries(tools.map(tool => [tool.name, enabled])) })
+      .then(ok => { if (ok) void loadCatalog() })
+  }
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (needle === '') return groups
-    return groups
-      .map(group => ({
-        ...group,
-        tools: group.tools.filter(tool =>
-          tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle)
-          || (group.kind === 'mcp' && group.label !== undefined && group.label.toLowerCase().includes(needle))),
-      }))
-      .filter(group => group.tools.length > 0)
+    return groups.map(group => ({
+      ...group,
+      tools: group.label?.toLowerCase().includes(needle) ? group.tools : group.tools.filter(tool =>
+        tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle)),
+    })).filter(group => group.tools.length > 0)
   }, [groups, query])
 
+  /** Every tool the current filter shows; an MCP row switches its whole group. */
+  const visibleTools = useMemo(() => filtered.flatMap(group => {
+    const whole = groups.find(candidate => candidate.id === group.id) ?? group
+    return group.kind === 'mcp' ? whole.tools : group.tools
+  }), [filtered, groups])
+
   return (
-    <section className={css.section}>
-      <div className={css.group}>
-        <div className={css.title}>{t('handoff.heading')}</div>
-        <div className={css.modeRow} role="radiogroup" aria-label={t('handoff.heading')}>
-          {MODES.map(candidate => (
-            <button
-              key={candidate}
-              type="button"
-              role="radio"
-              aria-checked={mode === candidate}
-              disabled={!loaded || busy}
-              className={mode === candidate ? `${css.modeCube} ${css.selected}` : css.modeCube}
-              onClick={() => { chooseMode(candidate) }}
-            >
-              {t(`handoff.mode.${candidate}`)}
-            </button>
-          ))}
-        </div>
-        <div className={css.desc}>{t('handoff.hint')}</div>
-        <div className={css.desc}>{t(`handoff.detail.${mode}`)}</div>
+    <section className={css.rows} aria-label={t('handoff.heading')}>
+      <div className={css.group}>{t('handoff.heading')}</div>
+      <div className={css.modeCards} role="radiogroup" aria-label={t('handoff.heading')}>
+        {MODES.map(candidate => (
+          <button key={candidate} type="button" role="radio" aria-checked={mode === candidate}
+            className={css.modeCard} disabled={disabled}
+            onClick={() => { void model.save({ handoff: { mode: candidate } }) }}>
+            <Mark svg={MODE_MARKS[candidate]} className={css.modeMark} />
+            <span>{t(`handoff.mode.${candidate}`)}</span>
+          </button>
+        ))}
       </div>
-      <div className={css.group}>
-        <div className={css.title}>{t('handoff.tools.title')}</div>
-        <div className={css.desc}>{t('handoff.tools.hint')}</div>
-        <div className={css.title}>{t('handoff.tools.autoInjected')}</div>
-        <div className={css.toolList}>
-          {AUTO_INJECTED.map(entry => (
-            <div key={entry.label} className={css.row}>
-              <div className={css.rowText}>
-                <span className={css.rowLabel}>{entry.label}</span>
-                <span className={css.rowNote}>{t('handoff.tools.autoInjectedNote')}</span>
-              </div>
-              <Switch checked disabled label={t('handoff.tools.autoInjectedNote')} onChange={() => {}} />
-            </div>
+      <p className={css.notice}>{t(`handoff.detail.${mode}`)}</p>
+      <div className={css.group}>{t('handoff.tools.autoInjected')}</div>
+      <div className={`${css.row} ${css.rowBlock}`}>
+        <div className={css.chips}>
+          {AUTO_INJECTED.map(name => (
+            <span key={name} className={`${css.chip} ${css.mono}`}>{name}</span>
           ))}
-          <div className={css.row}>
-            <div className={css.rowText}>
-              <span className={css.rowLabel}>{t('handoff.tools.remoteRow')}</span>
-              <span className={css.rowNote}>{t('handoff.tools.remoteNote')}</span>
-            </div>
-            <Switch checked disabled label={t('handoff.tools.remoteNote')} onChange={() => {}} />
+        </div>
+      </div>
+      <div className={css.group}>{t('handoff.tools.catalogTitle')}</div>
+      <div className={css.searchRow}>
+        <input type="search" className={`${css.plate} ${css.search}`} placeholder={t('handoff.tools.search')}
+          aria-label={t('handoff.tools.search')} value={query} onChange={event => { setQuery(event.target.value) }} />
+        {failed ? (
+          <div className={css.actions} role="alert">
+            <span className={`${css.status} ${css.statusError}`}>{t('handoff.tools.catalogError')}</span>
+            <button type="button" className={css.textButton} disabled={loading}
+              onClick={() => { void loadCatalog() }}>{t('settings.retry')}</button>
           </div>
+        ) : null}
+        <div className={css.searchActions}>
+          <button type="button" className={css.textButton}
+            disabled={loading || disabled || visibleTools.length === 0}
+            onClick={() => { toggleTools(visibleTools, true) }}>
+            {`${t('handoff.tools.selectAll')} (${String(visibleTools.length)})`}
+          </button>
+          <button type="button" className={css.textButton}
+            disabled={loading || disabled || visibleTools.length === 0}
+            onClick={() => { toggleTools(visibleTools, false) }}>
+            {t('handoff.tools.selectNone')}
+          </button>
         </div>
-        <div className={css.title}>{t('handoff.tools.catalogTitle')}</div>
-        <div className={css.desc}>{t('handoff.tools.catalogHint')}</div>
-        <input
-          type="search"
-          className={css.search}
-          placeholder={t('handoff.tools.search')}
-          value={query}
-          onChange={event => { setQuery(event.target.value) }}
-        />
-        <div className={`${css.toolList} ${css.catalogList}`}>
-          {groups.length === 0
-            ? <span className={css.rowNote}>{t('handoff.tools.catalogEmpty')}</span>
-            : filtered.length === 0
-              ? <span className={css.rowNote}>{t('handoff.tools.searchEmpty')}</span>
-              : filtered.map(group => group.kind === 'mcp' ? (
-                <div key={group.id} className={css.row}>
-                  <div className={css.rowText}>
-                    <span className={css.rowLabel}>{group.label}</span>
-                    <span className={css.rowNote}>
-                      {`${String(group.tools.length)} ${t('handoff.tools.groupCount')} · ${t('handoff.tools.groupNote')}`}
-                    </span>
-                  </div>
-                  <Switch
-                    checked={group.tools.every(tool => tool.shared)}
-                    disabled={!loaded || busy}
-                    label={group.label ?? group.id}
-                    onChange={value => { toggleGroup(group, value) }}
-                  />
-                </div>
-              ) : (
-                <Fragment key={group.id}>
-                  <div className={css.title}>{t('handoff.tools.coreTitle')}</div>
-                  {group.tools.map(tool => (
-                    <div key={tool.name} className={css.row}>
-                      <div className={css.rowText}>
-                        <span className={css.rowLabel}>{tool.name}</span>
-                        {tool.description === '' ? null : <span className={css.rowNote}>{tool.description}</span>}
-                      </div>
-                      <Switch
-                        checked={tool.shared}
-                        disabled={!loaded || busy}
-                        label={tool.name}
-                        onChange={value => { toggleSharedTool(tool.name, value) }}
-                      />
+      </div>
+      <div className={css.catalog}>
+        {loading && groups.length === 0 ? <p className={css.notice}>{t('settings.loading')}</p>
+          : groups.length === 0 ? <p className={css.notice}>{t('handoff.tools.catalogEmpty')}</p>
+            : filtered.length === 0 ? <p className={css.notice}>{t('handoff.tools.searchEmpty')}</p>
+              : filtered.map(group => {
+                const whole = groups.find(candidate => candidate.id === group.id) ?? group
+                return group.kind === 'mcp' ? (
+                  <div key={group.id} className={css.row}>
+                    <div className={css.rowText}>
+                      <span className={css.rowTitle}>{group.label}</span>
+                      <span className={css.rowDesc}>
+                        {String(whole.tools.length)} {t('handoff.tools.groupCount')}
+                      </span>
                     </div>
-                  ))}
-                </Fragment>
-              ))}
-        </div>
+                    <Switch checked={whole.tools.every(tool => tool.shared)} disabled={disabled || loading}
+                      label={group.label ?? group.id} onChange={value => { toggleTools(whole.tools, value) }} />
+                  </div>
+                ) : (
+                  <Fragment key={group.id}>
+                    <div className={css.group}>{t('handoff.tools.coreTitle')}</div>
+                    {group.tools.map(tool => (
+                      <div key={tool.name} className={css.row}>
+                        <div className={css.rowText}>
+                          <span className={`${css.rowTitle} ${css.mono}`}>{tool.name}</span>
+                          {tool.description === ''
+                            ? null : <span className={css.rowDesc}>{tool.description}</span>}
+                        </div>
+                        <Switch checked={tool.shared} disabled={disabled || loading} label={tool.name}
+                          onChange={value => { toggleTools([tool], value) }} />
+                      </div>
+                    ))}
+                  </Fragment>
+                )
+              })}
       </div>
     </section>
   )

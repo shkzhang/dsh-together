@@ -1,0 +1,6 @@
+pair:
+  en: .agents/notes/implemented/bug-fix/2026-11-09-federated-shared-tool-batch-call.md
+  zh: .agents/notes/implemented/bug-fix/2026-11-09-federated-shared-tool-batch-call.zh.md
+hashes:
+  .agents/notes/implemented/bug-fix/2026-11-09-federated-shared-tool-batch-call.md: 4ad84094cf2e8e84f350629dfcea1604631cd85f
+  .agents/notes/implemented/bug-fix/2026-11-09-federated-shared-tool-batch-call.zh.md: 7bece78da86488e666d72d25746422c666c5094e

@@ -1,4 +1,4 @@
-本地适配版支持官方 DSH 0.2.0-rc.2；通过插件依赖声明和公开扩展接口加载，无需修改 DSH 或 Desktop。
+本地适配版支持官方 DSH 0.2.2-rc.1，包括其压缩和 token-meter API；无需修改 DSH 或 Desktop。
 
 ---
 description: "安装一个 DSH Session 路由器，使工作可通过原生 Codex 或 Claude Code 会话继续，同时让 DSH 保持共享记录与客户端显示中心。"
@@ -60,11 +60,15 @@ dsh --profile web
 模式可以省略：`default` 与 `plan` 是封闭词表，直接命名模型的命令（`codex gpt-5-codex high`）会保留会话当前模式而不是重置它。模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
 Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行提交预览中的 Harness 与该模型——只有用户在本次交互中点过 Default/Plan 切换时模式才会随命令提交，未预览的选择保留会话当前模式，也不会把继承来的模式重新固化为新会话默认——释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 读取桌面应用缓存的端点注册表——账号选中的套餐贡献其模型行，在 ZCode 内配置的个人 provider 的模型随后加入，使用限定 id（`sub2api/glm-5.3`）并以 provider 名作为行描述。每行都带有该模型公布的思考强度档位，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 会把选中的行作为协议的 `modelSelection` 随轮次发送，个人 provider 的行同样生效。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
+
+DSH 以 fork 方式派生出的 Session 会继承父会话的对话，但没有自己的 sidecar，因此初始不带原生绑定。只有继承前缀同时包含最后一个已投影的原生条目和绑定记录的事件位置时，才能继续父会话的原生线程；更早的截断、缺少事件位置的绑定均走交接。失败和取消的回合也会记录最终投影位置，因此编辑插话不会保留已经收到被删除指令的原生线程。
+
 用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其协议拒绝在轮次运行期间注入第二个提示词）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。计划模式在所有 Harness 间是同一个状态：计划选择——无论 DSH 还是外部产品——都会驱动 DSH 自带的计划 UI（composer 占位符、计划 chip），每个外部产品按轮次收到各自的原生计划行为（ZCode 的续接会话通过 `session/setMode` 重述模式，因此退出计划不会继续以计划运行），而原生 `/plan` 或计划评审也会同样反向移动座位与路由。DSH 自身的计划轮次仍要求 Profile 提供 plan-mode 插件。
@@ -160,32 +164,56 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
 
-外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills 和 hooks 继续由产品负责；此 Bundle 不会复制或改写它们。唯一的 MCP 例外是远程桥接：dsh-remote-ssh 镜像工作区内的轮次恒定携带远程 MCP 服务器——Codex 在包括恢复在内的每次拉起都通过 `-c mcp_servers.*` argv 覆盖注入，Claude Code 通过 SDK 的 `mcpServers` 选项注入，ZCode 在会话启动前合并写入 workspace 级 `.zcode/config.json` 由产品自动连接。DSH Desktop 在 Electron 中承载插件时，该 ZCode 条目还会携带 `ELECTRON_RUN_AS_NODE=1`，让外部 stdio 客户端能把 Electron helper 当作 Node 执行；终端中的 DSH 不写入该环境项。
+外部默认 Harness 必须启用对应提供方。Profile 必须提供 `ctx.subprocess`，外部提供方才可选择。原生身份验证、产品主目录、设置、项目指令、Skills、hooks 与用户配置的 MCP 服务器继续由产品负责。路由器不会自动挂接远程工作区 MCP 服务器，也不提供远程工具模式设置；提供方仍支持显式传入 MCP 启动信息。
+
+### 协作设置
+
+设置 → Harness 配置以支持键盘操作的页签组织常规、提示词、交接与工具、权限与审批；页签是宿主自带的控件，四个页共用同一行结构——分组标题、行标题与说明、右侧控件。导航里这一项显示插件自己的标记（圆角方框内的三个节点），而不是宿主的通用齿轮。常规页与对话选择器共用原生模型目录，启用开关下紧跟该 Harness 的默认模型；目录读取失败时保留已配置模型，并就地提供重试。开关和模型选择自动保存，提示词文本需显式点击保存。保存失败时保留上次确认的设置和未保存文本。Harness 启用状态需重载宿主，默认值不会替换已有对话的选择。
+
+未保存偏好时，统一英文 DSH 环境提示词默认开启。它保留原生身份与指令，说明交接和两级笔记、等价工具优先与审批规则，并要求可点击文件链接，以及在独立文件交付时使用可用的 `present` 工具。已有的明确关闭状态、空文本和自定义指令保持不变。提示词页用页内页签切换统一与各 Harness 的编辑器，草稿在切换中保留，可独立配置 DSH、Codex、Claude Code、ZCode 的追加内容：统一文本在前，所选 Harness 文本在后，关闭任一项不影响另一项。修改从下一轮生效，不打断当前工作。DSH 通过系统提示词分区接收，Codex 和 Claude 使用既有指令追加通道，ZCode 因协议没有系统消息选项而接收回合上下文前缀。设置仍保存在 `$DSH_HOME/federated-harness/settings.json` 的 `systemPromptAppend` 与 `harnessSystemPrompts` 字段。
 
 轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 
 ### Harness 之间的交接
 
-会话中途切换 Harness 时，插件向该会话的交接目录写入有界的 `dsh.handoff.v2` 信封（`dsh.handoff.v2.json`）与尾部封顶的 `transcript.md` 导出。四种策略决定信封携带的内容；设置页（Settings → Harness 配置 → Harness 交接方式）可实时切换，Profile 的 `handoff.mode` 字段是部署默认值：
+会话中途切换 Harness 时，插件向该会话的交接目录写入有界的 `dsh.handoff.v2` 信封（`dsh.handoff.v2.json`）与尾部封顶的 `transcript.md` 导出。四种策略以带图形的卡片呈现在设置页（Harness 配置 → 交接与工具），决定信封携带的内容，可实时切换，Profile 的 `handoff.mode` 字段是部署默认值：
 
-- `summary` —— 切换前，前一个 Harness 在它自己的原生会话上只收到一条简短的英文摘要提示词（绝不复制上下文），其回答成为交接摘要。整个摘要轮在 DSH 中投影为一张 `federated_handoff` 工具卡：参数携带提示词，结果携带摘要，写入过程流式显示。
+- `summary` —— 切换前，前一个 Harness 在它自己的原生会话上只收到一条简短的英文摘要提示词（绝不复制上下文），其回答成为交接摘要。目标为外部 Harness 时，摘要轮在 DSH 中投影为一张流式 `federated_handoff` 工具卡；目标为原生 DSH 时，摘要改由压缩检查点记录。
 - `notes` —— 信封携带各 Harness 通过 `dsh_notes_write` MCP 工具维护的跨 Harness 笔记（64 KiB 上限，紧凑重写而非追加）；新鲜笔记可独自承载交接。
 - `minimal` —— 仅指针 + 最新输入；目标通过 `dsh_context_read` MCP 工具（或其自身文件工具）分页读取导出 transcript，自行取舍上下文。
 - `auto` —— 笔记新鲜则用笔记，否则请前一个 Harness 摘要。
 
 每次交接还携带 `projectNotes`：工作区项目笔记的有界 4 KiB 摘录，附带完整文件路径、`bytes` 与 `truncated`。同一工作区的项目笔记被其中所有会话共享，目标 Harness 因此直接带着工作区的长期决策开局，不必先读文件；提示词给出路径以便读取摘录之外的内容，笔记一经修改 memo 键即变化，下一次交接引用的就是新文本。
 
-所有策略共享同一条稳定底线：当所配置的载体失败——前一个 Harness 已死、额度耗尽、或超过 `summaryTurnTimeoutMs` 仍未完成——信封回落到由 DSH 自身会话日志构建的确定性摘要（近期用户请求 + 最新助手回答），记录 `fellBackFrom` 与原因，目标轮照常进行。前一个 Harness 的失败永远不会阻塞下一个。载体尺寸由 `handoff.*` 字段限定，交接成本不随会话长度增长：每会话固定文件名、一份按 token 预算封顶的摘要、一份封顶的笔记文件、一份尾部封顶的 transcript。
+所有策略共享同一条稳定底线：源摘要失败——前一个 Harness 不可用、额度耗尽、或超过 `summaryTurnTimeoutMs` 仍未完成——信封回落到由 DSH 自身会话日志构建的确定性摘要（近期用户请求 + 最新助手回答），记录 `fellBackFrom` 与原因，目标轮照常进行。载体尺寸由 `handoff.*` 字段限定：每会话固定文件名、一份按 token 预算封顶的摘要、一份封顶的笔记文件、一份尾部封顶的 transcript。
 
-与信封一起，凡承载交接的模式都会向目标会话注入联邦 MCP 服务器（`dsh_federated`）与一段简短的统一提示词：Codex 以 `developerInstructions`（`thread/start`/`thread/resume`）收到规则，Claude Code 以 preset `append` 收到，ZCode 通过原生 imported history 导入、MCP 服务器以会话隔离逐会话挂载。托管 Skill（`dsh-federated-handoff`）按托管标记策略物化到各 Harness 自己的 skills 目录——同路径的外来文件绝不覆盖，也绝不向工作区写任何说明文件。
+切回 DSH 时，历史在 `summaryBudgetTokens` 以内则原样保留，不额外请求摘要。超过预算则在下游压力检查和首次原生请求之前，按实时交接方式、提示词、预算、超时和降级机制处理，不依赖既有请求头。官方压缩事务替换模型可见历史，同时保留原始日志、系统首消息和当前输入。检查点携带 transcript 路径，优先保留尚未回答的用户纠正；正文由 token meter 限制在配置预算内，官方检查点包装另计。取消或检查点被拒绝会阻止原生请求，不会改为发送超大的原历史。参见[原生交接决策](.agents/notes/implemented/bug-fix/2026-11-13-federated-native-handoff.zh.md)。
+
+目标为外部 Harness 时，凡承载交接的模式都会注入联邦 MCP 服务器（`dsh_federated`）与一段简短的统一提示词：Codex 以 `developerInstructions`（`thread/start`/`thread/resume`）收到规则，Claude Code 以 preset `append` 收到，ZCode 通过原生 imported history 导入、MCP 服务器以会话隔离逐会话挂载。托管 Skill（`dsh-federated-handoff`）按托管标记策略物化到各 Harness 自己的 skills 目录——同路径的外来文件绝不覆盖，也绝不向工作区写任何说明文件。原生 DSH 检查点给出导出文件路径供自身文件工具读取，不注入外部 MCP 服务器。
 
 ### DSH 工具共享
 
-Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一卡片中列出但开关锁定——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。`dsh_notes_read` 按字节 `offset`/`limit` 分页（16 KiB 一页），并可用 `query` 过滤整个 `## ` 条目：笔记很大的 Harness 只读一页或一个主题，而不是整份文件；DSH 原生工具提供同样两个参数与同样的元数据行。
+交接与工具页以自动提供标识列出固定工具，不使用可编辑开关。当前 agent 可使用 DSH 的 `present` 时，即使关闭可选共享，`dsh_tool_present` 也会自动提供。它使用 DSH 既有交付、权限与审批链；普通代码修改无需交付卡片。其他注册工具仍需主动开启共享。远程工作区工具不会自动加入，可选目录排除 `present`，避免出现含义冲突的第二个开关。
+
+设置 → Harness 配置 → 交接与工具将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一列表中标为自动提供——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。工具目录的搜索框下方提供「全选 / 取消全选」，按当前搜索结果批量开关（MCP 组按整组计算）。`dsh_notes_read` 按字节 `offset`/`limit` 分页（16 KiB 一页），并可用 `query` 过滤整个 `## ` 条目：笔记很大的 Harness 只读一页或一个主题，而不是整份文件；DSH 原生工具提供同样两个参数与同样的元数据行。
 
 ### DSH 客户端会收到什么
 
 对于外部轮次，路由器会把被接受的用户消息、合成的 DSH step 边界、提供方完成的 assistant 消息、工具调用和工具结果直接追加到根 DSH Session。每次追加都经过普通 Session 发布路径，因此现有 Web 与移动客户端会收到标准 Chat 和工具卡。受支持的审批与提问回调使用现有 DSH 交互服务。
+
+Claude Code 的 `Monitor` 启动仍是一条工具调用；后续后台进度、任务集合、完成和取消以原生上下文通知记录。一次 Monitor 命令内部的轮询不是多次工具调用。原生 result 会结算已显示的回答，无需等待后台连接退出，即使结果正文与 assistant 消息重复也会收口。
+
+Claude 子代理的权限请求仍使用同一套 DSH 审批与提问服务，但不会在父会话记录中打开工具调用。子代理的调用与结果保留在自己的侧链中；父 `Agent` 调用由它自己的结果结算。参见[子代理权限归属决策](.agents/notes/implemented/bug-fix/2026-11-15-federated-claude-subagent-permissions.zh.md)。
+
+### 运行指示器显示当前 Harness
+
+DSH 的运行行只有一条指示器：一枚鲸鱼尾，动画是 60 帧 APNG 作的 CSS 遮罩。它不带 slot，也不带产品身份，因此在 Claude Code、Codex 或 ZCode 干活时仍然显示 DSH 的鲸鱼。插件在 `conversation.input.left` 已有的装饰层里找到这枚鲸鱼——按运行指示器的类名与鲸鱼自身的路径数据两条线索识别，覆盖运行行和自行绘制同一枚鲸鱼的工具行——把原图形隐藏而不是移除（它由 DSH 自己重渲染，移除会打架），并在同一 14px 盒子里画出当前 Harness 自己的运行标记。工具行自行绘制的那一枚则就地重绘同一张 SVG：新增兄弟节点会继承该行的 flex 间距而挤动文字。
+
+三枚标记按各自产品的视觉语言手绘为 16 单位视图框的线稿，与鲸鱼的笔画风格一致：Claude 的星芒向外呼吸，Codex 的环连续旋转，ZCode 的 Z 像编辑器里的光标一样明灭。Claude 保留品牌橙；Codex 的产品标志本身是黑白，故环取 `--dsw-alias-label-primary` 随明暗主题走，而不是跟着运行行的蓝色调；ZCode 沿用图标取 `currentColor` 的做法。`prefers-reduced-motion: reduce` 下三条动画全部关闭。
+
+ZCode 的菜单图标与运行标记用同一套比例：外框内缩、笔画加粗、Z 略放大。旧版把整枚 24 单位图标等比缩小，方框在 9px 徽章上几乎糊成一团，两个字形都读不出来。
+
+路由回 DSH 时鲸鱼原样恢复：它本来就是 DSH 自己的标记。装饰层失效时（类名或路径被上游改名）只是标记不出现，运行行保持原状。
 
 ### 文件与恢复
 
@@ -197,12 +225,13 @@ Settings → Harness 配置 → DSH 工具共享将 DSH 侧能力以 MCP 工具�
 
 默认路径是 `.dsh/handoffs/<session-id>/dsh.handoff.v2.json`、`transcript.md`、`notes.md` 与 `state.v1.json`。信封携带策略记录、有界的摘要或笔记、带内容哈希的 transcript 事实、完整当前输入、路由元数据、原生绑定与能力元数据；固定的文件集合使交接目录在任意次数交接后保持恒定体积。状态文件保留所选 Harness、模式及每个产品的一份原生绑定。写入过程使用原子操作，并在 POSIX 系统上仅允许 owner 访问。
 
-如果提供方在原生工具启动后失败，projector 会为每个未完成工具写入错误结果并关闭合成 step，然后再传播失败。外部轮次完成但没有可见 assistant 文本时会被拒绝。由于原生工具可能在取消或失败前修改文件，工作区与 Git 状态继续作为权威；此 Bundle 不会回滚这些更改。
+如果提供方在原生工具启动后失败，projector 会为每个未完成工具写入错误结果并关闭合成 step，然后再传播失败。外部用户轮次完成但没有可见 assistant 文本时会被拒绝；只携带任务通知的后台续跑可以不生成另一条回答。由于原生工具可能在取消或失败前修改文件，工作区与 Git 状态继续作为权威；此 Bundle 不会回滚这些更改。
 
 -----
 
 
 会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。设置编辑只有在显式点击「保存」且成功后才离开草稿；「恢复全部默认值」也只修改草稿。审查器根据申请、门控交上来的参数、最近的对话以及本次会话此前的结论作答；它的结论直接画在被拦下的那张工具卡片里——先显示审查中，再在该次调用的输出之上显示结论、风险、模型与理由——而不是卡片旁单独一行。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -223,13 +252,17 @@ DSH root Session
 
 ### 轮次路由
 
-下游 listener 接受或改写输入后，路由器参与 `agent/pre-step`。DSH 路由会原样返回该决定。外部路由会写入交接文件、运行一个原生轮次、投影有序提供方事件、持久化返回的原生绑定，并返回空的 enter 决定，使 DSH 模型不会再次执行同一请求。普通 agent loop 仍负责 `turn/start` 与 `turn/end`。
+路由器在下游 listener 之前参与 `agent/pre-step`。切回 DSH 时，它先缩减超大的外部历史，再委托输入准入并保留下游决定。已接受的外部路由会写入交接文件、运行一个原生轮次、投影有序提供方事件、持久化返回的原生绑定，并返回 reject 决定，使 DSH 模型不会再次执行同一请求。普通 agent loop 仍负责 `turn/start` 与 `turn/end`；原生交接不创建合成模型 step。
 
 ### 产品适配器
 
 Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。app-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
 
-Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。其 mapper 处理 assistant 文本、thinking、tool use、tool result、终态 result、usage、permission denial 和部分 status 消息。`canUseTool` 与 MCP elicitation 使用 DSH approval 和 question 服务。其 prompt 是流式输入，后续用户消息会加入运行中的 query，并在产品报告 result 时关闭输入。
+Claude Code 在自己连接上运行的后台任务会以 `claude` 类型镜像到 DSH 的任务列表：会话头部的任务列表会显示它的名称、运行状态和结束原因，在那里停止即请求 CLI 停止对应任务；没有 job controller 的组合只保留对话记录中的通知，不列出任务。
+
+关闭受管 Codex 连接会把尚未结束的本地轮次结算为中断，不再等待中断宽限计时器；已经收到的原生终态保留原结果。提供方释放会等待子进程退出，不会重连主动关闭的工作。运行时会以中断错误结束未完成的工具卡。这不会追溯释放当前 Host 中已经卡住的轮次。
+
+Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。每个 DSH 会话保留一个串行 SDK 连接，前台结果不会关闭提示流和控制通道。后台输出先缓冲，再通过 inbox 唤醒由新 DSH 回合接管投影、审批和取消信号；唤醒不会重复发送原生模型已收到的输入。`canUseTool` 和 MCP elicitation 获取当前接管回合，不保留旧回合的回调。`AskUserQuestion` 使用 DSH 提问并返回原生 `answers` 编码。普通提示词会等原生 idle 和上一轮 result 都到达后再进入保留的连接。切换路由、模型、权限或系统提示词，编辑、取消、释放会话及卸载插件会停止受影响连接并等待清理；未完成的工具不会被自动重放。参见 [Claude 连接生命周期决策](.agents/notes/implemented/bug-fix/2026-11-11-federated-claude-background-lifetime.zh.md)。
 
 ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。子代理活动会被中继进父会话事件流两次——带完整生命周期的命名空间 id，以及永不结算的裸 id 重报——调用按原生 id 尾缀匹配，重报因此无法打开一个无人应答的调用；线上投递彻底丢失 result 的调用（长时 Agent 调用已观测到）在轮末按持久化时间线记录的状态补结算。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。未答复的询问会按退避定时器重发（1 秒起、倍增到 10 秒）；每次重发都折进同一个答案，因此一次询问只呈现一次、一次授权只记录一次。
 
@@ -244,17 +277,17 @@ Projector 会发出标准模型历史事件与工具生命周期事件。原生 
 <a id="further-exploration"></a>
 ## 进一步探索
 
-- [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.md)——归属、事件投影、替代方案与扩展路径。
-- [同轮引导决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.md)——每轮的 steering 接缝及其 inbox 回退。
-- [共享会话决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.md)——向其他 Codex 客户端已经持有的会话写入。
-- [默认值与审批设置决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.md)——统一新对话默认值与审批设置的显式持久化。
-- [流恢复决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.md)——为什么安静的 Codex 流要读它自己的轮次记录、丢失的流如何重连，以及停止 DSH 对已绑定对话做了什么。
-- [移除消息编辑决策](.agents/notes/implemented/architecture/2026-09-15-federated-harness-drop-message-edit.md)——为什么插件不再编辑消息，以及保留的 DSH 侧编辑接缝仍负责什么。
-- [ZCode 适配器决策](.agents/notes/implemented/architecture/2026-09-17-federated-harness-zcode.md)——app-server 契约、实时事件投影与权限映射。
-- [ZCode 实时投影决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-live-events.md)——以 `session/event` 通知驱动整轮、edit 模式权限映射与 DSH 工具卡呈现。
-- [live attempt 生命周期决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-live-attempt-lifecycle.md)——每条流式消息一个 live attempt、推理与工具参数通道，以及客户端折叠层为何强制这一配对。
-- [ZCode 官方模型决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-official-models.md)——目录为何只提供个人 provider 行，以及账号推送调查的发现。
-- [ZCode 套餐桥接决策](.agents/notes/implemented/architecture/2026-09-19-federated-harness-zcode-plan-bridge.md)——把已认证套餐桥接为个人 provider 行的机制、范围与边界。
+- [架构决策](.agents/notes/implemented/architecture/2026-09-10-federated-harness-runtime.zh.md)——归属、事件投影、替代方案与扩展路径。
+- [同轮引导决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-steering.zh.md)——每轮的 steering 接缝及其 inbox 回退。
+- [共享会话决策](.agents/notes/implemented/architecture/2026-09-11-federated-harness-shared-thread.zh.md)——向其他 Codex 客户端已经持有的会话写入。
+- [默认值与审批设置决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-defaults-and-approval.zh.md)——统一新对话默认值与审批设置的显式持久化。
+- [流恢复决策](.agents/notes/implemented/architecture/2026-09-14-federated-harness-stream-recovery.zh.md)——为什么安静的 Codex 流要读它自己的轮次记录、丢失的流如何重连，以及停止 DSH 对已绑定对话做了什么。
+- [移除消息编辑决策](.agents/notes/implemented/architecture/2026-09-15-federated-harness-drop-message-edit.zh.md)——为什么插件不再编辑消息，以及保留的 DSH 侧编辑接缝仍负责什么。
+- [ZCode 适配器决策](.agents/notes/implemented/architecture/2026-09-17-federated-harness-zcode.zh.md)——app-server 契约、实时事件投影与权限映射。
+- [ZCode 实时投影决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-live-events.zh.md)——以 `session/event` 通知驱动整轮、edit 模式权限映射与 DSH 工具卡呈现。
+- [live attempt 生命周期决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-live-attempt-lifecycle.zh.md)——每条流式消息一个 live attempt、推理与工具参数通道，以及客户端折叠层为何强制这一配对。
+- [ZCode 官方模型决策](.agents/notes/implemented/architecture/2026-09-18-federated-harness-zcode-official-models.zh.md)——目录为何只提供个人 provider 行，以及账号推送调查的发现。
+- [ZCode 套餐桥接决策](.agents/notes/implemented/architecture/2026-09-19-federated-harness-zcode-plan-bridge.zh.md)——把已认证套餐桥接为个人 provider 行的机制、范围与边界。
 - [源码入口](src/index.ts)——配置 schema 与提供方组合。
 - [运行时路由器](src/runtime.ts)——Session 选择、交接、交互与 pre-step 拦截。
 - [Projector](src/projector.ts)——生成标准 DSH assistant 与工具事件。
@@ -282,15 +315,15 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 
 #### 模型看到什么
 
-用户重新选择 DSH 后，下一次 DSH 请求会从同一个根 Session 派生历史，并包含已投影的外部 assistant 消息与工具结果。只属于提供方的 status frame 不会成为模型上下文。
+用户重新选择 DSH 后，下一次 DSH 请求会从同一个根 Session 派生历史。短历史保留已投影的外部消息；超大历史变为所配置的交接检查点，后接当前输入。完整原事件仍在日志中，检查点给出有界 transcript 导出供进一步读取。瞬时的提供方 status frame 不会成为模型上下文。
 
 #### Token 影响
 
-已投影的 user、assistant 与 tool-result 消息会像普通 Session 历史一样增加后续 DSH 输入。原生隐藏状态与未投影协议消息不会进入 DSH 请求。
+短的投影历史会像普通 Session 历史一样增加 DSH 输入。原生交接将超大历史替换为预算内的检查点正文与官方包装；当前系统上下文、工具和输入仍由原生 loop 负责。原生隐藏状态与未投影协议消息不会进入 DSH 请求。
 
 #### KV Cache 影响
 
-外部轮次会在更早的 DSH 前缀后追加历史。能否复用取决于所选 DSH 提供方及其处理新增消息的普通行为。
+短的外部轮次会在更早的 DSH 前缀后追加历史。交接检查点会改变该前缀，因此不保证复用更早的缓存。复用仍由提供方负责。
 
 <a id="known-limitations-and-deferred-work"></a>
 ## 已知限制与延期工作
@@ -309,7 +342,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **DSH 侧编辑无法截断原生会话的首轮**——当 DSH 要改写的那个轮次本身就是该原生会话的第一轮时，Claude 没有更早的 chain entry 可以 fork，只能继续完整会话，因此该会话仍保留 DSH 已抹掉的那一轮。
 - **不回滚副作用**——取消或失败不会恢复原生工具已经修改的文件或外部系统。
 - **不根据原生记录修复**——cursor 会记录已观察到的流量，但不会在 Host 进程丢失后重扫原生日志。
-- **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.263，需要重新验证协议与进程生命周期。
+- **锁定兼容性基线**——若要升级 Codex 0.153.4 或 Claude Agent SDK 0.3.319，需要重新验证协议与进程生命周期。
 - **ZCode 工具参数随模型书写流式**——产品以 tool_input 片段流式输出每个调用的参数，并作为 live tool-call chunk 发布在与消息文本相同的帧组里；调用排期时由落定的工具卡替换。
 - **ZCode 无同轮引导**——协议拒绝在轮次仍在运行时向同一会话注入第二个提示词，因此同轮消息回到 inbox 并作为独立轮次运行。
 - **ZCode 兼容性跟随已安装应用**——provider 驱动的是本机已安装 ZCode 版本内置的 agent 核心；应用更新若改变协议通知、权限请求或会话数据库，需要重新验证适配器，`zcode.binary` 可固定一份副本以避免漂移。

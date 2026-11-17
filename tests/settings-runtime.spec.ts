@@ -1,0 +1,149 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context, Service } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ExternalHarnessId, HarnessTurnRequest } from '../src/contracts.ts'
+import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
+import { testAgent, testSession } from './harness.ts'
+
+const roots: string[] = []
+const contexts: Context[] = []
+afterEach(async () => {
+  await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+})
+
+interface Batch {
+  readonly calls: readonly { readonly id: string; readonly name: string; readonly arguments: unknown }[]
+  readonly agent?: unknown
+  readonly signal: AbortSignal
+}
+
+class DeliveryTools extends Service {
+  available = ['present', 'bash']
+  readonly scopes: unknown[] = []
+  readonly execute = vi.fn(async ({ calls }: Batch) => ({
+    results: calls.map(call => ({ callId: call.id, result: { content: [{ type: 'text', text: 'Delivered through DSH' }] } })),
+  }))
+  constructor(ctx: Context) { super(ctx, 'tools') }
+  schemas(agent?: unknown) {
+    this.scopes.push(agent)
+    return this.available.map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  }
+}
+
+class RemoteBridge extends Service {
+  readonly mcpCommand = vi.fn(() => ({ command: 'must-not-launch', args: [] }))
+  constructor(ctx: Context) { super(ctx, 'remoteSshBridge') }
+}
+
+async function mount() {
+  const root = await mkdtemp(join(tmpdir(), 'fh-settings-runtime-'))
+  roots.push(root)
+  const ctx = new Context()
+  contexts.push(ctx)
+  const tools = new DeliveryTools(ctx)
+  const remote = new RemoteBridge(ctx)
+  const settingsPath = join(root, 'settings.json')
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(TokenMeter)
+  await ctx.plugin((pluginCtx) => {
+    new FederatedHarnessRuntime(pluginCtx, {
+      handoffRoot: join(root, 'federated'), remoteSettingsPath: settingsPath,
+      newConversationDefaults: { harness: 'dsh', mode: 'default' }, maxHistoryMessages: 20,
+    })
+  })
+  const session = testSession(root, 'settings-runtime')
+  const agent = testAgent(ctx, session)
+  return { ctx, tools, remote, settingsPath, session, agent }
+}
+
+function complete(request: HarnessTurnRequest) {
+  request.emit({ type: 'assistant', id: 'fixture-answer', phase: 'final', content: [{ type: 'text', text: 'Done' }] })
+  return { status: 'completed' as const, binding: { nativeSessionId: 'fixture-thread', updatedAt: '2026-11-17T00:00:00.000Z' } }
+}
+
+async function run(fixture: Awaited<ReturnType<typeof mount>>, harness: ExternalHarnessId) {
+  const { ctx, session, agent } = fixture
+  await ctx.federatedHarness.select(agent, harness, 'default')
+  session.append('turn/start', { turn: 1 })
+  const message = createUserMessage({ content: [{ type: 'text', text: 'Make the requested output' }], source: { kind: 'user' } })
+  await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [message] }))
+}
+
+describe('settings on external turns', () => {
+  it.each(['codex', 'claude', 'zcode'] as const)('passes ordered additions to %s without attaching the remote bridge', async harness => {
+    const fixture = await mount()
+    writeRemoteBridgeSettings({ dshRemoteMode: 'mcp', systemPromptAppend: { text: 'Shared' }, harnessSystemPrompts: { [harness]: { text: 'Specific' } } }, fixture.settingsPath)
+    const requests: HarnessTurnRequest[] = []
+    fixture.ctx.federatedHarness.register({
+      info: { id: harness, name: harness, transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) { requests.push(request); return complete(request) },
+    })
+    await run(fixture, harness)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.customSystemPrompt).toBe('Shared\n\nSpecific')
+    expect(requests[0]?.remoteMcp).toBeUndefined()
+    expect(fixture.remote.mcpCommand).not.toHaveBeenCalled()
+  })
+
+  it('writes the available delivery manifest before provider startup and executes it in the owning agent scope', async () => {
+    const fixture = await mount()
+    writeRemoteBridgeSettings({ dshRemoteMode: 'native', sharedTools: { present: false } }, fixture.settingsPath)
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        expect(request.customSystemPrompt).toBe(DEFAULT_SYSTEM_PROMPT)
+        const args = request.federatedMcp?.args ?? []
+        const index = args.indexOf('--handoff')
+        expect(index).toBeGreaterThanOrEqual(0)
+        const directory = args[index + 1]!
+        const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_present'])
+
+        const call = async (id: string, tool: string) => {
+          const requests = join(directory, 'dsh-tool-requests')
+          await mkdir(requests, { recursive: true })
+          await writeFile(join(requests, `${id}.request.json`), JSON.stringify({ id, tool, arguments: { files: ['report.md'] } }))
+          let answer: { ok: boolean; text?: string; error?: string } | undefined
+          await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, `${id}.response.json`), 'utf8')) }, { timeout: 5000 })
+          return answer
+        }
+        expect(await call('delivery', 'present')).toEqual({ ok: true, text: 'Delivered through DSH' })
+        expect(await call('blocked', 'bash')).toMatchObject({ ok: false, error: 'tool "bash" is not shared to this harness' })
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
+    expect(fixture.tools.scopes).toContain(fixture.agent)
+    expect(fixture.tools.execute).toHaveBeenCalledTimes(1)
+    expect(fixture.tools.execute).toHaveBeenCalledWith({
+      calls: [{ id: 'dsh-shared-delivery', name: 'present', arguments: { files: ['report.md'] } }],
+      agent: fixture.agent, signal: expect.any(AbortSignal),
+    })
+  })
+
+  it('does not advertise delivery when the current agent has no present tool', async () => {
+    const fixture = await mount()
+    fixture.tools.available = ['bash']
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const args = request.federatedMcp?.args ?? []
+        const directory = args[args.indexOf('--handoff') + 1]!
+        const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools).toEqual([])
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
+    expect(fixture.tools.execute).not.toHaveBeenCalled()
+  })
+})

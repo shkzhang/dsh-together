@@ -10,7 +10,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
 import { draftIsDirty } from './decisions.ts'
-import css from './AutoApprovePanel.module.css'
+import css from './SettingsRows.module.css'
 
 /** Settings document the reviewer stores, as the form edits it. */
 interface AutoApproveSettings {
@@ -189,7 +189,13 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   }, [draft, t])
 
   if (draft === undefined) {
-    return <div className={css.panel}><p className={css.hint}>{error ?? t('autoApprove.loading')}</p></div>
+    return (
+      <div className={css.rows}>
+        <p className={error === undefined ? css.notice : `${css.notice} ${css.noticeError}`} role="status">
+          {error ?? t('autoApprove.loading')}
+        </p>
+      </div>
+    )
   }
   const update = <Key extends keyof Draft>(key: Key, value: Draft[Key]): void => {
     setDraft(current => (current === undefined ? current : { ...current, [key]: value }))
@@ -197,153 +203,153 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   }
   const dirty = draftIsDirty(draft, savedDraft)
   return (
-    <div className={css.panel}>
-      <section className={css.card}>
-        <h3 className={css.cardTitle}>{t('perm.sandbox.title')}</h3>
-        <p className={css.hint}>{t('perm.sandbox.hint')}</p>
-        <div className={css.cardRow}>
-          <label className={css.fieldLabel} htmlFor="federated-default-sandbox">
-            {t('perm.sandbox.default')}
-          </label>
-          <select
-            id="federated-default-sandbox"
-            className={css.fieldSelect}
-            value={draft.defaultSandbox}
-            disabled={busy}
-            onChange={event => { update('defaultSandbox', event.target.value) }}
-          >
+    <div className={css.rows}>
+      <div className={css.group}>{t('perm.sandbox.title')}</div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <label className={css.rowTitle} htmlFor="federated-default-sandbox">{t('perm.sandbox.default')}</label>
+        </div>
+        <div className={css.rowControl}>
+          <select id="federated-default-sandbox" className={`${css.plate} ${css.select}`}
+            value={draft.defaultSandbox} disabled={busy}
+            onChange={event => { update('defaultSandbox', event.target.value) }}>
             <option value="">{t('perm.sandbox.option.follow')}</option>
             <option value="read-only">{t('perm.sandbox.option.readOnly')}</option>
             <option value="workspace-write">{t('perm.sandbox.option.workspaceWrite')}</option>
             <option value="danger-full-access">{t('perm.sandbox.option.fullAccess')}</option>
           </select>
         </div>
-        <div className={css.toggle}>
-          <Switch
-            checked={draft.network}
-            onChange={next => { update('network', next) }}
-            label={t('perm.sandbox.network')}
-          />
-          <span>{t('perm.sandbox.network')}</span>
-        </div>
-      </section>
-      <section className={css.card}>
-        <h3 className={css.cardTitle}>{t('perm.auto.title')}</h3>
-        <p className={css.hint}>{t('autoApprove.description')}</p>
-      <div className={css.toggle}>
-        <Switch
-          checked={draft.enabled}
-          onChange={next => { update('enabled', next) }}
-          label={t('autoApprove.enabled')}
-        />
-        <span>{t('autoApprove.enabled')}</span>
       </div>
       <div className={css.row}>
-        <label className={css.field}>
-          <span>{t('autoApprove.provider')}</span>
-          <select
-            value={draft.provider}
-            onChange={event => { update('provider', event.target.value) }}
-          >
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('perm.sandbox.networkTitle')}</span>
+          <span className={css.rowDesc}>{t('perm.sandbox.networkHint')}</span>
+        </div>
+        <Switch checked={draft.network} onChange={next => { update('network', next) }}
+          label={t('perm.sandbox.networkTitle')} />
+      </div>
+      <div className={css.group}>{t('perm.auto.title')}</div>
+      <p className={css.notice}>{t('autoApprove.description')}</p>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.enabled')}</span>
+        </div>
+        <Switch checked={draft.enabled} onChange={next => { update('enabled', next) }} label={t('autoApprove.enabled')} />
+      </div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.provider')}</span>
+        </div>
+        <div className={css.rowControl}>
+          <select className={`${css.plate} ${css.select}`} value={draft.provider}
+            aria-label={t('autoApprove.provider')}
+            onChange={event => { update('provider', event.target.value) }}>
             {optionRows(providers, draft.provider).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
-        </label>
-        <label className={css.field}>
-          <span>{t('autoApprove.model')}</span>
-          <select
-            value={draft.model}
-            onChange={event => { update('model', event.target.value) }}
-          >
+        </div>
+      </div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.model')}</span>
+        </div>
+        <div className={css.rowControl}>
+          <select className={`${css.plate} ${css.select}`} value={draft.model}
+            aria-label={t('autoApprove.model')}
+            onChange={event => { update('model', event.target.value) }}>
             {optionRows(modelsOf(providers, draft.provider), draft.model).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
-        </label>
+        </div>
       </div>
       <div className={css.row}>
-        <label className={css.field}>
-          <span>{t('autoApprove.timeout')}</span>
-          <input value={draft.timeoutMs} onChange={event => { update('timeoutMs', event.target.value) }} />
-        </label>
-        <label className={css.field}>
-          <span>{t('autoApprove.maxTokens')}</span>
-          <input value={draft.maxTokens} onChange={event => { update('maxTokens', event.target.value) }} />
-        </label>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.onError')}</span>
+        </div>
+        <div className={css.rowControl}>
+          <select className={`${css.plate} ${css.select}`} value={draft.onError}
+            aria-label={t('autoApprove.onError')}
+            onChange={event => {
+              const onError = event.target.value
+              if (onError === 'allow' || onError === 'deny' || onError === 'ask') update('onError', onError)
+            }}>
+            <option value="ask">{t('autoApprove.onErrorAsk')}</option>
+            <option value="deny">{t('autoApprove.onErrorDeny')}</option>
+            <option value="allow">{t('autoApprove.onErrorAllow')}</option>
+          </select>
+        </div>
       </div>
-      <label className={css.field}>
-        <span>{t('autoApprove.onError')}</span>
-        <select value={draft.onError} onChange={event => {
-          const onError = event.target.value
-          if (onError === 'allow' || onError === 'deny' || onError === 'ask') {
-            setDraft({ ...draft, onError })
-            setSaved(false)
-          }
-        }}>
-          <option value="ask">{t('autoApprove.onErrorAsk')}</option>
-          <option value="deny">{t('autoApprove.onErrorDeny')}</option>
-          <option value="allow">{t('autoApprove.onErrorAllow')}</option>
-        </select>
-      </label>
-      <label className={css.field}>
-        <span>{t('autoApprove.systemPrompt')}</span>
-        <textarea
-          rows={12}
-          value={draft.systemPrompt}
-          onChange={event => { update('systemPrompt', event.target.value) }}
-        />
-      </label>
       <div className={css.row}>
-        <label className={css.field}>
-          <span>{t('autoApprove.allowList')}</span>
-          <textarea
-            rows={5}
-            value={draft.allowList}
-            onChange={event => { update('allowList', event.target.value) }}
-          />
-        </label>
-        <label className={css.field}>
-          <span>{t('autoApprove.denyList')}</span>
-          <textarea
-            rows={5}
-            value={draft.denyList}
-            onChange={event => { update('denyList', event.target.value) }}
-          />
-        </label>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.timeout')}</span>
+        </div>
+        <div className={css.rowControl}>
+          <input className={`${css.plate} ${css.number}`} inputMode="numeric" value={draft.timeoutMs}
+            aria-label={t('autoApprove.timeout')} disabled={busy}
+            onChange={event => { update('timeoutMs', event.target.value) }} />
+        </div>
+      </div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.maxTokens')}</span>
+        </div>
+        <div className={css.rowControl}>
+          <input className={`${css.plate} ${css.number}`} inputMode="numeric" value={draft.maxTokens}
+            aria-label={t('autoApprove.maxTokens')} disabled={busy}
+            onChange={event => { update('maxTokens', event.target.value) }} />
+        </div>
+      </div>
+      <div className={`${css.row} ${css.rowBlock}`}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.systemPrompt')}</span>
+        </div>
+        <textarea className={css.textarea} rows={8} value={draft.systemPrompt}
+          aria-label={t('autoApprove.systemPrompt')} disabled={busy}
+          onChange={event => { update('systemPrompt', event.target.value) }} />
+      </div>
+      <div className={`${css.row} ${css.rowBlock}`}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.allowList')}</span>
+        </div>
+        <textarea className={`${css.textarea} ${css.textareaMono}`} rows={4} value={draft.allowList}
+          aria-label={t('autoApprove.allowList')} disabled={busy}
+          onChange={event => { update('allowList', event.target.value) }} />
+      </div>
+      <div className={`${css.row} ${css.rowBlock}`}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('autoApprove.denyList')}</span>
+        </div>
+        <textarea className={`${css.textarea} ${css.textareaMono}`} rows={4} value={draft.denyList}
+          aria-label={t('autoApprove.denyList')} disabled={busy}
+          onChange={event => { update('denyList', event.target.value) }} />
       </div>
       <div className={css.actions}>
-        <button type="button" className={css.primary} disabled={busy} onClick={save}>
+        <button type="button" className={css.save} disabled={busy} onClick={save}>
           {t('autoApprove.save')}
         </button>
-        <button
-          type="button"
-          disabled={defaults === undefined}
+        <button type="button" className={css.textButton} disabled={defaults === undefined || busy}
           onClick={() => {
             if (defaults === undefined) return
             update('systemPrompt', defaults.systemPrompt)
-          }}
-        >
+          }}>
           {t('autoApprove.resetPrompt')}
         </button>
-        <button
-          type="button"
-          disabled={defaults === undefined || busy}
+        <button type="button" className={css.textButton} disabled={defaults === undefined || busy}
           onClick={() => {
             if (defaults === undefined) return
             setDraft(draftOf(defaults))
             setSaved(false)
-          }}
-        >
+          }}>
           {t('autoApprove.resetDefaults')}
         </button>
-        <span aria-live="polite">
-          {saved ? <span className={css.saved}>{t('autoApprove.saved')}</span> : null}
-          {!saved && dirty ? <span className={css.unsaved}>{t('autoApprove.unsaved')}</span> : null}
-          {error === undefined ? null : <span className={css.error}>{error}</span>}
+        <span className={css.status} role="status">
+          {error === undefined ? null : <span className={css.statusError}>{error}</span>}
+          {error === undefined && saved ? t('autoApprove.saved') : null}
+          {error === undefined && !saved && dirty ? t('autoApprove.unsaved') : null}
         </span>
       </div>
-      </section>
     </div>
   )
 }

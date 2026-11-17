@@ -10,6 +10,7 @@ import { sessionFormatCatalog as catalog } from '@deepseek-ai/dsh-session-format
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
+import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 
 /**
  * Reopen the finished Session through the shipped storage reader: encode its
@@ -66,6 +67,123 @@ function expectAdjacentCallResults(shape: ReturnType<typeof messageShape>): void
 }
 
 describe('DshTurnProjector', () => {
+  it('replays Monitor startup, a deduplicated answer, and a background notification as separate settled turns', () => {
+    const session = testSession('/tmp', 'monitor-replay')
+    const mapper = new ClaudeMessageMapper()
+    session.append('turn/start', { turn: 1 })
+    const first = new DshTurnProjector(session, 1, 1, 'claude', 'deepseek-v4.1-flash')
+    first.begin([user('monitor training')])
+    const initial = [
+      { type: 'assistant', uuid: 'start-monitor', message: { content: [{ type: 'tool_use', id: 'monitor-call', name: 'Monitor', input: { timeout_ms: 1800000 } }] } },
+      { type: 'user', uuid: 'monitor-result', message: { content: [{ type: 'tool_result', tool_use_id: 'monitor-call', content: '{"taskId":"monitor-1"}' }] } },
+      { type: 'assistant', uuid: 'first-answer', message: { content: [{ type: 'text', text: 'Monitor started.' }] } },
+      { type: 'result', subtype: 'success', uuid: 'first-result', is_error: false, result: 'Monitor started.' },
+    ]
+    for (const message of initial) for (const event of mapper.accept(message as never)) first.accept(event)
+    // Settlement publishes the answer before finish or process EOF, even when result text repeats.
+    expect(session.snapshotEvents().filter(event => event.type === 'step/start')).toHaveLength(2)
+    expect(session.snapshotEvents().filter(event => event.type === 'step/end')).toHaveLength(2)
+    first.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    const second = new DshTurnProjector(session, 2, 1, 'claude', 'deepseek-v4.1-flash', { toolOnlyFinish: true })
+    second.begin([])
+    const notification = '<task-notification><task-id>monitor-1</task-id><summary>Monitor expired</summary><event>stopped</event></task-notification>'
+    for (const message of [
+      { type: 'system', subtype: 'task_notification', uuid: 'expired', task_id: 'monitor-1', status: 'stopped', summary: 'Monitor expired' },
+      { type: 'user', uuid: 'native-notification', message: { content: notification } },
+      { type: 'assistant', uuid: 'background-answer', message: { content: [{ type: 'text', text: 'Monitoring finished.' }] } },
+      { type: 'result', subtype: 'success', uuid: 'background-result', is_error: false, result: 'Monitoring finished.' },
+    ]) for (const event of mapper.accept(message as never)) second.accept(event)
+    second.finish()
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    const restored = reopen(session)
+    expectAdjacentCallResults(messageShape(restored))
+    expect(restored.deriveMessages().map(message => ({
+      role: message.role,
+      source: message.source.kind,
+      content: message.content,
+      ...(message.role === 'assistant' ? { phase: message.source.phase } : {}),
+    }))).toMatchInlineSnapshot(`
+      [
+        {
+          "content": [
+            {
+              "text": "monitor training",
+              "type": "text",
+            },
+          ],
+          "role": "user",
+          "source": "user",
+        },
+        {
+          "content": [
+            {
+              "arguments": "{"timeout_ms":1800000}",
+              "id": "claude:monitor-call",
+              "name": "Monitor",
+              "type": "tool-call",
+            },
+          ],
+          "phase": undefined,
+          "role": "assistant",
+          "source": "model",
+        },
+        {
+          "content": [
+            {
+              "text": "{"taskId":"monitor-1"}",
+              "type": "text",
+            },
+          ],
+          "role": "tool",
+          "source": "tool",
+        },
+        {
+          "content": [
+            {
+              "text": "Monitor started.",
+              "type": "text",
+            },
+          ],
+          "phase": undefined,
+          "role": "assistant",
+          "source": "model",
+        },
+        {
+          "content": [
+            {
+              "text": "{"type":"system","subtype":"task_notification","uuid":"expired","task_id":"monitor-1","status":"stopped","summary":"Monitor expired"}",
+              "type": "text",
+            },
+          ],
+          "role": "user",
+          "source": "federated-background",
+        },
+        {
+          "content": [
+            {
+              "text": "<task-notification><task-id>monitor-1</task-id><summary>Monitor expired</summary><event>stopped</event></task-notification>",
+              "type": "text",
+            },
+          ],
+          "role": "user",
+          "source": "federated-background",
+        },
+        {
+          "content": [
+            {
+              "text": "Monitoring finished.",
+              "type": "text",
+            },
+          ],
+          "phase": undefined,
+          "role": "assistant",
+          "source": "model",
+        },
+      ]
+    `)
+  })
   it('projects native assistant and tool events into paired replayable DSH events', () => {
     const session = testSession('/tmp/federated-projector', 'projector-complete')
     session.append('turn/start', { turn: 1 })
@@ -137,6 +255,36 @@ describe('DshTurnProjector', () => {
 
     const replay = Session.create(SessionId('projector-replay'), events)
     expect(replay.deriveMessages()).toEqual(session.deriveMessages())
+  })
+
+  it('logs the admitted context window for a leg that makes no DSH request', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-context')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'claude:native')
+
+    projector.begin([user('continue')])
+    projector.accept({ type: 'accounting', contextWindow: 200_000 })
+    projector.accept({
+      type: 'assistant',
+      id: 'native-assistant',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Done.' }],
+      model: 'claude-test-2',
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const contexts = session.snapshotEvents().filter(event => event.type === 'request/context')
+      .map(event => event.type === 'request/context' ? event.data : undefined)
+    // The capacity report arrives before any message names a model, so it logs
+    // the fallback route; the answer then moves the route to the model it
+    // actually ran on. Capacity rides both rows, so pressure stays resolvable
+    // across the change.
+    expect(contexts).toEqual([
+      { provider: 'federated/claude', model: 'claude:native', contextWindow: 200_000 },
+      { provider: 'federated/claude', model: 'claude-test-2', contextWindow: 200_000 },
+    ])
+    expect(session.requestContext()).toMatchObject({ contextWindow: 200_000 })
   })
 
   it('synthesizes an unknown tool call before an orphan native result', () => {

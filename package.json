@@ -73,8 +73,10 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
     "@deepseek-ai/dsh-agent": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-brand": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-attachment": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-commands": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.2.2-0 <0.3.0-0",
     "@deepseek-ai/dsh-llm": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-llm-retry": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-plan-mode": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
@@ -83,6 +85,7 @@
     "@deepseek-ai/dsh-session-projection": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-subprocess": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-timeout": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-token-meter": ">=0.2.2-0 <0.3.0-0",
     "@deepseek-ai/dsh-typert-protocol": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-user-approval": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-user-questions": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
@@ -99,7 +102,8 @@
     "@deepseek-ai/dsh-client-locale": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-api-gateway": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.2",
-    "@deepseek-ai/dsh-tools": "^0.1.5-alpha.1 || ^0.2.0-rc.2"
+    "@deepseek-ai/dsh-tools": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-jobs": "^0.1.5-alpha.1 || ^0.2.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-commands": {
@@ -119,7 +123,7 @@
     }
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.263",
+    "@anthropic-ai/claude-agent-sdk": "0.3.319",
     "@openai/codex": "0.153.4"
   },
   "devDependencies": {
@@ -127,8 +131,10 @@
     "@deepseek-ai/cordis-plugin-include": "link:../../vendor/include",
     "@deepseek-ai/cordis-plugin-loader": "link:../../vendor/loader",
     "@deepseek-ai/dsh-agent": "link:../../packages/core/agent",
+    "@deepseek-ai/dsh-brand": "link:../../packages/util/brand",
     "@deepseek-ai/dsh-attachment": "link:../../packages/attachment/attachment",
     "@deepseek-ai/dsh-commands": "link:../../packages/interaction/commands",
+    "@deepseek-ai/dsh-compaction-basic": "link:../../packages/compaction/compaction-basic",
     "@deepseek-ai/dsh-llm": "link:../../packages/llm/llm",
     "@deepseek-ai/dsh-llm-retry": "link:../../packages/llm/llm-retry",
     "@deepseek-ai/dsh-plan-mode": "link:../../packages/plan/plan-mode",
@@ -151,6 +157,7 @@
     "@deepseek-ai/dsh-client-ui-slots": "link:../../packages/client/ui-slots",
     "@deepseek-ai/dsh-subprocess": "link:../../packages/subprocess/subprocess",
     "@deepseek-ai/dsh-timeout": "link:../../packages/util/timeout",
+    "@deepseek-ai/dsh-token-meter": "link:../../packages/llm/token-meter",
     "@deepseek-ai/dsh-user-approval": "link:../../packages/interaction/user-approval",
     "@deepseek-ai/dsh-user-questions": "link:../../packages/interaction/user-questions",
     "@deepseek-ai/dsh-util-values": "link:../../packages/util/values",
@@ -158,6 +165,7 @@
     "@types/node": "^22.20.0",
     "esbuild": "0.25.12",
     "react": "18.3.1",
+    "react-dom": "18.3.1",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
     "zod": "4.4.3",
@@ -168,6 +176,7 @@
     "@deepseek-ai/dsh-typert-registry": "link:../../packages/typert/registry",
     "@deepseek-ai/dsh-sandbox-policy": "link:../../packages/sandbox/sandbox-policy",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "link:../../packages/client/ui-sidebar-right",
-    "@deepseek-ai/dsh-session-format-catalog": "link:../../packages/session/session-format-catalog"
+    "@deepseek-ai/dsh-session-format-catalog": "link:../../packages/session/session-format-catalog",
+    "@deepseek-ai/dsh-jobs": "link:../../packages/jobs/jobs"
   }
 }

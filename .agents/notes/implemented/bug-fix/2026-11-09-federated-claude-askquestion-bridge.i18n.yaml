@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   git hash-object <note>.md <note>.zh.md
+2026-11-09-federated-claude-askquestion-bridge.md: a3a956024113e4f74f7ae05c830f8e370c9b2fb5
+2026-11-09-federated-claude-askquestion-bridge.zh.md: 7412bd91a9b8665a5a18a068912023837a9613b1

@@ -1,9 +1,26 @@
 import { Readable, Writable } from 'node:stream'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodexManagedProvider, type CodexProviderConfig } from '../src/providers/codex.ts'
 import type { HarnessEvent, HarnessTurnRequest } from '../src/contracts.ts'
+
+let codexTestHome: string
+const children: SubprocessHandle[] = []
+
+beforeEach(async () => { codexTestHome = await mkdtemp(join(tmpdir(), 'federated-codex-reconnect-')) })
+afterEach(async () => {
+  for (const child of children.splice(0)) {
+    child.stdin?.destroy()
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+  }
+  await rm(codexTestHome, { recursive: true, force: true })
+})
 
 /** One JSON-RPC frame the fake app-server received on stdin. */
 interface WrittenRequest {
@@ -13,7 +30,7 @@ interface WrittenRequest {
 
 /** Assemble the handle around streams this fake owns; the provider reads only these members. */
 function handle(stdout: Readable, stderr: Readable, stdin: Writable): SubprocessHandle {
-  return {
+  const child = {
     stdin,
     stdout,
     stderr,
@@ -21,6 +38,8 @@ function handle(stdout: Readable, stderr: Readable, stdin: Writable): Subprocess
     terminate: () => {},
     waitForExit: async () => true,
   } as unknown as SubprocessHandle
+  children.push(child)
+  return child
 }
 
 /**
@@ -126,6 +145,7 @@ describe('Codex reconnect keeps the remote MCP server', () => {
   it('respawns the app-server with the -c MCP overrides after the stream is lost', async () => {
     const specs: SubprocessSpawnSpec[] = []
     const provider = new CodexManagedProvider(host([stallingChild(), recoveredChild()], specs), {
+      home: codexTestHome,
       models: [],
       env: {},
       disposeGraceMs: 10,
@@ -148,6 +168,7 @@ describe('Codex reconnect keeps the remote MCP server', () => {
   it('keeps both spawns plain when the turn is not in a remote workspace', async () => {
     const specs: SubprocessSpawnSpec[] = []
     const provider = new CodexManagedProvider(host([stallingChild(), recoveredChild()], specs), {
+      home: codexTestHome,
       models: [],
       env: {},
       disposeGraceMs: 10,
@@ -160,5 +181,45 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     expect(specs).toHaveLength(2)
     expect(specs[0]?.argv.some(arg => String(arg).includes('mcp_servers'))).toBe(false)
     expect(specs[1]?.argv.some(arg => String(arg).includes('mcp_servers'))).toBe(false)
+  })
+
+  it('settles the running turn after disposal and waits for child exit without reconnecting', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const active = Promise.withResolvers<void>()
+    const terminated = Promise.withResolvers<void>()
+    const exited = Promise.withResolvers<SubprocessOutcome>()
+    const child: SubprocessHandle = {
+      ...stallingChild(),
+      terminate: vi.fn(() => { terminated.resolve() }),
+      waitForExit: async () => { await exited.promise; return true },
+      done: exited.promise,
+    }
+    const provider = new CodexManagedProvider(host([child], specs), {
+      home: codexTestHome,
+      models: [], env: {}, disposeGraceMs: 10,
+      stallMs: 60_000, streamAttempts: 1, recoverPollMs: 5, recoverDeadlineMs: 2_000,
+    })
+    let settled = false
+    let disposed = false
+    const running = provider.runTurn(turnRequest({ steering: () => { active.resolve() } }))
+      .then(result => { settled = true; return result })
+    try {
+      await active.promise
+      const disposal = provider.dispose().then(() => { disposed = true })
+      await terminated.promise
+      await nextTurn()
+      expect(disposed).toBe(false)
+      expect(settled).toBe(false)
+      exited.resolve({ exitCode: null, signal: 'SIGTERM' })
+      await disposal
+      await nextTurn()
+      expect(settled).toBe(true)
+      await expect(running).resolves.toMatchObject({ status: 'interrupted', binding: { turnId: 'turn-1' } })
+      expect(specs).toHaveLength(1)
+      await provider.dispose()
+    } finally {
+      exited.resolve({ exitCode: null, signal: 'SIGTERM' })
+      await provider.dispose()
+    }
   })
 })

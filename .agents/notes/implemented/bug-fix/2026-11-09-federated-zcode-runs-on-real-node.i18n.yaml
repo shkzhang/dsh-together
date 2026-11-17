@@ -1,0 +1,6 @@
+pair:
+  en: .agents/notes/implemented/bug-fix/2026-11-09-federated-zcode-runs-on-real-node.md
+  zh: .agents/notes/implemented/bug-fix/2026-11-09-federated-zcode-runs-on-real-node.zh.md
+hashes:
+  .agents/notes/implemented/bug-fix/2026-11-09-federated-zcode-runs-on-real-node.md: c550a12f50e0c358e275a56010ad0cfedebac0cf
+  .agents/notes/implemented/bug-fix/2026-11-09-federated-zcode-runs-on-real-node.zh.md: 290cc620cc24bb059da8c1231bf7b2b2010f2569

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { open, mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -85,6 +85,7 @@ function binding(value: unknown): HarnessBinding | undefined {
   if (input.rewindToUuid !== undefined && typeof input.rewindToUuid !== 'string') return
   if (input.lastUuid !== undefined && typeof input.lastUuid !== 'string') return
   if (input.transcriptPath !== undefined && typeof input.transcriptPath !== 'string') return
+  if (input.projectedEvents !== undefined && !Number.isSafeInteger(input.projectedEvents)) return
   return {
     nativeSessionId: input.nativeSessionId,
     cursor: input.cursor as number,
@@ -95,6 +96,7 @@ function binding(value: unknown): HarnessBinding | undefined {
     ...(input.lastUuid === undefined ? {} : { lastUuid: input.lastUuid }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.transcriptPath === undefined ? {} : { transcriptPath: input.transcriptPath }),
+    ...(input.projectedEvents === undefined ? {} : { projectedEvents: input.projectedEvents as number }),
   }
 }
 
@@ -285,6 +287,89 @@ export class FederatedStateStore {
     }))
   }
 
+  /**
+   * Find the native binding a seeded fork continues when its inherited history
+   * contains the parent's last projected native item and its recorded event
+   * watermark. A native reply id alone cannot account for subsequent steering.
+   * @param session - Seeded Session whose sidecar is still empty.
+   * @param harness - External Harness the fork routes to.
+   * @param nativeItemId - Newest native item id in the inherited history.
+   * @returns The unique parent binding, or undefined when none or several match.
+   */
+  async inheritedBinding(
+    session: Session,
+    harness: ExternalHarnessId,
+    nativeItemId: string,
+  ): Promise<HarnessBinding | undefined> {
+    const directory = this.handoffDirectoryFor(session.header.cwd ?? '', session.id)
+    let entries
+    try {
+      entries = await readdir(resolve(directory, '..'))
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    const own = sessionComponent(session.id)
+    const matches: HarnessBinding[] = []
+    for (const entry of entries) {
+      if (entry === own) continue
+      let raw: string
+      try {
+        raw = await readFile(join(resolve(directory, '..'), entry, 'state.v1.json'), 'utf8')
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') continue
+        throw error
+      }
+      let parsed: FederatedSessionState
+      let owner: unknown
+      try {
+        owner = (JSON.parse(raw) as { dshSessionId?: unknown }).dshSessionId
+      } catch {
+        // Unreadable JSON names no reusable thread; the fork hands off.
+        continue
+      }
+      if (typeof owner !== 'string') continue
+      try {
+        // Validate the document against the Session it claims to belong to —
+        // this sidecar belongs to the fork parent, not to the fork.
+        parsed = parseFederatedState(JSON.parse(raw), owner)
+      } catch {
+        // A sidecar this build cannot read names no reusable thread; the fork
+        // hands off instead of failing the turn.
+        continue
+      }
+      const binding = parsed.bindings[harness]
+      if (binding === undefined) continue
+      if (binding.lastUuid !== nativeItemId && binding.promptUuid !== nativeItemId) continue
+      if (binding.projectedEvents === undefined || binding.projectedEvents > Number(session.inheritedEventCount)) continue
+      matches.push(binding)
+    }
+    return matches.length === 1 ? matches[0] : undefined
+  }
+
+  /**
+   * Persist the binding a seeded fork continues in place, replacing the
+   * handoff its empty sidecar would otherwise require.
+   * @param session - Seeded Session adopting the binding.
+   * @param harness - Harness the binding belongs to.
+   * @param binding - Binding discovered from the fork parent.
+   * @returns The persisted state.
+   */
+  adoptInheritedBinding(
+    session: Session,
+    harness: ExternalHarnessId,
+    binding: HarnessBinding,
+  ): Promise<FederatedSessionState> {
+    return this.update(session, current => ({
+      ...current,
+      bindings: { ...current.bindings, [harness]: binding },
+      lastRunHarness: harness,
+      handoffRequired: false,
+      updatedAt: new Date().toISOString(),
+    }))
+  }
+
   /** Serialize one state transition after every earlier write for the Session. */
   async update(
     session: Session,
@@ -374,6 +459,32 @@ export class FederatedStateStore {
       if (current.lastRunHarness === undefined) return current
       const next: FederatedSessionState = { ...current, updatedAt: new Date().toISOString() }
       delete (next as { lastRunHarness?: unknown }).lastRunHarness
+      return next
+    })
+  }
+
+  /**
+   * Forget a binding whose native thread no longer matches this Session log.
+   *
+   * An out-of-band restore or rewind moves the transcript back past the turns
+   * that thread produced, so continuing it would resume a conversation DSH can
+   * no longer replay. Dropping the binding makes the next external turn hand
+   * off instead.
+   * @param session - Session whose log was rewound.
+   * @param harness - Harness whose binding no longer applies.
+   * @returns The persisted state, now owing a handoff.
+   */
+  dropBinding(session: Session, harness: ExternalHarnessId): Promise<FederatedSessionState> {
+    return this.update(session, current => {
+      const bindings = { ...current.bindings }
+      delete bindings[harness]
+      const next: FederatedSessionState = {
+        ...current,
+        bindings,
+        handoffRequired: true,
+        updatedAt: new Date().toISOString(),
+      }
+      if (current.lastRunHarness === harness) delete (next as { lastRunHarness?: unknown }).lastRunHarness
       return next
     })
   }

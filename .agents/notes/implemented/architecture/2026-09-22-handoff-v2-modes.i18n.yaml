@@ -1,3 +1,6 @@
-# Bilingual-pair consistency record (DeepSeek Harness docs/i18n contract).
-2026-09-22-handoff-v2-modes.md: 09e1d96b48e62f2783cf78192a076255dec21849
-2026-09-22-handoff-v2-modes.zh.md: 855ff22d7ba18a1edd14000723c863738e53960e
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-09-22-handoff-v2-modes.md
+2026-09-22-handoff-v2-modes.md: eee94fe50bd4ea8690053191b0e05a44de8c36be
+2026-09-22-handoff-v2-modes.zh.md: 263682bbb70ef983021411418b0e60b53ef03830

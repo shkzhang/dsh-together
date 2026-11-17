@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-11-17-harness-collaboration-defaults.md: 6666e99c981a67d147b78d71b39ea5cad4eb68ec
+2026-11-17-harness-collaboration-defaults.zh.md: f88e48ab49b52a31db64ac00752131007b9458c9

@@ -34,7 +34,7 @@ describe('remote bridge settings document', () => {
     mkdirSync(join(root, 'federated-harness'), { recursive: true })
     writeFileSync(path, JSON.stringify({ dshRemoteMode: 'native', unrelated: 42 }), 'utf8')
     writeRemoteBridgeSettings({ dshRemoteMode: 'mcp' }, path)
-    expect(readRemoteBridgeSettings(path)).toEqual({ dshRemoteMode: 'mcp' })
+    expect(readRemoteBridgeSettings(path)).toEqual({ ...DEFAULT_REMOTE_BRIDGE_SETTINGS, dshRemoteMode: 'mcp' })
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ dshRemoteMode: 'mcp', unrelated: 42 })
   })
 
@@ -56,7 +56,7 @@ describe('remote bridge settings document', () => {
       dshRemoteMode: 'native',
       systemPromptAppend: { enabled: 'yes' },
     }), 'utf8')
-    expect(readRemoteBridgeSettings(path).systemPromptAppend).toBeUndefined()
+    expect(readRemoteBridgeSettings(path).systemPromptAppend).toEqual(DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend)
   })
 })
 
@@ -104,13 +104,6 @@ describe('codex MCP argv overrides', () => {
       args: ['/p/lib/mcp-server.js', '/mirror'],
       env: { ELECTRON_RUN_AS_NODE: '1' },
     })).toContain('mcp_servers.dsh_remote_ssh.env={"ELECTRON_RUN_AS_NODE"="1"}')
-  })
-})
-
-describe('runtime remote detection', () => {
-  it('passes remoteMcp into the provider request when the bridge service offers it', async () => {
-    const runtime = await import('../src/runtime.ts')
-    expect(typeof runtime.FederatedHarnessRuntime).toBe('function')
   })
 })
 
@@ -165,7 +158,7 @@ describe('lastSelection persistence', () => {
       lastSelection: { harness: 'zcode', mode: 'plan', model: 'glm-5.3' },
     }), 'utf8')
     expect(readRemoteBridgeSettings(path)).toEqual({
-      dshRemoteMode: 'native',
+      ...DEFAULT_REMOTE_BRIDGE_SETTINGS,
       rememberSelection: true,
       lastSelection: { harness: 'zcode', mode: 'plan', model: 'glm-5.3' },
     })

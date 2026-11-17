@@ -20,10 +20,14 @@ import type {
   HarnessTurnImage,
   HarnessTurnRequest,
   HarnessTurnResult,
+  HarnessContinuationId,
 } from '../contracts.ts'
 import { ManagedClaudeProcess, CollectedStderrTail, claudeSpawnSpec } from './claude-process.ts'
-import { assertClaudeResult, claudeApiFailure, ClaudeMessageMapper } from './claude-protocol.ts'
+import { CLAUDE_ASK_TOOL, claudeAskDecision } from './claude-ask.ts'
+import { assertClaudeResult } from './claude-protocol.ts'
 import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
+import { ClaudeQuerySession } from './claude-session.ts'
+import { ClaudeTaskJobs, type ClaudeTaskJobRegistry } from './claude-task-jobs.ts'
 
 /**
  * The Claude Code Agent SDK loads on first use. The provider's catalog and
@@ -58,6 +62,7 @@ export function claudeProviderInfo(models: readonly HarnessModelInfo[], defaultM
     { id: 'remote-exec', availability: 'bridged', detail: 'Remote-SSH mirror workspaces inject the dsh-remote-ssh MCP server per turn (--mcp-config).' },
     { id: 'approvals', availability: 'bridged', detail: 'canUseTool requests use the DSH approval UI and audit log.' },
     { id: 'mcp-elicitation', availability: 'bridged', detail: 'Form and URL elicitations are presented through DSH user questions.' },
+    { id: 'user-input', availability: 'bridged', detail: 'AskUserQuestion and native dialogs are presented through DSH user questions, and the answer is returned to the product.' },
     { id: 'subagents', availability: 'native', detail: 'Claude Task/subagent activity stays inside the native session and its tool lifecycle is projected.' },
     { id: 'mid-turn-steering', availability: 'native', detail: 'A message sent while a turn runs joins the active Claude Code query.' },
     { id: 'native-dialogs', availability: 'conditional', detail: 'Unknown native dialog kinds remain fail-closed until a typed DSH renderer is registered.' },
@@ -156,9 +161,8 @@ interface ClaudeAttempt {
 }
 
 /**
- * Streaming prompt that stays open while one turn runs, so a message the user
- * sends mid-turn joins the same Claude Code query instead of waiting for the
- * next DSH step.
+ * Streaming prompt owned by a Claude connection. Turn settlement leaves it
+ * open for future input and native permission replies; only teardown ends it.
  */
 export class ClaudeTurnInput implements AsyncIterable<SDKUserMessage> {
   private readonly queued: SDKUserMessage[] = []
@@ -282,17 +286,65 @@ async function dispose(queryHandle: Query | undefined, children: readonly Subpro
   if (failures.length > 1) throw new AggregateError(failures, 'Claude Code teardown failed')
 }
 
-/** Resumable Claude Code provider over the official Agent SDK. */
-export class ClaudeManagedProvider implements HarnessProvider {
+/**
+ * The host job registry this composition supplies, when it loads one.
+ *
+ * `ctx.get` is the lookup that answers `undefined` for a service this context
+ * never injected; reading `ctx.jobs` goes through the Cordis proxy and throws
+ * `cannot get property "jobs" without inject`, which would fail a turn in any
+ * composition without the job service.
+ * @param ctx - host context serving the turn.
+ * @returns the registry, or undefined when the deployment has no job service.
+ */
+export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry | undefined {
+  const registry = ctx.get('jobs')
+  return typeof registry === 'object' && registry !== null && typeof registry.start === 'function'
+    ? registry as ClaudeTaskJobRegistry
+    : undefined
+}
+
+/** Resumable Claude Code provider over the official Agent SDK. */export class ClaudeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
-  /** Last upstream failure line the CLI printed, shown with the retry it caused. */
-  private cliError: string | undefined
+  /** Connections outlive foreground turns until settings or session ownership change. */
+  private readonly sessions = new Map<string, {
+    readonly settings: string
+    readonly runner: ClaudeQuerySession
+    readonly tasks: ClaudeTaskJobs
+  }>()
+  private disposed = false
 
   constructor(
     private readonly ctx: Context,
     private readonly config: ClaudeProviderConfig,
   ) {
     this.info = claudeProviderInfo(config.models, config.model)
+  }
+
+  hasContinuation(sessionId: HarnessTurnRequest['dshSessionId'], continuation: HarnessContinuationId): boolean {
+    const runner = this.sessions.get(String(sessionId))?.runner
+    return runner?.continuation === continuation && (runner.reusable || runner.hasPending)
+  }
+
+  async closeSession(sessionId: HarnessTurnRequest['dshSessionId']): Promise<void> {
+    const key = String(sessionId)
+    const owned = this.sessions.get(key)
+    if (owned === undefined) return
+    try {
+      await owned.runner.stop()
+    } finally {
+      owned.tasks.stopAll('Claude Code connection closed')
+    }
+    if (this.sessions.get(key) === owned) this.sessions.delete(key)
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    const sessions = [...this.sessions.values()]
+    const outcomes = await Promise.allSettled(sessions.map(owned => owned.runner.stop()))
+    for (const owned of sessions) owned.tasks.stopAll('Claude Code connection closed')
+    this.sessions.clear()
+    const failures = outcomes.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
+    if (failures.length > 0) throw new AggregateError(failures, 'Claude Code teardown failed')
   }
 
   /**
@@ -370,10 +422,62 @@ export class ClaudeManagedProvider implements HarnessProvider {
     request: HarnessTurnRequest,
     truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
   ): Promise<ClaudeAttempt> {
-    const controller = new AbortController()
-    // The CLI prints the upstream failure to stderr before it schedules the
-    // retry, so the retry row carries the concrete error instead of a status.
-    const mapper = new ClaudeMessageMapper({ lastProductError: () => this.cliError })
+    const { query } = await loadClaudeAgentSdk()
+    request.signal.throwIfAborted()
+    if (this.disposed) throw new Error('federated-harness: Claude provider is disposed')
+    const key = String(request.dshSessionId)
+    const settings = JSON.stringify([
+      request.cwd, request.mode, request.permission, request.model ?? this.config.model,
+      claudeEffort(request.effort ?? this.config.effort), request.remoteMcp, request.federatedMcp,
+      request.customSystemPrompt,
+    ])
+    let owned = this.sessions.get(key)
+    if (owned?.runner.busy) throw new Error('federated-harness: Claude session already has an active turn')
+    if (request.continuation !== undefined && owned?.runner.continuation !== request.continuation) {
+      throw new Error('federated-harness: stale Claude background continuation')
+    }
+    if (owned !== undefined && (owned.settings !== settings || truncation !== undefined
+      || (request.binding !== undefined && owned.runner.nativeSessionId !== request.binding.nativeSessionId)
+      || (!owned.runner.reusable && !owned.runner.hasPending))) {
+      await this.closeSession(request.dshSessionId)
+      owned = undefined
+    }
+    if (request.continuation !== undefined && owned === undefined) {
+      throw new Error('federated-harness: Claude background connection settings changed')
+    }
+    if (owned === undefined) {
+      owned = { settings, ...this.createSession(request, query, truncation) }
+      this.sessions.set(key, owned)
+    }
+    try {
+      const outcome = await owned.runner.runTurn(request)
+      if (outcome.terminal !== undefined) {
+        const refusal = resumeRefusal(outcome.terminal)
+        if (refusal !== undefined) {
+          await this.closeSession(request.dshSessionId)
+          return { refusal }
+        }
+      }
+      const status = outcome.terminal === undefined ? 'completed' : assertClaudeResult(outcome.terminal)
+      return { result: { status, binding: outcome.binding } }
+    } catch (error: unknown) {
+      try {
+        await this.closeSession(request.dshSessionId)
+      } catch (cleanupError: unknown) {
+        throw new AggregateError([error, cleanupError], 'Claude Code turn and teardown failed')
+      }
+      throw error
+    }
+  }
+
+  /** Create a connection whose callbacks acquire the current DSH turn on demand. */
+  private createSession(
+    request: HarnessTurnRequest,
+    query: typeof import('@anthropic-ai/claude-agent-sdk')['query'],
+    truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
+  ): { readonly runner: ClaudeQuerySession; readonly tasks: ClaudeTaskJobs } {
+    let session: ClaudeQuerySession
+    let cliError: string | undefined
     // The CLI prints the upstream failure to stderr before it schedules the
     // retry, so the retry row carries the concrete error instead of a status.
     // The spawn collects that stderr, so the tail comes from delta reads of
@@ -382,16 +486,10 @@ export class ClaudeManagedProvider implements HarnessProvider {
     const stderrTail = new CollectedStderrTail()
     const refreshCliError = (): void => {
       const line = stderrTail.refresh().split('\n').reverse().find(candidate => CLI_ERROR_LINE.test(candidate))
-      if (line !== undefined) this.cliError = line.trim().slice(0, 400)
+      if (line !== undefined) cliError = line.trim().slice(0, 400)
     }
     const promptUuid = randomUUID()
     const children: SubprocessHandle[] = []
-    let queryHandle: Query | undefined
-    const onAbort = (): void => {
-      if (!controller.signal.aborted) controller.abort(request.signal.reason)
-    }
-    request.signal.addEventListener('abort', onAbort, { once: true })
-    if (request.signal.aborted) onAbort()
     // The DSH knobs own the ceiling, so the mode is derived per turn instead of
     // pinned in the deployment config; a read-only Session also removes the
     // write tools outright, which no pre-approval rule can then re-enable.
@@ -399,7 +497,6 @@ export class ClaudeManagedProvider implements HarnessProvider {
     const disallowedTools = claudeDisallowedToolsFor(request.permission)
     const effort = claudeEffort(request.effort ?? this.config.effort)
     const options: Options = {
-      abortController: controller,
       cwd: request.cwd,
       persistSession: true,
       includePartialMessages: true,
@@ -414,24 +511,53 @@ export class ClaudeManagedProvider implements HarnessProvider {
       ...(request.binding === undefined
         ? {}
         : { resume: request.binding.nativeSessionId, ...(truncation ?? {}) }),
-      ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {
-        canUseTool: async (toolName, input, details) => {
-          mapper.markToolStarted(details.toolUseID)
-          request.emit({ type: 'tool-started', id: details.toolUseID, name: toolName, arguments: input })
-          const reason = details.title ?? details.decisionReason ?? details.description
-          const allowed = await request.interaction.approve({
-            nativeCallId: details.toolUseID,
-            toolName,
-            arguments: input,
-            ...(reason === undefined ? {} : { reason }),
-            signal: details.signal,
-          })
-          return allowed
-            ? { behavior: 'allow', updatedInput: input, toolUseID: details.toolUseID }
-            : { behavior: 'deny', message: 'Rejected by the DeepSeek Harness approval policy.', toolUseID: details.toolUseID }
-        },
-      }),
-      onElicitation: (elicitation, details) => handleElicitation(elicitation, request, details.signal),
+      // `bypassPermissions` still consults the callback for a tool that requires
+      // user interaction, and `AskUserQuestion` is one: skipping the callback in
+      // this mode left the question unanswered in exactly the preset users run
+      // most (full access without prompts). The mode's own semantics are kept
+      // below — every other tool is allowed without an approval request.
+      ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
+      canUseTool: async (toolName, input, details) => {
+        const turn = await session.current(details.signal)
+        const signal = AbortSignal.any([details.signal, turn.signal, session.controller.signal])
+        signal.throwIfAborted()
+        // Subagent results stay in the sidechain; only main-thread callbacks
+        // may open a tool call on the parent transcript.
+        if (details.agentID === undefined) {
+          session.mapper.markToolStarted(details.toolUseID)
+          turn.emit({ type: 'tool-started', id: details.toolUseID, name: toolName, arguments: input })
+        }
+        // `AskUserQuestion` reaches this callback as a permission request, but
+        // the human's answer IS the decision: answering it through the approval
+        // chain alone approves running the tool while leaving `answers` empty,
+        // which the product reads as "the user did not answer". Ask the real
+        // question instead, then hand the answer back in the shape the
+        // product's own tool reads.
+        if (toolName === CLAUDE_ASK_TOOL) {
+          return await claudeAskDecision(input, details.toolUseID, signal, ask => turn.interaction.ask(ask))
+        }
+        // The mode already decided every other tool: this branch exists only so
+        // a question can reach the human, and asking for an approval the mode
+        // says is unnecessary would contradict it.
+        if (permissionMode === 'bypassPermissions') {
+          return { behavior: 'allow', updatedInput: input, toolUseID: details.toolUseID }
+        }
+        const reason = details.title ?? details.decisionReason ?? details.description
+        const allowed = await turn.interaction.approve({
+          nativeCallId: details.toolUseID,
+          toolName,
+          arguments: input,
+          ...(reason === undefined ? {} : { reason }),
+          signal,
+        })
+        return allowed
+          ? { behavior: 'allow', updatedInput: input, toolUseID: details.toolUseID }
+          : { behavior: 'deny', message: 'Rejected by the DeepSeek Harness approval policy.', toolUseID: details.toolUseID }
+      },
+      onElicitation: async (elicitation, details) => {
+        const turn = await session.current(details.signal)
+        return await handleElicitation(elicitation, turn, AbortSignal.any([details.signal, turn.signal, session.controller.signal]))
+      },
       // Remote-workspace turns carry the dsh-remote-ssh MCP server (方案2);
       // handoff-carrying turns also carry the federated bridge. The SDK turns
       // both into the process's --mcp-config.
@@ -472,79 +598,24 @@ export class ClaudeManagedProvider implements HarnessProvider {
       },
     }
 
-    let terminal: SDKResultMessage | undefined
     const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images, promptUuid))
-    // A fresh conversation reports its session id the moment the stream names
-    // it, so a turn that dies later still leaves the resume handle durable. A
-    // resumed conversation (binding present) already is durable, and a
-    // truncating fork would name a fork id the fallback path abandons.
-    let reportedSession = false
-    const reportSession = (): void => {
-      if (reportedSession || request.binding !== undefined) return
-      const sessionId = mapper.sessionId
-      if (sessionId === undefined) return
-      reportedSession = true
-      request.onBinding?.({
-        nativeSessionId: sessionId,
-        cursor: 0,
-        updatedAt: new Date().toISOString(),
-      })
-    }
-    try {
-      request.steering(async (message) => {
-        input.push(claudeUserMessage(message.text, message.images, randomUUID()))
-      })
-      const { query } = await loadClaudeAgentSdk()
-      queryHandle = query({ prompt: input, options })
-      for await (const message of queryHandle) {
-        refreshCliError()
-        // A gateway rejection is the turn's failure, not an answer: reading it
-        // before the mapper keeps the CLI's notice out of the transcript, where
-        // it would repeat the failure row word for word.
-        const failure = claudeApiFailure(message)
-        if (failure !== undefined) {
-          input.close()
-          throw new Error(failure)
-        }
-        for (const event of mapper.accept(message)) request.emit(event)
-        reportSession()
-        if (message.type !== 'result') continue
-        terminal = message
-        // This turn is done: input pushed after the result belongs to the next
-        // DSH step, which is why the sink refuses it from here on.
-        input.close()
-      }
-      if (terminal === undefined) {
-        throw new Error('federated-harness: Claude Code ended without a terminal result')
-      }
-      const refusal = resumeRefusal(terminal)
-      if (refusal !== undefined) return { refusal }
-      const status = assertClaudeResult(terminal)
-      const nativeSessionId = mapper.sessionId ?? request.binding?.nativeSessionId
-      if (nativeSessionId === undefined) {
-        throw new Error('federated-harness: Claude Code did not report a native session id')
-      }
-      return {
-        result: {
-          status,
-          binding: {
-            nativeSessionId,
-            cursor: (request.binding?.cursor ?? 0) + mapper.cursor,
-            updatedAt: new Date().toISOString(),
-            promptUuid,
-            // The entry before this prompt is where a later edit forks, and the
-            // last entry this turn produces becomes the next fork point.
-            ...(request.binding?.lastUuid === undefined
-              ? {}
-              : { rewindToUuid: request.binding.lastUuid }),
-            ...(mapper.chainUuid === undefined ? {} : { lastUuid: mapper.chainUuid }),
-            ...(mapper.model === undefined ? {} : { model: mapper.model }),
-          },
-        },
-      }
-    } finally {
-      request.signal.removeEventListener('abort', onAbort)
-      await dispose(queryHandle, children)
-    }
+    // The roster outlives a single turn: a native task keeps running across
+    // wakes, so its job record is settled only by the task itself or by this
+    // connection's teardown.
+    const tasks = new ClaudeTaskJobs(
+      connectionJobs(this.ctx),
+      request.dshSessionId,
+      taskId => { session.stopTask(taskId) },
+      message => { this.ctx.logger.warn('%s', message) },
+    )
+    session = new ClaudeQuerySession(request, promptUuid, input, {
+      start: runner => query({ prompt: input, options: { ...options, abortController: runner.controller } }),
+      cleanup: handle => dispose(handle, children),
+      message: (text, images, uuid) => claudeUserMessage(text, images, uuid as ClaudePromptUuid),
+      lastProductError: () => { refreshCliError(); return cliError },
+      reportError: error => this.ctx.logger.warn('federated-harness: Claude session cleanup failed: %s', String(error)),
+      notice: event => { tasks.notice(event) },
+    })
+    return { runner: session, tasks }
   }
 }

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { delimiter, join, dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -81,6 +81,46 @@ const BINARY_PROBES: readonly string[] = [
   '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs',
   '~/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs',
 ]
+
+/**
+ * Resolve the interpreter that runs the ZCode agent core.
+ *
+ * Under DSH Desktop the host is Electron, whose `execPath` is the app binary
+ * itself. Starting the core that way only works while the core is in Node mode,
+ * and the core re-derives every child it starts — MCP servers, the workflow
+ * sandbox, shell calls — from *its own* `process.execPath`. Any child that
+ * loses the Node-mode marker therefore launches the Electron app instead of a
+ * script, which is what puts a row of app windows on screen. Handing the core a
+ * real Node interpreter removes the marker from the chain entirely: no
+ * descendant can become a window, and the core cannot mistake itself for the
+ * desktop app it was extracted from.
+ *
+ * @param env - environment the desktop host publishes its bundled Node in.
+ * @returns the interpreter path, or the process executable when it already is
+ * a plain Node runtime.
+ */
+export function resolveZcodeInterpreter(env: NodeJS.ProcessEnv = process.env): string {
+  if (process.versions.electron === undefined) return process.execPath
+  const published = env['DSH_DESKTOP_NODE_EXECUTABLE']
+  if (typeof published === 'string' && published.length > 0 && existsSync(published)) return published
+  // The desktop build ships its own Node under the resources root; that copy
+  // is the one the host's runtime shim would have used.
+  const resources = (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath
+  if (typeof resources === 'string' && resources.length > 0) {
+    const bundled = join(resources, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node')
+    if (existsSync(bundled)) return bundled
+  }
+  for (const entry of (env['PATH'] ?? '').split(delimiter)) {
+    if (entry.length === 0) continue
+    const candidate = join(entry, 'node')
+    // A shim re-enters the Electron binary in Node mode; the point here is a
+    // process that cannot become an app window at all.
+    if (candidate === process.execPath || !existsSync(candidate)) continue
+    return candidate
+  }
+  return process.execPath
+}
+
 
 /** Default session database of a ZCode installation. */
 export function zcodeDbPath(home: string): string {
@@ -920,7 +960,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
       ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
     }
     const child = this.ctx.subprocess.spawn({
-      argv: [process.execPath, this.binary, 'app-server', '--stdio'],
+      argv: [resolveZcodeInterpreter(), this.binary, 'app-server', '--stdio'],
       cwd,
       stdio: {
         stdin: 'pipe',
@@ -1095,6 +1135,15 @@ export class ZcodeManagedProvider implements HarnessProvider {
         })
     }
     request.signal.addEventListener('abort', onAbort, { once: true })
+    // ZCode resolves capacity inside its own model registry instead of
+    // reporting it with a turn's usage, so the route row that carries the
+    // context-meter denominator is published from the catalog here. Without it
+    // every ZCode turn leaves the composer meter hidden.
+    if (request.model !== undefined) {
+      const capacity = (await this.listModels().catch(() => [] as readonly HarnessModelInfo[]))
+        .find(row => row.id === request.model)?.contextWindow
+      if (capacity !== undefined) request.emit({ type: 'accounting', model: request.model, contextWindow: capacity })
+    }
     const live = new ZcodeLiveTurn(request.emit)
     // The protocol rejects a second prompt while a turn runs, so a mid-turn
     // interjection redirects by interrupting the native turn and opening the

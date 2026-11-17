@@ -32,10 +32,14 @@ if (process.argv[3] === '--read') {
 const { Context } = await import('@deepseek-ai/cordis')
 const { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
 const { createUserMessage, createSystemMessage } = await import('@deepseek-ai/dsh-llm')
+const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+const { default: TokenMeter } = await import('@deepseek-ai/dsh-token-meter')
 const { FederatedHarnessRuntime, DshTurnProjector } = await import('../lib/index.js')
 const root = await mkdtemp(join(tmpdir(), 'federated-cold-replay-'))
 let checks = 0
 let contextReads = 0
+let nativeHandoffs = 0
+let nativeCancellations = 0
 function rows(session) {
   return JSON.parse(JSON.stringify([
     catalog.encodeCurrentHeader(session.header, session.inheritedEventCount),
@@ -85,30 +89,44 @@ try {
           contextReads += 1
           if (outcome === 'error') throw new Error('fixture provider failure')
           if (outcome === 'aborted') throw new DOMException('fixture cancellation', 'AbortError')
+          if (outcome === 'interrupted') {
+            request.emit({ type: 'tool-started', id: 'pending-command', name: 'bash', arguments: { command: 'echo done' } })
+            return { status: 'interrupted', binding: { nativeSessionId: `native-${harness}`, updatedAt: '2026-11-12T00:00:00.000Z' } }
+          }
           request.emit({ type: 'assistant', id: `answer-${request.turn}`, phase: 'final', content: [{ type: 'text', text: 'ok' }] })
           return { status: 'completed', binding: { nativeSessionId: `native-${harness}`, updatedAt: '2026-09-30T00:00:00.000Z' } }
         },
       }))
       await ctx.federatedHarness.select(agent, harness, 'default')
-      for (let turn = 1; turn <= 4; turn += 1) {
-        outcome = turn === 3 ? 'error' : turn === 4 ? 'aborted' : 'completed'
+      for (let turn = 1; turn <= 5; turn += 1) {
+        outcome = turn === 3 ? 'error' : turn === 4 ? 'aborted' : turn === 5 ? 'interrupted' : 'completed'
         agent.session.append('turn/start', { turn })
         const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
         const run = ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn, step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [message] }))
         if (outcome === 'completed') await run
-        else await assert.rejects(run, /fixture/)
+        else await assert.rejects(run, outcome === 'interrupted' ? /interrupted the turn/ : /fixture/)
         const reason = outcome === 'error' ? { kind: 'error', error: { message: 'fixture provider failure', code: 'UNKNOWN' } }
+          : outcome === 'interrupted' ? { kind: 'error', error: { message: `federated-harness: Fake ${harness} interrupted the turn`, code: 'UNKNOWN' } }
           : outcome === 'aborted' ? { kind: 'aborted', reason: { kind: 'user' } } : { kind: 'completed' }
         agent.session.append('turn/end', { turn, reason })
         agent.session = await coldReopen(agent.session, `${harness}-${turn}`)
         assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'system/message').length, 1)
+        if (outcome === 'interrupted') {
+          const events = agent.session.snapshotEvents().filter(event => event.data.turn === turn)
+          const result = events.find(event => event.type === 'tool/result')
+          assert.equal(result.data.message.toolCallId, `${harness}:pending-command`)
+          assert.equal(result.data.message.isError, true)
+          assert.match(result.data.message.content[0].text, /interrupted the turn/)
+          assert.equal(events.filter(event => event.type === 'step/start').length, events.filter(event => event.type === 'step/end').length)
+          assert.equal(events.at(-1).type, 'turn/end')
+        }
       }
       // A native prompt on the next turn must retain the protected surface head.
-      agent.session.append('turn/start', { turn: 5 })
-      agent.session.append('step/start', { turn: 5, step: 1 })
-      agent.session.append('system/message', { turn: 5, step: 1, message: createSystemMessage('Native DSH prompt') }, { surfaceOp: 'append' })
-      agent.session.append('step/end', { turn: 5, step: 1 })
-      agent.session.append('turn/end', { turn: 5, reason: { kind: 'completed' } })
+      agent.session.append('turn/start', { turn: 6 })
+      agent.session.append('step/start', { turn: 6, step: 1 })
+      agent.session.append('system/message', { turn: 6, step: 1, message: createSystemMessage('Native DSH prompt') }, { surfaceOp: 'append' })
+      agent.session.append('step/end', { turn: 6, step: 1 })
+      agent.session.append('turn/end', { turn: 6, reason: { kind: 'completed' } })
       await coldReopen(agent.session, `${harness}-native`)
       const inverted = rows(agent.session)
       const index = inverted.findIndex(row => row.type === 'system/message')
@@ -131,6 +149,92 @@ try {
       : { kind: 'aborted', reason: { kind: 'user' } } })
     await coldReopen(firstFailure, `first-${outcome}`)
   }
+  for (const harness of ['codex', 'claude', 'zcode']) {
+    for (const mode of ['summary', 'auto', 'notes', 'minimal']) {
+      for (const outcome of mode === 'summary' ? ['completed', 'error', 'aborted'] : ['completed']) {
+        const ctx = new Context()
+        try {
+          await ctx.plugin(SessionProjectionRegistry)
+          await ctx.plugin(TokenMeter)
+          await ctx.plugin(scope => { new FederatedHarnessRuntime(scope, {
+            handoffRoot: '.federated', newConversationDefaults: { harness: 'dsh', mode: 'default' },
+            maxHistoryMessages: 20, remoteSettingsPath: join(root, 'native-settings.json'),
+            handoffMode: mode,
+            handoffLimits: { summaryBudgetTokens: 512, summaryTurnTimeoutMs: 2000,
+              notesFreshnessMs: 1800000, transcriptTailKiB: 256, envelopeCapKiB: 256 },
+          }) })
+          const id = `native-${harness}-${mode}-${outcome}`
+          const agent = {
+            id: SessionId(id), session: newSession(id), options: {}, status: 'idle', ctx: ctx.plugin(() => {}).ctx,
+            inbox: { nextTurn: [], nextStep: [] }, cancel() {}, whenIdle: async () => {},
+            runMaintenance: task => task(new AbortController().signal), send() {}, followup() {}, steer() {}, inject() {},
+          }
+          const cancellation = new AbortController()
+          let summaries = 0
+          ctx.effect(() => ctx.federatedHarness.register({
+            info: { id: harness, name: harness, transport: 'managed-cli', capabilities: [] },
+            async runTurn(request) {
+              summaries += 1
+              assert.match(request.prompt, /HANDOFF SUMMARIZATION/)
+              assert.equal(request.binding.nativeSessionId, `bound-${id}`)
+              if (outcome === 'error') throw new Error('fixture source unavailable')
+              if (outcome === 'aborted') cancellation.abort(new Error('fixture native cancellation'))
+              request.emit({ type: 'assistant', id: 'summary', phase: 'final',
+                content: [{ type: 'text', text: 'Preserve the goal and implement the pending fix.' }] })
+              return { status: 'completed', binding: { nativeSessionId: `bound-${id}`, updatedAt: new Date().toISOString() } }
+            },
+          }))
+          await ctx.federatedHarness.select(agent, harness, 'default')
+          agent.session.append('turn/start', { turn: 1 })
+          const projector = new DshTurnProjector(agent.session, 1, 1, harness, 'fixture')
+          projector.begin([createUserMessage({ content: [{ type: 'text', text: 'Original goal' }], source: { kind: 'user' } })], 'Protected head')
+          projector.accept({ type: 'tool-started', id: 'image', name: 'read', arguments: { path: '/tmp/image.png' } })
+          projector.accept({ type: 'tool-completed', id: 'image', isError: false, output: JSON.stringify({ data: 'A'.repeat(1_048_576) }) })
+          projector.accept({ type: 'assistant', id: 'final', phase: 'final', content: [{ type: 'text', text: 'Pending work' }] })
+          projector.finish()
+          agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+          await ctx.federatedHarness.state.bind(agent.session, harness, { nativeSessionId: `bound-${id}`, updatedAt: new Date().toISOString() })
+          await ctx.federatedHarness.select(agent, 'dsh', 'default')
+          if (mode === 'auto' || mode === 'notes') {
+            const directory = ctx.federatedHarness.state.handoffDirectoryFor(root, agent.session.id)
+            await writeFile(join(directory, 'notes.md'), 'Fresh shared notes: implement the pending fix.')
+          }
+          const original = agent.session.deriveMessages()
+          agent.session.append('turn/start', { turn: 2 })
+          const message = createUserMessage({ content: [{ type: 'text', text: 'Continue without deployment.' }], source: { kind: 'user' } })
+          let nativeAdmitted = false
+          const operation = ctx.waterfall(ctx, 'agent/pre-step', {
+            agent, messages: [message], turn: 2, step: 1, signal: cancellation.signal,
+          }, async () => {
+            nativeAdmitted = true
+            assert(ctx.get('tokenMeter').measure(agent.session).surfaceTokens < 1000)
+            return { kind: 'enter', messages: [message] }
+          })
+          if (outcome === 'aborted') {
+            await assert.rejects(operation, /fixture native cancellation/)
+            assert.equal(nativeAdmitted, false)
+            assert.deepEqual(agent.session.deriveMessages(), original)
+            agent.session.append('turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+            nativeCancellations += 1
+          } else {
+            assert.deepEqual(await operation, { kind: 'enter', messages: [message] })
+            assert.equal(ctx.get('compaction'), undefined)
+            assert.equal(agent.session.deriveMessages().length, 2)
+            assert.deepEqual(agent.session.deriveMessages()[0], original[0])
+            assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'step/start' && event.data.turn === 2).length, 0)
+            agent.session.append('step/start', { turn: 2, step: 1 })
+            agent.session.append('user/message', message, { surfaceOp: 'append' })
+            agent.session.append('step/end', { turn: 2, step: 1 })
+            agent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+            nativeHandoffs += 1
+          }
+          assert.equal(summaries, mode === 'summary' ? 1 : 0)
+          const restored = await coldReopen(agent.session, id)
+          assert.deepEqual(restored.deriveMessages(), agent.session.deriveMessages())
+        } finally { await ctx.fiber.dispose() }
+      }
+    }
+  }
   // A crash may leave a prefix, and a handoff can start the projector after earlier steps.
   const session = newSession('cold-prefix')
   session.append('turn/start', { turn: 1 })
@@ -139,5 +243,5 @@ try {
   new DshTurnProjector(session, 1, 2, 'codex', 'fixture').begin([], 'Protected head')
   assert.equal(session.snapshotEvents().find(event => event.type === 'system/message').data.step, 2)
   await coldReopen(session, 'open-prefix')
-  console.log(JSON.stringify({ runtime: official('@deepseek-ai/dsh/package.json').version, coldReopens: checks, contextReads, rejectedInversions: 3 }))
+  console.log(JSON.stringify({ runtime: official('@deepseek-ai/dsh/package.json').version, coldReopens: checks, contextReads, rejectedInversions: 3, nativeHandoffs, nativeCancellations }))
 } finally { await rm(root, { recursive: true, force: true }) }

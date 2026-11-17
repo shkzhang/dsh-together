@@ -716,6 +716,26 @@ function usageFromThread(value: unknown): TokenUsage | undefined {
 }
 
 /**
+ * Context capacity the app-server reports alongside a thread's token usage.
+ * Codex resolves the window inside its own model catalog, so this is the only
+ * place a DSH-side reader can learn it for the running route.
+ * @param value - `tokenUsage` member of `thread/tokenUsage/updated`.
+ * @returns the advertised window, or undefined when the report omits it.
+ */
+function contextWindowFromThread(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
+  const root = value as JsonObject
+  for (const candidate of [root, root.last, root.total]) {
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) continue
+    const entry = candidate as JsonObject
+    const raw = entry.modelContextWindow ?? entry.model_context_window
+    const window = Number(raw)
+    if (Number.isFinite(window) && window > 0) return window
+  }
+  return undefined
+}
+
+/**
  * Client identity one managed app-server connection reports at `initialize`.
  * The app-server copies `clientInfo.name` into the process `originator` and
  * the `User-Agent` it sends upstream, so this is the official terminal
@@ -997,7 +1017,10 @@ export class CodexAppServerProtocol {
     this.interruptTimer.unref?.()
   }
 
-  /** Detach protocol listeners and reject outstanding requests. */
+  /**
+   * Detach listeners, reject outstanding requests, and settle an active turn as
+   * interrupted. A native terminal already received keeps its original result.
+   */
   close(): void {
     if (this.closed) return
     this.closed = true
@@ -1005,6 +1028,7 @@ export class CodexAppServerProtocol {
     if (this.interruptTimer !== undefined) clearTimeout(this.interruptTimer)
     this.interruptTimer = undefined
     this.transport.close()
+    this.completed.resolve({ status: 'interrupted' })
   }
 
   /**
@@ -1435,9 +1459,12 @@ export class CodexAppServerProtocol {
         if (turnId !== undefined && item.type === 'mcpToolCall') this.mcpItemsByTurn.delete(turnId)
         return
       }
-      case 'thread/tokenUsage/updated':
+      case 'thread/tokenUsage/updated': {
         this.latestUsage = usageFromThread(params.tokenUsage)
+        const contextWindow = contextWindowFromThread(params.tokenUsage)
+        if (contextWindow !== undefined) this.config.emit({ type: 'accounting', contextWindow })
         return
+      }
       case 'turn/completed': {
         const turn = object(params.turn, 'turn/completed turn')
         const id = string(turn.id, 'turn/completed id')

@@ -65,7 +65,10 @@ describe('parseZcodeTurnResult', () => {
       sessionId: 'sess_a',
       turnId: 'turn_1',
       response: 'done',
-      usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, cacheReadTokens: 4 },
+      // ZCode's `inputTokens` counts the whole prompt, so the cached share is
+      // not prompt input: the uncached remainder is 10 - 4 and the total is
+      // recomputed from the published buckets rather than echoed.
+      usage: { inputTokens: 6, outputTokens: 2, totalTokens: 12, cacheReadTokens: 4 },
     })
   })
 

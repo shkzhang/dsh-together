@@ -29,6 +29,11 @@ describe('brand marks', () => {
     expect(harnessIcon('codex')).toContain('Codex')
     expect(harnessIcon('codex')).not.toBe(modelIcon('gpt-5.6-sol', 'codex'))
     expect(harnessIcon('zcode')).toContain('ZCode')
+    // The mark is the product's own tile: a near-black rounded square that
+    // carries the white Z, so the glyph never sits on the host surface.
+    // The asset plane carries the hex as text in the bundle and URL-encoded in
+    // the test runner's asset import; both spell the same plate.
+    expect(harnessIcon('zcode')).toMatch(/#0b0b0b|%230b0b0b/iu)
     expect(harnessIcon('zcode')).not.toBe(modelIcon('glm-5.3', 'zcode'))
   })
 
@@ -56,8 +61,13 @@ describe('brand marks', () => {
     expect(names.length).toBeGreaterThan(6)
     for (const name of names) {
       const source = (await readFile(`${directory}${name}`, 'utf8')).toLowerCase()
-      expect(source).not.toMatch(/fill="#f{3,6}"/u)
-      expect(source).not.toMatch(/fill="white"/u)
+      // A tile mark draws its glyph on its own filled plate rather than on the
+      // page: the white Z inside ZCode's dark square is the brand, not a
+      // see-through glyph. The asset plane spells the hex as text in the
+      // bundle and URL-encoded in the test runner's asset import.
+      if (/fill=["'](?:#0b0b0b|%230b0b0b)["']/u.test(source)) continue
+      expect(source).not.toMatch(/fill=["'](?:#f{3,6}|%23f{3,6})["']/u)
+      expect(source).not.toMatch(/fill=["']white["']/u)
     }
   })
 })

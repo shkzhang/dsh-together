@@ -1,7 +1,23 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { Branded } from '@deepseek-ai/dsh-brand'
+import type { ContentBlock, ContextFormed, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { HarnessPermission } from './permissions.ts'
+
+/** Identity of one retained native connection; invalid after that connection closes. */
+export type HarnessContinuationId = Branded<'HarnessContinuationId'>
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'federated-background': {
+      readonly kind: 'federated-background'
+      readonly harness: HarnessId
+      /** Present only on an inbox wake; never sent back to the native product. */
+      readonly continuation?: HarnessContinuationId
+      readonly nativeId?: string
+    } & ContextFormed
+  }
+}
 
 /** Harnesses selectable for the next DSH turn. */
 export type HarnessId = 'dsh' | 'codex' | 'claude' | 'zcode'
@@ -43,6 +59,12 @@ export interface HarnessBinding {
   readonly lastUuid?: string
   readonly model?: string
   readonly transcriptPath?: string
+  /**
+   * DSH log position this binding was last written at. A log that now sits
+   * below it was rewound out of band (a restore or rewind feature), so the
+   * native thread already holds turns this Session no longer shows.
+   */
+  readonly projectedEvents?: number
   readonly updatedAt: string
 }
 
@@ -109,6 +131,12 @@ export interface HarnessModelInfo {
    * the product takes the bare model id alone.
    */
   readonly providerId?: string
+  /**
+   * Context capacity the product's own catalog advertises for this model, when
+   * it resolves capacity there instead of reporting it per turn. A product that
+   * reports capacity with a turn's usage leaves this absent.
+   */
+  readonly contextWindow?: number
   /** Effort levels this model accepts; absent when the product exposes none. */
   readonly reasoningEfforts?: readonly HarnessReasoningEffort[]
   /** Effort selected when the user chooses no explicit level. */
@@ -123,6 +151,36 @@ export interface HarnessAssistantEvent {
   readonly content: readonly ContentBlock[]
   readonly model?: string
   readonly usage?: TokenUsage
+}
+
+/**
+ * Route capacity the product advertises for the turn it is running, which no
+ * assistant message carries. A product that keeps its own agent loop resolves
+ * capacity inside its own catalog instead of a DSH `llm` adapter, so the
+ * `request/context` row that carries it for context pressure has to come from
+ * the product's own report.
+ */
+export interface HarnessAccountingEvent {
+  readonly type: 'accounting'
+  /** Route the capacity applies to. */
+  readonly model?: string
+  /** Maximum combined request and response context the route advertises. */
+  readonly contextWindow: number
+}
+
+/** Completion of one native run, independent of whether its answer text repeats. */
+export interface HarnessRunSettledEvent {
+  readonly type: 'run-settled'
+}
+
+/** Native background input or task metadata retained verbatim in the shared transcript. */
+export interface HarnessNativeNoticeEvent {
+  readonly type: 'native-notice'
+  readonly id: string
+  readonly summary: string
+  readonly text: string
+  /** Input already delivered to the native model, rather than task status metadata. */
+  readonly modelInput: boolean
 }
 
 /**
@@ -269,6 +327,20 @@ export type HarnessEvent =
   | HarnessSidechainEvent
   | HarnessStatusEvent
   | HarnessModelRetryEvent
+  | HarnessAccountingEvent
+  | HarnessRunSettledEvent
+  | HarnessNativeNoticeEvent
+
+/**
+ * One choice a product offers the human. A product that carries a per-choice
+ * explanation (Claude Code's AskUserQuestion does) keeps it in `description`,
+ * which the question surface renders under the label instead of dropping the
+ * context the product wrote.
+ */
+export interface HarnessAskOption {
+  readonly label: string
+  readonly description?: string
+}
 
 /** Human interaction callbacks implemented with DSH's existing UI services. */
 export interface HarnessInteractionBridge {
@@ -284,7 +356,8 @@ export interface HarnessInteractionBridge {
     readonly question: string
     readonly header?: string
     readonly detail?: string
-    readonly options?: readonly string[]
+    /** Choices, either bare labels or labels with their product-written explanation. */
+    readonly options?: readonly (string | HarnessAskOption)[]
     readonly multiSelect?: boolean
     readonly signal: AbortSignal
   }): Promise<{ readonly selected: readonly string[]; readonly custom?: string }>
@@ -323,6 +396,8 @@ export interface RemoteMcpInjection {
 export interface HarnessTurnRequest {
   readonly agent: Agent
   readonly dshSessionId: SessionId
+  /** Attach to already-running native work; the wake's prompt must not be sent again. */
+  readonly continuation?: HarnessContinuationId
   readonly cwd: string
   readonly mode: HarnessMode
   /**
@@ -451,6 +526,18 @@ export interface HarnessProvider {
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
   runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult>
+  /**
+   * @param sessionId - DSH session owning the native connection.
+   * @param continuation - Connection named by an inbox wake.
+   * @returns Whether that wake still has a live connection or buffered output.
+   */
+  hasContinuation?(sessionId: SessionId, continuation: HarnessContinuationId): boolean
+  /**
+   * Stop a retained native connection and await its process exit.
+   * @param sessionId - DSH session whose connection must stop.
+   * @returns Resolves once callbacks, SDK readers and managed children have stopped.
+   */
+  closeSession?(sessionId: SessionId): Promise<void>
   /**
    * Stop whatever this provider still drives, called when its registration is
    * disposed. Stopping DSH has to stop the bound product conversations too, or

@@ -29,6 +29,7 @@ import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { federatedRoot } from './notes-paths.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
+import { systemPromptFor } from './system-prompts.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
@@ -498,10 +499,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       order: promptCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX') + 1,
       interpolate: false,
       text: () => {
-        const stored = readRemoteBridgeSettings().systemPromptAppend
-        if (stored?.enabled !== true) return ''
-        const text = stored.text?.trim() ?? ''
-        return text === '' ? '' : `${text}\n`
+        const text = systemPromptFor(readRemoteBridgeSettings(), 'dsh')
+        return text === undefined ? '' : `${text}\n`
       },
     }), 'federated-harness: user system prompt section')
   })

@@ -58,6 +58,12 @@ export const AUTO_APPROVE_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve
 /** Review feed route the transcript rows poll. */
 export const AUTO_APPROVE_REVIEWS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve/reviews`
 
+/** Shared Harness settings endpoint, distinct from reviewer model discovery. */
+export const BRIDGE_SETTINGS_ROUTE = '/federated-harness/api/remote-bridge/settings'
+
+/** Optional tools the user may share with external Harnesses. */
+export const SHARED_TOOLS_CATALOG_ROUTE = '/federated-harness/api/shared-tools/catalog'
+
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   id: 'dsh-federated-harness#federatedHarnessModels/models',

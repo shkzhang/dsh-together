@@ -5,16 +5,19 @@ import {
   createAssistantMessage,
   createSystemMessage,
   createToolResultMessage,
+  createUserMessage,
+  boundContextSummary,
   type AssistantStreamRecord,
   type ContentBlock,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { deriveResultMeta } from './tool-cards.ts'
-import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, RequestContext, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
   ExternalHarnessId,
+  HarnessAccountingEvent,
   HarnessAssistantDeltaEvent,
   HarnessAssistantEvent,
   HarnessEvent,
@@ -84,6 +87,13 @@ export interface DshTurnProjectorOptions {
    * consumer.
    */
   readonly sidechain?: HarnessSidechainSink
+  /**
+   * Context capacity the product advertised for the route this turn runs on,
+   * when the caller already knows it. A later `accounting` event updates it.
+   * Absent leaves the `request/context` row without a window, which keeps the
+   * measured pressure but hides the occupancy meter.
+   */
+  readonly contextWindow?: number
 }
 
 function json(value: unknown): string {
@@ -175,6 +185,15 @@ export class DshTurnProjector {
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
   private stepModel: string | undefined
   private stepUsage: HarnessAssistantEvent['usage']
+  /**
+   * The `request/context` payload this turn last wrote, so the route is logged
+   * once per change instead of once per step. A leg that makes no DSH model
+   * request has no agent-loop record of its own route, and the context-pressure
+   * projection resolves capacity only from this row.
+   */
+  private requestContext: RequestContext | undefined
+  /** Context capacity the product advertised for the current route, when reported. */
+  private contextWindow: number | undefined
   private readonly representedCalls = new Set<string>()
   /**
    * Name and argument text of every call an assistant message already
@@ -240,6 +259,18 @@ export class DshTurnProjector {
   ) {
     this.step = firstStep
     this.stalledCallMs = options.stalledCallMs ?? DEFAULT_STALLED_CALL_MS
+    // A turn can run several projectors — a summarize card, a delivery card,
+    // then the answer — and only the first one has to record the route. Taking
+    // the Session's latest row keeps the later ones from repeating it, and only
+    // a row this same federated producer wrote describes this leg's route:
+    // a DSH-routed earlier turn wrote its own.
+    const logged = session.requestContext()
+    this.requestContext = logged !== undefined
+      && logged.provider === `federated/${harness}`
+      && logged.provider !== undefined
+      ? logged
+      : undefined
+    this.contextWindow = options.contextWindow
     const internalRevision = { value: 0 }
     this.nextRevision = options.nextRevision ?? (() => ++internalRevision.value)
   }
@@ -506,7 +537,7 @@ export class DshTurnProjector {
     // join the model surface, so they keep the order the product reported them in.
     if (event.type === 'assistant-delta' || event.type === 'tool-args-delta'
       || event.type === 'status' || event.type === 'model-retry'
-      || event.type === 'sidechain') return false
+      || event.type === 'sidechain' || event.type === 'accounting') return false
     // A product that keeps reporting while a call stays unanswered has moved on
     // past it; that is what a dropped result looks like, and it is what lets the
     // call be released instead of holding the rest of the turn back forever.
@@ -548,6 +579,29 @@ export class DshTurnProjector {
         return
       case 'sidechain':
         this.options.sidechain?.frame(event)
+        return
+      case 'accounting':
+        this.accounting(event)
+        return
+      case 'native-notice':
+        this.publishStep()
+        this.closeLive()
+        if (this.published) this.closeStep()
+        this.openStep()
+        this.session.append('user/message', createUserMessage({
+          source: {
+            kind: 'federated-background', harness: this.harness, nativeId: event.id,
+            form: 'notice', summary: boundContextSummary(event.summary.replace(/\s+/gu, ' ')),
+          },
+          content: [{ type: 'text', text: event.text }],
+        }), { surfaceOp: 'append' })
+        return
+      case 'run-settled':
+        this.stepPhase = 'final'
+        this.publishStep()
+        this.flushQueuedLive()
+        this.closeLive()
+        this.closeStep()
         return
       case 'status':
         return
@@ -594,6 +648,9 @@ export class DshTurnProjector {
     if (!this.visibleResponse && !this.options.toolOnlyFinish) {
       throw new Error('federated-harness: provider completed without an assistant response')
     }
+    // A product that names no model on its messages still ran this turn on the
+    // route the caller selected, so the turn closes with that route on record.
+    this.syncRequestContext()
     this.publishStep()
     this.flushQueuedLive()
     this.closeLive()
@@ -647,6 +704,50 @@ export class DshTurnProjector {
     this.open = true
   }
 
+  /**
+   * Log the route this turn is running on, once per change, when its context
+   * capacity is known.
+   *
+   * The agent loop writes `request/context` for its own model calls, so a
+   * DSH-routed turn needs nothing here. An external leg makes no such call, so
+   * the context-pressure projection has no denominator and the composer meter
+   * stays hidden for every federated turn. The row is written only once a
+   * capacity is known: without a window the projection cannot compute
+   * occupancy either, and a row that repeats the route already carried by each
+   * assistant message would only enlarge the transcript.
+   */
+  private syncRequestContext(): void {
+    const contextWindow = this.contextWindow
+    if (contextWindow === undefined) return
+    const next: RequestContext = {
+      provider: `federated/${this.harness}`,
+      model: this.stepModel ?? this.fallbackModel,
+      contextWindow,
+    }
+    // This projector owns every row it writes, so its own record is the
+    // authority: the Session fold may not have caught up with the row just
+    // appended, which would otherwise repeat it on the following Step.
+    const previous = this.requestContext
+    if (previous !== undefined
+      && previous.provider === next.provider
+      && previous.model === next.model
+      && previous.contextWindow === next.contextWindow) return
+    this.requestContext = next
+    this.session.append('request/context', next)
+  }
+
+  /**
+   * Record the context capacity the product advertised for the running route.
+   * The route can only be logged inside an open turn, so a report that arrives
+   * before the first Step opens the Step it belongs to.
+   * @param event - the capacity the product reported for this route.
+   */
+  private accounting(event: HarnessAccountingEvent): void {
+    this.contextWindow = event.contextWindow
+    if (!this.open) this.openStep()
+    this.syncRequestContext()
+  }
+
   private closeStep(): void {
     if (!this.open) return
     this.session.append('step/end', { turn: this.turn, step: this.step })
@@ -686,7 +787,10 @@ export class DshTurnProjector {
     this.stepNativeId = event.id
     this.lastNativeItemId = event.id
     this.stepPhase = event.phase
-    if (event.model !== undefined) this.stepModel = event.model
+    if (event.model !== undefined) {
+      this.stepModel = event.model
+      if (this.open) this.syncRequestContext()
+    }
     if (event.usage !== undefined) this.stepUsage = event.usage
   }
 

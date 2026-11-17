@@ -30,11 +30,18 @@ function lookupWith(options: {
       }
       if (name === 'tools') {
         return {
-          execute(exec: { name: string; arguments: unknown; agent: unknown }) {
-            executed.push({ name: exec.name, arguments: exec.arguments, agent: exec.agent })
+          // The service settles a batch; a shared call is one element of it.
+          execute(input: { calls: { id: string; name: string; arguments: unknown }[]; agent: unknown }) {
+            const call = input.calls[0]
+            executed.push({ name: call.name, arguments: call.arguments, agent: input.agent })
             return Promise.resolve({
-              isError: options.result?.isError,
-              content: [{ type: 'text', text: options.result?.text ?? 'goal row' }],
+              results: [{
+                callId: call.id,
+                result: {
+                  isError: options.result?.isError,
+                  content: [{ type: 'text', text: options.result?.text ?? 'goal row' }],
+                },
+              }],
             })
           },
         }

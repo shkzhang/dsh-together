@@ -1,0 +1,476 @@
+/*
+ * One row anatomy for every settings tab: a group label opens a section, a
+ * hairline separates the rows under it, the row's text sits left and its control
+ * right, and every bordered control wears the plate the host's own settings
+ * form uses (fields.module.css / SettingsForm.module.css). Tokens are the
+ * host's aliases, so the page keeps its proportions under any skin.
+ */
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+/* A section label: small, spaced, and separated from the section above it. */
+.group {
+  padding: 20px 0 2px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.rows > .group:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+/* The first row of a section opens under its label, with no hairline. */
+.rows > .row:first-child,
+.group + .row,
+.notice + .row {
+  border-top: none;
+}
+
+/* A row whose control needs the whole width: an editor or a list. */
+.rowBlock {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.rowBlock > .rowText {
+  flex: none;
+  align-self: stretch;
+  padding-right: 0;
+}
+
+/* A row that belongs to the row above it: the model default under the switch
+ * that enables it. */
+.rowSub {
+  border-top: none;
+  padding-top: 0;
+}
+
+.rowSub .rowTitle {
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.rowText {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rowTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+/* A product mark inside a row title, sized to the title's line. */
+.mark {
+  flex: none;
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+}
+
+.mark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.rowDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+/* Tool ids and other literals read in the mono face at the label size. */
+.mono {
+  font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+}
+
+.rowControl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+/* The bordered control plate: single-line inputs and selects, and the
+ * textareas that carry long text. */
+.plate {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.plate::placeholder {
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.plate:focus-visible {
+  outline: none;
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.plate:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* One width for every select, so a column of them shares both edges. */
+.select {
+  width: 224px;
+  cursor: pointer;
+}
+
+.number {
+  width: 112px;
+}
+
+.search {
+  width: 100%;
+}
+
+.textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  max-height: 420px;
+  padding: 9px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.textarea:focus-visible {
+  outline: none;
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.textarea:disabled {
+  opacity: 0.5;
+}
+
+.textareaMono {
+  font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* The search field over the full width, with the air a row carries. */
+.searchRow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 4px;
+}
+
+/* The one filled control on the page: the same save the host's settings form
+ * draws (SettingsForm.module.css). */
+.save {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 5px 14px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-layer-3);
+}
+
+.save:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.save:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.save:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+/* Secondary actions are text, as the host's settings form writes its reset
+ * rows: they never compete with the save for the eye. */
+.textButton {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.textButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.textButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.textButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.status {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.statusError {
+  color: var(--dsw-alias-label-error);
+}
+
+/* A standalone line inside a section: state, loading, an empty catalog. */
+.notice {
+  margin: 0;
+  padding: 10px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.noticeError {
+  color: var(--dsw-alias-label-error);
+}
+
+/* Literal names the page only reports — the tools every external turn
+ * carries — read as hairline tags so the section stays a few lines tall. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* A long catalog scrolls inside its own section without moving the page. */
+.catalog {
+  display: flex;
+  flex-direction: column;
+  max-height: 360px;
+  margin-top: 4px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.catalog > .row:first-child {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+@media (max-width: 560px) {
+  .rowControl {
+    justify-content: flex-start;
+  }
+
+  .select {
+    width: 100%;
+    max-width: 224px;
+  }
+}
+
+
+
+/* The prompt scope: underlined tabs with the product marks, so it reads as
+ * navigation, not as a second segmented control. */
+.scopeTabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 2px 0 6px;
+  overflow-x: auto;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  scrollbar-width: none;
+}
+
+.scopeTab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -0.5px;
+  padding: 8px 12px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scopeTab:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.scopeTab[aria-selected='true'] {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  border-bottom-color: var(--dsw-alias-brand-primary);
+}
+
+.scopeTab:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.scopeMark {
+  flex: none;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+}
+
+.scopeMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The handoff mode: a grid of cards, one drawn glyph each, so it cannot be
+ * mistaken for the scope tabs above. */
+.modeCards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0 4px;
+}
+
+.modeCard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.modeCard:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l4);
+  color: var(--dsw-alias-label-primary);
+}
+
+.modeCard[aria-checked='true'] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.modeCard:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.modeCard:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.modeMark {
+  flex: none;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+}
+
+.modeMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The catalog's bulk actions sit under its search field, at the row's end. */
+.searchActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}

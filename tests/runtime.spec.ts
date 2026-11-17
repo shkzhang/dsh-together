@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
@@ -35,6 +39,8 @@ async function mount(catalog?: HarnessCatalog): Promise<Context> {
   lastMountRoot = root
   const ctx = new Context()
   contexts.push(ctx)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(TokenMeter)
   await ctx.plugin((pluginCtx) => {
     new FederatedHarnessRuntime(pluginCtx, {
       handoffRoot: '.federated',
@@ -85,6 +91,57 @@ class TestPlanMode extends Service {
 }
 
 describe('FederatedHarnessRuntime', () => {
+  it('settles pending tool cards on provider interruption without requiring a final answer', async () => {
+    const ctx = await mount()
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        request.emit({ type: 'tool-started', id: 'unfinished-command', name: 'bash', arguments: { command: 'echo done' } })
+        return { status: 'interrupted', binding: { nativeSessionId: 'thread-interrupted', updatedAt: '2026-11-12T00:00:00.000Z' } }
+      },
+    })
+    const session = testSession(await workspace(), 'runtime-interrupted')
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    session.append('turn/start', { turn: 1 })
+    const message = input('run the command')
+    await expect(ctx.waterfall(ctx, 'agent/pre-step', {
+      agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [message] }))).rejects.toThrow('Fake Codex interrupted the turn')
+    const events = session.snapshotEvents()
+    const results = events.flatMap(event => event.type === 'tool/result' ? [event.data] : [])
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ message: { toolCallId: 'codex:unfinished-command', isError: true } })
+    expect(JSON.stringify(results[0])).toContain('Fake Codex interrupted the turn')
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect(events.at(-1)?.type).toBe('step/end')
+    session.append('turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN', message: 'Fake Codex interrupted the turn' } } })
+    const restore = sessionFormatCatalog.createRestore(
+      sessionFormatCatalog.encodeCurrentHeader(session.header, session.inheritedEventCount),
+      { recovery: 'strict', validation: 'current' },
+    )
+    for (const row of session.snapshotEvents()) restore.decodeRow(row)
+    const artifact = restore.finish()
+    const restored = Session.fromRestore(SessionId(artifact.header.id), artifact.events, artifact.header, SessionLogOffset(artifact.inheritedEventCount), 'detached')
+    expect(restored.deriveMessages().filter(message => message.role === 'tool').map(message => ({
+      role: message.role, toolCallId: message.toolCallId, isError: message.isError, content: message.content,
+    }))).toMatchInlineSnapshot(`
+      [
+        {
+          "content": [
+            {
+              "text": "External Harness interrupted before the tool settled: federated-harness: Fake Codex interrupted the turn",
+              "type": "text",
+            },
+          ],
+          "isError": true,
+          "role": "tool",
+          "toolCallId": "codex:unfinished-command",
+        },
+      ]
+    `)
+  })
+
   it('validates a reasoning effort against the native catalog and stores the accepted pair', async () => {
     const catalog = new HarnessCatalog(60_000)
     await catalog.models('codex', async () => [{
@@ -657,12 +714,250 @@ describe('FederatedHarnessRuntime', () => {
     expect(await readFile(join(cwd, '.federated', 'runtime-direct', 'transcript.md'), 'utf8')).toBe(originalHandoffTranscript)
   })
 
+  /** A parent Session that ran Claude to `nativeEntry`, plus its persisted binding. */
+  async function claudeParent(
+    cwd: string,
+    id: string,
+    nativeEntries: readonly string[],
+  ): Promise<Session> {
+    const parent = testSession(cwd, id)
+    parent.append('turn/start', { turn: 1 })
+    parent.append('user/message', input('parent question'), { surfaceOp: 'append' })
+    for (const nativeEntry of nativeEntries) {
+      parent.append('assistant/message', {
+        turn: 1,
+        step: 1,
+        message: createAssistantMessage({
+          content: [{ type: 'text', text: `answer for ${nativeEntry}` }],
+          source: {
+            provider: 'federated/claude',
+            model: 'claude-test',
+            replayState: { schema: 'dsh.federated.replay.v1', harness: 'claude', nativeMessageId: nativeEntry, phase: 'final' },
+          },
+        }),
+        stream: [],
+      }, { surfaceOp: 'append' })
+    }
+    await atomicWriteJson(join(resolveHandoffDirectory(cwd, '.federated', parent.id), 'state.v1.json'), {
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: String(parent.id),
+      selected: { harness: 'claude', mode: 'default' },
+      bindings: {
+        claude: {
+          nativeSessionId: 'native-thread-1',
+          cursor: nativeEntries.length,
+          updatedAt: '2026-09-12T00:00:00.000Z',
+          promptUuid: 'parent-prompt',
+          lastUuid: nativeEntries.at(-1),
+          projectedEvents: Number(parent.seq),
+        },
+      },
+      lastRunHarness: 'claude',
+      handoffRequired: false,
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    })
+    return parent
+  }
+
+  /** The fork DSH creates when a conversation continues from an existing Session's tail. */
+  function seededFork(parent: Session, id: string, cut: number): Session {
+    return Session.create(SessionId(id), parent.snapshotEvents().slice(0, cut), {
+      ...parent.header,
+      id: SessionId(id),
+      parentSession: String(parent.id),
+      isSeeded: true,
+    }, SessionLogOffset(cut))
+  }
+
+  async function runForkTurn(
+    ctx: Context,
+    fork: Session,
+    harness: 'claude',
+    text: string,
+  ): Promise<void> {
+    const agent = testAgent(ctx, fork)
+    await ctx.federatedHarness.select(agent, harness, 'default')
+    fork.append('turn/start', { turn: 2 })
+    const message = input(text)
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+  }
+
+  it('continues a seeded fork inside the parent native thread instead of handing off', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const prompts: string[] = []
+    const handoffs: Array<string | undefined> = []
+    ctx.federatedHarness.register({
+      info: claudeInfo(),
+      runTurn: async (request) => {
+        prompts.push(request.prompt)
+        handoffs.push(request.handoffPath)
+        request.emit({
+          type: 'assistant',
+          id: 'fork-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'continued' }],
+        })
+        return {
+          status: 'completed',
+          binding: {
+            nativeSessionId: 'native-thread-1',
+            cursor: 3,
+            updatedAt: '2026-09-12T00:00:00.000Z',
+          },
+        }
+      },
+    })
+    // The parent's native thread ends at `entry-9`, and the fork was cut there.
+    const parent = await claudeParent(cwd, 'fork-parent', ['entry-5', 'entry-9'])
+    const fork = seededFork(parent, 'fork-child', parent.snapshotEvents().length)
+
+    await runForkTurn(ctx, fork, 'claude', '继续')
+
+    // Continuing Claude Code inside Claude Code keeps the thread: no envelope,
+    // and the user's own message is what the product receives.
+    expect(handoffs[0]).toBeUndefined()
+    expect(prompts[0]).toBe('继续')
+  })
+
+  it('still hands off a fork cut before the parent thread ended', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const handoffs: Array<string | undefined> = []
+    ctx.federatedHarness.register({
+      info: claudeInfo(),
+      runTurn: async (request) => {
+        handoffs.push(request.handoffPath)
+        request.emit({
+          type: 'assistant',
+          id: 'fork-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'continued' }],
+        })
+        return {
+          status: 'completed',
+          binding: { nativeSessionId: 'native-thread-2', cursor: 1, updatedAt: '2026-09-12T00:00:00.000Z' },
+        }
+      },
+    })
+    const parent = await claudeParent(cwd, 'fork-parent', ['entry-5', 'entry-9'])
+    // The fork stops at `entry-5`: the native thread already holds `entry-9`,
+    // so resuming it would replay work this branch never showed.
+    const cut = parent.snapshotEvents().findIndex(event => event.type === 'assistant/message'
+      && (event.data as { message?: { source?: { replayState?: { nativeMessageId?: string } } } })
+        .message?.source?.replayState?.nativeMessageId === 'entry-9')
+    const fork = seededFork(parent, 'fork-child', cut)
+
+    await runForkTurn(ctx, fork, 'claude', '换个方向')
+
+    expect(handoffs[0]).toBeDefined()
+  })
+
+  it('hands off a steering edit even when the last native reply id did not change', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const requests: HarnessTurnRequest[] = []
+    ctx.federatedHarness.register({
+      info: claudeInfo(),
+      runTurn: async request => {
+        requests.push(request)
+        request.emit({ type: 'assistant', id: 'new-answer', phase: 'final', content: [{ type: 'text', text: 'ok' }] })
+        return { status: 'completed', binding: { nativeSessionId: 'new-thread', cursor: 1, updatedAt: new Date().toISOString() } }
+      },
+    })
+    const parent = await claudeParent(cwd, 'steering-parent', ['entry-9'])
+    const cut = Number(parent.seq)
+    parent.append('user/message', input('old steering'), { surfaceOp: 'append' })
+    const path = join(resolveHandoffDirectory(cwd, '.federated', parent.id), 'state.v1.json')
+    const state = parseFederatedState(JSON.parse(await readFile(path, 'utf8')), String(parent.id))
+    await atomicWriteJson(path, {
+      ...state,
+      bindings: { ...state.bindings, claude: { ...state.bindings.claude, projectedEvents: Number(parent.seq) } },
+    })
+    const fork = seededFork(parent, 'steering-edit', cut)
+    await runForkTurn(ctx, fork, 'claude', 'replacement steering')
+    expect(requests[0]?.binding).toBeUndefined()
+    expect(requests[0]?.handoffPath).toBeDefined()
+    expect(fork.deriveMessages().flatMap(message => message.content)
+      .filter(block => block.type === 'text').map(block => block.text)).not.toContain('old steering')
+  })
+
+  it('hands off again when an out-of-band rewind moved the log below the binding', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const handoffs: Array<string | undefined> = []
+    const bindings: Array<unknown> = []
+    ctx.federatedHarness.register({
+      info: claudeInfo(),
+      runTurn: async (request) => {
+        handoffs.push(request.handoffPath)
+        bindings.push(request.binding)
+        request.emit({
+          type: 'assistant',
+          id: 'rewound-answer',
+          phase: 'final',
+          content: [{ type: 'text', text: 'resumed' }],
+        })
+        return {
+          status: 'completed',
+          binding: { nativeSessionId: 'native-thread-9', cursor: 1, updatedAt: '2026-09-12T00:00:00.000Z' },
+        }
+      },
+    })
+    const session = testSession(cwd, 'runtime-rewound')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('first question'), { surfaceOp: 'append' })
+    const directory = resolveHandoffDirectory(cwd, '.federated', session.id)
+    // The binding was written at a much longer log than the one this Session
+    // still holds: a restore moved the transcript back.
+    await atomicWriteJson(join(directory, 'state.v1.json'), {
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: String(session.id),
+      selected: { harness: 'claude', mode: 'default' },
+      bindings: {
+        claude: {
+          nativeSessionId: 'native-thread-9',
+          cursor: 12,
+          updatedAt: '2026-09-12T00:00:00.000Z',
+          promptUuid: 'prompt-lost',
+          lastUuid: 'entry-lost',
+          projectedEvents: Number(session.seq) + 40,
+        },
+      },
+      lastRunHarness: 'claude',
+      handoffRequired: false,
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    })
+    const agent = testAgent(ctx, session)
+    session.append('turn/start', { turn: 2 })
+    const message = input('继续')
+    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent,
+      messages: [message],
+      turn: 2,
+      step: 1,
+      signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+
+    // No handoff-free continuation: the stale native thread is dropped and the
+    // product receives an envelope for what DSH can still replay.
+    expect(handoffs[0]).toBeDefined()
+    expect(bindings[0]).toBeUndefined()
+  })
+
   it('pairs unfinished native tools before propagating a provider failure', async () => {
     const cwd = await workspace()
     const ctx = await mount()
     const provider: HarnessProvider = {
       info: info(),
       runTurn: async (request) => {
+        request.onBinding?.({ nativeSessionId: 'failed-native', cursor: 1, updatedAt: new Date().toISOString() })
         request.emit({
           type: 'tool-started',
           id: 'native-tool',
@@ -695,6 +990,10 @@ describe('FederatedHarnessRuntime', () => {
     expect(result?.sourceEventSeqs).toEqual([call?.seq])
     expect(result?.type === 'tool/result' ? result.data.message.isError : undefined).toBe(true)
     expect(events.at(-1)?.type).toBe('step/end')
+    const state = parseFederatedState(JSON.parse(await readFile(
+      join(resolveHandoffDirectory(cwd, '.federated', session.id), 'state.v1.json'), 'utf8',
+    )), String(session.id))
+    expect(state.bindings.codex?.projectedEvents).toBe(Number(session.seq))
   })
 
   it('removes a provider when the contributing Cordis fiber is disposed', async () => {

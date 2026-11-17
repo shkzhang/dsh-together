@@ -51,7 +51,9 @@ export interface HandoffDeliverArguments {
 /**
  * Event translator that folds one summarization turn into the single card.
  * Owns no session writes itself; everything lands through the wrapped
- * projector's own durable machinery.
+ * projector's own durable machinery. With no projector it only collects the
+ * summary; the native handoff's compaction transaction records that output
+ * without consuming a step owned by the agent loop.
  */
 export class HandoffSummarizeProjector {
   private readonly nativeId = `federated-handoff-${crypto.randomUUID()}`
@@ -61,14 +63,14 @@ export class HandoffSummarizeProjector {
   private steps = 0
 
   constructor(
-    private readonly projector: DshTurnProjector,
+    private readonly projector: DshTurnProjector | undefined,
     private readonly card: HandoffCardArguments,
   ) {}
 
-  /** Open the card's step with no user rows: the turn is host-initiated. */
+  /** Open the host-initiated card's step, or consume no step in collection-only mode. */
   begin(): void {
-    this.projector.begin([])
-    this.steps = 1
+    this.projector?.begin([])
+    this.steps = this.projector === undefined ? 0 : 1
   }
 
   /**
@@ -80,7 +82,7 @@ export class HandoffSummarizeProjector {
       case 'assistant-delta':
         if (event.channel === 'reasoning' || event.text.length === 0) return
         this.open()
-        this.projector.accept({
+        this.projector?.accept({
           type: 'tool-args-delta',
           id: this.nativeId,
           name: HANDOFF_TOOL_NAME,
@@ -118,7 +120,7 @@ export class HandoffSummarizeProjector {
         isError: false,
       })
     }
-    this.projector.finish()
+    this.projector?.finish()
   }
 
   /**
@@ -133,11 +135,12 @@ export class HandoffSummarizeProjector {
       output: `Handoff summarization failed: ${message}. Falling back to the deterministic digest.`,
       isError: true,
     })
-    this.projector.fail(error)
+    this.projector?.fail(error)
   }
 
   /** DSH call id an approval ask for this turn should reference. */
   callIdFor(nativeId: string): string {
+    if (this.projector === undefined) throw new Error('handoff: no tool card is being projected')
     return String(this.projector.callIdFor(nativeId))
   }
 
@@ -154,7 +157,7 @@ export class HandoffSummarizeProjector {
   private open(): void {
     if (this.opened) return
     this.opened = true
-    this.projector.accept({
+    this.projector?.accept({
       type: 'tool-started',
       id: this.nativeId,
       name: HANDOFF_TOOL_NAME,
@@ -165,7 +168,7 @@ export class HandoffSummarizeProjector {
   private settle(result: { readonly output: string; readonly isError: boolean }): void {
     if (this.settled) return
     this.settled = true
-    this.projector.accept({
+    this.projector?.accept({
       type: 'tool-completed',
       id: this.nativeId,
       output: result.output,

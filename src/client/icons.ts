@@ -22,6 +22,7 @@ import mistral from './icons/mistral-color.svg'
 import openai from './icons/openai.svg'
 import qwen from './icons/qwen-color.svg'
 import zcode from './icons/zcode.svg'
+import settingsMark from './icons/settings-mark.svg'
 import type { HarnessId } from '../contracts.ts'
 
 /**
@@ -66,6 +67,15 @@ const BY_MODEL: readonly (readonly [string, string])[] = [
   ['gpt', openai],
   ['openai', openai],
 ]
+
+/**
+ * Return the mark the plugin draws for itself where a surface has no product
+ * mark to show: its own settings navigation row and the shared-prompt scope.
+ * @returns Inline SVG markup.
+ */
+export function settingsMarkIcon(): string {
+  return settingsMark
+}
 
 /**
  * Return the brand mark for one Harness button.

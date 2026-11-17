@@ -18,6 +18,11 @@ describe('claudeApiFailure', () => {
     expect(claudeApiFailure(assistant(message))).toBe(message)
   })
 
+  it('reads the connectivity failure the CLI reports the same way', () => {
+    const message = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
+    expect(claudeApiFailure(assistant(message))).toBe(message)
+  })
+
   it('leaves an ordinary answer and a terminal result alone', () => {
     expect(claudeApiFailure(assistant('OK'))).toBeUndefined()
     expect(claudeApiFailure({ type: 'result', subtype: 'success', is_error: false, result: '' } as never))
@@ -224,11 +229,44 @@ describe('ClaudeMessageMapper', () => {
         output_tokens: 4,
       },
     } as never)
+    // The result's `usage` is a turn-wide aggregate over requests the assistant
+    // messages already reported one by one, so it never rides this message:
+    // only text that never streamed becomes its own row.
     expect(final).toEqual([{
       type: 'assistant',
       id: 'result-1',
       phase: 'final',
       content: [{ type: 'text', text: 'The task is complete.' }],
+      model: 'claude-test-2',
+    }, { type: 'run-settled' }])
+    expect(mapper.sessionId).toBe('claude-session')
+    expect(mapper.model).toBe('claude-test-2')
+    expect(mapper.cursor).toBe(4)
+  })
+
+  it('reports each request usage once across the messages that repeat it', () => {
+    const mapper = new ClaudeMessageMapper()
+    const frame = {
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'assistant-1',
+      message: {
+        id: 'msg_api_1',
+        model: 'claude-test-2',
+        content: [{ type: 'text', text: 'Reading.' }],
+        usage: {
+          input_tokens: 10,
+          cache_read_input_tokens: 3,
+          cache_creation_input_tokens: 2,
+          output_tokens: 4,
+        },
+      },
+    }
+    expect(mapper.accept(frame as never)).toEqual([{
+      type: 'assistant',
+      id: 'assistant-1',
+      phase: 'unknown',
+      content: [{ type: 'text', text: 'Reading.' }],
       model: 'claude-test-2',
       usage: {
         inputTokens: 10,
@@ -238,9 +276,32 @@ describe('ClaudeMessageMapper', () => {
         cacheWriteTokens: 2,
       },
     }])
-    expect(mapper.sessionId).toBe('claude-session')
-    expect(mapper.model).toBe('claude-test-2')
-    expect(mapper.cursor).toBe(4)
+    // The same API request streamed again: billed once, so the row carries the
+    // text without a second usage sample.
+    expect(mapper.accept({ ...frame, uuid: 'assistant-2' } as never)).toEqual([{
+      type: 'assistant',
+      id: 'assistant-2',
+      phase: 'unknown',
+      content: [{ type: 'text', text: 'Reading.' }],
+      model: 'claude-test-2',
+    }])
+  })
+
+  it('publishes the admitted context window from the result model usage', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept({
+      type: 'result',
+      subtype: 'success',
+      session_id: 'claude-session',
+      uuid: 'result-1',
+      is_error: false,
+      result: '',
+      usage: {},
+      modelUsage: {
+        'claude-test-2': { inputTokens: 1, outputTokens: 1, contextWindow: 200_000 },
+        'claude-haiku': { inputTokens: 1, outputTokens: 1, contextWindow: 64_000 },
+      },
+    } as never)).toEqual([{ type: 'accounting', contextWindow: 200_000 }, { type: 'run-settled' }])
   })
 
   it('does not duplicate a final result already present in assistant text', () => {
@@ -260,7 +321,7 @@ describe('ClaudeMessageMapper', () => {
       is_error: false,
       result: 'Finished.',
       usage: {},
-    } as never)).toEqual([])
+    } as never)).toEqual([{ type: 'run-settled' }])
   })
 
   it('streams thinking deltas on the reasoning channel and text deltas as text', () => {
@@ -313,6 +374,48 @@ describe('assertClaudeResult', () => {
       errors: ['tool failed', 'model stopped'],
       result: '',
     } as never)).toThrow('tool failed; model stopped')
+  })
+})
+
+describe('Claude background notices', () => {
+  it('keeps string and text-block task inputs verbatim and folds repeated native ids', () => {
+    const mapper = new ClaudeMessageMapper()
+    const text = '<task-notification><task-id>monitor-1</task-id><summary>Monitor event: training</summary><event>epoch 12</event></task-notification>'
+    const message = { type: 'user', uuid: 'notification-1', session_id: 'native', message: { content: text } } as never
+    expect(mapper.accept(message)).toEqual([{
+      type: 'native-notice', id: 'notification-1', summary: 'Monitor event: training', text, modelInput: true,
+    }])
+    expect(mapper.accept(message)).toEqual([])
+    expect(mapper.accept({ type: 'user', uuid: 'notification-2', session_id: 'native',
+      message: { content: [{ type: 'text', text }] } } as never)).toEqual([{
+      type: 'native-notice', id: 'notification-2', summary: 'Monitor event: training', text, modelInput: true,
+    }])
+  })
+
+  it('records task levels, progress and terminal states even when their bookends arrive out of order', () => {
+    const mapper = new ClaudeMessageMapper()
+    const frames = [
+      { subtype: 'background_tasks_changed', tasks: [] },
+      { subtype: 'task_notification', task_id: 'monitor-1', status: 'stopped', summary: 'Monitor expired' },
+      { subtype: 'task_started', task_id: 'monitor-1', description: 'Monitor training' },
+      { subtype: 'task_progress', task_id: 'monitor-1', description: 'epoch 12' },
+      { subtype: 'task_updated', task_id: 'monitor-1', patch: { status: 'killed' } },
+      { subtype: 'background_tasks_changed', tasks: [{ task_id: 'ambient', ambient: true }] },
+    ]
+    for (const [index, frame] of frames.entries()) {
+      const message = { type: 'system', session_id: 'native', uuid: `task-frame-${index}`, ...frame }
+      expect(mapper.accept(message as never)).toEqual([expect.objectContaining({
+        type: 'native-notice', text: JSON.stringify(message), modelInput: false,
+      })])
+    }
+  })
+
+  it('does not mistake a tool output or an ordinary prompt for a new native input', () => {
+    const mapper = new ClaudeMessageMapper()
+    expect(mapper.accept({ type: 'user', uuid: 'human', message: { content: 'hello' } } as never)).toEqual([])
+    expect(mapper.accept({ type: 'user', uuid: 'tool', message: {
+      content: [{ type: 'tool_result', tool_use_id: 'read-1', content: '<task-notification>in a file</task-notification>' }],
+    } } as never)).toEqual([{ type: 'tool-completed', id: 'read-1', output: '<task-notification>in a file</task-notification>', isError: false }])
   })
 })
 
@@ -428,5 +531,45 @@ describe('Agent result envelope unwrapping', () => {
     expect(bash[0]).toMatchObject({ output: JSON.stringify({ stdout: 'file list', interrupted: false }, null, 2) })
     const empty = agentResult({ status: 'completed', content: [] })
     expect(JSON.parse((empty[0] as { output: string }).output)).toMatchObject({ status: 'completed' })
+  })
+})
+
+describe('Anthropic usage counters', () => {
+  /**
+   * A usage object that names no counter is not a report of zero tokens. The
+   * caller records the message id as billed when usage is present, so treating
+   * it as zeros made every later sample of that same message look like a
+   * duplicate and left the turn's totals empty.
+   */
+  it('reports nothing for a usage object that carries no counter', () => {
+    const mapper = new ClaudeMessageMapper()
+    const events = mapper.accept({
+      type: 'assistant',
+      message: { id: 'msg-partial', model: 'deepseek-v4.1-flash', content: [{ type: 'text', text: 'hi' }], usage: {} },
+      uuid: 'u1',
+    } as never)
+    const assistant = events.find(event => event.type === 'assistant')
+    expect(assistant !== undefined && 'usage' in assistant).toBe(false)
+  })
+
+  it('keeps a real zero input alongside a real output', () => {
+    const mapper = new ClaudeMessageMapper()
+    const events = mapper.accept({
+      type: 'assistant',
+      message: {
+        id: 'msg-real',
+        model: 'deepseek-v4.1-flash',
+        content: [{ type: 'text', text: 'hi' }],
+        usage: { input_tokens: 0, output_tokens: 909 },
+      },
+      uuid: 'u2',
+    } as never)
+    const assistant = events.find(event => event.type === 'assistant')
+    // Named counters are honoured even when one of them is genuinely zero.
+    expect(assistant?.type === 'assistant' ? assistant.usage : undefined).toEqual({
+      inputTokens: 0,
+      outputTokens: 909,
+      totalTokens: 909,
+    })
   })
 })

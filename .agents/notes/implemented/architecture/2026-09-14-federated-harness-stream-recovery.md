@@ -20,6 +20,8 @@ A lost stream reconnects. The provider spawns a fresh app-server, resumes the sa
 
 Stopping DSH stops bound work. `HarnessProvider.dispose` interrupts and terminates every turn the provider still drives, and the runtime calls it when a provider's registration is disposed.
 
+Local closure owns local settlement. `CodexAppServerProtocol.close()` resolves an unsettled turn as interrupted before returning, even when disposal clears the interrupt fallback timer and no native terminal can arrive. A terminal already received remains authoritative. Outstanding RPC requests are rejected, while provider cleanup waits for child exit. The runtime recognizes interruption before checking for successful completion, so pending tools receive interruption results and their steps close through failure cleanup.
+
 A resumed thread catches up. The runtime derives the newest native item the Session already shows from the transcript itself — assistant replay state and tool-call ids — and the provider publishes everything the record holds after it, so a crash, a quit, or another client's turn leaves Codex and DSH telling the same story.
 
 ## Alternatives considered
@@ -32,10 +34,12 @@ A resumed thread catches up. The runtime derives the newest native item the Sess
 
 **Relying on process exit to stop Codex** leaves orphaned work whenever a child survives its parent. Disposal states the stop, and the record keeps whatever the turn had reached.
 
+**Treating deliberate closure as stream loss** would reconnect work that disposal explicitly stopped. Local closure returns interruption instead; only unexpected stream loss enters recovery. Keeping the interrupt timer alive after closing transport would add needless delay to a result already known locally.
+
 ## Consequences
 
 A quiet app-server costs one record read per `stallMs` while a turn runs. A long native tool is silent by nature, so a read is a catch-up that also proves liveness, not a failure; only reads that fail count toward the loss budget. A call released by the projector records a visible error row rather than a silently missing result. Sessions already stuck when this shipped stay stuck: the fix changes what the running process does with a stream, and cannot repair a log that never received the events.
 
 ## Verification
 
-The plugin typecheck and the Vitest suite pass with 21 files and 126 tests in the DSH Desktop host. New cases cover the projector's replayed start and released call, the protocol's record catch-up, quiet-turn settlement and lost-stream failure, the new-conversation precedence, the state store's legacy constructor, and the seat and draft decisions.
+Focused tests cover the projector's replayed start and released call, protocol record catch-up, quiet-turn settlement and lost-stream failure, new-conversation precedence, the state store's legacy constructor, and seat and draft decisions. Closure regressions cover direct close, interrupt followed immediately by close, pending start requests, preservation of native terminals, and provider disposal waiting for child exit without reconnecting. The built-plugin session replay check restores interrupted turns with pending tools through the official runtime's strict reader, including a fresh process, and verifies balanced tool and step events.

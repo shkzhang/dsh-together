@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-08-federated-claude-permission-channel.md
+2026-11-08-federated-claude-permission-channel.md: 24cb9175b405a4a86a9dd300befa2d79efb1be43
+2026-11-08-federated-claude-permission-channel.zh.md: fd71d9647b1c2acc30bcc882bac677b9ab859f37

@@ -16,17 +16,14 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
-import { AutoApprovePanel } from './AutoApprovePanel.tsx'
-import { RemoteBridgePanel } from './RemoteBridgePanel.tsx'
-import { HandoffPanel } from './HandoffPanel.tsx'
-import { HarnessManagePanel } from './HarnessManagePanel.tsx'
+import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
 import { FederatedHandoffCard, federatedMcpToolCard } from './FederatedToolCards.tsx'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
+import { watchSettingsNav } from './settingsNavMark.ts'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   MODEL_INVOCATIONS,
@@ -62,6 +59,9 @@ function mountedModels(ctx: ClientContext): RemoteModelsHandle | undefined {
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'federated-harness: dictionaries')
+  // The settings shell maps section ids to shipped icons, so this plugin draws
+  // its own mark on the one row it owns.
+  ctx.effect(() => watchSettingsNav(), 'federated-harness: settings nav mark')
   const sessions = ctx.sessions as unknown as ISessions
   // The notes panel resolves its project scope from this list, so one workspace
   // never reads another's notes when the host cannot see a live session.
@@ -263,18 +263,7 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-    }, SettingsSection))
+      inject: () => ({ loadModels }),
+    }, HarnessSettingsPage))
   })
-}
-
-/** The federated settings section: harness management, handoff, remote surface, then the reviewer panel. */
-function SettingsSection({ t }: PropsLocale<'federatedHarness'>) {
-  return (
-    <>
-      <HarnessManagePanel t={t} />
-      <HandoffPanel t={t} />
-      <RemoteBridgePanel t={t} />
-      <AutoApprovePanel t={t} />
-    </>
-  )
 }

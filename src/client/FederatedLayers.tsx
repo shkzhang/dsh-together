@@ -8,6 +8,7 @@
 
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { HarnessRunLayer } from './HarnessRunLayer.tsx'
 import { ToolReviewLayer } from './ToolReviewLayer.tsx'
 import { PresetGlyphLayer, type PresetGlyphLayerInjected } from './PresetGlyphLayer.tsx'
 import { SharedToolOpener } from './SharedToolOpener.tsx'
@@ -29,6 +30,7 @@ export function FederatedLayers(props: FederatedLayersProps) {
   return (
     <>
       <ToolReviewLayer {...props} />
+      <HarnessRunLayer {...props} />
       <PresetGlyphLayer {...props} />
       {props.openResource === undefined ? null : (
         <SharedToolOpener {...props} openResource={props.openResource} />

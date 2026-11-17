@@ -1,245 +1,118 @@
-/**
- * Harness management panel: per-product enablement, starting model/effort,
- * new-conversation selection memory, and install facts. One card per product
- * with the enable Switch on the card head follows the shipped plugin-manager
- * card pattern; enablement and defaults are deployment settings — they apply
- * when the host reloads, which the copy states.
- * @module dsh-federated-harness/client/HarnessManagePanel
- */
-
-import { useCallback, useEffect, useState } from 'react'
+/** Per-Harness enablement, native model defaults, and new-conversation memory. */
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import css from './AutoApprovePanel.module.css'
+import type { ExternalHarnessId, HarnessModelInfo } from '../contracts.ts'
+import type { FederatedModelsResult } from '../invocations.ts'
+import { harnessIcon } from './icons.ts'
+import { Mark } from './Mark.tsx'
+import type { HarnessSettingsModel } from './settingsState.ts'
+import css from './SettingsRows.module.css'
 
-const REMOTE_BRIDGE_SETTINGS_ROUTE = '/federated-harness/api/remote-bridge/settings'
-const AUTO_APPROVE_SETTINGS_ROUTE_GET = '/federated-harness/api/auto-approve/settings'
+/** The same native model loader used by the conversation selector. */
+export type HarnessModelLoader = (harness: string, refresh: boolean) => Promise<FederatedModelsResult>
 
-interface HarnessDefaults {
-  readonly model?: string
-  readonly effort?: string
+interface Props extends PropsLocale<'federatedHarness'> {
+  readonly model: HarnessSettingsModel
+  readonly loadModels: HarnessModelLoader
 }
 
-interface BridgeSettings {
-  readonly dshRemoteMode: 'native' | 'mcp'
-  readonly disabled?: Readonly<Record<string, boolean>>
-  readonly defaults?: Readonly<Record<string, HarnessDefaults>>
-  readonly rememberSelection?: boolean
-  readonly lastSelection?: {
-    readonly harness: string
-    readonly mode: string
-    readonly model?: string
-    readonly effort?: string
-  }
-  readonly systemPromptAppend?: {
-    readonly enabled?: boolean
-    readonly text?: string
-  }
-}
+const HARNESSES: readonly ExternalHarnessId[] = ['codex', 'claude', 'zcode']
 
-interface ProviderInfo {
-  readonly id: string
-  readonly label: string
-  readonly installed: boolean
-  readonly models: readonly { readonly id: string, readonly name: string }[]
-}
-
-const HARNESS_LABELS: Readonly<Record<string, string>> = {
-  codex: 'Codex',
-  claude: 'Claude Code',
-  zcode: 'ZCode',
+interface ModelState {
+  readonly models: readonly HarnessModelInfo[]
+  readonly loading: boolean
+  readonly failed: boolean
 }
 
 /**
- * One management card per external harness, plus the new-conversation memory
- * card and install/model facts.
- * @param props - locale seat from the settings section.
- * @returns the rendered management panel.
+ * Render defaults from native Harness catalogs, never the reviewer catalog.
+ * @param props Locale, confirmed settings, and the mounted model service.
+ * @returns The Harness management controls.
  */
-export function HarnessManagePanel({ t }: PropsLocale<'federatedHarness'>) {
-  const [settings, setSettings] = useState<BridgeSettings>({ dshRemoteMode: 'native' })
-  const [providers, setProviders] = useState<readonly ProviderInfo[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [promptDraft, setPromptDraft] = useState<string | null>(null)
-  const [promptSaved, setPromptSaved] = useState(false)
+export function HarnessManagePanel({ t, model, loadModels }: Props) {
+  const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarnessId, ModelState>>>({})
+  const mounted = useRef(false)
+  const { settings } = model
+  const disabled = model.loading || model.saving || model.error === 'load'
+
+  const load = useCallback(async (id: ExternalHarnessId, refresh: boolean) => {
+    setCatalogs(current => ({ ...current, [id]: { models: current[id]?.models ?? [], loading: true, failed: false } }))
+    try {
+      const result = await loadModels(id, refresh)
+      if (!result.ok) throw new Error(result.error ?? 'model catalog unavailable')
+      if (mounted.current) setCatalogs(current => ({ ...current, [id]: { models: result.models ?? [], loading: false, failed: false } }))
+    } catch (failure: unknown) {
+      // A failed read retains the usable catalog and any configured model.
+      if (mounted.current) setCatalogs(current => ({ ...current, [id]: { models: current[id]?.models ?? [], loading: false, failed: true } }))
+    }
+  }, [loadModels])
 
   useEffect(() => {
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        const [bridge, approve] = await Promise.all([
-          fetch(REMOTE_BRIDGE_SETTINGS_ROUTE, { signal: controller.signal }).then(async r => r.ok ? await r.json() as { settings?: BridgeSettings } : undefined),
-          fetch(AUTO_APPROVE_SETTINGS_ROUTE_GET, { signal: controller.signal }).then(async r => r.ok ? await r.json() as { providers?: unknown } : undefined),
-        ])
-        if (bridge?.settings !== undefined) setSettings(bridge.settings)
-        const listed = Array.isArray(approve?.providers) ? approve.providers as ProviderInfo[] : []
-        setProviders(listed)
-      } catch { /* the panel renders with defaults */ }
-      setLoaded(true)
-    })()
-    return () => { controller.abort() }
-  }, [])
-
-  const persist = useCallback((next: BridgeSettings) => {
-    setBusy(true)
-    void fetch(REMOTE_BRIDGE_SETTINGS_ROUTE, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(next),
-    })
-      .then(async response => (response.ok ? await response.json() as BridgeSettings : undefined))
-      .then(saved => { if (saved !== undefined) setSettings(saved) })
-      .finally(() => { setBusy(false) })
-  }, [])
-
-  const toggleHarness = (id: string, enabled: boolean) => {
-    persist({
-      ...settings,
-      disabled: { ...(settings.disabled ?? {}), [id]: !enabled },
-    })
-  }
-
-  const chooseModel = (id: string, model: string) => {
-    const current = settings.defaults ?? {}
-    const existing = current[id] ?? {}
-    const next = { ...existing }
-    if (model === '') delete next.model
-    else next.model = model
-    persist({ ...settings, defaults: { ...current, [id]: next } })
-  }
-
-  const toggleRemember = (value: boolean) => {
-    persist({ ...settings, rememberSelection: value })
-  }
-
-  const toggleSystemPrompt = (value: boolean) => {
-    persist({ ...settings, systemPromptAppend: { ...(settings.systemPromptAppend ?? {}), enabled: value } })
-  }
-
-  const saveSystemPrompt = () => {
-    if (promptDraft === null) return
-    persist({ ...settings, systemPromptAppend: { ...(settings.systemPromptAppend ?? {}), text: promptDraft } })
-    setPromptSaved(true)
-    window.setTimeout(() => { setPromptSaved(false) }, 1_500)
-  }
-
-  const harnesses = providers.length > 0
-    ? providers
-    : ['codex', 'claude', 'zcode'].map(id => ({ id, label: HARNESS_LABELS[id] ?? id, installed: true, models: [] }))
-
-  const remember = settings.rememberSelection !== false
-  const last = settings.lastSelection
+    mounted.current = true
+    for (const id of HARNESSES) void load(id, false)
+    return () => { mounted.current = false }
+  }, [load])
 
   return (
-    <section className={css.panel}>
-      <h3 className={css.cardTitle}>{t('manage.heading')}</h3>
-      <p className={css.hint}>{t('manage.hint')}</p>
-      {harnesses.map(harness => {
-        const enabled = !(settings.disabled?.[harness.id] ?? false)
-        const model = settings.defaults?.[harness.id]?.model ?? ''
+    <section className={css.rows} aria-label={t('manage.heading')}>
+      <div className={css.group}>{t('manage.heading')}</div>
+      {HARNESSES.map(id => {
+        const enabled = settings.disabled?.[id] !== true
+        const selected = settings.defaults?.[id]?.model ?? ''
+        const catalog = catalogs[id]
+        const models = [...new Map((catalog?.models ?? []).map(item => [item.id, item])).values()]
         return (
-          <div key={harness.id} className={css.card} data-disabled={!enabled}>
-            <div className={css.cardHead}>
-              <span className={css.cardTitle}>{HARNESS_LABELS[harness.id] ?? harness.label}</span>
-              <Switch checked={enabled} disabled={!loaded || busy} label={t('manage.heading')} onChange={value => { toggleHarness(harness.id, value) }} />
+          <Fragment key={id}>
+            <div className={css.row}>
+              <div className={css.rowText}>
+                <span className={css.rowTitle}>
+                  <Mark svg={harnessIcon(id)} className={css.mark} />
+                  {t(`harness.${id}`)}
+                </span>
+              </div>
+              <Switch checked={enabled} disabled={disabled} label={t(`harness.${id}`)}
+                onChange={value => { void model.save({ disabled: { [id]: !value } }) }} />
             </div>
-            <div className={css.cardRow}>
-              <label className={css.fieldLabel} htmlFor={`federated-default-model-${domKey(harness.id)}`}>
-                {t('manage.defaultModel')}
-              </label>
-              <select
-                id={`federated-default-model-${domKey(harness.id)}`}
-                className={css.fieldSelect}
-                value={model}
-                disabled={!loaded || busy}
-                onChange={event => { chooseModel(harness.id, event.target.value) }}
-              >
-                <option value="">{t('manage.modelNative')}</option>
-                {uniqueModels(harness).map(candidate => (
-                  <option key={candidate} value={candidate}>{candidate}</option>
-                ))}
-                {model !== '' && !uniqueModels(harness).includes(model)
-                  ? <option value={model}>{model}</option>
-                  : null}
-              </select>
+            <div className={`${css.row} ${css.rowSub}`}>
+              <div className={css.rowText}>
+                <span className={css.rowTitle}>{t('manage.defaultModel')}</span>
+              </div>
+              <div className={css.rowControl}>
+                <select id={`federated-default-${id}`} className={`${css.plate} ${css.select}`} value={selected}
+                  aria-label={`${t(`harness.${id}`)} ${t('manage.defaultModel')}`}
+                  disabled={disabled} onChange={event => {
+                    const next = { ...settings.defaults?.[id] }
+                    if (event.target.value === '') delete next.model
+                    else next.model = event.target.value
+                    void model.save({ defaults: { [id]: next } })
+                  }}>
+                  <option value="">{t('manage.modelNative')}</option>
+                  {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  {selected !== '' && !models.some(item => item.id === selected)
+                    ? <option value={selected}>{selected}</option> : null}
+                </select>
+              </div>
             </div>
-            {!enabled ? <p className={css.hint}>{t('manage.disabledNote')}</p> : null}
-          </div>
+            {catalog?.failed === true ? (
+              <div className={css.actions} role="status">
+                <span className={`${css.status} ${css.statusError}`}>{t('manage.modelsError')}</span>
+                <button type="button" className={css.textButton} disabled={catalog.loading}
+                  onClick={() => { void load(id, true) }}>{t('settings.retry')}</button>
+              </div>
+            ) : null}
+          </Fragment>
         )
       })}
-      <div className={css.card}>
-        <div className={css.cardHead}>
-          <span className={css.cardTitle}>{t('manage.memory.title')}</span>
-          <Switch checked={remember} disabled={!loaded || busy} label={t('manage.memory.title')} onChange={toggleRemember} />
+      <div className={css.group}>{t('manage.memory.title')}</div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('manage.memory.rowTitle')}</span>
         </div>
-        <p className={css.hint}>{t('manage.memory.hint')}</p>
-        {last === undefined
-          ? null
-          : (
-            <div className={css.cardRow}>
-              <span className={css.fieldLabel}>{t('manage.memory.last')}</span>
-              <span className={css.lastSelection}>
-                {harnessLabelOf(last.harness, t)} · {modeLabelOf(last.mode, t)}
-                {last.model === undefined ? '' : ` · ${last.model}`}
-                {last.effort === undefined ? '' : ` · ${last.effort}`}
-              </span>
-            </div>
-          )}
+        <Switch checked={settings.rememberSelection !== false} disabled={disabled}
+          label={t('manage.memory.rowTitle')}
+          onChange={value => { void model.save({ rememberSelection: value }) }} />
       </div>
-      <div className={css.card}>
-        <div className={css.cardHead}>
-          <span className={css.cardTitle}>{t('manage.systemPrompt.title')}</span>
-          <Switch
-            checked={settings.systemPromptAppend?.enabled === true}
-            disabled={!loaded || busy}
-            label={t('manage.systemPrompt.enabled')}
-            onChange={toggleSystemPrompt}
-          />
-        </div>
-        <p className={css.hint}>{t('manage.systemPrompt.hint')}</p>
-        <textarea
-          className={css.promptArea}
-          rows={4}
-          placeholder={t('manage.systemPrompt.placeholder')}
-          value={promptDraft ?? settings.systemPromptAppend?.text ?? ''}
-          disabled={!loaded || busy}
-          onChange={event => { setPromptDraft(event.target.value) }}
-        />
-        <div className={css.cardRow}>
-          <button
-            type="button"
-            className={css.promptSave}
-            disabled={!loaded || busy || promptDraft === null}
-            onClick={saveSystemPrompt}
-          >
-            {promptSaved ? t('manage.systemPrompt.saved') : t('manage.systemPrompt.save')}
-          </button>
-        </div>
-      </div>
-      <p className={css.hint}>{t('manage.reloadNote')}</p>
     </section>
   )
-}
-
-function harnessLabelOf(id: string, t: PropsLocale<'federatedHarness'>['t']): string {
-  const key = `harness.${id}` as Parameters<typeof t>[0]
-  const label = t(key)
-  return label === key ? (HARNESS_LABELS[id] ?? id) : label
-}
-
-function modeLabelOf(mode: string, t: PropsLocale<'federatedHarness'>['t']): string {
-  const key = `mode.${mode}` as Parameters<typeof t>[0]
-  const label = t(key)
-  return label === key ? mode : label
-}
-
-/** DOM id safe spelling of a harness id. */
-function domKey(id: string): string {
-  return id.replace(/[^a-z0-9-]/giu, '-')
-}
-
-/** Model ids without the effort suffix duplicates, stable order. */
-function uniqueModels(harness: ProviderInfo): string[] {
-  return [...new Set(harness.models.map(candidate => candidate.id))].sort()
 }

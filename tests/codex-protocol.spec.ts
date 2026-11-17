@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
@@ -161,6 +162,7 @@ describe('CodexAppServerProtocol', () => {
                   outputTokens: 4,
                   reasoningOutputTokens: 1,
                   totalTokens: 14,
+                  modelContextWindow: 272_000,
                 },
               },
             })
@@ -266,8 +268,14 @@ describe('CodexAppServerProtocol', () => {
         options: ['First', 'Second'],
       }))
       expect(events.map(event => event.type)).toEqual([
-        'tool-started', 'tool-completed', 'assistant',
+        'tool-started', 'accounting', 'tool-completed', 'assistant',
       ])
+      // Codex resolves the window inside its own catalog, so the capacity only
+      // reaches DSH through this notification.
+      expect(events.find(event => event.type === 'accounting')).toEqual({
+        type: 'accounting',
+        contextWindow: 272_000,
+      })
       const assistant = events.find(event => event.type === 'assistant')
       expect(assistant?.type === 'assistant' ? assistant : undefined).toMatchObject({
         phase: 'final',
@@ -481,6 +489,92 @@ describe('CodexAppServerProtocol recovery', () => {
     server.start()
     return { protocol, events, server, clientInput, clientOutput }
   }
+
+  it.each([false, true])('settles an active turn when closed (interrupt first: %s)', async interruptFirst => {
+    const methods: string[] = []
+    const connection = connect(async method => {
+      methods.push(method)
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-close' } }
+      if (method === 'turn/interrupt') return {}
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      const active = Promise.withResolvers<void>()
+      let status: string | undefined
+      const running = connection.protocol.run('do it', [], () => { active.resolve() })
+        .then(result => { status = result.status; return result })
+      await active.promise
+      if (interruptFirst) connection.protocol.interrupt()
+      connection.protocol.close()
+      connection.protocol.close()
+      // Close settles locally before the next event-loop turn, without a native terminal or timer.
+      await nextTurn()
+      expect(status).toBe('interrupted')
+      await expect(running).resolves.toMatchObject({ nativeSessionId: 'thread-1', turnId: 'turn-close' })
+      expect(methods).not.toContain('thread/turns/list')
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it.each(['completed', 'failed'])('preserves a native %s terminal received before close', async status => {
+    const connection = connect(async method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-terminal' } }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      const active = Promise.withResolvers<void>()
+      const running = connection.protocol.run('do it', [], () => { active.resolve() })
+      const assertion = status === 'completed'
+        ? expect(running).resolves.toMatchObject({ status })
+        : expect(running).rejects.toThrow('status failed')
+      await active.promise
+      connection.server.notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-terminal', status } })
+      await connection.server.flush()
+      connection.protocol.close()
+      await assertion
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it('rejects a pending turn-start request on close without waiting for its response', async () => {
+    const starting = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<unknown>()
+    const connection = connect(async method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') { starting.resolve(); return response.promise }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      const running = connection.protocol.run('do it')
+      const assertion = expect(running).rejects.toThrow(/closed/iu)
+      await starting.promise
+      connection.protocol.close()
+      await assertion
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      response.resolve({ turn: { id: 'turn-late' } })
+      await nextTurn()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
 
   it('publishes only the record tail after a resume marker', async () => {
     const connection = connect(async (method) => {

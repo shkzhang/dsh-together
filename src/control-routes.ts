@@ -15,7 +15,8 @@ import {
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
 } from './auto-approve.ts'
 import {
-  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, CONTROL_ROUTE_PREFIX,
+  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
+  CONTROL_ROUTE_PREFIX, SHARED_TOOLS_CATALOG_ROUTE,
 } from './invocations.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
@@ -25,6 +26,7 @@ import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { dshToolCatalog } from './shared-tool-catalog.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
+import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -139,6 +141,42 @@ async function readBody(request: RouteRequest): Promise<unknown> {
   }
 }
 
+/** Validate editable prompt fields received over HTTP. */
+function promptPatch(value: unknown): PromptAppend | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('prompt settings must be an object')
+  }
+  const input = value as Record<string, unknown>
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+    throw new TypeError('prompt enabled must be a boolean')
+  }
+  if (input.text !== undefined && typeof input.text !== 'string') {
+    throw new TypeError('prompt text must be a string')
+  }
+  return {
+    ...(typeof input.enabled === 'boolean' ? { enabled: input.enabled } : {}),
+    ...(typeof input.text === 'string' ? { text: input.text } : {}),
+  }
+}
+
+/** Merge only the Harness prompt fields named by an HTTP patch. */
+function harnessPromptPatch(current: RemoteBridgeSettings['harnessSystemPrompts'], value: unknown): RemoteBridgeSettings['harnessSystemPrompts'] {
+  if (value === undefined) return current
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('harnessSystemPrompts must be an object')
+  }
+  const input = value as Record<string, unknown>
+  const allowed = new Set<string>(PROMPT_HARNESSES)
+  if (Object.keys(input).some(id => !allowed.has(id))) throw new TypeError('unknown Harness prompt id')
+  const merged = { ...current }
+  for (const id of PROMPT_HARNESSES) {
+    const patch = promptPatch(input[id])
+    if (patch !== undefined) merged[id] = { ...current?.[id], ...patch }
+  }
+  return merged
+}
+
 /**
  * Register the reviewer's settings and review routes.
  * @param ctx - owning Cordis Context; the `webServer` service is optional.
@@ -188,7 +226,7 @@ export function registerControlRoutes(
   }))
   disposers.push(webServer.register({
     kind: 'exact',
-    path: '/federated-harness/api/remote-bridge/settings',
+    path: BRIDGE_SETTINGS_ROUTE,
     handler: async (request, response) => {
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
@@ -203,11 +241,12 @@ export function registerControlRoutes(
         return
       }
       try {
-        const body = await readBody(request) as RemoteBridgeSettings | undefined
-        if (body === undefined) {
+        const input = await readBody(request)
+        if (typeof input !== 'object' || input === null || Array.isArray(input)) {
           json(response, 400, { error: 'JSON body required' })
           return
         }
+        const body = input as Partial<RemoteBridgeSettings>
         if (body.dshRemoteMode !== undefined && body.dshRemoteMode !== 'native' && body.dshRemoteMode !== 'mcp') {
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
@@ -221,19 +260,22 @@ export function registerControlRoutes(
         const sharedTools = body.sharedTools === undefined
           ? current.sharedTools
           : { ...(current.sharedTools ?? {}), ...body.sharedTools }
-        const systemPromptAppend = body.systemPromptAppend === undefined
+        const addition = promptPatch(body.systemPromptAppend)
+        const systemPromptAppend = addition === undefined
           ? current.systemPromptAppend
-          : { ...(current.systemPromptAppend ?? {}), ...body.systemPromptAppend }
+          : { ...current.systemPromptAppend, ...addition }
+        const harnessSystemPrompts = harnessPromptPatch(current.harnessSystemPrompts, body.harnessSystemPrompts)
         const saved: RemoteBridgeSettings = {
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
-          ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: body.disabled ?? current.disabled }),
-          ...(body.defaults === undefined && current.defaults === undefined ? {} : { defaults: body.defaults ?? current.defaults }),
+          ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: { ...current.disabled, ...body.disabled } }),
+          ...(body.defaults === undefined && current.defaults === undefined ? {} : { defaults: { ...current.defaults, ...body.defaults } }),
           ...(body.rememberSelection === undefined && current.rememberSelection === undefined
             ? {}
             : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
           ...(handoff === undefined ? {} : { handoff }),
           ...(sharedTools === undefined ? {} : { sharedTools }),
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
+          ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
           // `lastSelection` is written by the runtime when a selection commits;
           // a panel save must not drop the recorded selection.
           ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
@@ -290,7 +332,7 @@ export function registerControlRoutes(
   }))
   disposers.push(webServer.register({
     kind: 'exact',
-    path: '/federated-harness/api/shared-tools/catalog',
+    path: SHARED_TOOLS_CATALOG_ROUTE,
     handler: (request, response) => {
       const method = request.method ?? 'GET'
       if (method !== 'GET' && method !== 'HEAD') {
@@ -305,7 +347,7 @@ export function registerControlRoutes(
       // registry groups by its providing MCP server — `mcp__<server>__<tool>`
       // public names — so one switch serves a whole server's tool set; tools
       // outside that namespace are per-tool.
-      const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill'])
+      const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present'])
       const servers = new Map<string, { name: string; description: string; shared: boolean }[]>()
       const core: { name: string; description: string; shared: boolean }[] = []
       for (const tool of catalog) {
