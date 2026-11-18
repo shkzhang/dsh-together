@@ -14,12 +14,12 @@ describe('tool gate', () => {
 
   it('classifies pure-read tools outside the review pipeline and everything else inside', () => {
     // Reads change nothing the sandbox cannot already account for.
-    for (const tool of ['read', 'glob', 'grep', 'todo_write']) {
+    for (const tool of ['read', 'glob', 'grep', 'todo_write', 'skill', 'dsh_notes_read', 'list_team_members', 'get_team_member_output']) {
       expect(isEffectfulTool(tool)).toBe(false)
     }
     // Every effectful tool enters the pipeline, including names this build
     // has never seen: an unknown tool is reviewed rather than passed.
-    for (const tool of ['bash', 'write', 'edit', 'subagent', 'mcp__x__y', 'web_fetch', 'future_tool']) {
+    for (const tool of ['bash', 'write', 'edit', 'subagent', 'mcp__x__y', 'web_fetch', 'future_tool', 'spawn_team_member', 'dsh_notes_write', 'dsh_notes_append']) {
       expect(isEffectfulTool(tool)).toBe(true)
     }
     // The read list is a live contract: adding a tool here removes it from

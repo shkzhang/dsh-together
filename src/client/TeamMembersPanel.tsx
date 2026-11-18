@@ -1,0 +1,292 @@
+/** Reusable member roles: one collapsed row per role, opened in place to edit. */
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
+import type { HarnessId, HarnessModelInfo } from '../contracts.ts'
+import { parseTeamSettings, type TeamMemberConfig, type TeamSettings } from '../team-settings.ts'
+import type { HarnessModelLoader } from './HarnessManagePanel.tsx'
+import { GLYPH_CHEVRON, GLYPH_MEMBER, GLYPH_PLUS } from './glyphs.ts'
+import { harnessIcon } from './icons.ts'
+import { Mark } from './Mark.tsx'
+import type { HarnessSettingsModel } from './settingsState.ts'
+import css from './SettingsRows.module.css'
+
+/** Official Host catalog, also used by the native conversation model selector. */
+export type DshModelCatalogLoader = () => Promise<ModelCatalog>
+
+interface ProviderOption {
+  readonly id: string
+  readonly name: string
+  readonly models: readonly HarnessModelInfo[]
+}
+
+interface Props extends PropsLocale<'federatedHarness'> {
+  readonly model: HarnessSettingsModel
+  readonly loadModels: HarnessModelLoader
+  readonly loadDshModels: DshModelCatalogLoader
+}
+
+interface CatalogState {
+  readonly models: readonly HarnessModelInfo[]
+  readonly loading: boolean
+  readonly failed: boolean
+}
+
+interface CardProps extends PropsLocale<'federatedHarness'> {
+  readonly member: TeamMemberConfig
+  readonly providers: readonly ProviderOption[]
+  readonly catalog: CatalogState | undefined
+  readonly disabled: boolean
+  readonly open: boolean
+  readonly incomplete: boolean
+  readonly toggle: () => void
+  readonly refresh: () => void
+  readonly update: (change: (member: TeamMemberConfig) => TeamMemberConfig) => void
+  readonly remove: () => void
+}
+
+function MemberCard({ t, member, providers, catalog, disabled, open, incomplete, toggle, refresh, update, remove }: CardProps) {
+  const id = useId()
+  const choices = member.harness === 'dsh'
+    ? providers.find(provider => provider.id === member.provider)?.models ?? []
+    : catalog?.models ?? []
+  const models = [...new Map(choices.map(item => [item.id, item])).values()]
+  const selectedModel = models.find(item => item.id === member.model)
+  const efforts = selectedModel?.reasoningEfforts ?? []
+  const defaultEffort = efforts.find(item => item.id === selectedModel?.defaultReasoningEffort)?.name
+    ?? selectedModel?.defaultReasoningEffort
+  const unsupported = member.harness === 'zcode'
+  const summary = [t(`harness.${member.harness}`), member.model === '' ? t('team.noModel') : member.model].join(' · ')
+  return <div className={css.member} data-open={open}>
+    <button type="button" className={css.memberHead} aria-expanded={open} onClick={toggle}>
+      <span className={css.avatar}>
+        <Mark svg={harnessIcon(member.harness)} className={css.avatarMark} />
+      </span>
+      <span className={css.memberId}>
+        <span className={css.memberName}>
+          {member.name === '' ? t('team.new') : member.name}
+          {incomplete && !open ? <span className={css.badge}>{t('team.incomplete')}</span> : null}
+        </span>
+        <span className={css.memberSummary}>{summary}</span>
+      </span>
+      <Mark svg={GLYPH_CHEVRON} className={css.chevron} />
+    </button>
+    {open ? <div className={css.memberBody}>
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor={`${id}-name`}>{t('team.name')}</label>
+        <input className={css.plate} id={`${id}-name`} value={member.name} disabled={disabled} maxLength={100}
+          placeholder={t('team.namePlaceholder')}
+          onChange={event => { const name = event.target.value; update(current => ({ ...current, name })) }} />
+      </div>
+      <div className={css.fieldGrid}>
+        <div className={css.field}>
+          <label className={css.fieldLabel} htmlFor={`${id}-harness`}>{t('team.harness')}</label>
+          <select id={`${id}-harness`} className={`${css.plate} ${css.fill}`} value={member.harness} disabled={disabled}
+            onChange={event => {
+              const harness = event.target.value as HarnessId
+              update(current => ({ ...current, harness, provider: undefined, model: '', effort: undefined }))
+            }}>
+            {(['dsh', 'codex', 'claude', 'zcode'] as const).map(harness =>
+              <option key={harness} value={harness}>{t(`harness.${harness}`)}</option>)}
+          </select>
+        </div>
+        {member.harness === 'dsh' ? <div className={css.field}>
+          <label className={css.fieldLabel} htmlFor={`${id}-provider`}>{t('team.provider')}</label>
+          <select id={`${id}-provider`} className={`${css.plate} ${css.fill}`} value={member.provider ?? ''} disabled={disabled}
+            onChange={event => {
+              const provider = event.target.value === '' ? undefined : event.target.value
+              update(current => ({ ...current, provider, model: '', effort: undefined }))
+            }}>
+            <option value="">{t('team.selectProvider')}</option>
+            {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name || provider.id}</option>)}
+            {member.provider !== undefined && !providers.some(provider => provider.id === member.provider)
+              ? <option value={member.provider}>{member.provider}</option> : null}
+          </select>
+        </div> : null}
+        <div className={css.field}>
+          <span className={css.fieldLabel}>
+            {t('team.model')}
+            {catalog?.loading === true ? <span className={css.fieldNote} role="status">{t('settings.loading')}</span> : null}
+            {catalog?.failed === true
+              ? <button type="button" className={css.fieldAction} disabled={disabled} onClick={refresh}>{t('settings.retry')}</button>
+              : null}
+          </span>
+          <select className={`${css.plate} ${css.fill}`} aria-label={t('team.model')}
+            value={member.model} disabled={disabled || unsupported} onChange={event => {
+              const model = event.target.value
+              const next = models.find(item => item.id === model)
+              update(current => ({
+                ...current, model,
+                effort: next?.reasoningEfforts?.some(item => item.id === current.effort) ? current.effort : undefined,
+              }))
+            }}>
+            <option value="">{t('team.selectModel')}</option>
+            {models.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.name : `${item.name} · ${item.id}`}</option>)}
+            {member.model !== '' && selectedModel === undefined ? <option value={member.model}>{member.model}</option> : null}
+          </select>
+        </div>
+        <div className={css.field}>
+          <label className={css.fieldLabel} htmlFor={`${id}-effort`}>{t('team.effort')}</label>
+          <select id={`${id}-effort`} className={`${css.plate} ${css.fill}`}
+            value={member.effort ?? ''} disabled={disabled || unsupported || (efforts.length === 0 && member.effort === undefined)}
+            onChange={event => {
+              const effort = event.target.value === '' ? undefined : event.target.value
+              update(current => ({ ...current, effort }))
+            }}>
+            <option value="">{t('team.effortNative')}{defaultEffort === undefined ? '' : ` (${defaultEffort})`}</option>
+            {efforts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {member.effort !== undefined && !efforts.some(item => item.id === member.effort)
+              ? <option value={member.effort}>{member.effort}</option> : null}
+          </select>
+          {selectedModel !== undefined && efforts.length === 0
+            ? <span className={css.fieldNote}>{t('team.noEfforts')}</span> : null}
+        </div>
+      </div>
+      {unsupported ? <p className={css.fieldNote}>{t('team.zcodeUnavailable')}</p> : null}
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor={`${id}-description`}>{t('team.description')}</label>
+        <input className={css.plate} id={`${id}-description`} value={member.description} disabled={disabled} maxLength={200}
+          placeholder={t('team.descriptionPlaceholder')}
+          onChange={event => { const description = event.target.value; update(current => ({ ...current, description })) }} />
+      </div>
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor={`${id}-instructions`}>{t('team.instructions')}</label>
+        <textarea className={css.textarea} id={`${id}-instructions`} rows={4} value={member.instructions}
+          disabled={disabled} maxLength={16000} placeholder={t('team.instructionsPlaceholder')}
+          onChange={event => { const instructions = event.target.value; update(current => ({ ...current, instructions })) }} />
+      </div>
+      <div className={css.memberActions}>
+        <button type="button" className={css.textButton} disabled={disabled || catalog?.loading === true}
+          onClick={refresh}>{t('team.refreshModels')}</button>
+        <button type="button" className={css.textButton} disabled={disabled} onClick={remove}
+          aria-label={`${t('team.remove')} ${member.name === '' ? member.id : member.name}`}>{t('team.remove')}</button>
+      </div>
+    </div> : null}
+  </div>
+}
+
+/** @param settings - Team document. @returns Which members the Host would refuse. */
+function incompleteIds(settings: TeamSettings): readonly string[] {
+  return settings.members.filter(member => {
+    try {
+      parseTeamSettings({ ...settings, members: [member] })
+      return false
+    } catch { return true }
+  }).map(member => member.id)
+}
+
+/**
+ * List the configured roles as collapsible cards; every edit is written at once,
+ * and a role the Host would refuse stays a local draft until it is filled in.
+ * @param props Locale, confirmed settings, and the official/native model loaders.
+ * @returns The role list.
+ */
+export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props) {
+  const confirmed = model.settings.team ?? { members: [], allowSubagents: false }
+  const [value, setValue] = useState<TeamSettings>(confirmed)
+  const [open, setOpen] = useState<readonly string[]>([])
+  const [providers, setProviders] = useState<readonly ProviderOption[]>([])
+  const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, CatalogState>>>({})
+  const pending = useRef(new Set<HarnessId>())
+  const sent = useRef<string | undefined>(undefined)
+  const localOnly = useRef(false)
+  const mounted = useRef(false)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const disabled = model.loading || model.error === 'load'
+  const incomplete = incompleteIds(value)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  useEffect(() => {
+    const text = JSON.stringify(confirmed)
+    if (!localOnly.current && (sent.current === undefined || text === sent.current)) setValue(confirmed)
+  }, [model.settings.team])
+  const load = useCallback(async (harness: HarnessId, refresh: boolean) => {
+    if (harness === 'zcode' || pending.current.has(harness)) return
+    pending.current.add(harness)
+    setCatalogs(current => ({ ...current, [harness]: { models: current[harness]?.models ?? [], loading: true, failed: false } }))
+    try {
+      let models: readonly HarnessModelInfo[] = []
+      let failed = false
+      if (harness === 'dsh') {
+        const result = await loadDshModels()
+        failed = result.failures.length > 0
+        if (mounted.current) setProviders(previous => [
+          ...result.groups.map(group => ({ id: group.id, name: group.name, models: group.models.map(item => ({
+            id: item.id, name: item.name,
+            ...(item.reasoning === undefined ? {} : { reasoningEfforts: item.reasoning.efforts, defaultReasoningEffort: item.reasoning.defaultEffort }),
+          })) })),
+          ...previous.filter(provider => result.failures.some(failure => failure.id === provider.id)),
+        ])
+      } else {
+        const result = await loadModels(harness, refresh)
+        if (!result.ok) throw new Error(result.error ?? 'Model catalog unavailable')
+        models = result.models ?? []
+      }
+      if (mounted.current) setCatalogs(current => ({ ...current, [harness]: { models, loading: false, failed } }))
+    } catch (error: unknown) {
+      // Keep the last catalog and saved choices available during discovery errors.
+      if (mounted.current) setCatalogs(current => ({ ...current, [harness]: { models: current[harness]?.models ?? [], loading: false, failed: true } }))
+    } finally { pending.current.delete(harness) }
+  }, [loadDshModels, loadModels])
+  const harnesses = [...new Set(value.members.map(member => member.harness))].join(',')
+  useEffect(() => {
+    for (const harness of harnesses.split(',').filter(Boolean) as HarnessId[]) void load(harness, false)
+  }, [harnesses, load])
+  const commit = (next: TeamSettings): void => {
+    setValue(next)
+    const refused = incompleteIds(next).length > 0
+    localOnly.current = refused
+    if (refused) return
+    sent.current = JSON.stringify(next)
+    model.save({ team: next })
+  }
+  const updateMember = (id: string, change: (member: TeamMemberConfig) => TeamMemberConfig): void => {
+    commit({ ...value, members: value.members.map(member => member.id === id ? change(member) : member) })
+  }
+  return <section className={css.rows} aria-label={t('settings.tab.team')}>
+    <p className={css.lead}>{t('team.intro')}</p>
+    <div className={css.memberList}>
+      {incomplete.length === 0 ? null : <p className={css.fieldNote} role="status">{t('team.incompleteHint')}</p>}
+      {value.members.map(member => <MemberCard key={member.id} t={t} member={member} providers={providers}
+        catalog={catalogs[member.harness]} disabled={disabled} open={open.includes(member.id)}
+        incomplete={incomplete.includes(member.id)}
+        toggle={() => {
+          setOpen(current => current.includes(member.id)
+            ? current.filter(id => id !== member.id)
+            : [...current, member.id])
+        }}
+        refresh={() => { void load(member.harness, true) }}
+        update={change => { updateMember(member.id, change) }}
+        remove={() => {
+          commit({ ...value, members: value.members.filter(item => item.id !== member.id) })
+          setOpen(current => current.filter(id => id !== member.id))
+          addButton.current?.focus()
+        }} />)}
+      {value.members.length === 0 ? <div className={css.empty}>
+        <Mark svg={GLYPH_MEMBER} className={css.emptyMark} />
+        <span className={css.emptyText}>{t('team.empty')}</span>
+      </div> : null}
+      <button type="button" ref={addButton} className={css.addTile}
+        disabled={disabled || value.members.length >= 128}
+        onClick={() => {
+          const id = `member-${crypto.randomUUID().slice(0, 8)}`
+          commit({
+            ...value,
+            members: [...value.members, { id, name: '', harness: 'dsh', model: '', description: '', instructions: '' }],
+          })
+          setOpen(current => [...current, id])
+        }}>
+        <Mark svg={GLYPH_PLUS} className={css.addMark} />
+        {t('team.add')}
+      </button>
+    </div>
+    <div className={css.group}>{t('team.delegation')}</div>
+    <div className={css.row}>
+      <div className={css.rowText}>
+        <span className={css.rowTitle}>{t('team.allowSubagents')}</span>
+      </div>
+      <Switch checked={value.allowSubagents} disabled={disabled} label={t('team.allowSubagents')}
+        onChange={allowSubagents => { commit({ ...value, allowSubagents }) }} />
+    </div>
+  </section>
+}

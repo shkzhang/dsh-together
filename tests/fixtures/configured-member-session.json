@@ -1,0 +1,47 @@
+[
+  {
+    "harness": "dsh",
+    "model": "deepseek-v4.1-flash",
+    "outcome": "completed",
+    "notification": "subagent-settled",
+    "assistantTexts": [
+      "DSH member finished."
+    ],
+    "recursionDenied": true,
+    "pagedOutput": true,
+    "coldResume": true,
+    "foreignOutputDenied": true,
+    "projectedHarness": "dsh",
+    "answerHarness": "dsh"
+  },
+  {
+    "harness": "codex",
+    "model": "gpt-5.6-luna",
+    "outcome": "completed",
+    "notification": "subagent-settled",
+    "assistantTexts": [
+      "Native member finished."
+    ],
+    "recursionDenied": true,
+    "pagedOutput": true,
+    "coldResume": true,
+    "foreignOutputDenied": true,
+    "projectedHarness": "codex",
+    "answerHarness": "codex"
+  },
+  {
+    "harness": "claude",
+    "model": "deepseek-v4.1-flash",
+    "outcome": "completed",
+    "notification": "subagent-settled",
+    "assistantTexts": [
+      "Native member finished."
+    ],
+    "recursionDenied": true,
+    "pagedOutput": true,
+    "coldResume": true,
+    "foreignOutputDenied": true,
+    "projectedHarness": "claude",
+    "answerHarness": "claude"
+  }
+]

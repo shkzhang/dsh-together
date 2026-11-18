@@ -10,6 +10,7 @@ import type { ExternalHarnessId, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
+import type { DshSkillLookupOptions } from '../src/skill-access.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const roots: string[] = []
@@ -79,6 +80,36 @@ async function run(fixture: Awaited<ReturnType<typeof mount>>, harness: External
 }
 
 describe('settings on external turns', () => {
+  it('reads a DSH skill through the request bridge with the current turn view', async () => {
+    const fixture = await mount()
+    let seen: DshSkillLookupOptions | undefined
+    class ScopedSkills extends Service {
+      constructor(ctx: Context) { super(ctx, 'skills') }
+      async get(name: string, options?: DshSkillLookupOptions) {
+        seen = options
+        return name === 'genui-plus' && options?.scope === fixture.agent && options.cwd === fixture.session.header.cwd
+          ? { name, content: '# GenUI Plus fixture' } : undefined
+      }
+      async list() { return [] }
+    }
+    new ScopedSkills(fixture.ctx)
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const args = request.federatedMcp?.args ?? []
+        const directory = args[args.indexOf('--handoff') + 1]!
+        const requests = join(directory, 'dsh-tool-requests')
+        await mkdir(requests, { recursive: true })
+        await writeFile(join(requests, 'scoped-skill.request.json'), JSON.stringify({ id: 'scoped-skill', tool: 'dsh_skill_read', arguments: { name: 'genui-plus' } }))
+        await vi.waitFor(async () => {
+          expect(JSON.parse(await readFile(join(requests, 'scoped-skill.response.json'), 'utf8'))).toEqual({ ok: true, text: '# GenUI Plus fixture' })
+        }, { timeout: 5000 })
+        expect(seen?.signal).toBe(request.signal)
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
+  })
   it.each(['codex', 'claude', 'zcode'] as const)('passes ordered additions to %s without attaching the remote bridge', async harness => {
     const fixture = await mount()
     writeRemoteBridgeSettings({ dshRemoteMode: 'mcp', systemPromptAppend: { text: 'Shared' }, harnessSystemPrompts: { [harness]: { text: 'Specific' } } }, fixture.settingsPath)
@@ -145,5 +176,33 @@ describe('settings on external turns', () => {
     })
     await run(fixture, 'codex')
     expect(fixture.tools.execute).not.toHaveBeenCalled()
+  })
+
+  it('automatically bridges configured-member and official control tools with the owning turn signal', async () => {
+    const fixture = await mount()
+    fixture.tools.available = ['list_team_members', 'spawn_team_member', 'get_team_member_output', 'send_message', 'list_agents', 'bash']
+    writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [{ id: 'reviewer', name: 'Reviewer', harness: 'dsh', provider: 'fixture', model: 'deepseek-v4.1-flash', description: 'Offline fixture', instructions: '' }], allowSubagents: false } }, fixture.settingsPath)
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const args = request.federatedMcp!.args
+        const directory = args[args.indexOf('--handoff') + 1]!
+        const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual([
+          'dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_send_message', 'dsh_tool_list_agents',
+        ])
+        const requests = join(directory, 'dsh-tool-requests')
+        await mkdir(requests, { recursive: true })
+        await writeFile(join(requests, 'members.request.json'), JSON.stringify({ id: 'members', tool: 'list_team_members', arguments: {} }))
+        await vi.waitFor(async () => {
+          expect(JSON.parse(await readFile(join(requests, 'members.response.json'), 'utf8'))).toMatchObject({ ok: true })
+        }, { timeout: 5000 })
+        expect(fixture.tools.execute).toHaveBeenCalledWith({
+          calls: [{ id: 'dsh-shared-members', name: 'list_team_members', arguments: {} }], agent: fixture.agent, signal: request.signal,
+        })
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
   })
 })

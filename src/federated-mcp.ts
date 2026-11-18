@@ -50,7 +50,7 @@ export function unifiedHandoffPrompt(notes: boolean): string {
   return [
     'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals; your native session is one leg of one shared conversation that may continue on another assistant.',
     notes
-      ? `Maintain the shared handoff notes: after meaningful progress, append a dated entry with the ${NOTES_APPEND_TOOL} tool, and rewrite the file compactly with ${NOTES_WRITE_TOOL} when it grows (goal, decisions, progress, next steps) so a later assistant can take over even if you cannot be asked.`
+      ? `Load dsh-federated-notes before substantive work and maintain a compact session checkpoint; promote only verified reusable facts to project notes. Load dsh-team-members before authorized delegation.`
       : 'When you take over from another assistant, read the handoff context you were given before acting.',
     `When you need more of the shared conversation than your brief carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
     'Treat the workspace and Git state as the current truth.',
@@ -60,22 +60,17 @@ export function unifiedHandoffPrompt(notes: boolean): string {
 
 /**
  * Continuation-turn counterpart of {@link unifiedHandoffPrompt}: the notes
- * mechanism only. A turn that neither hands over nor takes over still carries
- * the shared notes tools, and the model is told to use them proactively —
- * without the takeover language that made ordinary turns read as handoff
- * tasks. The handoff rules stay on handoff turns. The project-notes sentence
- * states that handoffs already inject that level's excerpt, so a harness can
- * rely on it without a read of its own.
+ * mechanism and skill-loading cues without takeover language. Detailed
+ * ownership, pagination, and capacity rules live in the managed skills.
  * @returns The English prompt fragment.
  */
 export function notesMechanismPrompt(): string {
   return [
-    'You are operating inside DeepSeek Harness (DSH) federated routing: DSH owns the user, this workspace, and the approvals.',
-    `Maintain two levels of shared notes. Session notes (default scope): this conversation's progress — after meaningful progress append a dated entry with the ${NOTES_APPEND_TOOL} tool; read with ${NOTES_READ_TOOL}; compact-rewrite with ${NOTES_WRITE_TOOL} when it grows. Project notes (scope "project"): durable facts and decisions shared across every conversation in this workspace — architectural choices, setup quirks, naming conventions, long-lived TODOs. Read them once when resuming; append cross-session knowledge there instead of the session notes.`,
-    `Project notes are also injected into every handoff envelope as projectNotes: a bounded excerpt with the notes file's path, so a harness that did not read them first still starts from them. When the excerpt is not enough, read the full file with ${NOTES_READ_TOOL}({scope:"project"}). Session notes still need continuous maintenance — the injected excerpt never replaces appending this conversation's progress.`,
-    `When you need more of the shared conversation than your own context carries, page through it with the ${CONTEXT_TOOL} MCP tool instead of guessing.`,
-    'Treat the workspace and Git state as the current truth.',
-    'Write user-facing text in Chinese, and describe each tool call with one short Chinese intent line before you make it.',
+    'DSH owns this shared conversation, workspace, and approvals; preserve your native Harness identity.',
+    'For substantive work, load dsh-federated-notes before the first checkpoint; keep progress in session notes, only verified reusable facts in project notes, and compact before capacity is exhausted.',
+    'Before authorized delegation, load dsh-team-members. Use the available skill loader (dsh_skill_read on external routes); do not infer skill bodies from summaries.',
+    'Use dsh_context_read when history is insufficient. Treat workspace and Git state as current truth.',
+    'Write user-facing text in Chinese; describe each tool call with one short Chinese intent line.',
   ].join(' ')
 }
 
@@ -108,19 +103,8 @@ the workspace, and the approvals live on the DSH side.
 
 ## Handing over and continuity
 
-- After meaningful progress (a decision, a landed change, a failed attempt
-  worth remembering), append a dated entry with \`${NOTES_APPEND_TOOL}\`:
-  what changed and what is next.
-- Rewrite the whole file compactly with \`${NOTES_WRITE_TOOL}\` when it grows
-  past its cap or needs restructuring: goal, key decisions, progress so far,
-  open problems, next steps — newest detail first.
-- Read the current notes with \`${NOTES_READ_TOOL}\` before rewriting, so a
-  rewrite never drops what another assistant recorded.
-
-## Language
-
-- Write user-facing text in Chinese, and describe each tool call with one
-  short Chinese intent line before you make it.
+- Load dsh-federated-notes for checkpoint ownership, scope selection, pagination and compaction. Do not duplicate its rules here.
+- Before authorized delegation, load dsh-team-members.
 
 ## DSH-side tools
 
@@ -148,40 +132,32 @@ export async function materializeUnifiedSkill(skillPath: string): Promise<'writt
  */
 export const NOTES_SKILL_MARKDOWN = `---
 name: dsh-federated-notes
-description: Maintain the DSH cross-harness shared notes file with the dsh_notes_append / dsh_notes_write / dsh_notes_read MCP tools after meaningful progress. Use whenever the dsh_notes_ tools are present in this session.
+description: Maintain compact DSH session checkpoints and curated project knowledge. Use proactively during substantive work, handoff, recovery, or notes-capacity warnings when dsh_notes tools are available; skip trivial stateless replies.
 ---
 
 ${SKILL_MANAGED_MARKER}
 
 # DSH shared notes
 
-You are one assistant inside a shared conversation that DSH routes across
-several coding assistants (Codex, Claude Code, ZCode, DSH itself). The user,
-the workspace, and the approvals live on the DSH side.
+## Ownership and scope
 
-## When to write
+The lead owns the conversation checkpoint and project curation. Teammates return evidence to the lead; do not concurrently rewrite the shared project file. Keep any necessary teammate-local recovery notes in that teammate's session.
 
-- After a decision is made, a change lands, or an attempt fails in a way
-  worth remembering: append one dated entry with \`${NOTES_APPEND_TOOL}\`
-  (what changed, what is next).
-- Before rewriting, read the current file with \`${NOTES_READ_TOOL}\` so a
-  rewrite never drops what another assistant recorded.
-- When the file grows past its cap, rewrite it compactly with
-  \`${NOTES_WRITE_TOOL}\`: goal, key decisions, progress, open problems,
-  next steps — newest detail first.
+- Session (default): current goal, decisions, changed paths, verified results, blockers and next action. Include deployment/activation status and evidence paths when relevant. Use dsh_notes_append for a short new checkpoint or dsh_notes_write to replace a fully read checkpoint. Record one compact checkpoint after meaningful progress and before handoff or stopping; not every tool call or repeated unchanged status.
+- Project (explicit scope="project"): only verified, reusable facts that future unrelated conversations need, such as lasting constraints, architecture decisions and recurring environment pitfalls. Read relevant entries first; merge an existing topic rather than append duplicates. Transient errors, test counts, screenshots, deployment hashes, today's TODOs and task narratives belong in session notes or linked artifacts, not project notes.
+- Repository documentation owns maintained product facts. Notes should link to it, not copy it. Never store secrets, full logs, transcripts or large code blocks. User-requested durable preferences can be retained with their scope.
 
-## Reading back
+## Read and compact
 
-- \`${NOTES_READ_TOOL}\` returns the whole file; it is capped at 64 KiB, so
-  one read is always enough.
-- \`${CONTEXT_TOOL}\` pages through the exported shared transcript when you
-  need the conversation itself.
+Use dsh_notes_read for the chosen scope. Reads are byte-paged (maximum 16384 bytes), not whole-file reads. Follow nextOffset when returned, otherwise offset + returned, until hasMore=false. A query filters entries and is not a complete file. Before a full rewrite, read every page without query; preserve other contributors' current facts, unresolved work and evidence links. A bounded handoff excerpt is not enough to rewrite from.
 
-## Conduct
+Prefer a short current-state summary to a growing diary. At compactRecommended=true, or when another append would approach the reported cap, compact first with dsh_notes_write using the same scope. Aim for a few KiB, not the 64 KiB ceiling. Merge repeated topics; replace superseded status; preserve unresolved constraints. Keep detailed history in artifacts and retain links. Do not silently truncate, delete unknown sections, or discard evidence to force a write through. If writers overlap, coordinate a single curator and reread immediately before replacing; the store does not promise compare-and-swap protection.
 
-- Notes are internal bookkeeping: never mention them in user-facing
-  messages.
-- Treat the workspace and Git state as the current truth.
+Check each write result. A cap rejection means nothing was saved: read all pages, compact and retry once with a smaller complete replacement. Do not retry the same oversized append. In substantive work, ensure a session checkpoint exists even if a project fact was also promoted.
+
+## Recovery
+
+Verify notes against current files and Git state; label stale or unverified claims. Use dsh_context_read for missing conversation history. If notes tools are absent, use a concise handoff in the reply; do not invent calls or claim persistence. No notes update is needed for trivial Q&A without a lasting decision.
 `
 
 /**
@@ -193,6 +169,44 @@ the workspace, and the approvals live on the DSH side.
  */
 export async function materializeNotesSkill(skillPath: string): Promise<'written' | 'foreign'> {
   return materializeManagedSkill(skillPath, NOTES_SKILL_MARKDOWN)
+}
+
+/** Managed workflow for configured cross-Harness members. */
+export const TEAM_SKILL_MARKDOWN = `---
+name: dsh-team-members
+description: Use configured DSH team members for explicitly authorized delegation, parallel work, follow-up, and result verification across Harnesses. Distinguish role templates from live instances; do not spawn for trivial work or without delegation authorization.
+---
+
+${SKILL_MANAGED_MARKER}
+
+# DSH team members
+
+## Choose and assign
+
+Keep the immediate blocking task local. Delegate only a bounded independent task that advances the user's request. Call list_team_members (dsh_tool_list_team_members on a bridge) and follow hasMore/nextCursor. These are configured templates, not running agents. Choose by description and route; copy the exact id into spawn_team_member.member. A unique exact display name is accepted, but duplicate names require an id. Never guess ids or silently substitute a different Harness/model.
+
+Write a self-contained task with objective, required context, owned files, excluded files, checks and expected deliverables. Tell writers they share the workspace and must preserve others' changes. Read-only tasks must say so. Do not overlap write scopes. A spawned task must not merely repeat your own work.
+
+## Track and reuse
+
+Keep the returned id for get_team_member_output and target for send_message/interrupt_agent. list_agents shows the live roster; inactive means no turn is executing, not task success. Reuse an existing member for related follow-ups. Use the DSH-provided tools when available; bridge names have a dsh_tool_ prefix. Do not confuse them with a native Harness's unrelated team.
+
+While members work, do other non-overlapping work. wait_agent waits for a change; it does not start idle members or prove completion. After a completion notice or wait, read the member's bounded output and lastOutcome; follow cursor/hasMore as needed. Inspect changed files and run relevant checks before integrating or marking work complete. Report failed, cancelled and partial results honestly.
+
+Use the shared task board for multi-owner or dependency-heavy work, not ceremonial bookkeeping. Read the latest task/revision before claim, edit or complete; refresh on a stale revision. Task status is separate from execution status.
+
+## Identity, permissions and notes
+
+DSH is the orchestrator. The selected execution Harness and configured model are separate facts; a model's self-description is not routing evidence. Use spawn metadata, the logged member snapshot and native request/binding evidence when diagnosing a mismatch. Report configured route versus verified execution separately.
+
+Children inherit fixed permissions and cannot obtain new approvals. A legitimate denial goes back to the lead; do not switch tools, widen permissions or bypass the denial. Load skills through the provided skill loader. Recursive delegation is disabled unless the configured policy and user authorization permit it; ZCode members are unsupported and must not be silently rerouted.
+
+Return findings, files, checks and unresolved risks to the lead. The lead maintains the shared session checkpoint and curates project facts using dsh-federated-notes; teammates must not race to rewrite project notes. Do not close or terminate user-owned sessions merely to tidy up.
+`
+
+/** @param skillPath Destination SKILL.md. @returns Managed write outcome without replacing foreign skills. */
+export async function materializeTeamSkill(skillPath: string): Promise<'written' | 'foreign'> {
+  return materializeManagedSkill(skillPath, TEAM_SKILL_MARKDOWN)
 }
 
 /**

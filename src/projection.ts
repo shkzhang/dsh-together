@@ -3,6 +3,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ZodType } from 'zod'
 import { z } from 'zod'
+import { memberSnapshotFromTask, TEAM_PROVIDER } from './team-settings.ts'
 import type { FederatedSessionState } from './contracts.ts'
 import type {
   HarnessId,
@@ -36,11 +37,15 @@ export interface FederatedHarnessProjection {
   readonly answers: Readonly<Record<string, FederatedAnswerRoute>>
 }
 
+interface FederatedProjectionState extends FederatedHarnessProjection {
+  readonly awaitingMember?: boolean | undefined
+}
+
 type FederatedHarnessProjectionDefinition = Omit<
-  ProjectionDefinition<'federatedHarness', FederatedHarnessProjection>,
+  ProjectionDefinition<'federatedHarness', FederatedProjectionState>,
   'wire'
 > & {
-  wire: NonNullable<ProjectionDefinition<'federatedHarness', FederatedHarnessProjection>['wire']>
+  wire: NonNullable<ProjectionDefinition<'federatedHarness', FederatedProjectionState>['wire']>
 }
 
 const effortSchema = z.object({
@@ -82,14 +87,15 @@ const selectionSchema = z.object({
   previousHarness: z.enum(['dsh', 'codex', 'claude', 'zcode']).optional(),
 }).strict()
 
-const projectionSchema = z.object({
+const projectionObject = z.object({
   selected: selectionSchema,
   providers: z.array(providerSchema),
   answers: z.record(z.string(), z.object({
     harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
     model: z.string().min(1),
   }).strict()),
-}).strict() as unknown as ZodType<FederatedHarnessProjection>
+}).strict()
+const projectionSchema = projectionObject as ZodType<FederatedHarnessProjection>
 
 /** Parse a `/harness` command argument string; also reused by the runtime's fork inheritance scan.
  * The mode is a closed vocabulary, so a command may omit it and name the model
@@ -186,11 +192,24 @@ export function createFederatedHarnessProjectionDefinition(
 
   const definition = {
     key: 'federatedHarness',
-    // v3: the fold keeps a command's unnamed mode and folds plan/mode events.
-    stateVersion: 3,
-    stateSchema: projectionSchema,
+    // v4 reconstructs configured member routes from their durable launch tasks.
+    stateVersion: 4,
+    stateSchema: projectionObject.extend({ awaitingMember: z.boolean().optional() }) as ZodType<FederatedProjectionState>,
     init: () => ({ selected: initialSelectedFor(), providers, answers: {} }),
     apply: (state, event: SessionEvent) => {
+      if (String(event.type) === 'subagent/descriptor') {
+        return { ...state, awaitingMember: z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(event.data).success }
+      }
+      if (state.awaitingMember === true && event.type === 'user/message' && event.data.source.kind === 'user') {
+        const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+        const snapshot = memberSnapshotFromTask(text)
+        if (snapshot === undefined) return { ...state, awaitingMember: false }
+        const { harness, model, effort } = snapshot.member
+        return { ...state, awaitingMember: false, selected: {
+          harness, mode: 'default' as const,
+          ...(harness === 'dsh' ? {} : { model, ...(effort === undefined ? {} : { effort }) }),
+        } }
+      }
       // Every answer records the product and model that produced it, so a
       // client can label a message with the route it actually ran on even
       // after the Session switches Harness.
@@ -198,7 +217,9 @@ export function createFederatedHarnessProjectionDefinition(
         const message = event.data.message
         const provider = message.source.provider
         const routed = provider.startsWith('federated/') ? provider.slice('federated/'.length) : undefined
-        const harness: HarnessId = routed === 'codex' || routed === 'claude' || routed === 'zcode' ? routed : 'dsh'
+        const harness: HarnessId = provider.startsWith(`${TEAM_PROVIDER}:`)
+          ? state.selected.harness
+          : routed === 'codex' || routed === 'claude' || routed === 'zcode' ? routed : 'dsh'
         if (message.source.model === '') return state
         return {
           ...state,
@@ -247,7 +268,7 @@ export function createFederatedHarnessProjectionDefinition(
         ? state
         : { selected, providers: state.providers, answers: state.answers }
     },
-    wire: { viewSchema: projectionSchema, view: state => state },
+    wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, ...view }) => view },
   } satisfies FederatedHarnessProjectionDefinition
   return definition
 }

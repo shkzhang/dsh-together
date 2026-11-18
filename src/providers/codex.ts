@@ -405,6 +405,7 @@ export class CodexManagedProvider implements HarnessProvider {
       {
         cwd: request.cwd,
         mode: request.mode,
+        ...(request.allowSubagents === undefined ? {} : { allowSubagents: request.allowSubagents }),
         permission: request.permission,
         interaction: request.interaction,
         signal: request.signal,
@@ -544,6 +545,7 @@ export class CodexManagedProvider implements HarnessProvider {
       {
         cwd: request.cwd,
         mode: request.mode,
+        ...(request.allowSubagents === undefined ? {} : { allowSubagents: request.allowSubagents }),
         permission: request.permission,
         interaction: request.interaction,
         signal: request.signal,
@@ -606,7 +608,7 @@ export class CodexManagedProvider implements HarnessProvider {
     cause: unknown,
   ): Promise<HarnessTurnResult | undefined> {
     const threadId = request.binding?.nativeSessionId
-    if (this.config.attachedOwner === false || threadId === undefined || !isActiveWriterConflict(cause)) {
+    if (request.allowSubagents !== undefined || this.config.attachedOwner === false || threadId === undefined || !isActiveWriterConflict(cause)) {
       return undefined
     }
     const socketPath = codexIpcSocketPath(this.config.home)

@@ -10,7 +10,7 @@ export const DEFAULT_SYSTEM_PROMPT = `You collaborate with the user through Deep
 # Collaboration
 
 - The same conversation may continue across different Harnesses. Read the handoff information when taking over. If history is insufficient, use the provided context tools instead of guessing.
-- When shared notes tools are available, record decisions, results, unfinished work, and next steps after meaningful progress. Keep conversation progress in session notes and durable cross-session facts in project notes.
+- For substantive work with shared notes tools, load dsh-federated-notes and maintain compact session checkpoints; curate only verified reusable facts into project notes. Before authorized delegation, load dsh-team-members.
 
 # Tools and permissions
 

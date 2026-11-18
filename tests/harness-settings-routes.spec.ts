@@ -8,6 +8,7 @@ import { registerControlRoutes, type ControlRouteHost } from '../src/control-rou
 import { BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
+import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS } from '../src/team-settings.ts'
 
 type Route = Parameters<ControlRouteHost['register']>[0]
 
@@ -21,8 +22,9 @@ class WebHost extends Service {
 }
 
 class CatalogTools extends Service {
+  available: readonly string[] = ['present', 'bash']
   constructor(ctx: Context) { super(ctx, 'tools') }
-  schemas() { return ['present', 'bash'].map(name => ({ name, description: name })) }
+  schemas() { return this.available.map(name => ({ name, description: name })) }
 }
 
 function request(method: string, body?: unknown): Parameters<Route['handler']>[0] {
@@ -43,6 +45,7 @@ describe('Harness settings routes', () => {
   let root: string
   let ctx: Context
   let host: WebHost
+  let catalog: CatalogTools
   let dispose: readonly (() => void)[]
 
   beforeEach(async () => {
@@ -50,7 +53,7 @@ describe('Harness settings routes', () => {
     vi.stubEnv('DSH_HOME', root)
     ctx = new Context()
     host = new WebHost(ctx)
-    new CatalogTools(ctx)
+    catalog = new CatalogTools(ctx)
     const reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(root, 'approvals.json')), {
       autoApprovePresets: [], permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
       presets: () => undefined,
@@ -79,6 +82,16 @@ describe('Harness settings routes', () => {
   it('exposes the enabled default template on the registered settings endpoint', async () => {
     const answer = await call(BRIDGE_SETTINGS_ROUTE, 'GET')
     expect(answer).toMatchObject({ status: 200, body: { settings: { systemPromptAppend: { enabled: true, text: DEFAULT_SYSTEM_PROMPT } } } })
+  })
+
+  it('validates the complete team catalog and preserves it through unrelated patches', async () => {
+    const team = { members: [{ id: 'reviewer', name: '审查员', harness: 'codex', model: 'gpt-5.6-luna', description: '只读代码审查', instructions: 'Do not edit files.' }], allowSubagents: false }
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team })).status).toBe(200)
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { rememberSelection: false })
+    expect(readRemoteBridgeSettings().team).toEqual(team)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { ...team, members: [...team.members, ...team.members] } })).status).toBe(400)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { ...team, allowSubagents: 'yes' } })).status).toBe(400)
+    expect(readRemoteBridgeSettings().team).toEqual(team)
   })
 
   it('merges individual prompt fields and preserves other Harnesses and unrelated stored data', async () => {
@@ -116,5 +129,23 @@ describe('Harness settings routes', () => {
     const answer = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
     expect(answer).toMatchObject({ status: 200, body: { groups: [{ id: 'core', tools: [{ name: 'bash' }] }] } })
     expect(JSON.stringify(answer.body)).not.toContain('present')
+  })
+
+  it('keeps configured member tools automatic and preserves optional official controls without members', async () => {
+    const names = [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS]
+    catalog.available = [...catalog.available, ...names]
+    const member = { id: 'reviewer', name: '审查员', harness: 'codex', model: 'custom-model', description: '只读审查', instructions: '' }
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [member] } })
+    expect(await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')).toEqual({
+      status: 200,
+      body: {
+        automaticallyShared: names.map(name => `dsh_tool_${name}`),
+        groups: [{ id: 'core', kind: 'core', tools: [{ name: 'bash', description: 'bash', shared: false }] }],
+      },
+    })
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [] } })
+    const cleared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
+    expect(cleared.body.automaticallyShared).toEqual([])
+    expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...names])
   })
 })

@@ -17,6 +17,7 @@
  */
 
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 
 const PROTOCOL_VERSIONS = ["2025-06-18", "2024-11-05"];
@@ -432,6 +433,9 @@ const toolHandlers = {
     const page = notesPage(Buffer.from(selected, "utf8"), input?.offset, input?.limit);
     const facts = {
       bytes: page.bytes,
+      fileBytes: Buffer.byteLength(content, "utf8"),
+      nextOffset: page.end,
+      compactRecommended: Buffer.byteLength(content, "utf8") >= NOTES_CAP_BYTES - PAGE_BYTES,
       offset: page.offset,
       returned: page.returned,
       hasMore: page.hasMore,
@@ -459,7 +463,8 @@ const toolHandlers = {
     const scope = String(input?.scope ?? "session");
     const target = notesTarget(scope);
     if (target.error !== null) return { text: target.error, isError: true };
-    const content = String(input.content ?? "");
+    const raw = String(input.content ?? "");
+    const content = raw.endsWith("\n") ? raw : `${raw}\n`;
     if (content.trim() === "") return { text: "refusing to write empty notes; pass the full updated content", isError: true };
     if (Buffer.byteLength(content, "utf8") > NOTES_CAP_BYTES) {
       return {
@@ -468,10 +473,10 @@ const toolHandlers = {
       };
     }
     fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
-    const temporary = path.join(target.dir, ".notes.tmp");
+    const temporary = path.join(target.dir, `.notes-${crypto.randomUUID()}.tmp`);
     fs.writeFileSync(temporary, content.endsWith("\n") ? content : `${content}\n`, "utf8");
     fs.renameSync(temporary, target.path);
-    return { text: `${scope} notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)` };
+    return { text: `${scope} notes updated (${String(Buffer.byteLength(content, "utf8"))} bytes of ${String(NOTES_CAP_BYTES)} cap)${notesCapacityHint(Buffer.byteLength(content, "utf8"))}` };
   },
   async dsh_notes_append(_info, input) {
     const scope = String(input?.scope ?? "session");
@@ -488,18 +493,18 @@ const toolHandlers = {
     const heading = String(input.heading ?? "").trim();
     const stamp = new Date().toISOString().replace("T", " ").slice(0, 16);
     const addition = `\n## ${stamp}${heading === "" ? "" : ` · ${heading}`}\n\n${entry}\n`;
-    if (Buffer.byteLength(existing, "utf8") + Buffer.byteLength(addition, "utf8") > NOTES_CAP_BYTES) {
+    const body = existing.trim() === ""
+      ? `${addition.trimStart()}\n`
+      : `${existing.trimEnd()}\n\n${addition.trimStart()}\n`;
+    if (Buffer.byteLength(body, "utf8") > NOTES_CAP_BYTES) {
       return {
         text: `the ${scope} notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`,
         isError: true,
       };
     }
     fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
-    const body = existing.trim() === ""
-      ? `${addition.trimStart()}\n`
-      : `${existing.trimEnd()}\n\n${addition.trimStart()}\n`;
     fs.writeFileSync(target.path, body, "utf8");
-    return { text: `${scope} notes entry appended (${String(Buffer.byteLength(entry, "utf8"))} bytes); the file now holds ${String(Buffer.byteLength(body, "utf8"))} of ${String(NOTES_CAP_BYTES)} bytes` };
+    return { text: `${scope} notes entry appended (${String(Buffer.byteLength(entry, "utf8"))} bytes); the file now holds ${String(Buffer.byteLength(body, "utf8"))} of ${String(NOTES_CAP_BYTES)} bytes${notesCapacityHint(Buffer.byteLength(body, "utf8"))}` };
   },
   async dsh_open_file(_info, input) {
     if (httpOrigin === undefined) {
@@ -619,3 +624,10 @@ process.stdin.on("end", () => {
   inputEnded = true;
   maybeExit();
 });
+
+/** Reserve one read page before the hard ceiling; never delete notes automatically. */
+function notesCapacityHint(bytes) {
+  return bytes >= NOTES_CAP_BYTES - PAGE_BYTES
+    ? "; compactRecommended=true: read all unfiltered pages in this scope, then compact with dsh_notes_write before appending more"
+    : "";
+}

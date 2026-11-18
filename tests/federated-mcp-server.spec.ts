@@ -120,6 +120,24 @@ async function readAllPages(
 }
 
 describe('federated MCP server', () => {
+  it('reports capacity before overflow and counts the final newline on writes', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_notes_read,dsh_notes_write,dsh_notes_append')
+    const call = (name: string, args: object) => server.request('tools/call', { name, arguments: args })
+    try {
+      const content = '## retain\nsmall\n\n## other\n' + '文'.repeat(17000)
+      expect((await call('dsh_notes_write', { content })).result?.content?.[0]?.text).toContain('compactRecommended=true')
+      const reply = await call('dsh_notes_read', { query: 'retain', limit: 256 })
+      const meta = JSON.parse(reply.result!.content![0]!.text.split('\n')[0]!)
+      expect(meta).toMatchObject({ compactRecommended: true, fileBytes: Buffer.byteLength(content + '\n'), hasMore: false })
+      expect(meta.bytes).toBeLessThan(meta.fileBytes)
+      expect(meta.nextOffset).toBe(meta.offset + meta.returned)
+      expect((await call('dsh_notes_write', { content: 'x'.repeat(65536) })).result?.isError).toBe(true)
+      expect((await call('dsh_notes_write', { content: 'x'.repeat(65535) })).result?.isError).toBeFalsy()
+      expect((await call('dsh_notes_append', { entry: 'overflow' })).result?.isError).toBe(true)
+    } finally { server.stop(); await rm(directory, { recursive: true, force: true }) }
+  })
+
   it('reads a current-turn snapshot without requiring a prior handoff', async () => {
     const directory = await tempWorkspace()
     await writeFile(join(directory, 'context-transcript.md'), 'current conversation', 'utf8')

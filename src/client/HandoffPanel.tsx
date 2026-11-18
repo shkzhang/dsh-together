@@ -1,8 +1,9 @@
-/** Handoff strategy and tool sharing; remote tools are never automatically attached. */
+/** Handoff strategy and tool sharing; every choice applies as it is picked. */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { SHARED_TOOLS_CATALOG_ROUTE } from '../invocations.ts'
+import { GLYPH_RELAY } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
 import type { HarnessSettingsModel } from './settingsState.ts'
 import css from './SettingsRows.module.css'
@@ -52,11 +53,13 @@ interface Props extends PropsLocale<'federatedHarness'> {
  */
 export function HandoffPanel({ t, model }: Props) {
   const [groups, setGroups] = useState<readonly CatalogGroup[]>([])
+  const [automaticallyShared, setAutomaticallyShared] = useState<readonly string[]>([])
   const [query, setQuery] = useState('')
+  const [showAlways, setShowAlways] = useState(false)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(true)
   const lifecycle = useRef<AbortController | undefined>(undefined)
-  const disabled = model.loading || model.saving || model.error === 'load'
+  const disabled = model.loading || model.error === 'load'
   const mode = model.settings.handoff?.mode ?? 'auto'
 
   const loadCatalog = useCallback(async () => {
@@ -66,8 +69,8 @@ export function HandoffPanel({ t, model }: Props) {
     try {
       const response = await fetch(SHARED_TOOLS_CATALOG_ROUTE, { signal })
       if (!response.ok) throw new Error(`tool catalog failed: ${String(response.status)}`)
-      const body = await response.json() as { groups: CatalogGroup[] }
-      if (!signal.aborted) { setGroups(body.groups); setFailed(false) }
+      const body = await response.json() as { groups: CatalogGroup[]; automaticallyShared?: string[] }
+      if (!signal.aborted) { setGroups(body.groups); setAutomaticallyShared(body.automaticallyShared ?? []); setFailed(false) }
     } catch (failure: unknown) {
       // Retain the last catalog when a refresh fails; unmounted panels stay silent.
       if (!signal.aborted) setFailed(true)
@@ -81,11 +84,15 @@ export function HandoffPanel({ t, model }: Props) {
     lifecycle.current = controller
     void loadCatalog()
     return () => { controller.abort() }
-  }, [loadCatalog])
+  }, [loadCatalog, model.settings.team])
 
-  const toggleTools = (tools: readonly CatalogTool[], enabled: boolean) => {
-    void model.save({ sharedTools: Object.fromEntries(tools.map(tool => [tool.name, enabled])) })
-      .then(ok => { if (ok) void loadCatalog() })
+  const toggleTools = (tools: readonly CatalogTool[], enabled: boolean): void => {
+    model.save({ sharedTools: Object.fromEntries(tools.map(tool => [tool.name, enabled])) })
+    setGroups(current => current.map(group => ({
+      ...group,
+      tools: group.tools.map(tool => tools.some(changed => changed.name === tool.name) ? { ...tool, shared: enabled } : tool),
+    })))
+    window.setTimeout(() => { void loadCatalog() }, 600)
   }
 
   const filtered = useMemo(() => {
@@ -111,21 +118,13 @@ export function HandoffPanel({ t, model }: Props) {
         {MODES.map(candidate => (
           <button key={candidate} type="button" role="radio" aria-checked={mode === candidate}
             className={css.modeCard} disabled={disabled}
-            onClick={() => { void model.save({ handoff: { mode: candidate } }) }}>
+            onClick={() => { model.save({ handoff: { mode: candidate } }) }}>
             <Mark svg={MODE_MARKS[candidate]} className={css.modeMark} />
             <span>{t(`handoff.mode.${candidate}`)}</span>
           </button>
         ))}
       </div>
       <p className={css.notice}>{t(`handoff.detail.${mode}`)}</p>
-      <div className={css.group}>{t('handoff.tools.autoInjected')}</div>
-      <div className={`${css.row} ${css.rowBlock}`}>
-        <div className={css.chips}>
-          {AUTO_INJECTED.map(name => (
-            <span key={name} className={`${css.chip} ${css.mono}`}>{name}</span>
-          ))}
-        </div>
-      </div>
       <div className={css.group}>{t('handoff.tools.catalogTitle')}</div>
       <div className={css.searchRow}>
         <input type="search" className={`${css.plate} ${css.search}`} placeholder={t('handoff.tools.search')}
@@ -185,6 +184,23 @@ export function HandoffPanel({ t, model }: Props) {
                 )
               })}
       </div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>
+            <Mark svg={GLYPH_RELAY} className={css.mark} />
+            {t('handoff.tools.autoInjected')}
+          </span>
+        </div>
+        <button type="button" className={css.textButton} aria-expanded={showAlways}
+          onClick={() => { setShowAlways(value => !value) }}>
+          {showAlways ? t('handoff.tools.hideAlways') : t('handoff.tools.showAlways')}
+        </button>
+      </div>
+      {showAlways ? <div className={css.chips}>
+        {[...AUTO_INJECTED, ...automaticallyShared].map(name => (
+          <span key={name} className={`${css.chip} ${css.mono}`}>{name}</span>
+        ))}
+      </div> : null}
     </section>
   )
 }

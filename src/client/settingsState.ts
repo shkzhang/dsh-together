@@ -1,34 +1,118 @@
-/** Shared settings state; failed saves keep the last confirmed server values. */
+/**
+ * Shared settings state. Every edit reaches the server through one serialized
+ * queue, so a person never has to press save and a failed write keeps both the
+ * confirmed document and the value it could not store.
+ * @module dsh-federated-harness/client/settingsState
+ */
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
+import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
 
-/** Confirmed values and partial updates used by the Harness settings panels. */
+/** One field-level patch as the panels post it. */
+export type SettingsPatch = Partial<RemoteBridgeSettings>
+
+/** Confirmed values and the writes the Harness settings panels perform. */
 export interface HarnessSettingsModel {
   readonly settings: RemoteBridgeSettings
   readonly loading: boolean
   readonly saving: boolean
+  /** True for a moment after a write lands. */
   readonly saved: boolean
   readonly error: 'load' | 'save' | undefined
   /** Retry the settings read; the prior request is aborted. */
   reload(): void
-  /** @param patch Fields to update. @returns Whether the server confirmed the save. */
-  save(patch: Partial<RemoteBridgeSettings>): Promise<boolean>
+  /** Write a switch or a pick now. */
+  save(patch: SettingsPatch): void
+  /** Write typed text after a pause. */
+  saveSoon(patch: SettingsPatch): void
+  /** Send whatever text is still waiting. */
+  flush(): void
+  /** Send again what a failed write lost. */
+  retry(): void
 }
 
 /**
- * Load settings and save field-level patches without overlapping writes.
- * @returns Confirmed values, operation state, retry, and a save result.
+ * Merge a page patch onto another that has not been sent yet, so a quick second
+ * edit cannot drop the first one's nested fields.
+ * @param pending - patch waiting to be sent.
+ * @param next - patch just produced.
+ * @returns one patch carrying both.
+ */
+function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch {
+  const shared = pending.systemPromptAppend !== undefined && next.systemPromptAppend !== undefined
+    ? { systemPromptAppend: { ...pending.systemPromptAppend, ...next.systemPromptAppend } }
+    : {}
+  const prompts = pending.harnessSystemPrompts
+  const incoming = next.harnessSystemPrompts
+  let harnessSystemPrompts: Record<string, { enabled?: boolean; text?: string }> | undefined
+  if (prompts !== undefined && incoming !== undefined) {
+    harnessSystemPrompts = { ...prompts }
+    for (const [harness, value] of Object.entries(incoming)) {
+      harnessSystemPrompts[harness] = { ...harnessSystemPrompts[harness], ...value }
+    }
+  }
+  return { ...pending, ...next, ...shared, ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
+}
+
+/**
+ * Write one patch and return the document the server confirmed.
+ * @param patch - fields to change.
+ * @param signal - lifetime of the open settings page.
+ * @returns the stored document.
+ */
+async function writeSettings(patch: SettingsPatch, signal: AbortSignal): Promise<RemoteBridgeSettings> {
+  const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+    signal,
+  })
+  if (!response.ok) throw new Error(`settings write failed: ${String(response.status)}`)
+  return await response.json() as RemoteBridgeSettings
+}
+
+/**
+ * Load settings and write field-level patches as the person edits.
+ * @returns Confirmed values, operation state, retry, and the write entry points.
  */
 export function useHarnessSettings(): HarnessSettingsModel {
   const [settings, setSettings] = useState<RemoteBridgeSettings>({ dshRemoteMode: 'native' })
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<HarnessSettingsModel['error']>()
   const [revision, setRevision] = useState(0)
-  const pending = useRef(false)
   const lifecycle = useRef<AbortController | undefined>(undefined)
+  const savedTimer = useRef<number | undefined>(undefined)
+
+  const send = useCallback((patch: SettingsPatch): Promise<SettingsPatch> => {
+    const controller = lifecycle.current
+    if (controller === undefined || controller.signal.aborted) {
+      return Promise.reject(new Error('settings page closed'))
+    }
+    return writeSettings(patch, controller.signal)
+  }, [])
+
+  const written = useCallback((document: SettingsPatch): void => {
+    setSettings(current => ({ ...current, ...document }))
+    setError(undefined)
+    setSaved(true)
+    if (savedTimer.current !== undefined) window.clearTimeout(savedTimer.current)
+    savedTimer.current = window.setTimeout(() => { setSaved(false) }, 1800)
+  }, [])
+
+  const queue = useQueuedWrite(send, written, mergePatch)
+
+  useEffect(() => {
+    if (queue.busy) setSaved(false)
+  }, [queue.busy])
+  useEffect(() => {
+    if (queue.failed) setError('save')
+  }, [queue.failed])
+  useEffect(() => () => {
+    if (savedTimer.current !== undefined) window.clearTimeout(savedTimer.current)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -52,33 +136,23 @@ export function useHarnessSettings(): HarnessSettingsModel {
     return () => { controller.abort() }
   }, [revision])
 
-  const save = useCallback(async (patch: Partial<RemoteBridgeSettings>): Promise<boolean> => {
-    const controller = lifecycle.current
-    if (pending.current || controller === undefined || controller.signal.aborted) return false
-    pending.current = true
-    setSaving(true)
-    setSaved(false)
-    setError(undefined)
-    try {
-      const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(patch), signal: controller.signal,
-      })
-      if (!response.ok) throw new Error(`settings write failed: ${String(response.status)}`)
-      const confirmed = await response.json() as RemoteBridgeSettings
-      if (controller.signal.aborted) return false
-      setSettings(confirmed)
-      setSaved(true)
-      return true
-    } catch (failure: unknown) {
-      // Closing the settings page aborts its request without displaying a failure.
-      if (!controller.signal.aborted) setError('save')
-      return false
-    } finally {
-      pending.current = false
-      if (!controller.signal.aborted) setSaving(false)
-    }
-  }, [])
+  const save = useCallback((patch: SettingsPatch): void => { queue.push(patch) }, [queue.push])
+  const saveSoon = useCallback((patch: SettingsPatch): void => {
+    queue.push(patch, TEXT_SAVE_DELAY_MS)
+  }, [queue.push])
+  const flush = useCallback((): void => { queue.flush() }, [queue.flush])
+  const retry = useCallback((): void => { queue.retry() }, [queue.retry])
 
-  return { settings, loading, saving, saved, error, save, reload: () => { setRevision(value => value + 1) } }
+  return {
+    settings,
+    loading,
+    saving: queue.busy,
+    saved,
+    error,
+    save,
+    saveSoon,
+    flush,
+    retry,
+    reload: () => { setRevision(value => value + 1) },
+  }
 }

@@ -12,12 +12,20 @@
   min-inline-size: 0;
 }
 
+/* The one-line introduction a tab opens with. */
+.lead {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 /* A section label: small, spaced, and separated from the section above it. */
 .group {
   padding: 20px 0 2px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.5;
   letter-spacing: 0.04em;
   color: var(--dsw-alias-label-secondary);
@@ -42,31 +50,6 @@
 .group + .row,
 .notice + .row {
   border-top: none;
-}
-
-/* A row whose control needs the whole width: an editor or a list. */
-.rowBlock {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-}
-
-.rowBlock > .rowText {
-  flex: none;
-  align-self: stretch;
-  padding-right: 0;
-}
-
-/* A row that belongs to the row above it: the model default under the switch
- * that enables it. */
-.rowSub {
-  border-top: none;
-  padding-top: 0;
-}
-
-.rowSub .rowTitle {
-  font-weight: 400;
-  color: var(--dsw-alias-label-secondary);
 }
 
 .rowText {
@@ -147,6 +130,11 @@
   color: var(--dsw-alias-label-dimmed);
 }
 
+.plate:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l4);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
 .plate:focus-visible {
   outline: none;
   border-color: var(--dsw-alias-brand-primary);
@@ -163,6 +151,12 @@
   cursor: pointer;
 }
 
+/* A control that takes the whole field column instead of a fixed width. */
+.fill {
+  width: 100%;
+  cursor: pointer;
+}
+
 .number {
   width: 112px;
 }
@@ -174,7 +168,7 @@
 .textarea {
   box-sizing: border-box;
   width: 100%;
-  min-height: 132px;
+  min-height: 120px;
   max-height: 420px;
   padding: 9px 12px;
   border: 0.5px solid var(--dsw-alias-border-l4);
@@ -194,6 +188,10 @@
 
 .textarea:disabled {
   opacity: 0.5;
+}
+
+.shortTextarea {
+  min-height: 64px;
 }
 
 .textareaMono {
@@ -218,37 +216,7 @@
   padding-top: 4px;
 }
 
-/* The one filled control on the page: the same save the host's settings form
- * draws (SettingsForm.module.css). */
-.save {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 5px 14px;
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-  cursor: pointer;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-layer-3);
-}
-
-.save:hover:not(:disabled) {
-  opacity: 0.88;
-}
-
-.save:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.save:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-
-/* Secondary actions are text, as the host's settings form writes its reset
- * rows: they never compete with the save for the eye. */
+/* Secondary actions are text: they never compete with a control for the eye. */
 .textButton {
   flex: none;
   padding: 0;
@@ -277,13 +245,28 @@
 }
 
 .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .statusError {
-  color: var(--dsw-alias-label-error);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.statusMark {
+  display: inline-flex;
+  width: 13px;
+  height: 13px;
+}
+
+.statusMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 /* A standalone line inside a section: state, loading, an empty catalog. */
@@ -297,28 +280,7 @@
 }
 
 .noticeError {
-  color: var(--dsw-alias-label-error);
-}
-
-/* Literal names the page only reports — the tools every external turn
- * carries — read as hairline tags so the section stays a few lines tall. */
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 8px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  white-space: nowrap;
+  color: var(--dsw-alias-state-error-primary);
 }
 
 /* A long catalog scrolls inside its own section without moving the page. */
@@ -345,8 +307,6 @@
     max-width: 224px;
   }
 }
-
-
 
 /* The prompt scope: underlined tabs with the product marks, so it reads as
  * navigation, not as a second segmented control. */
@@ -413,7 +373,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin: 6px 0 4px;
+  margin: 8px 0 4px;
 }
 
 .modeCard {
@@ -467,10 +427,299 @@
   height: 100%;
 }
 
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 12px;
+  min-width: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
 /* The catalog's bulk actions sit under its search field, at the row's end. */
 .searchActions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
+}
+
+/* ── Member cards ───────────────────────────────────────────────────────── */
+
+.memberList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+/* One role: a header row that is always visible and a body that opens under it. */
+.member {
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-3);
+  overflow: hidden;
+}
+
+.member[data-open='true'] {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.memberHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memberHead:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.memberHead:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+
+/* The Harness mark on its own tile: the role reads at a glance, closed. */
+.avatar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.avatarMark {
+  display: inline-flex;
+  width: 17px;
+  height: 17px;
+}
+
+.avatarMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.memberId {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.memberName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memberSummary {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A role the Host would still refuse: a dot, not a sentence. */
+.badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-warn-secondary);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.chevron {
+  flex: none;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 140ms ease;
+}
+
+.member[data-open='true'] .chevron {
+  transform: rotate(90deg);
+}
+
+.chevron > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.memberBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.memberActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  padding-top: 2px;
+}
+
+/* A labelled field: label above, control under it. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.fieldLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.fieldNote {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.fieldAction {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* A quiet empty state for a list with no entries yet. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 12px;
+  border: 0.5px dashed var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emptyMark {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  opacity: 0.7;
+}
+
+.emptyMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.emptyText {
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* The add row closes the list: same footprint as a card, drawn as a placeholder. */
+.addTile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0.5px dashed var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.addTile:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l4);
+  color: var(--dsw-alias-label-primary);
+}
+
+.addTile:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.addTile:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.addMark {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+}
+
+.addMark > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
 }

@@ -263,7 +263,11 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-      inject: () => ({ loadModels }),
+      inject: () => ({ loadModels, loadDshModels: async () => {
+        const result = await scope.remote.session.modelCatalog()
+        if (!result.ok) throw new Error(result.error.message)
+        return result.value
+      } }),
     }, HarnessSettingsPage))
   })
 }

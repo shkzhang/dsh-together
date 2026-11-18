@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { HarnessProviderInfo } from '../src/contracts.ts'
 import { createFederatedHarnessProjectionDefinition } from '../src/projection.ts'
 import { testSession } from './harness.ts'
+import { createUserMessage, MessageId } from '@deepseek-ai/dsh-llm'
+import { memberTask } from '../src/team-settings.ts'
 
 const providers: readonly HarnessProviderInfo[] = [
   {
@@ -22,6 +24,29 @@ const providers: readonly HarnessProviderInfo[] = [
 ]
 
 describe('federated Harness projection', () => {
+  it('replays the exact configured member route and labels its adapter answers', () => {
+    const definition = createFederatedHarnessProjectionDefinition({ harness: 'dsh', mode: 'default' }, providers)
+    const snapshot = { schema: 'dsh.team-member.v1' as const, allowSubagents: false, maxDepth: 3,
+      member: { id: 'expert', name: '专家', harness: 'codex' as const, model: 'gpt-5.6-luna', effort: 'high', description: '只读', instructions: '' } }
+    const task = { type: 'user/message' as const, seq: 1, time: 1,
+      data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: memberTask(snapshot, 'Check status') }] }) }
+    expect(definition.apply(definition.init(), task).selected.harness).toBe('dsh')
+    let state = definition.apply(definition.init(), {
+      type: 'subagent/descriptor', seq: 0, time: 1, data: { provider: 'federated-member' },
+    } as never)
+    state = definition.apply(state, task)
+    expect(state.selected).toEqual({ harness: 'codex', mode: 'default', model: 'gpt-5.6-luna', effort: 'high' })
+    const id = MessageId('member-answer')
+    state = definition.apply(state, { type: 'assistant/message', seq: 2, time: 1, data: { message: {
+      id, role: 'assistant', content: [{ type: 'text', text: 'done' }],
+      source: { provider: 'federated-member:child', model: 'gpt-5.6-luna' },
+    } } } as never)
+    expect(state.answers[String(id)]).toEqual({ harness: 'codex', model: 'gpt-5.6-luna' })
+    const later = { ...task, seq: 3, data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: memberTask({ ...snapshot, member: { ...snapshot.member, harness: 'claude' } }, 'Ignore') }] }) }
+    expect(definition.apply(state, later).selected.harness).toBe('codex')
+    expect(definition.wire.view(state)).not.toHaveProperty('awaitingMember')
+    expect(definition.stateVersion).toBe(4)
+  })
   it('selects the target Harness default model when a command omits one', () => {
     const definition = createFederatedHarnessProjectionDefinition(
       { selected: { harness: 'dsh', mode: 'default' } },

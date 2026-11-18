@@ -33,6 +33,10 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'glob',
   'grep',
   'todo_write',
+  'skill',
+  'dsh_notes_read',
+  'list_team_members',
+  'get_team_member_output',
 ])
 
 /**

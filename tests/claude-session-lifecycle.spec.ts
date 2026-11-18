@@ -108,6 +108,22 @@ async function value<T>(pipe: Pipe<T>): Promise<T> {
 }
 
 describe('Claude native session lifecycle', () => {
+  it('denies native delegation for configured members even under bypass permissions', async () => {
+    const f = fixture()
+    const running = f.provider.runTurn(f.turn({
+      allowSubagents: false,
+      permission: { sandbox: 'danger-full-access', approval: 'never', network: true, autoApprove: false },
+    }))
+    const q = await value(f.calls)
+    expect(q.request.options.disallowedTools).toEqual(expect.arrayContaining(['Agent', 'Task']))
+    for (const name of ['Agent', 'Task']) {
+      await expect(q.request.options.canUseTool!(name, {}, { toolUseID: name, signal: new AbortController().signal }))
+        .resolves.toMatchObject({ behavior: 'deny' })
+    }
+    q.output.push(result())
+    await running
+  })
+
   it.each(['permission-first', 'frame-first'] as const)(
     'keeps subagent permissions off the parent transcript and publishes its next answer (%s)',
     async order => {

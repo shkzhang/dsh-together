@@ -14,6 +14,9 @@ importers:
       '@openai/codex':
         specifier: 0.153.4
         version: 0.153.4
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: link:../../vendor/cordis
@@ -96,6 +99,9 @@ importers:
       '@deepseek-ai/dsh-sdk-protocol':
         specifier: link:../../packages/sdk/protocol
         version: link:../../packages/sdk/protocol
+      '@deepseek-ai/dsh-scope':
+        specifier: link:../../packages/core/scope
+        version: link:../../packages/core/scope
       '@deepseek-ai/dsh-session':
         specifier: link:../../packages/core/session
         version: link:../../packages/core/session
@@ -105,6 +111,9 @@ importers:
       '@deepseek-ai/dsh-session-projection':
         specifier: link:../../packages/session/session-projection
         version: link:../../packages/session/session-projection
+      '@deepseek-ai/dsh-skill':
+        specifier: link:../../packages/skill/skill
+        version: link:../../packages/skill/skill
       '@deepseek-ai/dsh-subprocess':
         specifier: link:../../packages/subprocess/subprocess
         version: link:../../packages/subprocess/subprocess
@@ -162,10 +171,6 @@ importers:
       vitest:
         specifier: ^4.1.8
         version: 4.1.11(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(esbuild@0.25.12))
-      zod:
-        specifier: 4.4.3
-        version: 4.4.3
-
 packages:
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.319':

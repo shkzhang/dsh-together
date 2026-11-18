@@ -7,14 +7,17 @@ import { HarnessManagePanel, type HarnessModelLoader } from './HarnessManagePane
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
+import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
+import { SaveStatus } from './SaveStatus.tsx'
 import { useHarnessSettings } from './settingsState.ts'
 import css from './HarnessSettings.module.css'
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadModels: HarnessModelLoader
+  readonly loadDshModels: DshModelCatalogLoader
 }
 
-const TABS = ['general', 'prompts', 'tools', 'approvals'] as const
+const TABS = ['general', 'prompts', 'tools', 'team', 'approvals'] as const
 type Tab = typeof TABS[number]
 
 /**
@@ -55,7 +58,7 @@ function useStableScroller(active: Tab) {
  * @param props Locale and the same model loader used by the conversation selector.
  * @returns The tab strip and the open tab's settings panel.
  */
-export function HarnessSettingsPage({ t, loadModels }: Props) {
+export function HarnessSettingsPage({ t, loadModels, loadDshModels }: Props) {
   const id = useId()
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
@@ -66,27 +69,22 @@ export function HarnessSettingsPage({ t, loadModels }: Props) {
     id: `${id}-${value}-tab`,
     panelId: `${id}-${value}-panel`,
   })
-  const items = [tabOf('general'), tabOf('prompts'), tabOf('tools'), tabOf('approvals')] as
+  const items = [tabOf('general'), tabOf('prompts'), tabOf('tools'), tabOf('team'), tabOf('approvals')] as
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
   return (
     <div className={css.page} ref={page}>
       <header className={css.header}>
         <h2 className={css.heading}>{t('settings.title')}</h2>
-        <span className={css.status} role="status">
-          {model.saving ? t('settings.saving') : model.saved ? t('settings.saved') : ''}
-        </span>
+        <SaveStatus t={t} onRetry={model.retry}
+          state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />
       </header>
       <SegmentedTabs items={items} value={active} onChange={setActive} label={t('perm.nav')} />
-      {model.error === undefined ? null : (
+      {model.error === 'load' ? (
         <div className={css.notice} role="alert" data-tone="error">
-          <span className={css.noticeText}>
-            {t(model.error === 'load' ? 'settings.loadError' : 'settings.saveError')}
-          </span>
-          {model.error === 'load'
-            ? <button type="button" className={css.retry} onClick={model.reload}>{t('settings.retry')}</button>
-            : null}
+          <span className={css.noticeText}>{t('settings.loadError')}</span>
+          <button type="button" className={css.retry} onClick={model.reload}>{t('settings.retry')}</button>
         </div>
-      )}
+      ) : null}
       {model.loading ? <div className={css.loading}><span className={css.spinner} role="status" aria-label={t('settings.loading')} /></div> : (
         <div className={css.pages}>
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
@@ -104,6 +102,10 @@ export function HarnessSettingsPage({ t, loadModels }: Props) {
           <div role="tabpanel" className={css.panel} hidden={active !== 'approvals'}
             id={`${id}-approvals-panel`} aria-labelledby={`${id}-approvals-tab`}>
             <AutoApprovePanel t={t} />
+          </div>
+          <div role="tabpanel" className={css.panel} hidden={active !== 'team'}
+            id={`${id}-team-panel`} aria-labelledby={`${id}-team-tab`}>
+            <TeamMembersPanel t={t} model={model} loadModels={loadModels} loadDshModels={loadDshModels} />
           </div>
         </div>
       )}

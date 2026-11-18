@@ -7,6 +7,7 @@
  *
  * @module dsh-federated-harness/native-notes-tools
  */
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
@@ -23,9 +24,11 @@ interface NotesFileIdentity {
 }
 
 function notesFile(identity: NotesFileIdentity, scope: string, root: string): string {
-  return scope === 'project' && identity.cwd !== undefined && identity.cwd !== ''
-    ? projectNotesFile(root, identity.cwd)
-    : sessionNotesFile(root, identity.sessionId)
+  if (scope === 'project') {
+    if (!identity.cwd) throw new Error('Project notes require a workspace; no session-scope fallback is allowed.')
+    return projectNotesFile(root, identity.cwd)
+  }
+  return sessionNotesFile(root, identity.sessionId)
 }
 
 function identityOf(exec: { readonly agent?: { readonly session?: { readonly id?: unknown; readonly header?: { readonly cwd?: unknown } } } }): NotesFileIdentity {
@@ -156,6 +159,13 @@ async function recordActiveSession(identity: NotesFileIdentity, root: string): P
   }
 }
 
+/** Capacity warnings reserve one maximum read page before the hard ceiling. */
+function capacityHint(bytes: number): string {
+  return bytes >= NOTES_CAP_BYTES - NOTES_PAGE_BYTES
+    ? '; compactRecommended=true: read all unfiltered pages in this scope, then compact with dsh_notes_write before appending more'
+    : ''
+}
+
 async function appendEntry(path: string, entry: string, heading: string): Promise<string> {
   let existing = ''
   try {
@@ -165,17 +175,15 @@ async function appendEntry(path: string, entry: string, heading: string): Promis
   }
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16)
   const addition = `\n## ${stamp}${heading === '' ? '' : ` · ${heading}`}\n\n${entry}\n`
-  const existingBytes = Buffer.byteLength(existing, 'utf8')
-  const additionBytes = Buffer.byteLength(addition, 'utf8')
-  if (existingBytes + additionBytes > NOTES_CAP_BYTES) {
-    return `the notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`
-  }
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const body = existing.trim() === ''
     ? `${addition.trimStart()}\n`
     : `${existing.trimEnd()}\n\n${addition.trimStart()}\n`
+  if (Buffer.byteLength(body, 'utf8') > NOTES_CAP_BYTES) {
+    return `the notes file is at its ${String(NOTES_CAP_BYTES)}-byte cap; compact-rewrite it with dsh_notes_write (read it first, keep goal/decisions/next steps, drop stale detail) instead of appending.`
+  }
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   await writeFile(path, body, 'utf8')
-  return `entry appended (${String(Buffer.byteLength(entry, 'utf8'))} bytes); the file now holds ${String(Buffer.byteLength(body, 'utf8'))} of ${String(NOTES_CAP_BYTES)} bytes`
+  return `entry appended (${String(Buffer.byteLength(entry, 'utf8'))} bytes); the file now holds ${String(Buffer.byteLength(body, 'utf8'))} of ${String(NOTES_CAP_BYTES)} bytes${capacityHint(Buffer.byteLength(body, 'utf8'))}`
 }
 
 /**
@@ -248,6 +256,9 @@ export function registerNativeNotesTools(ctx: {
         }
         const page = notesPage(Buffer.from(selected, 'utf8'), input.offset, input.limit)
         const facts = {
+          fileBytes: Buffer.byteLength(content, 'utf8'),
+          nextOffset: page.end,
+          compactRecommended: Buffer.byteLength(content, 'utf8') >= NOTES_CAP_BYTES - NOTES_PAGE_BYTES,
           bytes: page.bytes,
           offset: page.offset,
           returned: page.returned,
@@ -272,7 +283,7 @@ export function registerNativeNotesTools(ctx: {
 
   disposers.push(ctx.tools.register({
     name: 'dsh_notes_write',
-    description: '整份重写共享笔记。上限 64 KiB；重写前先 dsh_notes_read。scope="project" 写项目级笔记。 / Replace the shared notes with your full updated version; read before rewriting. scope "project" for project-level.',
+    description: '整份重写共享笔记。上限 64 KiB；重写前先 dsh_notes_read。scope="project" 仅写已核验的长期事实，不写任务流水账。 / Replace the shared notes with your full updated version; read before rewriting. scope "project" for project-level.',
     parameters: {
       type: 'object',
       properties: { content: { type: 'string', description: '完整的新版笔记内容 / Full replacement content.' }, scope: scopeParam },
@@ -283,18 +294,19 @@ export function registerNativeNotesTools(ctx: {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
       void recordActiveSession(identity, root)
-      const content = String((args as { content?: unknown })?.content ?? '')
+      const raw = String((args as { content?: unknown })?.content ?? '')
+      const content = raw.endsWith('\n') ? raw : `${raw}\n`
       if (content.trim() === '') return { text: 'refusing to write empty notes; pass the full updated content' }
       if (Buffer.byteLength(content, 'utf8') > NOTES_CAP_BYTES) {
         return { text: `the notes file is capped at ${String(NOTES_CAP_BYTES)} bytes; your write was ${String(Buffer.byteLength(content, 'utf8'))} bytes. Rewrite compactly.` }
       }
       const path = notesFile(identity, scopeOf(args), root)
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      const tmp = join(dirname(path), '.notes.tmp')
+      const tmp = join(dirname(path), `.notes-${randomUUID()}.tmp`)
       await writeFile(tmp, content.endsWith('\n') ? content : `${content}\n`, 'utf8')
       const { rename } = await import('node:fs/promises')
       await rename(tmp, path)
-      return { text: `notes updated (${String(Buffer.byteLength(content, 'utf8'))} bytes of ${String(NOTES_CAP_BYTES)} cap)` }
+      return { text: `notes updated (${String(Buffer.byteLength(content, 'utf8'))} bytes of ${String(NOTES_CAP_BYTES)} cap)${capacityHint(Buffer.byteLength(content, 'utf8'))}` }
     },
   }))
 

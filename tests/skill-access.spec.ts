@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import SkillRegistry from '@deepseek-ai/dsh-skill'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +9,7 @@ import {
   lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill,
 } from '../src/skill-access.ts'
 import type { ServiceLookup } from '../src/permissions.ts'
+import { testAgent, testSession } from './harness.ts'
 
 const GENUI = {
   name: 'genui',
@@ -28,6 +32,47 @@ function lookupWith(skill?: typeof GENUI): ServiceLookup {
 }
 
 describe('readDshSkill', () => {
+  it('loads a member-only skill through the real scoped registry', async () => {
+    const ctx = new Context()
+    const registry = ctx.plugin(SkillRegistry)
+    await registry
+    const agent = testAgent(ctx, testSession('/workspace/project', 'real-scoped-skill'))
+    const scope = createScope(ctx, agent)
+    try {
+      const service = scope.ctx.get('skills')
+      if (service === undefined) throw new Error('Registry missing')
+      service.register({ name: 'genui-plus', description: 'Scoped UI reference', content: '# scoped reference', source: 'memory' })
+      await expect(readDshSkill(ctx, 'genui-plus')).resolves.toMatchObject({ ok: false })
+      await expect(readDshSkill(ctx, 'genui-plus', { scope: agent, cwd: agent.session.header.cwd })).resolves.toEqual({ ok: true, text: '# scoped reference' })
+    } finally {
+      await scope.dispose()
+      registry.dispose()
+      await registry.await()
+    }
+  })
+  it('uses the caller workspace, agent view, and signal for both body and available names', async () => {
+    const ctx = new Context()
+    const agent = testAgent(ctx, testSession('/workspace/project', 'scoped-skill'))
+    const options = { cwd: agent.session.header.cwd, scope: agent, signal: new AbortController().signal }
+    const plus = { ...GENUI, name: 'genui-plus' }
+    const get = vi.fn(async (name, view) => name === plus.name && view === options ? plus : undefined)
+    const list = vi.fn(async view => view === options ? [{ name: plus.name }] : [])
+    const lookup: ServiceLookup = { get: name => name === 'skills' ? { get, list } : undefined }
+    await expect(readDshSkill(lookup, plus.name)).resolves.toMatchObject({ ok: false })
+    await expect(readDshSkill(lookup, plus.name, options)).resolves.toEqual({ ok: true, text: plus.content })
+    await expect(readDshSkill(lookup, 'missing', options)).resolves.toMatchObject({ text: expect.stringContaining('available: genui-plus') })
+    expect(list).toHaveBeenLastCalledWith(options)
+    expect(get).toHaveBeenLastCalledWith('missing', options)
+  })
+
+  it('rejects a cancelled lookup and a skill hidden from model invocation', async () => {
+    const get = vi.fn(async () => ({ ...GENUI, invocation: { modelInvocable: false } }))
+    const lookup: ServiceLookup = { get: () => ({ get }) }
+    await expect(readDshSkill(lookup, 'genui')).resolves.toMatchObject({ ok: false, text: expect.stringContaining('not model-invocable') })
+    get.mockClear()
+    await expect(readDshSkill(lookup, 'genui', { signal: AbortSignal.abort() })).rejects.toThrow()
+    expect(get).not.toHaveBeenCalled()
+  })
   it('returns the skill body verbatim under the cap', async () => {
     await expect(readDshSkill(lookupWith(GENUI), 'genui')).resolves.toEqual({ ok: true, text: GENUI.content })
   })
@@ -37,6 +82,14 @@ describe('readDshSkill', () => {
       ok: false,
       text: 'no DSH skill named "nope"; available: genui',
     })
+  })
+
+  it('reports discovery failures instead of treating them as an empty catalog', async () => {
+    const lookup: ServiceLookup = { get: () => ({
+      get: async () => undefined,
+      list: async () => { throw new Error('Skill directory unavailable') },
+    }) }
+    await expect(readDshSkill(lookup, 'genui-plus')).rejects.toThrow('Skill directory unavailable')
   })
 
   it('refuses an empty name and an absent service', async () => {

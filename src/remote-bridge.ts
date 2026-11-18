@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DEFAULT_SYSTEM_PROMPT, PROMPT_HARNESSES, type SystemPromptSettings } from './system-prompts.ts'
+import { parseTeamSettings, type TeamSettings } from './team-settings.ts'
 
 /** Default model/effort a harness starts with when a session picks it. */
 export interface HarnessDefaults {
@@ -34,6 +35,8 @@ export interface SeededSelection {
 
 /** The stored settings shape; unknown fields survive a round-trip. */
 export interface RemoteBridgeSettings extends SystemPromptSettings {
+  /** Reusable cross-Harness member roles; absent means no configured members. */
+  readonly team?: TeamSettings
   /** How DSH's own sessions operate remote workspaces. */
   dshRemoteMode: 'native' | 'mcp'
   /** Product adapters the runtime should leave unregistered (host reload applies). */
@@ -94,45 +97,49 @@ export function remoteBridgeSettingsPath(dshHome?: string): string {
   return join(root, 'federated-harness', 'settings.json')
 }
 
-/** Read the settings, filling defaults for absent or corrupt fields. */
+/** Read legacy fields with defaults; reject malformed configured members or delegation policy. */
 export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath()): RemoteBridgeSettings {
+  let parsed: unknown
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (parsed === null || typeof parsed !== 'object') return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
-    const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
-    const remember = (parsed as { rememberSelection?: unknown }).rememberSelection
-    const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
-    const handoff = parseHandoffSettings((parsed as { handoff?: unknown }).handoff)
-    const sharedTools = parseSharedTools((parsed as { sharedTools?: unknown }).sharedTools)
-    const materializedSkills = (parsed as { materializedSkills?: unknown }).materializedSkills
-    const skills = Array.isArray(materializedSkills)
-      ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
-      : undefined
-    const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
-    const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
-    const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
-    return {
-      dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
-      ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
-      ...(typeof (parsed as { disabled?: unknown }).disabled === 'object' && (parsed as { disabled: object }).disabled !== null
-        ? { disabled: (parsed as { disabled: Record<string, boolean> }).disabled }
-        : {}),
-      ...(typeof (parsed as { defaults?: unknown }).defaults === 'object' && (parsed as { defaults: object }).defaults !== null
-        ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
-        : {}),
-      ...(lastSelection === undefined ? {} : { lastSelection }),
-      ...(handoff === undefined ? {} : { handoff }),
-      ...(sharedTools === undefined ? {} : { sharedTools }),
-      ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
-      systemPromptAppend: { ...DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend, ...systemPromptAppend },
-      ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
-      ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
-        ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
-        : {}),
-      ...(parsedModelEfforts === undefined ? {} : { modelEfforts: parsedModelEfforts }),
-    }
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
   } catch {
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
+  }
+  if (parsed === null || typeof parsed !== 'object') return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
+  const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
+  const remember = (parsed as { rememberSelection?: unknown }).rememberSelection
+  const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
+  const handoff = parseHandoffSettings((parsed as { handoff?: unknown }).handoff)
+  const sharedTools = parseSharedTools((parsed as { sharedTools?: unknown }).sharedTools)
+  const materializedSkills = (parsed as { materializedSkills?: unknown }).materializedSkills
+  const skills = Array.isArray(materializedSkills)
+    ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+    : undefined
+  const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
+  const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
+  const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
+  return {
+    dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
+    ...((parsed as { team?: unknown }).team === undefined ? {} : {
+      team: parseTeamSettings((parsed as { team: unknown }).team),
+    }),
+    ...(typeof remember === 'boolean' ? { rememberSelection: remember } : {}),
+    ...(typeof (parsed as { disabled?: unknown }).disabled === 'object' && (parsed as { disabled: object }).disabled !== null
+      ? { disabled: (parsed as { disabled: Record<string, boolean> }).disabled }
+      : {}),
+    ...(typeof (parsed as { defaults?: unknown }).defaults === 'object' && (parsed as { defaults: object }).defaults !== null
+      ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
+      : {}),
+    ...(lastSelection === undefined ? {} : { lastSelection }),
+    ...(handoff === undefined ? {} : { handoff }),
+    ...(sharedTools === undefined ? {} : { sharedTools }),
+    ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
+    systemPromptAppend: { ...DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend, ...systemPromptAppend },
+    ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
+    ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
+      ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
+      : {}),
+    ...(parsedModelEfforts === undefined ? {} : { modelEfforts: parsedModelEfforts }),
   }
 }
 

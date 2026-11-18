@@ -12,6 +12,7 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ServiceLookup } from './permissions.ts'
 
 /** Skill bodies stay bounded: one read answers, without flooding the context. */
@@ -22,8 +23,15 @@ const SKILL_MANAGED_MARKER = '<!-- managed-by: dsh-federated-harness -->'
 
 /** The registry surface this module reads, resolved from the host context. */
 interface SkillsService {
-  get(name: string, options?: unknown): Promise<SkillBody | undefined>
-  list(options?: unknown): Promise<readonly { name: string }[]>
+  get(name: string, options?: DshSkillLookupOptions): Promise<SkillBody | undefined>
+  list(options?: DshSkillLookupOptions): Promise<readonly { name: string }[]>
+}
+
+/** The caller's workspace and registry view, shared by discovery and loading. */
+export interface DshSkillLookupOptions {
+  readonly cwd?: string | undefined
+  readonly scope?: Agent | undefined
+  readonly signal?: AbortSignal | undefined
 }
 
 /** The definition slice the registry returns for one loaded skill. */
@@ -31,26 +39,33 @@ export interface SkillBody {
   readonly name: string
   readonly description?: string
   readonly content: string
+  readonly invocation?: { readonly modelInvocable: boolean }
 }
 
 /**
  * Resolve one DSH skill's full definition by name.
  * @param lookup - host service lookup carrying `skills`.
  * @param name - skill name exactly as the catalog lists it.
+ * @param options - current agent scope, workspace, and cancellation signal.
  * @returns the parsed skill, an explaining failure when the service or the
  *   skill is absent, or undefined is never returned — failures carry `ok`.
  */
 export async function lookupDshSkill(
   lookup: ServiceLookup,
   name: string,
+  options: DshSkillLookupOptions = {},
 ): Promise<{ readonly ok: true; readonly skill: SkillBody } | { readonly ok: false; readonly reason: string }> {
   const skills = lookup.get('skills') as SkillsService | undefined
   if (skills === undefined || typeof skills.get !== 'function') {
     return { ok: false, reason: 'the DSH skill service is unavailable in this deployment' }
   }
-  const skill = await skills.get(name)
+  options.signal?.throwIfAborted()
+  const skill = await skills.get(name, options)
+  if (skill?.invocation?.modelInvocable === false) {
+    return { ok: false, reason: `DSH skill "${name}" is not model-invocable` }
+  }
   if (skill === undefined || typeof skill.content !== 'string') {
-    const available = await skills.list().catch(() => [] as readonly { name: string }[])
+    const available = await skills.list(options)
     const names = available.map(entry => entry.name).join(', ')
     return { ok: false, reason: `no DSH skill named "${name}"${names === '' ? '' : `; available: ${names}`}` }
   }
@@ -61,16 +76,18 @@ export async function lookupDshSkill(
  * Read one DSH skill's full body by name, bounded to the read cap.
  * @param lookup - host service lookup carrying `skills`.
  * @param name - skill name exactly as the catalog lists it.
+ * @param options - current agent scope, workspace, and cancellation signal.
  * @returns the skill's markdown body, or an explaining failure.
  */
 export async function readDshSkill(
   lookup: ServiceLookup,
   name: string,
+  options: DshSkillLookupOptions = {},
 ): Promise<{ readonly ok: boolean; readonly text: string }> {
   if (name.trim() === '') {
     return { ok: false, text: 'name is required: the skill id exactly as the skill catalog lists it' }
   }
-  const found = await lookupDshSkill(lookup, name)
+  const found = await lookupDshSkill(lookup, name, options)
   if (!found.ok) return { ok: false, text: found.reason }
   const body = found.skill.content
   if (Buffer.byteLength(body, 'utf8') <= SKILL_BODY_CAP_BYTES) {

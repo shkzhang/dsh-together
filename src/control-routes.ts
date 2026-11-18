@@ -27,6 +27,7 @@ import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { dshToolCatalog } from './shared-tool-catalog.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
 import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
+import { parseTeamSettings, MEMBER_TOOLS, MEMBER_CONTROL_TOOLS } from './team-settings.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -267,6 +268,9 @@ export function registerControlRoutes(
         const harnessSystemPrompts = harnessPromptPatch(current.harnessSystemPrompts, body.harnessSystemPrompts)
         const saved: RemoteBridgeSettings = {
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
+          ...(body.team === undefined && current.team === undefined ? {} : {
+            team: body.team === undefined ? current.team : parseTeamSettings(body.team),
+          }),
           ...(body.disabled === undefined && current.disabled === undefined ? {} : { disabled: { ...current.disabled, ...body.disabled } }),
           ...(body.defaults === undefined && current.defaults === undefined ? {} : { defaults: { ...current.defaults, ...body.defaults } }),
           ...(body.rememberSelection === undefined && current.rememberSelection === undefined
@@ -347,7 +351,8 @@ export function registerControlRoutes(
       // registry groups by its providing MCP server — `mcp__<server>__<tool>`
       // public names — so one switch serves a whole server's tool set; tools
       // outside that namespace are per-tool.
-      const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present'])
+      const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
+      const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present', ...memberTools])
       const servers = new Map<string, { name: string; description: string; shared: boolean }[]>()
       const core: { name: string; description: string; shared: boolean }[] = []
       for (const tool of catalog) {
@@ -367,6 +372,7 @@ export function registerControlRoutes(
         else tools.push(entry)
       }
       json(response, 200, {
+        automaticallyShared: catalog.filter(tool => memberTools.includes(tool.name)).map(tool => `dsh_tool_${tool.name}`),
         groups: [
           ...[...servers.entries()]
             .sort(([a], [b]) => a.localeCompare(b))

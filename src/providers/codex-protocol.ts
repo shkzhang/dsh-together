@@ -22,6 +22,8 @@ type JsonObject = Record<string, unknown>
 
 /** Configuration applied when a Codex thread is created or resumed. */
 export interface CodexProtocolConfig {
+  /** Disable native multi-agent tools for a restricted configured member. */
+  readonly allowSubagents?: boolean
   readonly cwd: string
   readonly model?: string
   /** Reasoning effort override applied to every turn of this thread. */
@@ -817,9 +819,10 @@ export class CodexAppServerProtocol {
     this.transport.notify('initialized')
     await this.transport.flush()
     const binding = this.config.binding
-    const instructions = this.config.developerInstructions === undefined
-      ? {}
-      : { developerInstructions: this.config.developerInstructions }
+    const instructions = {
+      ...(this.config.developerInstructions === undefined ? {} : { developerInstructions: this.config.developerInstructions }),
+      ...(this.config.allowSubagents === false ? { config: { 'features.multi_agent': false } } : {}),
+    }
     const response = binding === undefined
       ? await this.transport.request('thread/start', {
           cwd: this.config.cwd,

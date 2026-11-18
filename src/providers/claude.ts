@@ -494,7 +494,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     // pinned in the deployment config; a read-only Session also removes the
     // write tools outright, which no pre-approval rule can then re-enable.
     const permissionMode: PermissionMode = claudePermissionModeFor(request.permission, request.mode)
-    const disallowedTools = claudeDisallowedToolsFor(request.permission)
+    const disallowedTools = [...claudeDisallowedToolsFor(request.permission), ...(request.allowSubagents === false ? ['Agent', 'Task'] : [])]
     const effort = claudeEffort(request.effort ?? this.config.effort)
     const options: Options = {
       cwd: request.cwd,
@@ -518,6 +518,9 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       // below — every other tool is allowed without an approval request.
       ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
       canUseTool: async (toolName, input, details) => {
+        if (request.allowSubagents === false && (toolName === 'Agent' || toolName === 'Task')) {
+          return { behavior: 'deny', message: 'Further delegation is disabled for this configured member.' }
+        }
         const turn = await session.current(details.signal)
         const signal = AbortSignal.any([details.signal, turn.signal, session.controller.signal])
         signal.throwIfAborted()

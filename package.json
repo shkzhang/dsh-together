@@ -124,7 +124,8 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.319",
-    "@openai/codex": "0.153.4"
+    "@openai/codex": "0.153.4",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "link:../../vendor/cordis",
@@ -140,8 +141,10 @@
     "@deepseek-ai/dsh-plan-mode": "link:../../packages/plan/plan-mode",
     "@deepseek-ai/dsh-permission-presets": "link:../../packages/interaction/permission-presets",
     "@deepseek-ai/dsh-sdk-protocol": "link:../../packages/sdk/protocol",
+    "@deepseek-ai/dsh-scope": "link:../../packages/core/scope",
     "@deepseek-ai/dsh-session": "link:../../packages/core/session",
     "@deepseek-ai/dsh-session-projection": "link:../../packages/session/session-projection",
+    "@deepseek-ai/dsh-skill": "link:../../packages/skill/skill",
     "@deepseek-ai/dsh-typert-protocol": "link:../../packages/typert/protocol",
     "@deepseek-ai/dsh-api-remotes": "link:../../packages/api/remotes",
     "@deepseek-ai/dsh-api-gateway": "link:../../packages/api/gateway",
@@ -168,7 +171,6 @@
     "react-dom": "18.3.1",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
-    "zod": "4.4.3",
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.8",

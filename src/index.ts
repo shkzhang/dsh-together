@@ -24,7 +24,7 @@ import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } 
 import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
-import { materializeNotesSkill, materializeUnifiedSkill } from './federated-mcp.ts'
+import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
 import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { federatedRoot } from './notes-paths.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
@@ -38,13 +38,17 @@ import {
 import { registerControlRoutes } from './control-routes.ts'
 import { DEFAULT_GATED_TOOL_PREFIXES, actionText, bashIsReadonly, gatedTool, isEffectfulTool, requestReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
+import { registerWorkflowSkills } from './managed-skills.ts'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
   permissionDefaultsFrom, permissionPresetReaderFrom, type ServiceLookup,
 } from './permissions.ts'
 import { DEFAULT_HANDOFF_ROOT } from './state.ts'
+import { ConfiguredMembers, DEFAULT_TEAM_LIMITS, type TeamLimits } from './team-runtime.ts'
 
 export type * from './contracts.ts'
+export { ConfiguredMembers } from './team-runtime.ts'
+export { TeamHarnessAdapter } from './team-adapter.ts'
 export {
   createFederatedHarnessProjectionDefinition,
   installFederatedHarnessProjection,
@@ -184,6 +188,8 @@ export interface ZcodeConfig {
 
 /** Deployment configuration for Session routing and both product adapters. */
 export interface Config {
+  /** Deployment limits for configured official member children. */
+  readonly team?: Partial<TeamLimits>
   /** Unified Harness and mode defaults for Sessions created without sidecar state. */
   readonly newConversation?: Partial<NewConversationDefaults>
   /** Legacy alias for `newConversation.harness`. */
@@ -286,6 +292,11 @@ const zcodeSchema: z<ZcodeConfig> = z.object({
 })
 
 export const Config: z<Config> = z.object({
+  team: z.object({
+    maxDepth: z.number().step(1).min(1).max(16).default(DEFAULT_TEAM_LIMITS.maxDepth),
+    outputPageChars: z.number().step(1).min(256).max(65536).default(DEFAULT_TEAM_LIMITS.outputPageChars),
+    catalogPageSize: z.number().step(1).min(1).max(128).default(DEFAULT_TEAM_LIMITS.catalogPageSize),
+  }),
   newConversation: z.object({
     harness: z.union(['dsh', 'codex', 'claude', 'zcode'] as const),
     mode: z.union(['default', 'plan'] as const),
@@ -489,6 +500,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     catalog,
   })
+  ctx.inject(['subagents', 'agents', 'sessions', 'tools', 'llm'], memberCtx => {
+    memberCtx.effect(() => new ConfiguredMembers(memberCtx, runtime, {
+      maxDepth: config.team?.maxDepth ?? DEFAULT_TEAM_LIMITS.maxDepth,
+      outputPageChars: config.team?.outputPageChars ?? DEFAULT_TEAM_LIMITS.outputPageChars,
+      catalogPageSize: config.team?.catalogPageSize ?? DEFAULT_TEAM_LIMITS.catalogPageSize,
+    }).install(), 'federated-harness: configured members')
+  })
   // The user-configured system-prompt fragment from the Harness settings
   // appends to DSH's own system prompt too: one seam, every harness. The text
   // resolves at each assembly, so a settings change applies on the next turn
@@ -504,6 +522,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       },
     }), 'federated-harness: user system prompt section')
   })
+  ctx.inject(['skills'], skillCtx => {
+    skillCtx.effect(() => registerWorkflowSkills(skillCtx, { notes: resolved.handoff.injectNotesSkill, handoff: resolved.handoff.injectUnifiedSkill }))
+  })
   // The unified skill materializes into each enabled harness's own skills
   // directory (never the workspace): managed-marker policy means a foreign
   // file at the same path wins and the conflict is only logged. Homes follow
@@ -515,6 +536,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const skillWrites: readonly { readonly enabled: boolean; readonly relative: string; readonly kind: string; readonly write: (path: string) => Promise<'written' | 'foreign'> }[] = [
     { enabled: resolved.handoff.injectUnifiedSkill, relative: join('dsh-federated-handoff', 'SKILL.md'), kind: 'unified skill', write: materializeUnifiedSkill },
     { enabled: resolved.handoff.injectNotesSkill, relative: join('dsh-federated-notes', 'SKILL.md'), kind: 'notes skill', write: materializeNotesSkill },
+    { enabled: true, relative: join('dsh-team-members', 'SKILL.md'), kind: 'team skill', write: materializeTeamSkill },
   ]
   if (Object.keys(homes).length > 0) {
     for (const skill of skillWrites) {

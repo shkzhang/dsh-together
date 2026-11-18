@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, type UserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -26,6 +26,7 @@ import type {
   HarnessSelection,
   HarnessSteerSink,
   HarnessBinding,
+  HarnessEvent,
   HarnessTurnImage,
   NewConversationDefaults,
 } from './contracts.ts'
@@ -62,6 +63,8 @@ import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-br
 import { systemPromptFor } from './system-prompts.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
 import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
+import { isFederatedMember, memberInstructions, stripMemberSnapshot, MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
+import type { MemberTurnResult } from './team-adapter.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -375,7 +378,7 @@ export class FederatedHarnessRuntime extends Service {
    * Live external turns keyed by session id: the agent to execute shared-tool
    * requests against and the handoff directory carrying the request files.
    */
-  private readonly turnAgents = new Map<string, { readonly agent: Agent; readonly directory: string }>()
+  private readonly turnAgents = new Map<string, { readonly agent: Agent; readonly directory: string; readonly signal?: AbortSignal }>()
   private toolRequestPoller: ReturnType<typeof setInterval> | undefined
   /** Shared-tool requests already dispatched (dedup while the poller runs). */
   private readonly inFlightToolRequests = new Set<string>()
@@ -778,7 +781,7 @@ export class FederatedHarnessRuntime extends Service {
       this.config.autoApprovePresets,
     )
   }
-  private interaction(agent: Agent, projector: DshTurnProjector): HarnessInteractionBridge {
+  private interaction(agent: Agent, projector?: DshTurnProjector): HarnessInteractionBridge {
     return {
       approve: async (input) => {
         // The provider already published this call from its own item stream
@@ -790,7 +793,7 @@ export class FederatedHarnessRuntime extends Service {
         const outcome = await approval.request({
           agent,
           toolName: input.toolName,
-          callId: projector.callIdFor(input.nativeCallId),
+          ...(projector === undefined ? {} : { callId: projector.callIdFor(input.nativeCallId) }),
           ...(input.reason === undefined ? {} : { reason: input.reason }),
           signal: input.signal,
         })
@@ -892,6 +895,7 @@ export class FederatedHarnessRuntime extends Service {
     payload: PreStepPayload,
     next: () => Promise<PreStepDecision>,
   ): Promise<PreStepDecision> {
+    if (isFederatedMember(payload.agent.session)) return next()
     let state = await this.state.read(payload.agent.session)
     // A fork inherits its parent's `/harness` events (the menu renders them)
     // but starts with no sidecar, so the fresh seed would route this turn to
@@ -1100,13 +1104,13 @@ export class FederatedHarnessRuntime extends Service {
     // handoffs: the notes stay fresh exactly because the tools are present
     // while one harness keeps serving the conversation.
     const webOrigin = this.webOrigin()
-    this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory })
+    this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory, signal: payload.signal })
     await this.writeSharedToolsManifest(
       handoffDirectory,
       state.selected.mode === 'plan' ? { harness } : undefined,
       payload.agent,
     )
-    this.materializeDshSkills()
+    this.materializeDshSkills(payload.agent, payload.signal)
     // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
     const sessionsRoot = dirname(handoffDirectory)
     void mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
@@ -1538,10 +1542,75 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   /**
-   * Tool ids the federated MCP server exposes this turn: the handoff tools and
-   * the owned DSH-side tools on every external turn (the auto-inject group in
-   * the settings card), plus every registry DSH tool the settings enabled.
+   * Run a native configured member inside one official model step.
+   * @param agent Official child.
+   * @param snapshot Captured role and delegation policy.
+   * @param options Logged model request.
+   * @param emit Native execution facts for adapter replay metadata.
+   * @param recordRequest Capture request additions before native work, including failed turns.
+   * @returns The native binding and terminal status.
    */
+  async runMemberTurn(agent: Agent, snapshot: TeamMemberSnapshot, options: GenerateOptions, emit: (event: HarnessEvent) => void,
+    recordRequest: (request: MemberTurnResult['request']) => void): Promise<MemberTurnResult> {
+    const harness = snapshot.member.harness
+    if (harness === 'dsh') throw new Error('DSH members use their selected DSH adapter directly.')
+    const provider = this.provider(harness)
+    if (provider === undefined) throw new Error(`Member Harness is unavailable: ${harness}`)
+    const signal = options.signal ?? new AbortController().signal
+    signal.throwIfAborted()
+    const cwd = agent.session.header.cwd
+    if (cwd === undefined) throw new Error('A native member requires a workspace directory.')
+    const directory = this.state.handoffDirectoryFor(cwd, agent.id)
+    const lastAssistant = options.messages.findLastIndex(message => message.role === 'assistant')
+    const messages = options.messages.slice(lastAssistant + 1).filter((message): message is UserMessage => message.role === 'user' && message.source !== undefined)
+    const prompt = messages.map(message => stripMemberSnapshot(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))).join('\n\n')
+    const state = await this.state.read(agent.session)
+    const binding = state.bindings[harness]
+    const turn = { agent, directory, signal }
+    this.turnAgents.set(String(agent.id), turn)
+    let bindingWrite = Promise.resolve()
+    try {
+      await this.writeSharedToolsManifest(directory, undefined, agent)
+      await writeTranscriptExport(join(directory, CONTEXT_TRANSCRIPT_FILE), agent.session, this.config.handoffLimits?.transcriptTailKiB ?? DEFAULT_HANDOFF_LIMITS.transcriptTailKiB)
+      this.startToolRequestPoller()
+      const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+      const httpOrigin = this.webOrigin()
+      const federatedMcp = federatedMcpLaunch({
+        handoffDirectory: directory, sessionId: String(agent.id), cwd,
+        tools: this.federatedToolIds(), electron: process.versions.electron !== undefined,
+        ...(httpOrigin === undefined ? {} : { httpOrigin }),
+      })
+      const source = messages.find(message => message.source.kind === 'federated-background')?.source
+      const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
+      const customSystemPrompt = [systemPromptFor(settings, harness), memberInstructions(String(agent.id), snapshot)].filter(Boolean).join('\n\n')
+      const request: MemberTurnResult['request'] = { prompt, systemPrompt: customSystemPrompt, sharedTools: JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8')) }
+      recordRequest(request)
+      const result = await provider.runTurn({
+        agent, dshSessionId: agent.id, cwd, mode: 'default',
+        permission: this.permission(agent.session), model: snapshot.member.model,
+        allowSubagents: false,
+        ...(snapshot.member.effort === undefined ? {} : { effort: snapshot.member.effort }),
+        ...(binding === undefined ? {} : { binding }),
+        ...(continuation === undefined ? {} : { continuation }),
+        ...(federatedMcp === undefined ? {} : { federatedMcp }),
+        customSystemPrompt,
+        prompt, currentMessages: messages, images: await this.collectImages(messages, signal),
+        onBinding: early => {
+          bindingWrite = bindingWrite.then(async () => { await this.state.bind(agent.session, harness, early) })
+          // The final await propagates failure; handle rejection while native work is still running.
+          void bindingWrite.catch((error: unknown) => { this.ctx.logger.warn('federated-harness: member binding write failed: %s', String(error)) })
+        },
+        signal, interaction: this.interaction(agent), emit, steering: () => {},
+      })
+      await bindingWrite
+      await this.state.bind(agent.session, harness, result.binding)
+      return { ...result, request }
+    } finally {
+      try { await bindingWrite }
+      finally { if (this.turnAgents.get(String(agent.id)) === turn) this.turnAgents.delete(String(agent.id)) }
+    }
+  }
+
   private federatedToolIds(): string[] {
     return [
       CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NOTES_APPEND_TOOL, OPEN_FILE_TOOL, GOAL_UPDATE_TOOL,
@@ -1556,12 +1625,12 @@ export class FederatedHarnessRuntime extends Service {
    * external turn: a plugin update or a settings change applies on the next
    * turn, and the managed-marker policy never touches a foreign file.
    */
-  private materializeDshSkills(): void {
+  private materializeDshSkills(agent: Agent, signal: AbortSignal): void {
     const homes = this.config.skillHomes?.() ?? []
     if (homes.length === 0) return
     const names = readRemoteBridgeSettings(this.config.remoteSettingsPath).materializedSkills ?? []
     for (const name of names) {
-      void lookupDshSkill(this.ctx as unknown as ServiceLookup, name)
+      void lookupDshSkill(this.ctx, name, { cwd: agent.session.header.cwd, scope: agent, signal })
         .then(async found => {
           if (!found.ok) {
             this.ctx.logger.warn('federated-harness: DSH skill "%s" not materialized: %s', name, found.reason)
@@ -1608,7 +1677,8 @@ export class FederatedHarnessRuntime extends Service {
     // same scope, so a global-only listing would offer the model tools its
     // agent cannot run.
     const catalog = dshToolCatalog(this.ctx as unknown as ServiceLookup, agent)
-    const enabled = new Set(catalog.filter(tool => tool.name === 'present' || shared[tool.name] === true).map(tool => tool.name))
+    const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
+    const enabled = new Set(catalog.filter(tool => tool.name === 'present' || memberTools.includes(tool.name) || shared[tool.name] === true).map(tool => tool.name))
     const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
     if (bridgedPlanExit) enabled.add('exit_plan_mode')
     const entries = catalog
@@ -1678,7 +1748,7 @@ export class FederatedHarnessRuntime extends Service {
 
   private async executeSharedToolRequest(
     sessionKey: string,
-    turn: { readonly agent: Agent; readonly directory: string },
+    turn: { readonly agent: Agent; readonly directory: string; readonly signal?: AbortSignal },
     requestPath: string,
     responsePath: string,
   ): Promise<void> {
@@ -1704,7 +1774,7 @@ export class FederatedHarnessRuntime extends Service {
         const outcome = await executeGoalUpdate(this.ctx as unknown as ServiceLookup, {
           agent: turn.agent,
           args: request.arguments ?? {},
-          signal: new AbortController().signal,
+          signal: turn.signal ?? new AbortController().signal,
           callId: `dsh-shared-${request.id}`,
         })
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
@@ -1713,7 +1783,9 @@ export class FederatedHarnessRuntime extends Service {
       if (request.tool === SKILL_READ_TOOL) {
         // 技能全文读取：目录行只带一句话描述，工具按名字取完整技能体。
         const name = String((request.arguments as { name?: unknown } | undefined)?.name ?? '')
-        const outcome = await readDshSkill(this.ctx as unknown as ServiceLookup, name)
+        const outcome = await readDshSkill(this.ctx, name, {
+          cwd: turn.agent.session.header.cwd, scope: turn.agent, signal: turn.signal,
+        })
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
         return
       }
@@ -1721,7 +1793,7 @@ export class FederatedHarnessRuntime extends Service {
         tool: request.tool,
         args: request.arguments ?? {},
         agent: turn.agent,
-        signal: new AbortController().signal,
+        signal: turn.signal ?? new AbortController().signal,
         callId: `dsh-shared-${request.id}`,
       })
       if (jobOutcome !== undefined) {
@@ -1737,7 +1809,8 @@ export class FederatedHarnessRuntime extends Service {
       // and a session that left plan mode no longer accepts it.
       const planExitBridge = request.tool === 'exit_plan_mode'
         && (await this.state.read(turn.agent.session)).selected.mode === 'plan'
-      if (request.tool !== 'present' && settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
+      const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
+      if (request.tool !== 'present' && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
       const controller = new AbortController()
@@ -1745,7 +1818,7 @@ export class FederatedHarnessRuntime extends Service {
         name: request.tool,
         arguments: request.arguments ?? {},
         agent: turn.agent,
-        signal: controller.signal,
+        signal: turn.signal ?? controller.signal,
         callId: `dsh-shared-${request.id}`,
       })
       await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: outcome.text }, null, 2)}\n`, 'utf8')
@@ -1767,6 +1840,7 @@ export class FederatedHarnessRuntime extends Service {
    * session; a preset the user picks in the composer afterwards always wins.
    */
   private applyRememberedPermission(session: Agent['session']): void {
+    if (session.header.parentSession !== undefined) return
     if (this.permissionApplied.has(session)) return
     this.permissionApplied.add(session)
     const presets = (this.ctx as unknown as ServiceLookup).get('permissionPresets') as
@@ -1814,6 +1888,7 @@ export class FederatedHarnessRuntime extends Service {
    * latest choice updates the settings document.
    */
   private syncRememberedPermission(session: Agent['session']): void {
+    if (session.header.parentSession !== undefined) return
     const presets = (this.ctx as unknown as ServiceLookup).get('permissionPresets') as
       | {
           current(session: Agent['session']): string

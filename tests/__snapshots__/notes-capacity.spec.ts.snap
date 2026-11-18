@@ -1,0 +1,17 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`warns before capacity, reports full size on filtered reads and checks serialized bytes 1`] = `
+{
+  "bytes": 17,
+  "cap": 65536,
+  "compactRecommended": true,
+  "fileBytes": 51027,
+  "hasMore": false,
+  "matched": 1,
+  "nextOffset": 17,
+  "offset": 0,
+  "query": "retain",
+  "returned": 17,
+  "scope": "session",
+}
+`;

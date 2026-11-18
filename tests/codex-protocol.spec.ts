@@ -106,6 +106,37 @@ describe('Codex item mapping', () => {
 })
 
 describe('CodexAppServerProtocol', () => {
+  it.each([false, true])('disables native multi-agent tools for a configured member (resume=%s)', async resume => {
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const server = new JsonRpcLineTransport(output, input)
+    const requests: Array<{ method: string; params: Record<string, unknown> }> = []
+    server.onRequest(async (method, params) => {
+      requests.push({ method, params })
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'member-thread' } }
+      throw new Error(`Unexpected fixture request: ${method}`)
+    })
+    server.start()
+    const protocol = new CodexAppServerProtocol(input, output, {
+      cwd: '/workspace', model: 'gpt-5.6-luna', allowSubagents: false,
+      mode: 'default', permission: { sandbox: 'workspace-write', approval: 'on-request', autoApprove: false },
+      interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+      signal: new AbortController().signal, emit: () => {}, stallMs: 60_000, streamAttempts: 1,
+      ...(resume ? { binding: { nativeSessionId: 'member-thread', updatedAt: '2026-11-18T00:00:00Z' } } : {}),
+    })
+    try {
+      await protocol.initialize()
+      expect(requests.find(request => request.method === (resume ? 'thread/resume' : 'thread/start'))?.params)
+        .toMatchObject({ config: { 'features.multi_agent': false } })
+    } finally {
+      protocol.close()
+      server.close()
+      input.destroy()
+      output.destroy()
+    }
+  })
+
   it('resumes a thread, bridges native interaction, and emits ordered turn events', async () => {
     const clientInput = new PassThrough()
     const clientOutput = new PassThrough()

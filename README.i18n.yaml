@@ -1,6 +1,6 @@
 # Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
-#   pnpm run verify-translation-pairing --write plugins/federated-harness/README.md
-README.md: 5c12b9eb1398fd89264e2fe4ed03e12b6bb4713c
-README.zh.md: 8d108e37a2dddf8605f2563f50f96b194800814e
+#   pnpm run verify-translation-pairing --write README.md
+README.md: b51bb2bab4c9b76b690ff78c2bdcc8cb7727a1c3
+README.zh.md: 03182b70b1a4a6070bdf87b40f99ae02e28265a8

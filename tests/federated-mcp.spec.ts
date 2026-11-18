@@ -11,7 +11,7 @@ import { recordOpenFile, drainOpenFiles, pruneSharedToolRequests } from '../src/
 
 describe('unified prompt', () => {
   it('states the routing rules and names the active tools in English', () => {
-    expect(unifiedHandoffPrompt(true)).toContain('dsh_notes_write')
+    expect(unifiedHandoffPrompt(true)).toContain('dsh-federated-notes')
     expect(unifiedHandoffPrompt(true)).toContain('dsh_context_read')
     expect(unifiedHandoffPrompt(false)).not.toContain('dsh_notes_write')
     expect(unifiedHandoffPrompt(true)).toContain('federated routing')
@@ -19,18 +19,11 @@ describe('unified prompt', () => {
 })
 
 describe('notes mechanism prompt', () => {
-  it('names the notes tools without handoff takeover language', () => {
+  it('points to detailed workflows without duplicating their bodies', () => {
     const prompt = notesMechanismPrompt()
-    for (const fragment of ['dsh_notes_append', 'dsh_notes_read', 'dsh_notes_write', 'dsh_context_read']) {
-      expect(prompt).toContain(fragment)
-    }
+    for (const fragment of ['dsh-federated-notes', 'dsh-team-members', 'dsh_skill_read', 'dsh_context_read']) expect(prompt).toContain(fragment)
     expect(prompt).toContain('session notes')
-    // Handoffs inject the workspace project notes as a bounded excerpt; the
-    // prompt must name that carrier so a harness trusts it without a read.
-    expect(prompt).toContain('projectNotes')
-    expect(prompt).toContain('dsh_notes_read({scope:"project"})')
-    expect(prompt).not.toContain('take over')
-    expect(prompt).not.toContain('another assistant')
+    expect(prompt.length).toBeLessThan(900)
   })
 })
 
@@ -49,7 +42,7 @@ describe('unified skill materialization', () => {
   })
 
   it('documents the handoff protocol and the tool names', () => {
-    for (const tool of [CONTEXT_TOOL, NOTES_WRITE_TOOL, OPEN_FILE_TOOL]) {
+    for (const tool of [CONTEXT_TOOL, 'dsh-federated-notes', 'dsh-team-members', OPEN_FILE_TOOL]) {
       expect(UNIFIED_SKILL_MARKDOWN).toContain(tool)
     }
     expect(UNIFIED_SKILL_MARKDOWN).toContain('managed-by: dsh-federated-harness')

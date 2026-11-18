@@ -1,0 +1,102 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`configured member settings > resolves exact names but requires an id for ambiguous names and prioritizes ids 1`] = `
+"You are the team member "child" with the role "审查员".
+
+Execution Harness: codex; configured model: gpt-5.6-luna. DSH owns orchestration, not your native Harness identity. Report this as the configured route, not independent provider attestation.
+
+Work on the delegated task. The working directory and files are shared; respect the assigned write scope. Return findings to the lead; the lead consolidates project notes.
+
+Do not create subagents or teammates. Perform this task yourself; messaging and reporting remain available.
+
+Your lifecycle is managed as an official DSH child, while execution uses the Harness stated above. Use the provided DSH send_message tool for parent or Team communication; do not invent a separate Team. Native delegation is disabled. When delegation is permitted, use the provided DSH member tools so the official depth limit is enforced.
+
+Do not edit files."
+`;
+
+exports[`member native adapter > deduplicates deltas and final text and records native tools without emitting executable calls 1`] = `
+[
+  {
+    "blockType": "text",
+    "index": 0,
+    "type": "block-start",
+  },
+  {
+    "index": 0,
+    "text": "hel",
+    "type": "text-delta",
+  },
+  {
+    "index": 0,
+    "text": "lo",
+    "type": "text-delta",
+  },
+  {
+    "block": {
+      "text": "hello",
+      "type": "text",
+    },
+    "index": 0,
+    "type": "block-end",
+  },
+  {
+    "reason": {
+      "kind": "stop",
+    },
+    "replayState": {
+      "response": {
+        "binding": {
+          "cursor": 1,
+          "nativeSessionId": "native-fixture",
+          "updatedAt": "2026-11-18T00:00:00Z",
+        },
+        "events": [
+          {
+            "id": "answer",
+            "text": "hel",
+            "type": "assistant-delta",
+          },
+          {
+            "arguments": {
+              "path": "src/example.ts",
+            },
+            "id": "read",
+            "name": "Read",
+            "type": "tool-started",
+          },
+          {
+            "id": "read",
+            "isError": false,
+            "output": "file contents",
+            "type": "tool-completed",
+          },
+          {
+            "content": [
+              {
+                "text": "hello",
+                "type": "text",
+              },
+              {
+                "arguments": "{}",
+                "id": "read",
+                "name": "Read",
+                "type": "tool-call",
+              },
+            ],
+            "id": "answer",
+            "phase": "final",
+            "type": "assistant",
+          },
+        ],
+        "request": {
+          "prompt": "review",
+          "sharedTools": [],
+          "systemPrompt": "Do not edit files.",
+        },
+        "schema": "dsh.team-native-turn.v1",
+      },
+    },
+    "type": "finish",
+  },
+]
+`;

@@ -1,7 +1,7 @@
 /**
- * Auto-approval settings panel: the reviewer model, its system prompt, the
- * allow and deny lists, and the review budget. The panel talks to the host's
- * control route, which owns validation and persistence.
+ * Auto-approval settings: the sandbox the routed turns run in, the reviewer
+ * model and its rules. Every edit is stored as it is made — switches and picks
+ * at once, typed text after a short pause.
  * @module dsh-federated-harness/client/AutoApprovePanel
  */
 
@@ -9,7 +9,9 @@ import { useCallback, useEffect, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
-import { draftIsDirty } from './decisions.ts'
+import { GLYPH_SHIELD } from './glyphs.ts'
+import { Mark } from './Mark.tsx'
+import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
 import css from './SettingsRows.module.css'
 
 /** Settings document the reviewer stores, as the form edits it. */
@@ -42,6 +44,13 @@ interface Draft {
   maxTokens: string
 }
 
+/** One provider the host advertises for the reviewer, with its models. */
+interface ProviderOption {
+  readonly id: string
+  readonly name: string
+  readonly models: readonly { readonly id: string; readonly name: string }[]
+}
+
 function draftOf(settings: AutoApproveSettings): Draft {
   return {
     enabled: settings.enabled,
@@ -58,21 +67,30 @@ function draftOf(settings: AutoApproveSettings): Draft {
   }
 }
 
-function linesOf(value: string): readonly string[] {
-  return value.split('\n').map(line => line.trim()).filter(line => line !== '')
-}
-
-/** One provider the host advertises for the reviewer, with its models. */
-interface ProviderOption {
-  readonly id: string
-  readonly name: string
-  readonly models: readonly { readonly id: string; readonly name: string }[]
-}
-
-/** One row of a select control. */
-interface OptionRow {
-  readonly id: string
-  readonly label: string
+/**
+ * Turn a form draft into the stored document.
+ * @param draft - form values.
+ * @returns the document, or undefined while a numeric field is not a number yet.
+ */
+function bodyOf(draft: Draft): AutoApproveSettings | undefined {
+  const timeoutMs = Number.parseInt(draft.timeoutMs, 10)
+  const maxTokens = Number.parseInt(draft.maxTokens, 10)
+  if (!Number.isFinite(timeoutMs) || !Number.isFinite(maxTokens)) return undefined
+  return {
+    enabled: draft.enabled,
+    network: draft.network,
+    ...(draft.defaultSandbox === ''
+      ? {}
+      : { defaultSandbox: draft.defaultSandbox as 'read-only' | 'workspace-write' | 'danger-full-access' }),
+    provider: draft.provider,
+    model: draft.model,
+    systemPrompt: draft.systemPrompt,
+    allowList: draft.allowList.split('\n').map(line => line.trim()).filter(line => line !== ''),
+    denyList: draft.denyList.split('\n').map(line => line.trim()).filter(line => line !== ''),
+    timeoutMs,
+    maxTokens,
+    onError: draft.onError,
+  }
 }
 
 /**
@@ -86,27 +104,13 @@ interface OptionRow {
 function optionRows(
   values: readonly { readonly id: string; readonly name: string }[],
   current: string,
-): readonly OptionRow[] {
+): readonly { readonly id: string; readonly label: string }[] {
   const rows = values.map(value => ({
     id: value.id,
-    label: value.name === '' || value.name === value.id ? value.id : `${value.name} (${value.id})`,
+    label: value.name === '' || value.name === value.id ? value.id : value.name,
   }))
-  if (current !== '' && !rows.some(row => row.id === current)) {
-    return [{ id: current, label: current }, ...rows]
-  }
+  if (current !== '' && !rows.some(row => row.id === current)) return [{ id: current, label: current }, ...rows]
   return rows
-}
-
-/**
- * @param providers - advertised providers.
- * @param provider - provider the settings document names.
- * @returns the models that provider advertises.
- */
-function modelsOf(providers: readonly ProviderOption[], provider: string): readonly {
-  readonly id: string
-  readonly name: string
-}[] {
-  return providers.find(candidate => candidate.id === provider)?.models ?? []
 }
 
 /** Props the settings section supplies to its panel. */
@@ -115,93 +119,79 @@ export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
 /**
  * Render the auto-approval settings panel.
  * @param props - locale dictionary bound by the settings shell.
- * @returns the panel, or its loading state.
+ * @returns the panel, its loading state, or its failure state.
  */
 export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
-  const [savedDraft, setSavedDraft] = useState<Draft | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [saved, setSaved] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [revision, setRevision] = useState(0)
 
-  const load = useCallback(async (): Promise<void> => {
-    setError(undefined)
-    try {
-      const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, { headers: { accept: 'application/json' } })
-      if (!response.ok) throw new Error(String(response.status))
-      const body = await response.json() as {
-        settings: AutoApproveSettings
-        defaults: AutoApproveSettings
-        providers?: readonly ProviderOption[]
-      }
-      const loaded = draftOf(body.settings)
-      setDraft(loaded)
-      setSavedDraft(loaded)
-      setSaved(false)
-      setDefaults(body.defaults)
-      setProviders(body.providers ?? [])
-    } catch {
-      setError(t('autoApprove.error'))
-    }
-  }, [t])
+  const send = useCallback(async (body: AutoApproveSettings): Promise<AutoApproveSettings> => {
+    const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!response.ok) throw new Error(String(response.status))
+    return await response.json() as AutoApproveSettings
+  }, [])
+  const queue = useQueuedWrite(send, confirmed => {
+    setDraft(current => current === undefined ? draftOf(confirmed) : {
+      ...current,
+      allowList: confirmed.allowList.join('\n'),
+      denyList: confirmed.denyList.join('\n'),
+    })
+  })
 
   useEffect(() => {
-    void load()
-  }, [load])
-
-  const save = useCallback((): void => {
-    if (draft === undefined) return
+    let live = true
+    setLoadFailed(false)
     void (async () => {
-      setBusy(true)
-      setSaved(false)
-      setError(undefined)
       try {
-        const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            enabled: draft.enabled,
-            network: draft.network,
-            ...(draft.defaultSandbox === '' ? {} : { defaultSandbox: draft.defaultSandbox }),
-            provider: draft.provider,
-            model: draft.model,
-            systemPrompt: draft.systemPrompt,
-            allowList: linesOf(draft.allowList),
-            denyList: linesOf(draft.denyList),
-            timeoutMs: Number.parseInt(draft.timeoutMs, 10),
-            maxTokens: Number.parseInt(draft.maxTokens, 10),
-            onError: draft.onError,
-          }),
-        })
+        const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, { headers: { accept: 'application/json' } })
         if (!response.ok) throw new Error(String(response.status))
-        const stored = draftOf(await response.json() as AutoApproveSettings)
-        setDraft(stored)
-        setSavedDraft(stored)
-        setSaved(true)
+        const body = await response.json() as {
+          settings: AutoApproveSettings
+          defaults: AutoApproveSettings
+          providers?: readonly ProviderOption[]
+        }
+        if (!live) return
+        setDraft(draftOf(body.settings))
+        setDefaults(body.defaults)
+        setProviders(body.providers ?? [])
       } catch {
-        setError(t('autoApprove.error'))
-      } finally {
-        setBusy(false)
+        if (live) setLoadFailed(true)
       }
     })()
-  }, [draft, t])
+    return () => { live = false }
+  }, [revision])
 
   if (draft === undefined) {
-    return (
-      <div className={css.rows}>
-        <p className={error === undefined ? css.notice : `${css.notice} ${css.noticeError}`} role="status">
-          {error ?? t('autoApprove.loading')}
-        </p>
-      </div>
-    )
+    return <div className={css.rows}>
+      {loadFailed ? <div className={css.actions} role="alert">
+        <span className={`${css.status} ${css.statusError}`}>{t('autoApprove.error')}</span>
+        <button type="button" className={css.textButton} onClick={() => { setRevision(value => value + 1) }}>
+          {t('settings.retry')}
+        </button>
+      </div> : <div className={css.empty}>
+        <Mark svg={GLYPH_SHIELD} className={css.emptyMark} />
+        <span className={css.emptyText}>{t('autoApprove.loading')}</span>
+      </div>}
+    </div>
   }
-  const update = <Key extends keyof Draft>(key: Key, value: Draft[Key]): void => {
-    setDraft(current => (current === undefined ? current : { ...current, [key]: value }))
-    setSaved(false)
+  const commit = (next: Draft, typed = false): void => {
+    setDraft(next)
+    const body = bodyOf(next)
+    if (body === undefined) return
+    if (typed) queue.push(body, TEXT_SAVE_DELAY_MS)
+    else queue.push(body)
   }
-  const dirty = draftIsDirty(draft, savedDraft)
+  const update = <Key extends keyof Draft>(key: Key, value: Draft[Key], typed = false): void => {
+    commit({ ...draft, [key]: value }, typed)
+  }
+  const models = providers.find(candidate => candidate.id === draft.provider)?.models ?? []
   return (
     <div className={css.rows}>
       <div className={css.group}>{t('perm.sandbox.title')}</div>
@@ -211,7 +201,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         </div>
         <div className={css.rowControl}>
           <select id="federated-default-sandbox" className={`${css.plate} ${css.select}`}
-            value={draft.defaultSandbox} disabled={busy}
+            value={draft.defaultSandbox}
             onChange={event => { update('defaultSandbox', event.target.value) }}>
             <option value="">{t('perm.sandbox.option.follow')}</option>
             <option value="read-only">{t('perm.sandbox.option.readOnly')}</option>
@@ -223,13 +213,11 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
       <div className={css.row}>
         <div className={css.rowText}>
           <span className={css.rowTitle}>{t('perm.sandbox.networkTitle')}</span>
-          <span className={css.rowDesc}>{t('perm.sandbox.networkHint')}</span>
         </div>
         <Switch checked={draft.network} onChange={next => { update('network', next) }}
           label={t('perm.sandbox.networkTitle')} />
       </div>
       <div className={css.group}>{t('perm.auto.title')}</div>
-      <p className={css.notice}>{t('autoApprove.description')}</p>
       <div className={css.row}>
         <div className={css.rowText}>
           <span className={css.rowTitle}>{t('autoApprove.enabled')}</span>
@@ -238,27 +226,23 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
       </div>
       <div className={css.row}>
         <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.provider')}</span>
+          <span className={css.rowTitle}>{t('autoApprove.model')}</span>
         </div>
         <div className={css.rowControl}>
           <select className={`${css.plate} ${css.select}`} value={draft.provider}
             aria-label={t('autoApprove.provider')}
-            onChange={event => { update('provider', event.target.value) }}>
+            onChange={event => {
+              const provider = event.target.value
+              commit({ ...draft, provider, model: providers.find(item => item.id === provider)?.models[0]?.id ?? '' })
+            }}>
             {optionRows(providers, draft.provider).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
-        </div>
-      </div>
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.model')}</span>
-        </div>
-        <div className={css.rowControl}>
           <select className={`${css.plate} ${css.select}`} value={draft.model}
             aria-label={t('autoApprove.model')}
             onChange={event => { update('model', event.target.value) }}>
-            {optionRows(modelsOf(providers, draft.provider), draft.model).map(option => (
+            {optionRows(models, draft.model).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
@@ -287,8 +271,9 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         </div>
         <div className={css.rowControl}>
           <input className={`${css.plate} ${css.number}`} inputMode="numeric" value={draft.timeoutMs}
-            aria-label={t('autoApprove.timeout')} disabled={busy}
-            onChange={event => { update('timeoutMs', event.target.value) }} />
+            aria-label={t('autoApprove.timeout')}
+            onChange={event => { update('timeoutMs', event.target.value, true) }}
+            onBlur={() => { queue.flush() }} />
         </div>
       </div>
       <div className={css.row}>
@@ -297,58 +282,41 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         </div>
         <div className={css.rowControl}>
           <input className={`${css.plate} ${css.number}`} inputMode="numeric" value={draft.maxTokens}
-            aria-label={t('autoApprove.maxTokens')} disabled={busy}
-            onChange={event => { update('maxTokens', event.target.value) }} />
+            aria-label={t('autoApprove.maxTokens')}
+            onChange={event => { update('maxTokens', event.target.value, true) }}
+            onBlur={() => { queue.flush() }} />
         </div>
       </div>
-      <div className={`${css.row} ${css.rowBlock}`}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.systemPrompt')}</span>
-        </div>
-        <textarea className={css.textarea} rows={8} value={draft.systemPrompt}
-          aria-label={t('autoApprove.systemPrompt')} disabled={busy}
-          onChange={event => { update('systemPrompt', event.target.value) }} />
+      <div className={css.group}>{t('autoApprove.lists.title')}</div>
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor="federated-auto-allow">{t('autoApprove.allowList')}</label>
+        <textarea className={`${css.textarea} ${css.textareaMono}`} id="federated-auto-allow" rows={4}
+          value={draft.allowList} placeholder={t('autoApprove.lists.placeholder')}
+          onChange={event => { update('allowList', event.target.value, true) }}
+          onBlur={() => { queue.flush() }} />
       </div>
-      <div className={`${css.row} ${css.rowBlock}`}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.allowList')}</span>
-        </div>
-        <textarea className={`${css.textarea} ${css.textareaMono}`} rows={4} value={draft.allowList}
-          aria-label={t('autoApprove.allowList')} disabled={busy}
-          onChange={event => { update('allowList', event.target.value) }} />
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor="federated-auto-deny">{t('autoApprove.denyList')}</label>
+        <textarea className={`${css.textarea} ${css.textareaMono}`} id="federated-auto-deny" rows={4}
+          value={draft.denyList} placeholder={t('autoApprove.lists.placeholder')}
+          onChange={event => { update('denyList', event.target.value, true) }}
+          onBlur={() => { queue.flush() }} />
       </div>
-      <div className={`${css.row} ${css.rowBlock}`}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.denyList')}</span>
-        </div>
-        <textarea className={`${css.textarea} ${css.textareaMono}`} rows={4} value={draft.denyList}
-          aria-label={t('autoApprove.denyList')} disabled={busy}
-          onChange={event => { update('denyList', event.target.value) }} />
+      <div className={css.group}>{t('autoApprove.systemPrompt')}</div>
+      <div className={css.field}>
+        <textarea className={css.textarea} rows={8} aria-label={t('autoApprove.systemPrompt')}
+          value={draft.systemPrompt}
+          onChange={event => { update('systemPrompt', event.target.value, true) }}
+          onBlur={() => { queue.flush() }} />
       </div>
       <div className={css.actions}>
-        <button type="button" className={css.save} disabled={busy} onClick={save}>
-          {t('autoApprove.save')}
-        </button>
-        <button type="button" className={css.textButton} disabled={defaults === undefined || busy}
+        <button type="button" className={css.textButton} disabled={defaults === undefined || draft.systemPrompt === defaults.systemPrompt}
           onClick={() => {
             if (defaults === undefined) return
             update('systemPrompt', defaults.systemPrompt)
           }}>
           {t('autoApprove.resetPrompt')}
         </button>
-        <button type="button" className={css.textButton} disabled={defaults === undefined || busy}
-          onClick={() => {
-            if (defaults === undefined) return
-            setDraft(draftOf(defaults))
-            setSaved(false)
-          }}>
-          {t('autoApprove.resetDefaults')}
-        </button>
-        <span className={css.status} role="status">
-          {error === undefined ? null : <span className={css.statusError}>{error}</span>}
-          {error === undefined && saved ? t('autoApprove.saved') : null}
-          {error === undefined && !saved && dirty ? t('autoApprove.unsaved') : null}
-        </span>
       </div>
     </div>
   )
