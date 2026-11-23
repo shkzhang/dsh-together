@@ -55,6 +55,14 @@ export interface RemoteBridgeSettings extends SystemPromptSettings {
     readonly notesFreshnessMs?: number
     readonly transcriptTailKiB?: number
     readonly envelopeCapKiB?: number
+    /**
+     * Route authoring the brief when the Session has no DSH request of its
+     * own to borrow one from. The conversation's own route wins whenever it
+     * exists, so this only covers a Session that has not run a routed DSH turn
+     * yet; the approval reviewer's configuration is never used for it.
+     */
+    readonly summaryProvider?: string
+    readonly summaryModel?: string
   }
   /** Shareable DSH tools enabled for third-party harnesses, by tool id. */
   readonly sharedTools?: Readonly<Record<string, boolean>>
@@ -191,6 +199,18 @@ function parseHandoffSettings(value: unknown): NonNullable<RemoteBridgeSettings[
   const freshness = positive(input.notesFreshnessMs)
   const tail = positive(input.transcriptTailKiB)
   const cap = positive(input.envelopeCapKiB)
+  // The fallback summary route is a provider/model pair: half a route names no
+  // callable target, so a lone field reads as absent rather than as a partial
+  // override the runtime would have to reject at turn time.
+  const summaryProvider = typeof input.summaryProvider === 'string' && input.summaryProvider.trim() !== ''
+    ? input.summaryProvider.trim()
+    : undefined
+  const summaryModel = typeof input.summaryModel === 'string' && input.summaryModel.trim() !== ''
+    ? input.summaryModel.trim()
+    : undefined
+  const summaryRoute = summaryProvider !== undefined && summaryModel !== undefined
+    ? { summaryProvider, summaryModel }
+    : {}
   const handoff: NonNullable<RemoteBridgeSettings['handoff']> = {
     ...(mode === undefined ? {} : { mode }),
     ...(budget === undefined ? {} : { summaryBudgetTokens: budget }),
@@ -198,6 +218,7 @@ function parseHandoffSettings(value: unknown): NonNullable<RemoteBridgeSettings[
     ...(freshness === undefined ? {} : { notesFreshnessMs: freshness }),
     ...(tail === undefined ? {} : { transcriptTailKiB: tail }),
     ...(cap === undefined ? {} : { envelopeCapKiB: cap }),
+    ...summaryRoute,
   }
   return Object.keys(handoff).length === 0 ? undefined : handoff
 }

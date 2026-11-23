@@ -40,12 +40,15 @@ class FakePermissionPresets extends Service {
   resolve(): unknown { return {} }
 }
 
-/** Fake llm service whose stream yields the scripted chunks. */
+/** Fake llm service whose stream yields the scripted chunks and records each route. */
 class FakeLlm extends Service {
+  /** Provider/model pairs this service was asked to run, in call order. */
+  readonly routes: { provider: string; model: string }[] = []
   constructor(ctx: Context, private readonly chunks: { type: string; text?: string; reason?: { kind: string } }[]) {
     super(ctx, 'llm')
   }
-  async *stream(): AsyncIterator<{ type: string; text?: string; reason?: { kind: string } }> {
+  async *stream(options: { provider: string; model: string }): AsyncIterator<{ type: string; text?: string; reason?: { kind: string } }> {
+    this.routes.push({ provider: options.provider, model: options.model })
     for (const chunk of this.chunks) yield chunk
   }
 }
@@ -60,7 +63,7 @@ interface CapturedRequest {
 async function mountWithDefaultRoot(options: {
   readonly llmChunks?: { type: string; text?: string; reason?: { kind: string } }[]
   readonly rememberedPreset?: string
-} = {}): Promise<{ readonly ctx: Context; readonly root: string; readonly requests: CapturedRequest[] }> {
+} = {}): Promise<{ readonly ctx: Context; readonly root: string; readonly requests: CapturedRequest[]; readonly llm: FakeLlm | undefined }> {
   const root = await mkdtemp(join(tmpdir(), 'fh-fixes-home-'))
   process.env.DSH_HOME = root
   // Re-read the module so DEFAULT_HANDOFF_ROOT picks up the temp DSH_HOME.
@@ -69,6 +72,7 @@ async function mountWithDefaultRoot(options: {
   const ctx = new Context()
   contexts.push(ctx)
   const requests: CapturedRequest[] = []
+  let llm: FakeLlm | undefined
   const defaults = { harness: 'dsh', mode: 'default' } as const
   const settingsPath = join(root, 'settings.json')
   await ctx.plugin(CommandRuntime)
@@ -84,7 +88,7 @@ async function mountWithDefaultRoot(options: {
       handoffLlm: options.llmChunks === undefined ? undefined : () => ({ provider: 'fake-provider', model: 'fake-dsh-model' }),
     })
     if (options.llmChunks !== undefined) {
-      new FakeLlm(pluginCtx, options.llmChunks)
+      llm = new FakeLlm(pluginCtx, options.llmChunks)
     }
     if (options.rememberedPreset !== undefined) {
       new FakePermissionPresets(pluginCtx, 'workspace-write')
@@ -113,7 +117,7 @@ async function mountWithDefaultRoot(options: {
       }) as HarnessProvider['runTurn'],
     })
   })
-  return { ctx, root, requests }
+  return { ctx, root, requests, llm }
 }
 
 async function runPreStep(ctx: Context, session: ReturnType<typeof testSession>, message: ReturnType<typeof input>) {
@@ -275,6 +279,34 @@ describe('live-feedback fixes', () => {
     ctx.emit('session/created', session)
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(applied).toEqual(['auto-approve'])
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  it('authors the DSH brief on the Session route, not on the configured fallback', async () => {
+    const { ctx, root, requests, llm } = await mountWithDefaultRoot({
+      llmChunks: [
+        { type: 'text-delta', text: 'Session-route summary.' },
+        { type: 'finish', reason: { kind: 'stop' } },
+      ],
+    })
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'fix-session-route')
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', input('build the thing'), { surfaceOp: 'append' })
+    // The conversation's own routed request: the model this Session uses,
+    // which outranks the configured fallback route.
+    session.append('request/header', {
+      header: { config: { provider: 'sub2api', model: 'deepseek-v4.1-flash' } }, reason: 'initial',
+    })
+    await runPreStep(ctx, session, input('switch to codex'))
+    expect(llm!.routes).toEqual([{ provider: 'sub2api', model: 'deepseek-v4.1-flash' }])
+    const envelope = JSON.parse(await readFile(requests[0]!.handoffPath!, 'utf8')) as {
+      brief?: string
+      briefSource?: string
+    }
+    expect(envelope.brief).toContain('Session-route summary.')
+    expect(envelope.briefSource).toBe('harness-summary')
     await rm(root, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
   })

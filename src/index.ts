@@ -500,9 +500,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...(codexEnabled ? { codexSessionsRoot: () => join(resolveCodexHome(resolved.codex.provider), 'sessions') } : {}),
     skillHomes: () => Object.values(homes),
     handoffLlm: () => {
-      const snapshot = autoApproveStore.snapshot()
-      if (snapshot?.provider === undefined || snapshot.model === undefined) return undefined
-      return { provider: snapshot.provider, model: snapshot.model }
+      // A configured fallback route only. The Session's own DSH route authors
+      // the brief whenever it has one, so this must never borrow the approval
+      // reviewer's route: review and summarization are unrelated jobs, and a
+      // reviewer tuned for judging tool calls is the wrong model for a
+      // checkpoint.
+      const settings = readRemoteBridgeSettings()
+      const provider = settings.handoff?.summaryProvider
+      const model = settings.handoff?.summaryModel
+      return provider === undefined || model === undefined ? undefined : { provider, model }
     },
     autoApprovePresets: resolved.autoApprovePresets,
     network: () => autoApproveStore.snapshot()?.network ?? resolved.network,

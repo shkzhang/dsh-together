@@ -2374,7 +2374,15 @@ export class FederatedHarnessRuntime extends Service {
           readonly signal: AbortSignal
         }): AsyncIterable<{ type: string; text?: unknown; reason?: { readonly kind?: string; readonly failure?: { readonly message?: string } } }> }
       | undefined
-    const route = this.config.handoffLlm?.()
+    // The Session's own DSH route authors the brief, mirroring the external
+    // source that uses its own last model: a summary is part of the
+    // conversation being carried, so it runs on the model this conversation
+    // actually uses rather than on a reviewer configured elsewhere. The
+    // configured fallback covers a Session with no routed request yet.
+    const header = input.agent.session.requestHeader()?.config
+    const route = header !== undefined && header.provider.length > 0 && header.model.length > 0
+      ? { provider: header.provider, model: header.model }
+      : this.config.handoffLlm?.()
     if (llm === undefined || route === undefined) {
       return {
         reason: 'no DSH summary model is configured; the brief falls back to the deterministic digest',
