@@ -21,6 +21,7 @@ it('discovers and reads workflow skills through the real DSH registry and bridge
       expect(loaded.text).toContain('lead')
     }
     expect((await readDshSkill(ctx, 'dsh-federated-notes')).text).toBe(NOTES_SKILL_MARKDOWN.replace(/^---\n[\s\S]*?\n---\n/, ''))
+    expect((await readDshSkill(ctx, 'dsh-team-members')).text).toContain('when the user explicitly requests team member template management')
     dispose()
     expect(await skills.list()).toEqual([])
   } finally { dispose(); await ctx.fiber.dispose() }

@@ -9,6 +9,7 @@ import {
   replaceHandoffFiles, renderTranscript,
   writeTranscriptExport, DEFAULT_HANDOFF_LIMITS,
 } from '../src/handoff-v2.ts'
+import { createHandoffDocument } from '../src/handoff.ts'
 import { testSession } from './harness.ts'
 
 function user(text: string) {
@@ -68,6 +69,26 @@ describe('deterministic digest', () => {
 })
 
 describe('transcript export', () => {
+  it('excludes only legacy Claude telemetry in both handoffs and the digest', () => {
+    const session = filledSession()
+    const telemetry = JSON.stringify({ type: 'system', subtype: 'task_progress', uuid: 'progress', task_id: 'job', summary: 'epoch 12' })
+    const result = '<task-notification><summary>Monitor finished</summary></task-notification>'
+    const approval = 'Approval rejected for Write'
+    const source = { kind: 'federated-background', harness: 'claude', form: 'notice', summary: 'Claude Code' } as const
+    for (const [nativeId, text] of [['progress', telemetry], ['result', result], ['approval', approval]] as const) {
+      session.append('user/message', createUserMessage({ source: { ...source, nativeId }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
+    }
+    session.append('user/message', user(telemetry), { surfaceOp: 'append' })
+    const document = createHandoffDocument({ session, state: state(), target: 'codex', currentMessages: [], providers: [], maxHistoryMessages: 3 })
+    expect(document.history.map(message => message.content[0])).toEqual([result, approval, telemetry].map(text => ({ type: 'text', text })))
+    for (const text of [renderTranscript(session), deterministicDigest(session)]) {
+      expect(text).toContain(result)
+      expect(text).toContain(approval)
+      expect(text.split('epoch 12')).toHaveLength(2)
+    }
+    expect(session.deriveMessages().filter(message => message.content[0]?.type === 'text' && message.content[0].text === telemetry)).toHaveLength(2)
+  })
+
   it('writes a tail-capped export and reports the cut', async () => {
     const directory = await mkdtemp('handoff-transcript')
     const session = testSession(directory, 'handoff-v2-export')

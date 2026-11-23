@@ -79,6 +79,7 @@ export function HarnessSettingsPage({ t, loadModels, loadDshModels }: Props) {
           state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />
       </header>
       <SegmentedTabs items={items} value={active} onChange={setActive} label={t('perm.nav')} />
+      {model.error === 'team-conflict' && <div className={css.notice} role="alert">{t('team.conflict')}</div>}
       {model.error === 'load' ? (
         <div className={css.notice} role="alert" data-tone="error">
           <span className={css.noticeText}>{t('settings.loadError')}</span>

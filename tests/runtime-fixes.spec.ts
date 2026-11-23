@@ -1,12 +1,13 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { HarnessProvider } from '../src/contracts.ts'
-import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { readRemoteBridgeSettings, seedSelectionFrom } from '../src/remote-bridge.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const contexts: Context[] = []
@@ -68,16 +69,19 @@ async function mountWithDefaultRoot(options: {
   const ctx = new Context()
   contexts.push(ctx)
   const requests: CapturedRequest[] = []
+  const defaults = { harness: 'dsh', mode: 'default' } as const
+  const settingsPath = join(root, 'settings.json')
+  await ctx.plugin(CommandRuntime)
   const { writeFile: wf } = await import('node:fs/promises')
   if (options.rememberedPreset !== undefined) {
     await wf(join(root, 'settings.json'), JSON.stringify({ lastPermissionPreset: options.rememberedPreset }), 'utf8')
   }
   await ctx.plugin((pluginCtx) => {
     new runtime.FederatedHarnessRuntime(pluginCtx, {
-      newConversationDefaults: { harness: 'dsh', mode: 'default' },
-      remoteSettingsPath: join(root, 'settings.json'),
+      newConversationDefaults: defaults,
+      seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(settingsPath), defaults),
+      remoteSettingsPath: settingsPath,
       handoffLlm: options.llmChunks === undefined ? undefined : () => ({ provider: 'fake-provider', model: 'fake-dsh-model' }),
-      remoteSettingsPath: join(root, 'settings.json'),
     })
     if (options.llmChunks !== undefined) {
       new FakeLlm(pluginCtx, options.llmChunks)
@@ -115,11 +119,15 @@ async function mountWithDefaultRoot(options: {
 async function runPreStep(ctx: Context, session: ReturnType<typeof testSession>, message: ReturnType<typeof input>) {
   const agent = testAgent(ctx, session)
   await ctx.federatedHarness.select(agent, 'codex', 'default')
+  return dispatchPreStep(ctx, agent, message, 1)
+}
+
+async function dispatchPreStep(ctx: Context, agent: ReturnType<typeof testAgent>, message: ReturnType<typeof input>, turn: number) {
   const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
   const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
     agent,
     messages: [message],
-    turn: 1,
+    turn,
     step: 1,
     signal: new AbortController().signal,
   }, next)
@@ -170,7 +178,8 @@ describe('live-feedback fixes', () => {
     await runPreStep(ctx, session, input('keep going on codex'))
     expect(requests[1]?.handoffPath).toBeUndefined()
     expect(requests[1]?.prompt).toBe('keep going on codex')
-    expect(requests[1]?.unifiedPrompt).toContain('dsh_notes_append')
+    expect(requests[1]?.unifiedPrompt).toContain('dsh-federated-notes')
+    expect(requests[1]?.federatedMcp?.tools).toContain('dsh_notes_append')
     expect(requests[1]?.unifiedPrompt).toContain('session notes')
     expect(requests[1]?.unifiedPrompt).not.toContain('may continue on another assistant')
     // The handoff turn itself still carries the full handoff rules.
@@ -299,26 +308,60 @@ describe('selection remembering', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('remembers the selection the last SENT turn ran with, not the last picker highlight', async () => {
-    const { ctx, root } = await mountWithDefaultRoot()
-    const { wf } = { wf: (await import('node:fs/promises')).writeFile }
+  it('seeds new conversations from the latest pick even when an older conversation sends again', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
     const settingsPath = join(root, 'settings.json')
-    await wf(settingsPath, JSON.stringify({
-      lastSelection: { harness: 'claude', mode: 'default', model: 'deepseek-v4.1-flash' },
-    }), 'utf8')
-    const session = testSession(await newWorkspace(), 'fix-mode-memory')
-    const agent = testAgent(ctx, session)
-    // Picking without sending must not become the new-conversation default:
-    // the picker highlight is not what ran.
-    await ctx.federatedHarness.select(agent, 'codex', 'plan', 'gpt-5.6-luna')
-    const stored = readRemoteBridgeSettings(settingsPath)
-    expect(stored.lastSelection).toMatchObject({ harness: 'claude', mode: 'default' })
-    // The turn that actually routes is the memory: its mode is the effective
-    // one, inherited or not.
-    session.append('turn/start', { turn: 1 })
-    await runPreStep(ctx, session, input('run on codex'))
-    const updated = readRemoteBridgeSettings(settingsPath)
-    expect(updated.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
-    await rm(root, { recursive: true, force: true })
+    const a = testAgent(ctx, testSession(workspace, 'selection-a'))
+    const b = testAgent(ctx, testSession(workspace, 'selection-b'))
+    const execute = (agent: typeof a, line: string) =>
+      ctx.commands.execute(agent, line, [], new AbortController().signal)
+    try {
+      const codex = { harness: 'codex', mode: 'default', model: 'gpt-5.6-luna' }
+      expect((await execute(a, '/harness codex gpt-5.6-luna'))?.result.kind).toBe('success')
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(codex)
+      const beforeSend = testAgent(ctx, testSession(workspace, 'selection-before-send'))
+      const statusBeforeSend = (await execute(beforeSend, '/harness status'))?.result.text
+      expect(statusBeforeSend).toContain('Current Harness: codex')
+      expect(statusBeforeSend).toContain('gpt-5.6-luna')
+      a.session.append('turn/start', { turn: 1 })
+      await dispatchPreStep(ctx, a, input('A1'), 1)
+
+      const dsh = { harness: 'dsh', mode: 'default' }
+      expect((await execute(b, '/harness dsh'))?.result.kind).toBe('success')
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(dsh)
+      b.session.append('turn/start', { turn: 1 })
+      await expect(dispatchPreStep(ctx, b, input('B'), 1)).resolves.toMatchObject({ decision: { kind: 'enter' } })
+
+      a.session.append('turn/start', { turn: 2 })
+      await dispatchPreStep(ctx, a, input('A2'), 2)
+      expect(requests).toHaveLength(2)
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(dsh)
+      const fresh = testAgent(ctx, testSession(workspace, 'selection-fresh'))
+      expect((await execute(fresh, '/harness status'))?.result.text).toContain('Current Harness: dsh')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('does not replace the saved selection when disabled or when a pick fails', async () => {
+    const { ctx, root } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const agent = testAgent(ctx, testSession(workspace, 'selection-disabled'))
+    const settingsPath = join(root, 'settings.json')
+    const previous = { harness: 'dsh', mode: 'default' }
+    const execute = (line: string) => ctx.commands.execute(agent, line, [], new AbortController().signal)
+    try {
+      await writeFile(settingsPath, JSON.stringify({ rememberSelection: false, lastSelection: previous }))
+      expect((await execute('/harness codex gpt-5.6-luna'))?.result.kind).toBe('success')
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(previous)
+      await writeFile(settingsPath, JSON.stringify({ rememberSelection: true, lastSelection: previous }))
+      expect((await execute('/harness claude deepseek-v4.1-flash'))?.result.kind).toBe('error')
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(previous)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(workspace, { recursive: true, force: true })
+    }
   })
 })

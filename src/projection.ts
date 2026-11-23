@@ -4,6 +4,7 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ZodType } from 'zod'
 import { z } from 'zod'
 import { memberSnapshotFromTask, TEAM_PROVIDER } from './team-settings.ts'
+import { memberLaunchInput } from './team-launch-log.ts'
 import type { FederatedSessionState } from './contracts.ts'
 import type {
   HarnessId,
@@ -38,7 +39,7 @@ export interface FederatedHarnessProjection {
 }
 
 interface FederatedProjectionState extends FederatedHarnessProjection {
-  readonly awaitingMember?: boolean | undefined
+  readonly awaitingMember?: 'queued' | 'running' | undefined
 }
 
 type FederatedHarnessProjectionDefinition = Omit<
@@ -192,23 +193,28 @@ export function createFederatedHarnessProjectionDefinition(
 
   const definition = {
     key: 'federatedHarness',
-    // v4 reconstructs configured member routes from their durable launch tasks.
-    stateVersion: 4,
-    stateSchema: projectionObject.extend({ awaitingMember: z.boolean().optional() }) as ZodType<FederatedProjectionState>,
+    // v5 also reads launch tasks consumed before the transcript received a user message.
+    stateVersion: 5,
+    stateSchema: projectionObject.extend({ awaitingMember: z.enum(['queued', 'running']).optional() }) as ZodType<FederatedProjectionState>,
     init: () => ({ selected: initialSelectedFor(), providers, answers: {} }),
     apply: (state, event: SessionEvent) => {
       if (String(event.type) === 'subagent/descriptor') {
-        return { ...state, awaitingMember: z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(event.data).success }
+        return { ...state, awaitingMember: z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(event.data).success ? 'queued' : undefined }
       }
-      if (state.awaitingMember === true && event.type === 'user/message' && event.data.source.kind === 'user') {
-        const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-        const snapshot = memberSnapshotFromTask(text)
-        if (snapshot === undefined) return { ...state, awaitingMember: false }
-        const { harness, model, effort } = snapshot.member
-        return { ...state, awaitingMember: false, selected: {
-          harness, mode: 'default' as const,
-          ...(harness === 'dsh' ? {} : { model, ...(effort === undefined ? {} : { effort }) }),
-        } }
+      if (state.awaitingMember !== undefined) {
+        if (event.type === 'turn/start') return { ...state, awaitingMember: 'running' }
+        if (event.type === 'turn/end') return { ...state, awaitingMember: undefined }
+        const input = memberLaunchInput(event, state.awaitingMember === 'queued')
+        if (input !== undefined) {
+          const first = input.content[0]
+          const snapshot = first?.type === 'text' ? memberSnapshotFromTask(first.text) : undefined
+          if (snapshot === undefined) return { ...state, awaitingMember: undefined }
+          const { harness, model, effort } = snapshot.member
+          return { ...state, awaitingMember: undefined, selected: {
+            harness, mode: 'default' as const,
+            ...(harness === 'dsh' ? {} : { model, ...(effort === undefined ? {} : { effort }) }),
+          } }
+        }
       }
       // Every answer records the product and model that produced it, so a
       // client can label a message with the route it actually ran on even
@@ -266,7 +272,7 @@ export function createFederatedHarnessProjectionDefinition(
       }
       return sameSelection(state.selected, selected)
         ? state
-        : { selected, providers: state.providers, answers: state.answers }
+        : { ...state, selected }
     },
     wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, ...view }) => view },
   } satisfies FederatedHarnessProjectionDefinition

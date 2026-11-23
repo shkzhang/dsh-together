@@ -89,6 +89,7 @@ exports[`member native adapter > deduplicates deltas and final text and records 
           },
         ],
         "request": {
+          "model": "gpt-5.6-luna",
           "prompt": "review",
           "sharedTools": [],
           "systemPrompt": "Do not edit files.",

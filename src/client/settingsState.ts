@@ -20,7 +20,7 @@ export interface HarnessSettingsModel {
   readonly saving: boolean
   /** True for a moment after a write lands. */
   readonly saved: boolean
-  readonly error: 'load' | 'save' | undefined
+  readonly error: 'load' | 'save' | 'team-conflict' | undefined
   /** Retry the settings read; the prior request is aborted. */
   reload(): void
   /** Write a switch or a pick now. */
@@ -56,19 +56,22 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
   return { ...pending, ...next, ...shared, ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
 }
 
+class TeamConflict extends Error {}
+
 /**
  * Write one patch and return the document the server confirmed.
  * @param patch - fields to change.
  * @param signal - lifetime of the open settings page.
  * @returns the stored document.
  */
-async function writeSettings(patch: SettingsPatch, signal: AbortSignal): Promise<RemoteBridgeSettings> {
+async function writeSettings(patch: SettingsPatch, signal: AbortSignal, expectedTeamRevision?: string): Promise<RemoteBridgeSettings & { teamRevision?: string }> {
   const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: JSON.stringify(patch.team === undefined ? patch : { ...patch, expectedTeamRevision }),
     signal,
   })
+  if (response.status === 409) throw new TeamConflict()
   if (!response.ok) throw new Error(`settings write failed: ${String(response.status)}`)
   return await response.json() as RemoteBridgeSettings
 }
@@ -86,12 +89,22 @@ export function useHarnessSettings(): HarnessSettingsModel {
   const lifecycle = useRef<AbortController | undefined>(undefined)
   const savedTimer = useRef<number | undefined>(undefined)
 
-  const send = useCallback((patch: SettingsPatch): Promise<SettingsPatch> => {
+  const teamRevision = useRef<string | undefined>(undefined)
+  const [conflict, setConflict] = useState(false)
+  const send = useCallback(async (patch: SettingsPatch): Promise<SettingsPatch> => {
     const controller = lifecycle.current
     if (controller === undefined || controller.signal.aborted) {
       return Promise.reject(new Error('settings page closed'))
     }
-    return writeSettings(patch, controller.signal)
+    try {
+      const { teamRevision: confirmed, team, ...rest } = await writeSettings(patch, controller.signal, teamRevision.current)
+      if (patch.team === undefined) return rest
+      teamRevision.current = confirmed
+      return { ...rest, ...(team === undefined ? {} : { team }) }
+    } catch (cause) {
+      if (cause instanceof TeamConflict) setConflict(true)
+      throw cause
+    }
   }, [])
 
   const written = useCallback((document: SettingsPatch): void => {
@@ -123,8 +136,9 @@ export function useHarnessSettings(): HarnessSettingsModel {
       try {
         const response = await fetch(BRIDGE_SETTINGS_ROUTE, { signal: controller.signal })
         if (!response.ok) throw new Error(`settings read failed: ${String(response.status)}`)
-        const body = await response.json() as { settings: RemoteBridgeSettings }
+        const body = await response.json() as { settings: RemoteBridgeSettings; teamRevision: string }
         if (controller.signal.aborted) return
+        teamRevision.current = body.teamRevision
         setSettings(body.settings)
       } catch (failure: unknown) {
         // Aborted reads belong to the previous mount or retry, not this page.
@@ -148,7 +162,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
     loading,
     saving: queue.busy,
     saved,
-    error,
+    error: conflict ? 'team-conflict' : error,
     save,
     saveSoon,
     flush,

@@ -23,6 +23,7 @@
   "files": [
     "lib/index.js",
     "lib/client.js",
+    "lib/federated-mcp.js",
     "lib/index.js.map",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
+import { ApprovalToolPicker } from './ApprovalToolPicker.tsx'
 import { GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
@@ -22,6 +23,7 @@ interface AutoApproveSettings {
   readonly provider: string
   readonly model: string
   readonly systemPrompt: string
+  readonly allowedDshTools: readonly string[]
   readonly allowList: readonly string[]
   readonly denyList: readonly string[]
   readonly timeoutMs: number
@@ -37,6 +39,7 @@ interface Draft {
   provider: string
   model: string
   systemPrompt: string
+  allowedDshTools: readonly string[]
   allowList: string
   denyList: string
   timeoutMs: string
@@ -59,6 +62,7 @@ function draftOf(settings: AutoApproveSettings): Draft {
     provider: settings.provider,
     model: settings.model,
     systemPrompt: settings.systemPrompt,
+    allowedDshTools: settings.allowedDshTools ?? [],
     allowList: settings.allowList.join('\n'),
     denyList: settings.denyList.join('\n'),
     timeoutMs: String(settings.timeoutMs),
@@ -85,6 +89,7 @@ function bodyOf(draft: Draft): AutoApproveSettings | undefined {
     provider: draft.provider,
     model: draft.model,
     systemPrompt: draft.systemPrompt,
+    allowedDshTools: draft.allowedDshTools,
     allowList: draft.allowList.split('\n').map(line => line.trim()).filter(line => line !== ''),
     denyList: draft.denyList.split('\n').map(line => line.trim()).filter(line => line !== ''),
     timeoutMs,
@@ -137,13 +142,8 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
     if (!response.ok) throw new Error(String(response.status))
     return await response.json() as AutoApproveSettings
   }, [])
-  const queue = useQueuedWrite(send, confirmed => {
-    setDraft(current => current === undefined ? draftOf(confirmed) : {
-      ...current,
-      allowList: confirmed.allowList.join('\n'),
-      denyList: confirmed.denyList.join('\n'),
-    })
-  })
+  // A write acknowledgement must not replace a newer edit still in the draft.
+  const queue = useQueuedWrite(send, () => {})
 
   useEffect(() => {
     let live = true
@@ -289,11 +289,11 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
       </div>
       <div className={css.group}>{t('autoApprove.lists.title')}</div>
       <div className={css.field}>
-        <label className={css.fieldLabel} htmlFor="federated-auto-allow">{t('autoApprove.allowList')}</label>
-        <textarea className={`${css.textarea} ${css.textareaMono}`} id="federated-auto-allow" rows={4}
-          value={draft.allowList} placeholder={t('autoApprove.lists.placeholder')}
-          onChange={event => { update('allowList', event.target.value, true) }}
-          onBlur={() => { queue.flush() }} />
+        <ApprovalToolPicker t={t} selected={draft.allowedDshTools} onChange={ids => update('allowedDshTools', ids)}
+          rules={draft.allowList} onRulesChange={value => update('allowList', value, true)} onRulesBlur={() => queue.flush()} />
+        {queue.failed && <div className={css.actions} role="alert">{t('autoApprove.error')}
+          <button type="button" className={css.textButton} onClick={() => commit(draft)}>{t('settings.retry')}</button>
+        </div>}
       </div>
       <div className={css.field}>
         <label className={css.fieldLabel} htmlFor="federated-auto-deny">{t('autoApprove.denyList')}</label>

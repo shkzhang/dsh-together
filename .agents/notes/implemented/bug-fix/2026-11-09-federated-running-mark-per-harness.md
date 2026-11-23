@@ -21,6 +21,8 @@ Add a decoration layer on the plugin side instead of changing upstream, followin
 
 The two are deduplicated and merged, so a different container still matches.
 
+The layer resolves its own `data-conversation-content` ancestor through a hidden composer anchor. Observation, polling, and restoration stay inside that conversation and exclude nested conversations. There is no document-wide fallback: a missing conversation anchor leaves the original indicator intact. Parallel panes and embedded Team members therefore cannot replace or restore each other's marks.
+
 **Hide, do not remove.** DSH re-renders that subtree itself, so removing children fights its reconciliation. The elements drawing the whale get `data-federated-run-hidden` and `visibility: hidden`, and the mark fills the same 14px box absolutely. A bare SVG in a tool row is hidden the same way, with the mark pulled back over the space it still occupies by a negative margin, so the row's text does not shift.
 
 The critical detail: **never put `visibility: hidden` on the indicator box.** On the box it also hides the injected mark (`visibility` inherits to children), which shows up as "nothing appears".
@@ -55,7 +57,7 @@ ZCode was first drawn as a trace along the Z's diagonal. At the start of every c
 
 ## Failure modes
 
-The anchors are internal upstream class names and path data, not public API. If upstream renames them or changes the whale's path, this layer finds nothing — **the mark simply does not appear and the running row stays as shipped**; nothing throws and the layout is unaffected. Unmounting the layer restores every hidden element.
+The whale anchors are internal upstream class names and path data, not public API. If upstream renames them or changes the whale's path, this layer finds nothing — **the mark simply does not appear and the running row stays as shipped**; nothing throws and the layout is unaffected. Unmounting the layer restores only its own conversation's hidden elements.
 
 ## Verification
 

@@ -17,7 +17,8 @@ import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
-import { FederatedHandoffCard, federatedMcpToolCard } from './FederatedToolCards.tsx'
+import { registeredToolIds } from './toolDisplay.ts'
+import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
@@ -188,33 +189,16 @@ export function apply(ctx: ClientContext): void {
       }),
     }, FederatedLayers))
   })
-  // Keyed toolviews for the plugin's own cards: the handoff card (summarize +
-  // deliver) and every federated MCP tool render with Chinese titles and a
-  // structured disclosure instead of the generic raw-name row. Products spell
-  // MCP tool names differently (`mcp__dsh_federated__*` on Codex and Claude
-  // Code, the bare id elsewhere), so both spellings register.
+  // Native specialized views stay registered by their owners.
   ctx.inject(['slots', 'locale'], scope => {
-    const handoff = { key: 'federated_handoff' }
-    const mcp: readonly { readonly key: string; readonly kind: string }[] = [
-      { key: 'mcp__dsh_federated__dsh_context_read', kind: 'context' },
-      { key: 'dsh_context_read', kind: 'context' },
-      { key: 'mcp__dsh_federated__dsh_notes_read', kind: 'notesRead' },
-      { key: 'dsh_notes_read', kind: 'notesRead' },
-      { key: 'mcp__dsh_federated__dsh_notes_write', kind: 'notesWrite' },
-      { key: 'dsh_notes_write', kind: 'notesWrite' },
-      { key: 'mcp__dsh_federated__dsh_notes_append', kind: 'notesAppend' },
-      { key: 'dsh_notes_append', kind: 'notesAppend' },
-      { key: 'mcp__dsh_federated__dsh_open_file', kind: 'openFile' },
-      { key: 'dsh_open_file', kind: 'openFile' },
-    ]
     scope.slots.inject('tool.call.toolview', () => scope.slots.register(
-      { name: 'tool.call.toolview', key: handoff.key, locale: NS },
+      { name: 'tool.call.toolview', key: 'federated_handoff', locale: NS },
       FederatedHandoffCard,
     ))
-    for (const entry of mcp) {
+    for (const key of registeredToolIds) {
       scope.slots.inject('tool.call.toolview', () => scope.slots.register(
-        { name: 'tool.call.toolview', key: entry.key, locale: NS },
-        federatedMcpToolCard(entry.kind),
+        { name: 'tool.call.toolview', key, locale: NS },
+        FederatedToolCard,
       ))
     }
   })

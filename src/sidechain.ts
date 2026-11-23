@@ -12,7 +12,7 @@
  * stays browsable after the turn.
  *
  * The projection is strictly read-only on the child: nothing prompts it, so
- * its agent never runs and the live catalog always reports it inactive. The
+ * its DSH agent never runs. External activity is queried separately. The
  * frames are also capped per child — an external subagent that writes
  * hundreds of tool calls must not turn one delegation into an unbounded log.
  * @module dsh-federated-harness/sidechain
@@ -31,7 +31,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, type Session, type SessionSeq } from '@deepseek-ai/dsh-session'
-import type { HarnessSidechainEvent, HarnessSidechainSink } from './contracts.ts'
+import type { ExternalHarnessId, HarnessSidechainEvent, HarnessSidechainSink } from './contracts.ts'
 import { streamForContent } from './projector.ts'
 
 /** Agent calls whose sidechain projection stops accepting frames after this many rows. */
@@ -68,12 +68,12 @@ interface ChildSpec {
 /** Per-child state: creation races the first frames, so writes serialize on a chain. */
 interface ChildState {
   readonly spec: ChildSpec
-  /** Queued while creation is in flight; drained in arrival order. */
-  readonly queue: HarnessSidechainEvent[]
   /** Serializes every durable write against creation and prior frames. */
   chain: Promise<void>
   session?: Session
   callSeqs: Map<string, SessionSeq>
+  resultIds: Set<string>
+  seenAssistantBlocks: Set<string>
   /** Native tool name and arguments per call, for derived result metadata. */
   callNames: Map<string, string>
   toolArgs: Map<string, string>
@@ -84,17 +84,13 @@ interface ChildState {
   stepOpen: boolean
   failed: boolean
   /**
-   * The settled result, held when settlement races creation: the parent's
-   * Agent result can arrive before the registry resolves the child, and the
-   * closing rows are written by whichever of the two runs last.
+   * The native outcome recorded after creation and admitted sidechain frames.
    */
-  final?: { readonly output: string; readonly isError: boolean }
+  final?: { readonly output: string; readonly isError: boolean; readonly stopped?: boolean }
   /** Last pure-text row written, so the settled answer is not duplicated. */
   lastText?: string
   /** Codex subagent thread id; set only for Codex orchestrator children. */
   rolloutThread?: string
-  /** Whether the turn's dispose pass has run (its replay is then due). */
-  disposeRequested?: boolean
   /** Whether the child's step is durably closed. */
   closed?: boolean
 }
@@ -109,6 +105,8 @@ function appendForeign(session: Session, type: string, data: Record<string, unkn
 
 /** Options for {@link ExternalSubagentProjector}. */
 export interface ExternalSubagentProjectorOptions {
+  /** Harness that owns the native calls feeding this projector. */
+  readonly harness: ExternalHarnessId
   /**
    * Codex rollout root (`CODEX_HOME/sessions`). Codex spawns subagents
    * through its own orchestrator (`codex.subagent_activity` + `codex.wait`)
@@ -140,12 +138,12 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   constructor(
     private readonly ctx: Context,
     private readonly parentAgent: Agent,
-    private readonly options: ExternalSubagentProjectorOptions = {},
+    private readonly options: ExternalSubagentProjectorOptions,
   ) {}
 
   opened(nativeId: string, name: string, argsText: string): void {
     if (this.children.has(nativeId)) return
-    if (name === 'Agent') {
+    if (this.options.harness === 'claude' && name === 'subagent') {
       const spec = parseAgentArgs(argsText)
       if (spec === undefined) return
       this.openChild(nativeId, spec)
@@ -153,7 +151,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     }
     // Codex orchestrator: the started notification names the subagent thread
     // whose rollout file carries the transcript.
-    if (name === 'subagent_codex_activity') {
+    if (this.options.harness === 'codex' && name === 'subagent_codex_activity') {
       const activity = parseCodexActivity(argsText)
       if (activity === undefined || activity.kind !== 'started') return
       this.openChild(nativeId, {
@@ -166,9 +164,10 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   private openChild(nativeId: string, spec: ChildSpec, rolloutThread?: string): void {
     const state: ChildState = {
       spec,
-      queue: [],
       chain: Promise.resolve(),
       callSeqs: new Map(),
+      resultIds: new Set(),
+      seenAssistantBlocks: new Set(),
       callNames: new Map(),
       toolArgs: new Map(),
       frames: 0,
@@ -178,93 +177,88 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       ...(rolloutThread === undefined ? {} : { rolloutThread }),
     }
     this.children.set(nativeId, state)
-    void this.createChild(nativeId, state)
+    state.chain = this.createChild(nativeId, state)
   }
 
   frame(event: HarnessSidechainEvent): void {
     const state = this.children.get(event.parent)
     if (state === undefined || !state.accepting || state.failed || state.frames >= MAX_FRAMES_PER_CHILD) return
     state.chain = state.chain
-      .then(() => {
-        if (state.session === undefined) state.queue.push(event)
-        else this.writeFrame(state, event)
-      })
-      .catch(() => {})
-  }
-
-  settled(nativeId: string, output: string, isError: boolean): void {
-    const state = this.children.get(nativeId)
-    if (state === undefined || !state.accepting) return
-    state.accepting = false
-    // Settlement regularly races creation (the parent's Agent result can land
-    // before the registry resolves the child), so the closing rows are stored
-    // and written by whichever of the two chains runs last. Codex children
-    // defer entirely to turn end: their transcript is replayed from the
-    // rollout store, which is only complete once the orchestrator stops
-    // waiting on the subagent.
-    if (state.rolloutThread !== undefined) return
-    state.final = { output, isError }
-    state.chain = state.chain.then(() => this.finalize(state)).catch(() => {})
-  }
-
-  /** Write the closing rows for a settled child: queued frames, the answer, step end. */
-  private async finalize(state: ChildState): Promise<void> {
-    if (state.session === undefined || state.closed) return
-    await this.drainQueue(state)
-    const final = state.final
-    if (final !== undefined && !final.isError && final.output.trim() !== ''
-      && final.output !== state.lastText) {
-      this.writeAssistant(state, [{ type: 'text', text: final.output }])
-    }
-    this.closeStep(state)
+      .then(() => { if (!state.failed) this.writeFrame(state, event) })
+      .catch(error => this.logWriteFailure(event.parent, error))
   }
 
   /**
-   * Close every projected child at turn end. Two kinds arrive here:
-   * children still accepting (claude legs that never settled — the safety
-   * net for aborts and provider failures), and Codex children that deferred
-   * at settlement (`accepting` already false) and wait for their rollout
-   * replay now that the orchestrator has stopped. Children that never
-   * materialized are dropped.
+   * @param sessionId - projected child session to look up.
+   * @returns Whether the external child still accepts native activity.
    */
-  dispose(): void {
-    for (const state of this.children.values()) {
-      state.disposeRequested = true
-      if (!state.accepting) {
-        // A deferred Codex child: settlement skipped its closing rows and
-        // left them to this pass — the rollout is complete only now.
-        if (state.rolloutThread === undefined || state.closed || !state.stepOpen) continue
-        state.chain = state.chain
-          .then(async () => {
-            if (state.session === undefined) return
-            await this.replayAndClose(state)
-          })
-          .catch((error: unknown) => {
-            this.ctx.logger.warn(
-              'federated-harness: could not replay the Codex subagent thread %s: %s',
-              state.rolloutThread ?? '',
-              error instanceof Error ? error.message : String(error),
-            )
-          })
-        continue
-      }
-      state.accepting = false
-      state.chain = state.chain
-        .then(async () => {
-          if (state.session === undefined) return
-          if (state.rolloutThread !== undefined) {
-            await this.replayAndClose(state)
-            return
-          }
-          await this.drainQueue(state)
-          this.writeAssistant(state, [{
-            type: 'text',
-            text: '（外部子代理在回合结束前未返回结果；此记录为只读投影的收尾标记。）',
-          }])
-          this.closeStep(state)
-        })
-        .catch(() => {})
+  isRunning(sessionId: string): boolean {
+    return [...this.children.values()].some(state => state.accepting && !state.failed && state.session?.id === sessionId)
+  }
+
+  /**
+   * Stop accepting native frames and record the child outcome.
+   * @param nativeId - Agent tool call identity.
+   * @param output - native answer or failure summary.
+   * @param isError - whether the child failed.
+   * @param stopped - whether the external connection or child was stopped.
+   */
+  settled(nativeId: string, output: string, isError: boolean, stopped = false): void {
+    const state = this.children.get(nativeId)
+    if (state === undefined || !state.accepting) return
+    state.accepting = false
+    // Codex replay waits for the orchestrator; Claude closes on its native outcome.
+    if (state.rolloutThread !== undefined) return
+    state.final = { output, isError, stopped }
+    state.chain = state.chain.then(() => this.finalize(state)).catch(error => this.logWriteFailure(nativeId, error))
+  }
+
+  /** Close a settled child after all previously admitted frames have been written. */
+  private finalize(state: ChildState): void {
+    if (state.session === undefined || state.closed || state.failed) return
+    const final = state.final
+    if (final !== undefined && !final.isError && !final.stopped && final.output.trim() !== ''
+      && final.output !== state.lastText) {
+      this.writeAssistant(state, [{ type: 'text', text: final.output }])
     }
+    if (this.options.harness === 'claude') {
+      for (const nativeId of state.callSeqs.keys()) {
+        if (!state.resultIds.has(nativeId)) this.writeToolResult(state, nativeId, 'Claude Code did not report a tool result.', true)
+      }
+    }
+    this.closeStep(state)
+    if (this.options.harness === 'claude') {
+      state.session.append('turn/end', { turn: 1, reason: final?.stopped === true
+        ? { kind: 'aborted', reason: { kind: 'legacy' } }
+        : final?.isError === true ? { kind: 'error', error: { code: 'UNKNOWN', message: final.output || 'Claude subagent failed' } }
+          : { kind: 'completed' } })
+    }
+  }
+
+  /**
+   * Drop the lookup entry after native settlement; queued log writes retain their state.
+   * @param nativeId - Agent tool call identity.
+   */
+  forget(nativeId: string): void {
+    this.children.delete(nativeId)
+  }
+
+  /** Replay Codex rollouts at turn end and stop any remaining non-Codex projections. */
+  dispose(): void {
+    for (const [id, state] of this.children) {
+      if (state.rolloutThread !== undefined) {
+        state.accepting = false
+        state.chain = state.chain.then(async () => {
+          if (state.session !== undefined && !state.failed && !state.closed) await this.replayAndClose(state)
+        }).catch(error => this.logWriteFailure(id, error))
+      } else if (state.accepting) {
+        this.settled(id, '', false, true)
+      }
+    }
+  }
+
+  private logWriteFailure(nativeId: string, error: unknown): void {
+    this.ctx.logger.warn('federated-harness: could not write external subagent %s: %s', nativeId, String(error))
   }
 
   private async createChild(nativeId: string, state: ChildState): Promise<void> {
@@ -284,17 +278,6 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       state.session = handle.agent.session
       state.stepOpen = true
       this.openLog(state)
-      await this.drainQueue(state)
-      // Creation may have raced settlement (claude) or the turn's end
-      // (codex): whichever chain runs last closes the child. A Codex child
-      // closed here would replay a rollout the subagent is still writing, so
-      // it only closes once dispose has been through.
-      if (!state.accepting && state.rolloutThread === undefined) {
-        await this.finalize(state)
-      }
-      if (state.disposeRequested && state.rolloutThread !== undefined && !state.closed) {
-        await this.replayAndClose(state)
-      }
     } catch (error: unknown) {
       state.failed = true
       this.ctx.logger.warn(
@@ -351,18 +334,20 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     }
   }
 
-  private async drainQueue(state: ChildState): Promise<void> {
-    while (state.queue.length > 0 && state.frames < MAX_FRAMES_PER_CHILD) {
-      const event = state.queue.shift()
-      if (event !== undefined) await this.writeFrame(state, event)
-    }
-  }
-
   private writeFrame(state: ChildState, event: HarnessSidechainEvent): void {
     if (state.frames >= MAX_FRAMES_PER_CHILD) return
     if (event.frame.kind === 'assistant') {
-      this.writeAssistant(state, event.frame.blocks, event.frame.model)
-      for (const block of event.frame.blocks) {
+      const messageId = event.frame.nativeMessageId
+      const blocks = event.frame.blocks.filter(block => {
+        if (block.type === 'tool-call') return !state.callSeqs.has(block.id)
+        if (messageId === undefined) return true
+        const key = JSON.stringify([messageId, block])
+        if (state.seenAssistantBlocks.has(key)) return false
+        state.seenAssistantBlocks.add(key)
+        return true
+      })
+      this.writeAssistant(state, blocks, event.frame.model)
+      for (const block of blocks) {
         if (block.type !== 'tool-call') continue
         this.writeToolCall(state, block.id, block.name, block.arguments)
       }
@@ -421,7 +406,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
 
   private writeToolResult(state: ChildState, nativeId: string, output: string, isError: boolean): void {
     const session = state.session
-    if (session === undefined) return
+    if (session === undefined || state.resultIds.has(nativeId)) return
+    state.resultIds.add(nativeId)
     state.frames += 1
     let callSeq = state.callSeqs.get(nativeId)
     if (callSeq === undefined) {

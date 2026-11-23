@@ -12,6 +12,9 @@ import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { DshTurnProjector } from '../src/projector.ts'
+import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 import { ExternalSubagentProjector } from '../src/sidechain.ts'
 import { testSession } from './harness.ts'
 
@@ -71,15 +74,31 @@ async function frame(over: Partial<Parameters<ExternalSubagentProjector['frame']
 }
 
 describe('ExternalSubagentProjector', () => {
-  it('creates a subagent child on an Agent call and writes the identity rows', async () => {
+  it.each(['Agent', 'Task'])('publishes a Claude %s call in the DSH child catalog', async (name) => {
     const created: CreatedRequest[] = []
     const { registry, releaseChild } = fakeRegistry(sidechainContext(undefined), created)
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
-    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    const parent = parentAgent()
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parent, { harness: 'claude' })
+    const projector = new DshTurnProjector(parent.session, 1, 1, 'claude', 'deepseek-v4.1-flash', { sidechain: sink })
+    projector.begin([createUserMessage({ content: [{ type: 'text', text: 'Review the work.' }], source: { kind: 'user' } })])
+    const mapper = new ClaudeMessageMapper()
+    for (const event of mapper.accept({
+      type: 'assistant',
+      session_id: 'claude-session',
+      uuid: 'spawn-message',
+      parent_tool_use_id: null,
+      message: { model: 'deepseek-v4.1-flash', content: [{
+        type: 'tool_use', id: PARENT_NATIVE_ID, name, input: JSON.parse(AGENT_ARGS),
+      }] },
+    } as never)) projector.accept(event)
     const child = releaseChild()
     await Promise.resolve()
     await Promise.resolve()
     expect(created).toHaveLength(1)
+    expect(parent.session.snapshotEvents()).toContainEqual(expect.objectContaining({
+      type: 'subagent/catalog',
+      data: expect.objectContaining({ childId: child.header.id, label: '探查A题B题附件数据' }),
+    }))
     expect(created[0]?.meta).toMatchObject({ cwd: '/w', parentSession: 'parent-x', origin: 'subagent' })
     const types = child.snapshotEvents().map(event => event.type)
     expect(types).toEqual(['turn/start', 'step/start', 'user/message', 'subagent/descriptor'])
@@ -89,11 +108,22 @@ describe('ExternalSubagentProjector', () => {
     expect(descriptor.data).toMatchObject({ version: 3, mode: 'one-shot', label: '探查A题B题附件数据' })
   })
 
+  it('does not treat ZCode tool names as Claude or Codex delegation', () => {
+    const created: CreatedRequest[] = []
+    const { registry } = fakeRegistry(sidechainContext(undefined), created)
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'zcode' })
+    sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
+    sink.opened('codex-call', 'subagent_codex_activity', JSON.stringify({
+      kind: 'started', agentPath: '/worker', agentThreadId: THREAD,
+    }))
+    expect(created).toEqual([])
+  })
+
   it('queues frames until creation lands, writes them, and settles with the result', async () => {
     const created: CreatedRequest[] = []
     const { registry, releaseChild } = fakeRegistry(sidechainContext(undefined), created)
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
-    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'claude' })
+    sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
     sink.frame({
       type: 'sidechain',
       parent: PARENT_NATIVE_ID,
@@ -117,17 +147,17 @@ describe('ExternalSubagentProjector', () => {
     const rows = child.snapshotEvents().map(event => event.type)
     expect(rows).toEqual([
       'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
-      'assistant/message', 'tool/call', 'tool/result', 'assistant/message', 'step/end',
+      'assistant/message', 'tool/call', 'tool/result', 'assistant/message', 'step/end', 'turn/end',
     ])
   })
 
   it('finalizes an unsettled child on dispose and ignores non-Agent calls', async () => {
     const created: CreatedRequest[] = []
     const { registry, releaseChild } = fakeRegistry(sidechainContext(undefined), created)
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'claude' })
     sink.opened('call_bash_1', 'bash', '{"command":"ls"}')
     expect(created).toHaveLength(0)
-    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
     const child = releaseChild()
     sink.frame({
       type: 'sidechain',
@@ -137,19 +167,16 @@ describe('ExternalSubagentProjector', () => {
     sink.dispose()
     await new Promise(resolve => { setTimeout(resolve, 0) })
     const rows = child.snapshotEvents()
-    expect(rows.at(-1)?.type).toBe('step/end')
-    const lastAssistant = rows.filter(event => event.type === 'assistant/message').at(-1) as unknown as {
-      data: { message: { content: { type: string; text: string }[] } }
-    }
-    expect(lastAssistant.data.message.content[0]?.text).toContain('只读投影的收尾标记')
+    expect(rows.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+    expect(JSON.stringify(rows)).toContain('partial')
   })
 
   it('skips Agent calls without a usable prompt', () => {
     const created: CreatedRequest[] = []
     const { registry } = fakeRegistry(sidechainContext(undefined), created)
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
-    sink.opened(PARENT_NATIVE_ID, 'Agent', '{}')
-    sink.opened(PARENT_NATIVE_ID, 'Agent', 'not-json')
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'claude' })
+    sink.opened(PARENT_NATIVE_ID, 'subagent', '{}')
+    sink.opened(PARENT_NATIVE_ID, 'subagent', 'not-json')
     expect(created).toHaveLength(0)
   })
 })
@@ -168,8 +195,8 @@ describe('settlement racing creation', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
-    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'claude' })
+    sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
     // The parent's result arrives BEFORE the registry resolves the child.
     sink.settled(PARENT_NATIVE_ID, '统计完成：约 27M。', false)
     const child = releaseChildStatic(release)
@@ -177,7 +204,7 @@ describe('settlement racing creation', () => {
     const types = child.snapshotEvents().map(event => event.type)
     expect(types).toEqual([
       'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
-      'assistant/message', 'step/end',
+      'assistant/message', 'step/end', 'turn/end',
     ])
     const final = child.snapshotEvents().filter(event => event.type === 'assistant/message').at(-1) as unknown as {
       data: { message: { content: { type: string; text: string }[] } }
@@ -195,8 +222,8 @@ describe('settlement racing creation', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent())
-    sink.opened(PARENT_NATIVE_ID, 'Agent', AGENT_ARGS)
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'claude' })
+    sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
     sink.frame({
       type: 'sidechain',
       parent: PARENT_NATIVE_ID,
@@ -244,7 +271,7 @@ describe('Codex orchestrator children (rollout replay)', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'codex', codexSessionsRoot: root })
     sink.opened('codex-call-1', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/list_dirs', agentThreadId: THREAD,
     }))
@@ -278,7 +305,7 @@ describe('Codex orchestrator children (rollout replay)', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'codex', codexSessionsRoot: root })
     sink.opened('codex-call-2', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/missing', agentThreadId: 'ffffffff-0000-0000-0000-000000000000',
     }))
@@ -316,7 +343,7 @@ describe('deferred Codex children close at dispose', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'codex', codexSessionsRoot: root })
     sink.opened('codex-call-start', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/quick_inventory', agentThreadId: THREAD,
     }))
@@ -352,7 +379,7 @@ describe('codex settled-before-creation race', () => {
         return { agent }
       },
     }
-    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { codexSessionsRoot: root })
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), { harness: 'codex', codexSessionsRoot: root })
     sink.opened('codex-call-race', 'subagent_codex_activity', JSON.stringify({
       kind: 'started', agentPath: '/root/folder_inventory', agentThreadId: THREAD,
     }))

@@ -13,6 +13,7 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { installLightweightSessionReferences } from '../src/session-mentions.ts'
 import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { atomicWriteJson, parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
 import { testAgent, testSession } from './harness.ts'
@@ -34,7 +35,7 @@ async function workspace(): Promise<string> {
   return root
 }
 
-async function mount(catalog?: HarnessCatalog): Promise<Context> {
+async function mount(catalog?: HarnessCatalog, lightweightSessionReferences = true): Promise<Context> {
   const root = await workspace()
   lastMountRoot = root
   const ctx = new Context()
@@ -46,6 +47,7 @@ async function mount(catalog?: HarnessCatalog): Promise<Context> {
       handoffRoot: '.federated',
       newConversationDefaults: { harness: 'dsh', mode: 'default' },
       maxHistoryMessages: 20,
+      lightweightSessionReferences,
       // Selections recorded by tests stay inside the per-test workspace.
       remoteSettingsPath: join(root, 'settings.json'),
       ...(catalog === undefined ? {} : { catalog }),
@@ -91,6 +93,62 @@ class TestPlanMode extends Service {
 }
 
 describe('FederatedHarnessRuntime', () => {
+  it.each([false, true])('retains raw references in user rows and projects external input (lightweight: %s)', async lightweight => {
+    const ctx = await mount(undefined, lightweight)
+    if (lightweight) installLightweightSessionReferences(ctx)
+    const requests: HarnessTurnRequest[] = []
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        requests.push(request)
+        request.emit({ type: 'assistant', id: `answer-${requests.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+        return { status: 'completed', binding: { nativeSessionId: 'thread-references', updatedAt: '2026-11-20T00:00:00.000Z' } }
+      },
+    })
+    const session = testSession(await workspace(), 'runtime-references')
+    session.append('user/message', input('Earlier DSH request'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const id = 'target-session'
+    const mention = `@[原始会话标题](dsh-session:${Buffer.from(JSON.stringify(id)).toString('base64url')})`
+    const pathOne = '@"/fixture/first folder/report.txt"'
+    const pathTwo = '@/fixture/second/report.txt'
+    const run = async (turn: number) => {
+      const raw = input(`Check ${mention} with ${pathOne} and ${pathTwo}.`)
+      session.append('turn/start', { turn })
+      expect(await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [raw], turn, step: 1, signal: new AbortController().signal },
+        async () => ({ kind: 'enter', messages: [raw] }))).toEqual({ kind: 'reject' })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      return raw
+    }
+    const first = await run(1)
+    const second = await run(2)
+    const restore = sessionFormatCatalog.createRestore(
+      sessionFormatCatalog.encodeCurrentHeader(session.header, session.inheritedEventCount),
+      { recovery: 'strict', validation: 'current' },
+    )
+    for (const event of session.snapshotEvents()) restore.decodeRow(event)
+    const rows = restore.finish().events.slice(1).flatMap(event => event.type === 'user/message' && event.data.source.kind === 'user' ? [event.data] : [])
+    expect(rows).toEqual([first, second])
+    expect(requests[0]?.handoffPath).toBeDefined()
+    expect(requests[1]?.handoffPath).toBeUndefined()
+    for (const request of requests) {
+      const modelInput = JSON.stringify(request.currentMessages)
+      expect(modelInput).toContain('File references use @path')
+      expect(modelInput).toContain(JSON.stringify(pathOne).slice(1, -1))
+      expect(modelInput).toContain(pathTwo)
+      if (lightweight) {
+        expect(modelInput).toContain(`@${id}`)
+        expect(modelInput).toContain('dsh_session_query')
+        expect(modelInput).not.toContain('dsh-session:')
+        expect(request.prompt).not.toContain('dsh-session:')
+      } else {
+        expect(modelInput).toContain(mention)
+        expect(modelInput).not.toContain('dsh_session_query')
+      }
+    }
+  })
+
   it('settles pending tool cards on provider interruption without requiring a final answer', async () => {
     const ctx = await mount()
     ctx.federatedHarness.register({
@@ -316,7 +374,7 @@ describe('FederatedHarnessRuntime', () => {
     expect(sidecar.selected).toMatchObject({ harness: 'codex', mode: 'plan' })
   })
 
-  it('reconciles a live plan/mode append into the sidecar through the event feed', async () => {
+  it('reconciles a live plan/mode append into the sidecar without remembering a Harness selection', async () => {
     const cwd = await workspace()
     const ctx = await mount()
     const codex: HarnessProvider = {
@@ -333,15 +391,14 @@ describe('FederatedHarnessRuntime', () => {
     session.append('plan/mode', { active: false })
     const off = session.snapshotEvents().at(-1)
     ctx.emit('session/event', session, off!)
-    await vi.waitFor(() => {
-      const stored = readRemoteBridgeSettings(join(lastMountRoot, 'settings.json'))
-      expect(stored.lastSelection).toMatchObject({ harness: 'codex', mode: 'default' })
+    await vi.waitFor(async () => {
+      const sidecar = parseFederatedState(
+        JSON.parse(await readFile(join(cwd, '.federated', encodeURIComponent('runtime-plan-live'), 'state.v1.json'), 'utf8')),
+        'runtime-plan-live',
+      )
+      expect(sidecar.selected).toMatchObject({ harness: 'codex', mode: 'default' })
     })
-    const sidecar = parseFederatedState(
-      JSON.parse(await readFile(join(cwd, '.federated', encodeURIComponent('runtime-plan-live'), 'state.v1.json'), 'utf8')),
-      'runtime-plan-live',
-    )
-    expect(sidecar.selected).toMatchObject({ harness: 'codex', mode: 'default' })
+    expect(readRemoteBridgeSettings(join(lastMountRoot, 'settings.json')).lastSelection).toBeUndefined()
   })
 
   it('routes one accepted turn through the selected provider and persists its binding', async () => {

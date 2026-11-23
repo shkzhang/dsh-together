@@ -37,6 +37,29 @@ function indicator(doc: Document): Element {
 }
 
 describe('running-mark replacement', () => {
+  it('isolates adjacent and nested conversations, including restoration', () => {
+    const doc = page('<div data-conversation-content id="parent"></div><div data-conversation-content id="sibling"></div>')
+    const parent = doc.getElementById('parent')!
+    const sibling = doc.getElementById('sibling')!
+    const child = doc.createElement('div')
+    child.setAttribute('data-conversation-content', '')
+    parent.append(child)
+    const parentMark = indicator(doc)
+    const childMark = indicator(doc)
+    const siblingMark = indicator(doc)
+    parent.append(parentMark)
+    child.append(childMark)
+    sibling.append(siblingMark)
+    reconcileWhales(child, 'codex')
+    reconcileWhales(parent, 'claude')
+    reconcileWhales(sibling, 'zcode')
+    const harness = (box: Element) => box.querySelector('[data-run-harness]')?.getAttribute('data-run-harness')
+    expect([harness(parentMark), harness(childMark), harness(siblingMark)]).toEqual(['claude', 'codex', 'zcode'])
+    reconcileWhales(parent, 'dsh')
+    expect([harness(parentMark), harness(childMark), harness(siblingMark)]).toEqual([undefined, 'codex', 'zcode'])
+    reconcileWhales(child, 'dsh')
+    expect(harness(siblingMark)).toBe('zcode')
+  })
   it('finds the indicator once even though it holds both whale variants', () => {
     const doc = page()
     indicator(doc)

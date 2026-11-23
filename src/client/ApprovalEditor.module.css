@@ -1,0 +1,87 @@
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.choose, .add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.choose { min-height: 28px; }
+.choose:hover, .choose[aria-expanded='true'], .add:hover:not(:disabled) { border-color: var(--dsw-alias-brand-primary); }
+.add:disabled { color: var(--dsw-alias-label-secondary); border-color: transparent; background: transparent; cursor: default; }
+.editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-3);
+}
+.editor:focus-within { border-color: var(--dsw-alias-brand-primary); }
+.tokens { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.token {
+  display: inline-flex;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-items: center;
+  padding: 1px 2px 1px 9px;
+  gap: 3px;
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 12px;
+}
+.tokenName { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.remove:hover { background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
+.choose:focus-visible, .add:focus-visible, .remove:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.rules {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 3.2em;
+  max-height: 420px;
+  resize: vertical;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: 12px/1.6 var(--dsh-font-mono, ui-monospace, monospace);
+}
+.rules::placeholder { color: var(--dsw-alias-label-secondary); }
+.directory {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  min-width: 0;
+}

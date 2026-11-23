@@ -1,3 +1,4 @@
+import { bridgeReadRule } from '../readonly-approval.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -26,6 +27,8 @@ import { ManagedClaudeProcess, CollectedStderrTail, claudeSpawnSpec } from './cl
 import { CLAUDE_ASK_TOOL, claudeAskDecision } from './claude-ask.ts'
 import { assertClaudeResult } from './claude-protocol.ts'
 import { claudeDisallowedToolsFor, claudePermissionModeFor } from '../permissions.ts'
+import { ExternalSubagentProjector } from '../sidechain.ts'
+import { ClaudeSubagents } from './claude-subagents.ts'
 import { ClaudeQuerySession } from './claude-session.ts'
 import { ClaudeTaskJobs, type ClaudeTaskJobRegistry } from './claude-task-jobs.ts'
 
@@ -309,7 +312,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
   private readonly sessions = new Map<string, {
     readonly settings: string
     readonly runner: ClaudeQuerySession
-    readonly tasks: ClaudeTaskJobs
+    readonly subagentProjection: ExternalSubagentProjector
   }>()
   private disposed = false
 
@@ -325,6 +328,14 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     return runner?.continuation === continuation && (runner.reusable || runner.hasPending)
   }
 
+  /**
+   * @param sessionId - child projection session id.
+   * @returns Whether Claude currently owns the running child.
+   */
+  isProjectedSubagentRunning(sessionId: string): boolean {
+    return [...this.sessions.values()].some(owned => owned.subagentProjection.isRunning(sessionId))
+  }
+
   async closeSession(sessionId: HarnessTurnRequest['dshSessionId']): Promise<void> {
     const key = String(sessionId)
     const owned = this.sessions.get(key)
@@ -332,16 +343,14 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     try {
       await owned.runner.stop()
     } finally {
-      owned.tasks.stopAll('Claude Code connection closed')
+      if (this.sessions.get(key) === owned) this.sessions.delete(key)
     }
-    if (this.sessions.get(key) === owned) this.sessions.delete(key)
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
     const sessions = [...this.sessions.values()]
     const outcomes = await Promise.allSettled(sessions.map(owned => owned.runner.stop()))
-    for (const owned of sessions) owned.tasks.stopAll('Claude Code connection closed')
     this.sessions.clear()
     const failures = outcomes.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason] : [])
     if (failures.length > 0) throw new AggregateError(failures, 'Claude Code teardown failed')
@@ -422,7 +431,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     request: HarnessTurnRequest,
     truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
   ): Promise<ClaudeAttempt> {
-    const { query } = await loadClaudeAgentSdk()
+    const sdk = await loadClaudeAgentSdk()
     request.signal.throwIfAborted()
     if (this.disposed) throw new Error('federated-harness: Claude provider is disposed')
     const key = String(request.dshSessionId)
@@ -446,7 +455,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       throw new Error('federated-harness: Claude background connection settings changed')
     }
     if (owned === undefined) {
-      owned = { settings, ...this.createSession(request, query, truncation) }
+      owned = { settings, ...this.createSession(request, sdk, truncation) }
       this.sessions.set(key, owned)
     }
     try {
@@ -473,9 +482,9 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
   /** Create a connection whose callbacks acquire the current DSH turn on demand. */
   private createSession(
     request: HarnessTurnRequest,
-    query: typeof import('@anthropic-ai/claude-agent-sdk')['query'],
+    sdk: typeof import('@anthropic-ai/claude-agent-sdk'),
     truncation?: { readonly resumeSessionAt: string; readonly resumeDropsTurn: string },
-  ): { readonly runner: ClaudeQuerySession; readonly tasks: ClaudeTaskJobs } {
+  ): { readonly runner: ClaudeQuerySession; readonly subagentProjection: ExternalSubagentProjector } {
     let session: ClaudeQuerySession
     let cliError: string | undefined
     // The CLI prints the upstream failure to stderr before it schedules the
@@ -548,6 +557,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
         const reason = details.title ?? details.decisionReason ?? details.description
         const allowed = await turn.interaction.approve({
           nativeCallId: details.toolUseID,
+          ...(turn.federatedMcp && bridgeReadRule('dsh-federated', toolName)),
           toolName,
           arguments: input,
           ...(reason === undefined ? {} : { reason }),
@@ -611,14 +621,25 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       taskId => { session.stopTask(taskId) },
       message => { this.ctx.logger.warn('%s', message) },
     )
+    const subagentProjection = new ExternalSubagentProjector(this.ctx, request.agent, { harness: 'claude' })
+    const subagents = new ClaudeSubagents(
+      subagentProjection,
+      (sessionId, agentId, offset, limit) => sdk.getSubagentMessages(sessionId, agentId, { dir: request.cwd, offset, limit }),
+      error => this.ctx.logger.warn('federated-harness: Claude subagent transcript read failed: %s', String(error)),
+    )
     session = new ClaudeQuerySession(request, promptUuid, input, {
-      start: runner => query({ prompt: input, options: { ...options, abortController: runner.controller } }),
+      start: runner => sdk.query({ prompt: input, options: { ...options, abortController: runner.controller } }),
       cleanup: handle => dispose(handle, children),
       message: (text, images, uuid) => claudeUserMessage(text, images, uuid as ClaudePromptUuid),
       lastProductError: () => { refreshCliError(); return cliError },
       reportError: error => this.ctx.logger.warn('federated-harness: Claude session cleanup failed: %s', String(error)),
-      notice: event => { tasks.notice(event) },
+      taskFrame: frame => { tasks.frame(frame); subagents.task(frame) },
+      observeEvent: (event, sessionId) => subagents.event(event, sessionId),
+      closeObservers: async () => {
+        tasks.stopAll('Claude Code connection closed')
+        await subagents.close()
+      },
     })
-    return { runner: session, tasks }
+    return { runner: session, subagentProjection }
   }
 }

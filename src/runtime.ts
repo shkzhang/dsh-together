@@ -3,6 +3,10 @@
  * @module dsh-federated-harness/runtime
  */
 
+import { SESSION_QUERY_TOOL } from './session-query-tool.ts'
+import { modelReferenceMessage, originalReferenceMessage } from './session-mentions.ts'
+import { productApproval } from './approval-origin.ts'
+import { sharedToolTitle } from './tool-titles.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -50,7 +54,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
+import { SharedResultMetaLog, dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
 import { parseArgs } from './projection.ts'
@@ -63,7 +67,8 @@ import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-br
 import { systemPromptFor } from './system-prompts.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
 import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
-import { isFederatedMember, memberInstructions, stripMemberSnapshot, MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
+import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
+import { isFederatedMember } from './team-launch-log.ts'
 import type { MemberTurnResult } from './team-adapter.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -78,6 +83,8 @@ export interface FederatedHarnessRuntimeConfig {
   readonly handoffRoot?: string
   readonly newConversationDefaults: NewConversationDefaults
   readonly maxHistoryMessages: number
+  /** Replace session links with ids and lookup instructions in external prompts. Defaults to true. */
+  readonly lightweightSessionReferences?: boolean
   /** Deployment default handoff mode; the settings document may override. */
   readonly handoffMode?: HandoffMode
   /** Deployment handoff limits; the settings document may tighten them. */
@@ -367,6 +374,17 @@ function describeFailure(error: unknown): string {
 
 export class FederatedHarnessRuntime extends Service {
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
+
+  /**
+   * @param sessionId - projected child session id.
+   * @returns Whether a connected provider currently owns this child's run.
+   */
+  isProjectedSubagentRunning(sessionId: string): boolean {
+    for (const provider of this.providers.values()) {
+      if (provider.isProjectedSubagentRunning?.(sessionId) === true) return true
+    }
+    return false
+  }
   private readonly state: FederatedStateStore
   private readonly catalog: HarnessCatalog | undefined
   private nativeCompaction: NativeHandoffCompaction | undefined
@@ -382,6 +400,8 @@ export class FederatedHarnessRuntime extends Service {
   private toolRequestPoller: ReturnType<typeof setInterval> | undefined
   /** Shared-tool requests already dispatched (dedup while the poller runs). */
   private readonly inFlightToolRequests = new Set<string>()
+  /** Presentation metadata of shared results, held until the harness reports each call. */
+  private readonly sharedResultMeta = new SharedResultMetaLog()
   /**
    * Last prepared handoff per Session. A handoff whose target turn failed
    * leaves no target binding, so the retry would re-summarize on the source
@@ -464,17 +484,16 @@ export class FederatedHarnessRuntime extends Service {
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
           try {
-            const state = parsed.kind === 'show'
-              ? await this.state.read(agent.session)
-              : await this.select(
-                  agent,
-                  parsed.harness,
-                  parsed.mode ?? (await this.state.read(agent.session)).selected.mode,
-                  parsed.model,
-                  parsed.resetModel ?? false,
-                  parsed.effort,
-                  parsed.resetEffort ?? false,
-                )
+            if (parsed.kind === 'show') {
+              return { kind: 'success', text: this.describe(agent, await this.state.read(agent.session)) }
+            }
+            const mode = parsed.mode ?? (await this.state.read(agent.session)).selected.mode
+            const state = await this.select(
+              agent, parsed.harness, mode, parsed.model, parsed.resetModel, parsed.effort, parsed.resetEffort,
+            )
+            if (!isFederatedMember(agent.session)) {
+              this.recordLastSelection(state.selected, parsed.mode !== undefined && parsed.mode === state.selected.mode)
+            }
             return { kind: 'success', text: this.describe(agent, state) }
           } catch (error: unknown) {
             return {
@@ -627,9 +646,8 @@ export class FederatedHarnessRuntime extends Service {
    * so a new conversation preselects the Harness, mode, and model the user last
    * chose. Remembering is a settings toggle; a write failure must not fail the
    * selection that already landed in the Session state. The mode is remembered
-   * only from selections that named it explicitly: the selector replays the
-   * session's current mode on every model and harness pick, so recording that
-   * replay would cement an inherited mode as the new-conversation default.
+   * only from selections that named it explicitly: unnamed modes belong to the Session,
+   * not to the new-conversation default.
    */
   private recordLastSelection(
     selected: FederatedSessionState['selected'],
@@ -688,23 +706,21 @@ export class FederatedHarnessRuntime extends Service {
    * Fold one logged plan-mode state into the sidecar selection: the native
    * `/plan` command and the plan review own the collaboration mode the same
    * way the Harness seat does, so whichever moved last wins and the routing
-   * sidecar follows it. The flip is an explicit user choice and updates the
-   * remembered new-conversation default. A write failure only costs the
-   * cache: the log stays the authority, and the next pre-step reconciles.
+   * sidecar follows it without changing the remembered Harness and model.
+   * If the sidecar write fails, the next pre-step reconciles from the log.
    */
   private async reconcileLoggedPlanMode(session: Agent['session'], active: boolean): Promise<void> {
     const mode: HarnessMode = active ? 'plan' : 'default'
     try {
       const current = await this.state.read(session)
       if (current.selected.mode === mode) return
-      const selected = await this.state.select(
+      await this.state.select(
         session,
         current.selected.harness,
         mode,
         current.selected.model,
         current.selected.effort,
       )
-      this.recordLastSelection(selected.selected, true)
     } catch (error: unknown) {
       this.ctx.logger.debug(
         'federated-harness: could not reconcile plan mode %s into the sidecar: %s',
@@ -781,22 +797,23 @@ export class FederatedHarnessRuntime extends Service {
       this.config.autoApprovePresets,
     )
   }
-  private interaction(agent: Agent, projector?: DshTurnProjector): HarnessInteractionBridge {
+  private interaction(agent: Agent, projector?: DshTurnProjector, memberWithoutApproval = false): HarnessInteractionBridge {
     return {
       approve: async (input) => {
+        if (memberWithoutApproval) return false
         // The provider already published this call from its own item stream
         // before it asked. Publishing it again here is what let one native call
         // reach the projector twice, and a replay that landed after the call
         // settled held every later fact back.
         const approval = this.ctx.get('approval')
         if (approval === undefined) return false
-        const outcome = await approval.request({
+        const outcome = await approval.request(productApproval({
           agent,
           toolName: input.toolName,
           ...(projector === undefined ? {} : { callId: projector.callIdFor(input.nativeCallId) }),
           ...(input.reason === undefined ? {} : { reason: input.reason }),
           signal: input.signal,
-        })
+        }, input.bridgeRead))
         return outcome === 'allowed-once'
       },
       ask: async (input) => {
@@ -985,14 +1002,7 @@ export class FederatedHarnessRuntime extends Service {
       || !this.providers.get(harness)?.hasContinuation?.(payload.agent.session.id, continuation))) {
       return { kind: 'reject' }
     }
-    // The remembered selection is what the last SENT turn actually ran with,
-    // not whatever the picker last highlighted: a selection that never sent
-    // must not become the new-conversation default. pre-step's first call of
-    // a turn is that moment (external legs route their whole turn here).
-    if (payload.step === 1) {
-      this.recordLastSelection(state.selected, true)
-      this.recordModelEffort(state.selected)
-    }
+    if (payload.step === 1) this.recordModelEffort(state.selected)
     // The native loop owns its steps and admitted input. An external leg's
     // oversized surface is replaced before returning, without synthetic steps.
     if (harness === 'dsh') {
@@ -1008,6 +1018,8 @@ export class FederatedHarnessRuntime extends Service {
     for (const [id, other] of this.providers) {
       if (id !== harness) await other.closeSession?.(payload.agent.session.id)
     }
+    const loggedMessages = decision.messages.map(originalReferenceMessage)
+    const modelMessages = decision.messages.map(message => this.modelInput(message))
     const provider = this.providers.get(harness)
     if (provider === undefined) {
       throw new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
@@ -1098,7 +1110,13 @@ export class FederatedHarnessRuntime extends Service {
     const requestedMode = this.resolveHandoffMode()
     // Shared instructions precede this Harness's addition; native instructions
     // remain owned by its provider. DSH uses the registered prompt section.
-    const customSystemPrompt = systemPromptFor(readRemoteBridgeSettings(this.config.remoteSettingsPath), harness)
+    const turnSettings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    const presentation: unknown = this.ctx.get('genuiAnswerPresentation' as never)
+    const configuredPrompt = systemPromptFor(turnSettings, harness)
+    const guidance = presentation !== null && typeof presentation === 'object' && 'guidance' in presentation
+      && typeof presentation.guidance === 'string' ? presentation.guidance : undefined
+    const customSystemPrompt = [configuredPrompt, guidance && !configuredPrompt?.includes(guidance.trim()) ? guidance : undefined]
+      .filter(Boolean).join('\n\n') || undefined
     // The federated MCP server (context read, notes, shared DSH tools) and the
     // unified rules ride every external turn of a carrying mode, not only
     // handoffs: the notes stay fresh exactly because the tools are present
@@ -1155,7 +1173,7 @@ export class FederatedHarnessRuntime extends Service {
         state.selected.model ?? `${harness}:native`,
         { emitFrame, nextRevision },
       )
-      rowsProjector.logUserRows(decision.messages)
+      rowsProjector.logUserRows(loggedMessages)
       preLoggedSteps = 1
     }
     let handoff: { readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number } | undefined
@@ -1167,7 +1185,7 @@ export class FederatedHarnessRuntime extends Service {
         parentSignal: payload.signal,
         state,
         target: harness,
-        currentMessages: decision.messages,
+        currentMessages: modelMessages,
         limits,
         requestedMode,
         directory: handoffDirectory,
@@ -1201,13 +1219,16 @@ export class FederatedHarnessRuntime extends Service {
       })
       handoff = { ...handoff, steps: handoff.steps + 1 }
     }
-    // The external leg's own subagents project read-only into DSH's subagent
-    // tree; the sink finalizes children the turn leaves unsettled. Codex
-    // children are fed from the Codex rollout store when its root is known.
+    // Codex replays its rollout at turn end. Claude's retained SDK connection
+    // owns its projection because background agents can outlive this turn.
     const codexSessionsRoot = this.config.codexSessionsRoot?.()
-    const sidechainSink = new ExternalSubagentProjector(this.ctx, payload.agent, {
+    const sidechainSink = harness === 'claude' ? undefined : new ExternalSubagentProjector(this.ctx, payload.agent, {
+      harness,
       ...(codexSessionsRoot === undefined ? {} : { codexSessionsRoot }),
     })
+    const renderOutput = turnSettings.sharedTools?.render_ui === true
+      ? this.ctx.get('tools')?.get('render_ui', payload.agent)?.output : undefined
+    const sessionKey = String(payload.agent.session.id)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -1220,7 +1241,13 @@ export class FederatedHarnessRuntime extends Service {
       {
         emitFrame,
         nextRevision,
-        sidechain: sidechainSink,
+        ...(renderOutput?.presentationMeta === undefined ? {} : {
+          presentRenderUi: (args: unknown, receipt: string) => renderOutput.presentationMeta?.(args, receipt),
+        }),
+        ...(turnSettings.sharedTools?.artifact === true ? {
+          sharedResultMeta: (tool: string, output: string) => this.sharedResultMeta.take(sessionKey, tool, output),
+        } : {}),
+        ...(sidechainSink === undefined ? {} : { sidechain: sidechainSink }),
         toolOnlyFinish: continuation !== undefined,
         // The client classifies a mid-turn `user/message` as steering only when
         // the durable log claims it for the running turn — an inbox splice
@@ -1277,7 +1304,7 @@ export class FederatedHarnessRuntime extends Service {
               return []
             }),
           )
-          await sink({ text: userMessageText([message]) + steerNote, images })
+          await sink({ text: userMessageText([this.modelInput(message)]) + steerNote, images })
           projector.steer(message)
         } catch (error: unknown) {
           // A refused or already finished native turn must not swallow input:
@@ -1295,7 +1322,7 @@ export class FederatedHarnessRuntime extends Service {
     })
     try {
       projector.begin(
-        needsHandoff ? [] : decision.messages,
+        needsHandoff ? [] : loggedMessages,
         `This Session was started under the federated ${provider.info.name} Harness.`,
       )
       if (federatedMcp?.tools.includes(CONTEXT_TOOL) === true) {
@@ -1311,7 +1338,7 @@ export class FederatedHarnessRuntime extends Service {
         ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dsh_tool_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
         : ''
       const prompt = handoff === undefined
-        ? userMessageText(decision.messages) + imageNote + planExitNote
+        ? userMessageText(modelMessages) + imageNote + planExitNote
         : handoff.prompt + imageNote + planExitNote
       // ZCode has no system-prompt seam: on a handoff that creates its session,
       // the unified rules and the brief ride the native imported history.
@@ -1347,7 +1374,7 @@ export class FederatedHarnessRuntime extends Service {
         ...(rewrite?.rewindToUuid === undefined ? {} : { rewindToUuid: rewrite.rewindToUuid }),
         prompt,
         images,
-        currentMessages: decision.messages,
+        currentMessages: modelMessages,
         ...(needsHandoff ? { handoffPath: join(handoffDirectory, ENVELOPE_FILE) } : {}),
         ...(binding === undefined ? {} : { binding }),
         // The binding lands the moment the product owns its native session, so
@@ -1471,6 +1498,10 @@ export class FederatedHarnessRuntime extends Service {
       // through unchanged whatever the ordering, and the loop ends the turn
       // the same way it ends the empty-enter one — no native model step, the
       // queue-continuation wake above still carries queued messages.
+      if (presentation !== null && typeof presentation === 'object' && 'completed' in presentation
+        && typeof presentation.completed === 'function') {
+        presentation.completed(payload.agent.session, payload.turn)
+      }
       return { kind: 'reject' }
     } catch (error: unknown) {
       steer = undefined
@@ -1506,7 +1537,7 @@ export class FederatedHarnessRuntime extends Service {
       watchSteer()
       this.turnAgents.delete(String(payload.agent.session.id))
       // Close out subagent children the turn leaves unsettled (abort, failure).
-      sidechainSink.dispose()
+      sidechainSink?.dispose()
     }
   }
 
@@ -1563,7 +1594,8 @@ export class FederatedHarnessRuntime extends Service {
     const directory = this.state.handoffDirectoryFor(cwd, agent.id)
     const lastAssistant = options.messages.findLastIndex(message => message.role === 'assistant')
     const messages = options.messages.slice(lastAssistant + 1).filter((message): message is UserMessage => message.role === 'user' && message.source !== undefined)
-    const prompt = messages.map(message => stripMemberSnapshot(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))).join('\n\n')
+    const modelMessages = messages.map(message => this.modelInput(message))
+    const prompt = modelMessages.map(message => stripMemberSnapshot(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))).join('\n\n')
     const state = await this.state.read(agent.session)
     const binding = state.bindings[harness]
     const turn = { agent, directory, signal }
@@ -1583,24 +1615,29 @@ export class FederatedHarnessRuntime extends Service {
       const source = messages.find(message => message.source.kind === 'federated-background')?.source
       const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
       const customSystemPrompt = [systemPromptFor(settings, harness), memberInstructions(String(agent.id), snapshot)].filter(Boolean).join('\n\n')
-      const request: MemberTurnResult['request'] = { prompt, systemPrompt: customSystemPrompt, sharedTools: JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8')) }
+      const { model, effort } = snapshot.member
+      const nativeSelection = { model, ...(effort === undefined ? {} : { effort }) }
+      const request: MemberTurnResult['request'] = {
+        ...nativeSelection, prompt, systemPrompt: customSystemPrompt,
+        sharedTools: JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8')),
+      }
       recordRequest(request)
+      const permission = this.permission(agent.session)
       const result = await provider.runTurn({
         agent, dshSessionId: agent.id, cwd, mode: 'default',
-        permission: this.permission(agent.session), model: snapshot.member.model,
+        permission, ...nativeSelection,
         allowSubagents: false,
-        ...(snapshot.member.effort === undefined ? {} : { effort: snapshot.member.effort }),
         ...(binding === undefined ? {} : { binding }),
         ...(continuation === undefined ? {} : { continuation }),
         ...(federatedMcp === undefined ? {} : { federatedMcp }),
         customSystemPrompt,
-        prompt, currentMessages: messages, images: await this.collectImages(messages, signal),
+        prompt, currentMessages: modelMessages, images: await this.collectImages(messages, signal),
         onBinding: early => {
           bindingWrite = bindingWrite.then(async () => { await this.state.bind(agent.session, harness, early) })
           // The final await propagates failure; handle rejection while native work is still running.
           void bindingWrite.catch((error: unknown) => { this.ctx.logger.warn('federated-harness: member binding write failed: %s', String(error)) })
         },
-        signal, interaction: this.interaction(agent), emit, steering: () => {},
+        signal, interaction: this.interaction(agent, undefined, snapshot.member.permissionMode !== undefined && permission.approval === 'never'), emit, steering: () => {},
       })
       await bindingWrite
       await this.state.bind(agent.session, harness, result.binding)
@@ -1614,7 +1651,7 @@ export class FederatedHarnessRuntime extends Service {
   private federatedToolIds(): string[] {
     return [
       CONTEXT_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, NOTES_APPEND_TOOL, OPEN_FILE_TOOL, GOAL_UPDATE_TOOL,
-      SKILL_READ_TOOL, JOB_RUN_TOOL, JOB_OUTPUT_TOOL, JOB_KILL_TOOL,
+      SKILL_READ_TOOL, JOB_RUN_TOOL, JOB_OUTPUT_TOOL, JOB_KILL_TOOL, SESSION_QUERY_TOOL,
     ]
   }
 
@@ -1677,14 +1714,15 @@ export class FederatedHarnessRuntime extends Service {
     // same scope, so a global-only listing would offer the model tools its
     // agent cannot run.
     const catalog = dshToolCatalog(this.ctx as unknown as ServiceLookup, agent)
-    const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
+    const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
     const enabled = new Set(catalog.filter(tool => tool.name === 'present' || memberTools.includes(tool.name) || shared[tool.name] === true).map(tool => tool.name))
     const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
     if (bridgedPlanExit) enabled.add('exit_plan_mode')
     const entries = catalog
-      .filter(tool => enabled.has(tool.name))
+      .filter(tool => enabled.has(tool.name) && !(agent.session.header.parentSession !== undefined && TEMPLATE_TOOLS.some(name => name === tool.name)))
       .map(tool => ({
         name: `dsh_tool_${tool.name}`,
+        ...sharedToolTitle(tool.name),
         description: tool.description === '' ? `DSH tool: ${tool.name}` : tool.description,
         inputSchema: tool.parameters,
         dshTool: tool.name,
@@ -1809,8 +1847,8 @@ export class FederatedHarnessRuntime extends Service {
       // and a session that left plan mode no longer accepts it.
       const planExitBridge = request.tool === 'exit_plan_mode'
         && (await this.state.read(turn.agent.session)).selected.mode === 'plan'
-      const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
-      if (request.tool !== 'present' && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
+      const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
+      if (request.tool !== 'present' && request.tool !== SESSION_QUERY_TOOL && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
       const controller = new AbortController()
@@ -1821,6 +1859,9 @@ export class FederatedHarnessRuntime extends Service {
         signal: turn.signal ?? controller.signal,
         callId: `dsh-shared-${request.id}`,
       })
+      // Record before answering: the harness reports the call only after it
+      // reads this response, and the projector then attaches the metadata.
+      if (outcome.ok && outcome.meta !== undefined) this.sharedResultMeta.record(sessionKey, request.tool, outcome.text, outcome.meta)
       await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: outcome.text }, null, 2)}\n`, 'utf8')
     } catch (error: unknown) {
       // The registry wraps a drained batch in `ToolBatchExecutionError`, whose
@@ -1932,6 +1973,11 @@ export class FederatedHarnessRuntime extends Service {
     return typeof webServer?.port === 'number' ? `http://127.0.0.1:${String(webServer.port)}` : undefined
   }
 
+  /** Project a stored draft for an external Harness. */
+  private modelInput(message: UserMessage): UserMessage {
+    return modelReferenceMessage(message, this.config.lightweightSessionReferences !== false)
+  }
+
   /** Replace an external history before native pressure policy runs; never opens a model step. */
   private async prepareNativeHandoff(
     payload: PreStepPayload,
@@ -1951,7 +1997,7 @@ export class FederatedHarnessRuntime extends Service {
       await this.nativeCompaction.handoff(payload.agent, limits, async () => {
         const handoff = await this.prepareHandoff({
           agent: payload.agent, turn: payload.turn, firstStep: payload.step,
-          parentSignal: payload.signal, state, target: 'dsh', currentMessages: messages,
+          parentSignal: payload.signal, state, target: 'dsh', currentMessages: messages.map(message => this.modelInput(message)),
           limits, requestedMode: this.resolveHandoffMode(),
           directory: this.state.handoffDirectoryFor(cwd, payload.agent.session.id),
           workspaceCwd: cwd, emitFrame: () => {}, nextRevision: () => 0,
@@ -2077,6 +2123,7 @@ export class FederatedHarnessRuntime extends Service {
       state: input.state,
       target: input.target,
       currentMessages: input.currentMessages,
+      projectUser: message => this.modelInput(message),
       providers: this.list(),
       limits: input.limits,
       requestedMode: input.requestedMode,
@@ -2252,13 +2299,13 @@ export class FederatedHarnessRuntime extends Service {
           approve: async (ask) => {
             const approval = this.ctx.get('approval')
             if (approval === undefined) return false
-            const outcome = await approval.request({
+            const outcome = await approval.request(productApproval({
               agent: input.agent,
               toolName: ask.toolName,
               callId: ToolCallId(`${input.source.harness}:${ask.nativeCallId}`),
               ...(ask.reason === undefined ? {} : { reason: ask.reason }),
               signal: ask.signal,
-            })
+            }, ask.bridgeRead))
             return outcome === 'allowed-once'
           },
           ask: async () => ({ selected: [] }),
@@ -2337,7 +2384,7 @@ export class FederatedHarnessRuntime extends Service {
     const instruction = summarizeHandoffPrompt(input.limits.summaryBudgetTokens, 'the next assistant')
     // Newest-first excerpt cap: the DSH model has no native session to draw
     // on here, so the evidence rides the prompt — bounded, unlike v1.
-    const full = renderTranscript(input.agent.session)
+    const full = renderTranscript(input.agent.session, undefined, message => this.modelInput(message))
     const excerpt = full.length <= DSH_SUMMARY_EVIDENCE_CHARS
       ? full
       : `[... older conversation omitted ...]\n\n${full.slice(-DSH_SUMMARY_EVIDENCE_CHARS)}`

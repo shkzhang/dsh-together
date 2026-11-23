@@ -1,0 +1,7 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-18-shared-genui-tool-card.md
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-11-20-unresolved-search-citations.md
+2026-11-20-unresolved-search-citations.md: fb62eb65b196db56aae3113707ad5b8f034ae1bd
+2026-11-20-unresolved-search-citations.zh.md: 0b97cff3b42aa247f427f83035843e442acf23cf

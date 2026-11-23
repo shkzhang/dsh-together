@@ -1,14 +1,34 @@
 /** Persisted member templates and immutable per-child instructions. */
 import { z } from 'zod'
-import type { Session } from '@deepseek-ai/dsh-session'
 
 /** Official continuable backend used only by configured member launches. */
 export const TEAM_PROVIDER = 'federated-member'
 
 /** Tool ids added alongside, never in place of, the official tools. */
 export const MEMBER_TOOLS = ['list_team_members', 'spawn_team_member', 'get_team_member_output'] as const
+/** Interrupts a live instance even if its template has since been deleted. */
+export const INTERRUPT_MEMBER_TOOL = 'interrupt_team_member'
+
+/** Persistent template management is available even with an empty catalog. */
+export const TEMPLATE_TOOLS = ['get_team_member_template', 'manage_team_member_template'] as const
+
+/** @param hasMembers Whether any role can be launched. @returns Automatically bridged team tools. */
+export function sharedMemberTools(hasMembers: boolean): readonly string[] {
+  const always = [...TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL]
+  return hasMembers ? [...always, ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : always
+}
+
 /** Official control tools remain usable by either side of the bridge. */
 export const MEMBER_CONTROL_TOOLS = ['list_agents', 'send_message', 'wait_agent', 'interrupt_agent', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'] as const
+
+/** Permission modes selectable by the user for a new member. */
+export const teamPermissionModes = ['read-only', 'workspace-write', 'danger-full-access', 'auto-approve'] as const
+
+/** A member's explicitly selected launch permission. */
+export type TeamPermissionMode = typeof teamPermissionModes[number]
+
+/** Default launch capacity for templates saved without a limit. */
+export const DEFAULT_MEMBER_MAX_PARALLEL = 1
 
 /** Member templates are independent from the instances in the official roster. */
 export const teamMemberSchema = z.object({
@@ -20,6 +40,8 @@ export const teamMemberSchema = z.object({
   effort: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().min(1).max(200),
   instructions: z.string().max(16000),
+  permissionMode: z.enum(teamPermissionModes).optional(),
+  maxParallel: z.number().int().positive().optional(),
 }).strict().superRefine((member, ctx) => {
   if (member.harness === 'dsh' && member.provider === undefined) {
     ctx.addIssue({ code: 'custom', path: ['provider'], message: 'DSH members require a provider' })
@@ -56,11 +78,16 @@ export function resolveTeamMember(members: readonly TeamMemberConfig[], referenc
 /** Saved member catalog; recursion is denied unless explicitly enabled. */
 export type TeamSettings = z.infer<typeof settingsSchema>
 
+/** Optional per-launch context policy; omitted snapshots retain normal context. */
+export const teamContextModeSchema = z.enum(['default', 'task-only'])
+export type TeamContextMode = z.infer<typeof teamContextModeSchema>
+
 const snapshotSchema = z.object({
   schema: z.literal('dsh.team-member.v1'),
   member: teamMemberSchema,
   allowSubagents: z.boolean(),
   maxDepth: z.number().int().min(1),
+  contextMode: teamContextModeSchema.optional(),
 }).strict()
 
 /** Configuration captured before a child receives its first task. */
@@ -97,28 +124,6 @@ export function stripMemberSnapshot(text: string): string {
   if (!text.startsWith(SNAPSHOT_START)) return text
   const end = text.indexOf(SNAPSHOT_END, SNAPSHOT_START.length)
   return end < 0 ? text : text.slice(end + SNAPSHOT_END.length).trimStart()
-}
-
-/** @param session Candidate child. @returns Whether its official descriptor names this backend. */
-export function isFederatedMember(session: Session): boolean {
-  const events: readonly { type: string; data: unknown }[] = session.snapshotEvents()
-  const descriptor = events.findLast(event => event.type === 'subagent/descriptor')
-  return descriptor !== undefined && z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(descriptor.data).success
-}
-
-/** @param session Child log. @returns Its own first-task snapshot, excluding inherited parent history. */
-export function loggedMemberSnapshot(session: Session): TeamMemberSnapshot | undefined {
-  const events = session.snapshotEvents()
-  const descriptor = events.findLastIndex(event => String(event.type) === 'subagent/descriptor')
-  if (descriptor < 0 || !isFederatedMember(session)) return undefined
-  for (const event of events.slice(descriptor + 1)) {
-    if (event.type !== 'user/message' || event.data.source.kind !== 'user') continue
-    const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-    const snapshot = memberSnapshotFromTask(text)
-    if (snapshot === undefined) throw new Error('federated-harness: member launch snapshot is missing')
-    return snapshot
-  }
-  return undefined
 }
 
 /** @param name Addressable instance name. @param snapshot Captured role. @returns Child-only appended instructions. */

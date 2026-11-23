@@ -392,10 +392,11 @@ describe('Claude background notices', () => {
     }])
   })
 
-  it('records task levels, progress and terminal states even when their bookends arrive out of order', () => {
+  it('counts task telemetry without projecting any of it into the conversation', () => {
     const mapper = new ClaudeMessageMapper()
     const frames = [
       { subtype: 'background_tasks_changed', tasks: [] },
+      { subtype: 'session_state_changed', state: 'running' },
       { subtype: 'task_notification', task_id: 'monitor-1', status: 'stopped', summary: 'Monitor expired' },
       { subtype: 'task_started', task_id: 'monitor-1', description: 'Monitor training' },
       { subtype: 'task_progress', task_id: 'monitor-1', description: 'epoch 12' },
@@ -404,10 +405,9 @@ describe('Claude background notices', () => {
     ]
     for (const [index, frame] of frames.entries()) {
       const message = { type: 'system', session_id: 'native', uuid: `task-frame-${index}`, ...frame }
-      expect(mapper.accept(message as never)).toEqual([expect.objectContaining({
-        type: 'native-notice', text: JSON.stringify(message), modelInput: false,
-      })])
+      expect(mapper.accept(message as never)).toEqual([])
     }
+    expect(mapper.cursor).toBe(frames.length)
   })
 
   it('does not mistake a tool output or an ordinary prompt for a new native input', () => {

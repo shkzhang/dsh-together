@@ -1,3 +1,4 @@
+import { bridgeReadRule } from '../readonly-approval.ts'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -844,6 +845,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     const allowed = await Promise.race([
       turn.request.interaction.approve({
         nativeCallId: request.toolCallId ?? request.requestId,
+        ...(turn.request.federatedMcp && bridgeReadRule('dsh_federated', request.toolName)),
         toolName: request.toolName,
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         arguments: request.input,

@@ -138,6 +138,7 @@ describe('settings on external turns', () => {
         const directory = args[index + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
         expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_present'])
+        expect(manifest.tools[0].title).toBe('交付文件')
 
         const call = async (id: string, tool: string) => {
           const requests = join(directory, 'dsh-tool-requests')
@@ -178,9 +179,25 @@ describe('settings on external turns', () => {
     expect(fixture.tools.execute).not.toHaveBeenCalled()
   })
 
+  it('offers template management before the first template exists', async () => {
+    const fixture = await mount()
+    fixture.tools.available = ['get_team_member_template', 'manage_team_member_template', 'spawn_team_member']
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const args = request.federatedMcp!.args
+        const directory = args[args.indexOf('--handoff') + 1]!
+        const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_get_team_member_template', 'dsh_tool_manage_team_member_template'])
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
+  })
+
   it('automatically bridges configured-member and official control tools with the owning turn signal', async () => {
     const fixture = await mount()
-    fixture.tools.available = ['list_team_members', 'spawn_team_member', 'get_team_member_output', 'send_message', 'list_agents', 'bash']
+    fixture.tools.available = ['list_team_members', 'spawn_team_member', 'get_team_member_output', 'interrupt_team_member', 'send_message', 'list_agents', 'bash']
     writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [{ id: 'reviewer', name: 'Reviewer', harness: 'dsh', provider: 'fixture', model: 'deepseek-v4.1-flash', description: 'Offline fixture', instructions: '' }], allowSubagents: false } }, fixture.settingsPath)
     fixture.ctx.federatedHarness.register({
       info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
@@ -189,20 +206,55 @@ describe('settings on external turns', () => {
         const directory = args[args.indexOf('--handoff') + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
         expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual([
-          'dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_send_message', 'dsh_tool_list_agents',
+          'dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_interrupt_team_member', 'dsh_tool_send_message', 'dsh_tool_list_agents',
         ])
         const requests = join(directory, 'dsh-tool-requests')
         await mkdir(requests, { recursive: true })
-        await writeFile(join(requests, 'members.request.json'), JSON.stringify({ id: 'members', tool: 'list_team_members', arguments: {} }))
+        await writeFile(join(requests, 'interrupt.request.json'), JSON.stringify({ id: 'interrupt', tool: 'interrupt_team_member', arguments: { id: 'member-1' } }))
         await vi.waitFor(async () => {
-          expect(JSON.parse(await readFile(join(requests, 'members.response.json'), 'utf8'))).toMatchObject({ ok: true })
+          expect(JSON.parse(await readFile(join(requests, 'interrupt.response.json'), 'utf8'))).toMatchObject({ ok: true })
         }, { timeout: 5000 })
         expect(fixture.tools.execute).toHaveBeenCalledWith({
-          calls: [{ id: 'dsh-shared-members', name: 'list_team_members', arguments: {} }], agent: fixture.agent, signal: request.signal,
+          calls: [{ id: 'dsh-shared-interrupt', name: 'interrupt_team_member', arguments: { id: 'member-1' } }], agent: fixture.agent, signal: request.signal,
         })
         return complete(request)
       },
     })
     await run(fixture, 'codex')
+  })
+
+  it('records a shared artifact call as a native artifact call carrying the tool metadata', async () => {
+    const fixture = await mount()
+    fixture.tools.available = ['artifact']
+    const note = 'Created "Plan" as art-abcd1234 (v1, 90 bytes). Put this marker on its own line in your answer, where it belongs:\n\n```dsh-ui\n{"artifact":"art-abcd1234"}\n```'
+    const artifactMeta = { kind: 'artifact', action: 'create', id: 'art-abcd1234', version: 1, title: 'Plan', session: 'settings-runtime' }
+    fixture.tools.execute.mockImplementation(async ({ calls }: Batch) => ({
+      results: calls.map(call => ({ callId: call.id, result: { content: [{ type: 'text', text: note }], meta: artifactMeta } })),
+    }))
+    writeRemoteBridgeSettings({ dshRemoteMode: 'native', sharedTools: { artifact: true } }, fixture.settingsPath)
+    const name = 'mcp__dsh-federated__dsh_tool_artifact'
+    const args = { action: 'create', title: 'Plan', source: '<box><text>Plan</text></box>' }
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'claude', name: 'Fixture Claude', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const handoff = request.federatedMcp!.args
+        const directory = handoff[handoff.indexOf('--handoff') + 1]!
+        const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_artifact'])
+        request.emit({ type: 'tool-started', id: 'toolu_1', name, arguments: args })
+        const requests = join(directory, 'dsh-tool-requests')
+        await mkdir(requests, { recursive: true })
+        await writeFile(join(requests, 'plan.request.json'), JSON.stringify({ id: 'plan', tool: 'artifact', arguments: args }))
+        let answer: { ok: boolean; text: string } | undefined
+        await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, 'plan.response.json'), 'utf8')) }, { timeout: 5000 })
+        expect(answer).toEqual({ ok: true, text: note })
+        request.emit({ type: 'tool-completed', id: 'toolu_1', output: JSON.stringify([{ type: 'text', text: answer!.text }]), isError: false })
+        return complete(request)
+      },
+    })
+    await run(fixture, 'claude')
+    const events = fixture.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'tool/call').map(event => event.data.name)).toEqual(['artifact'])
+    expect(events.find(event => event.type === 'tool/result')?.data.meta).toMatchObject({ ...artifactMeta, federatedToolName: name })
   })
 })

@@ -4,7 +4,13 @@ import type { HarnessEvent, HarnessTurnResult } from './contracts.ts'
 
 /** Native request additions preserved with the ordinary assistant replay state. */
 export interface MemberTurnResult extends HarnessTurnResult {
-  readonly request: { readonly prompt: string; readonly systemPrompt: string; readonly sharedTools: unknown }
+  readonly request: {
+    readonly model: string
+    readonly effort?: string
+    readonly prompt: string
+    readonly systemPrompt: string
+    readonly sharedTools: unknown
+  }
 }
 
 /** Member-only adapter; native tools are recorded, never executed a second time by DSH. */

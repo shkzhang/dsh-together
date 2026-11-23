@@ -1,5 +1,6 @@
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { isHandoffMessage } from './providers/claude-task-events.ts'
 import type {
   ExternalHarnessId,
   FederatedSessionState,
@@ -41,7 +42,7 @@ export function createHandoffDocument(input: {
   if (cwd === undefined) {
     throw new Error('federated-harness: a handoff document requires a Session workspace')
   }
-  const history = input.session.deriveMessages().slice(-input.maxHistoryMessages)
+  const history = input.session.deriveMessages().filter(isHandoffMessage).slice(-input.maxHistoryMessages)
   return {
     schema: 'dsh.handoff.v1',
     generatedAt: new Date().toISOString(),

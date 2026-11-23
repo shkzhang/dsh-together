@@ -174,12 +174,14 @@ export async function materializeNotesSkill(skillPath: string): Promise<'written
 /** Managed workflow for configured cross-Harness members. */
 export const TEAM_SKILL_MARKDOWN = `---
 name: dsh-team-members
-description: Use configured DSH team members for explicitly authorized delegation, parallel work, follow-up, and result verification across Harnesses. Distinguish role templates from live instances; do not spawn for trivial work or without delegation authorization.
+description: Use configured DSH team members for explicitly authorized delegation, parallel work, follow-up, and result verification across Harnesses. Manage saved role templates only on explicit user request.
 ---
 
 ${SKILL_MANAGED_MARKER}
 
 # DSH team members
+
+Only call get_team_member_template or manage_team_member_template when the user explicitly requests team member template management. Delegation and missing roles are not permission. Use an exact id; read the revision before editing or deleting. Changes affect future launches, not existing agents.
 
 ## Choose and assign
 
@@ -187,9 +189,11 @@ Keep the immediate blocking task local. Delegate only a bounded independent task
 
 Write a self-contained task with objective, required context, owned files, excluded files, checks and expected deliverables. Tell writers they share the workspace and must preserve others' changes. Read-only tasks must say so. Do not overlap write scopes. A spawned task must not merely repeat your own work.
 
+For blind review or explicit context isolation, use spawn_team_member with contextMode: "task-only" and put all anonymized materials and the rubric directly in task. Choose a configured native DSH model. Codex, Claude and ZCode cannot run in this mode; do not retry without isolation. The child has no tools, workspace access through tools or approval; read its answer with get_team_member_output and send any follow-up as explicit text.
+
 ## Track and reuse
 
-Keep the returned id for get_team_member_output and target for send_message/interrupt_agent. list_agents shows the live roster; inactive means no turn is executing, not task success. Reuse an existing member for related follow-ups. Use the DSH-provided tools when available; bridge names have a dsh_tool_ prefix. Do not confuse them with a native Harness's unrelated team.
+Keep the returned id for get_team_member_output and interrupt_team_member, and target for send_message. Interruption stops the current turn without deleting the session or queued messages. Each template limits new launches in the same team (default 1); wait for capacity instead of launching through a different route. list_agents shows the live roster; inactive means no turn is executing, not task success. Reuse an existing member for related follow-ups. Use the DSH-provided tools when available; bridge names have a dsh_tool_ prefix. Do not confuse them with a native Harness's unrelated team.
 
 While members work, do other non-overlapping work. wait_agent waits for a change; it does not start idle members or prove completion. After a completion notice or wait, read the member's bounded output and lastOutcome; follow cursor/hasMore as needed. Inspect changed files and run relevant checks before integrating or marking work complete. Report failed, cancelled and partial results honestly.
 

@@ -46,3 +46,16 @@ export function historicalMcpResultText(text: string): string {
     ? mcpResultText(value)
     : text
 }
+
+/** Extract a successful GenUI receipt from plain text or a provider's serialized MCP content. */
+export function genuiReceipt(output: string): string | undefined {
+  let text = output.trim()
+  if (text.startsWith('{') || text.startsWith('[') && !text.startsWith('[genui-render]')) {
+    let decoded: unknown
+    try { decoded = JSON.parse(text) } catch (error) { return undefined /* not an MCP envelope */ }
+    const envelope = record(decoded)
+    if (envelope?.isError === true) return undefined
+    text = mcpResultText(Array.isArray(decoded) ? { content: decoded } : decoded).trim()
+  }
+  return /^\[genui-render\]\r?\nstatus=rendered(?:\r?\n|$)/u.test(text) ? text : undefined
+}

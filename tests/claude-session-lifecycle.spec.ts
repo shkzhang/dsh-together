@@ -1,5 +1,6 @@
+import { JobId, type JobOutcome, type JobSpec } from '@deepseek-ai/dsh-jobs'
 import { Context } from '@deepseek-ai/cordis'
-import type { Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { Options, SDKMessage, SDKUserMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sessionFormatCatalog as catalog } from '@deepseek-ai/dsh-session-format-catalog'
 import type { HarnessEvent, HarnessTurnRequest } from '../src/contracts.ts'
@@ -12,6 +13,7 @@ class Pipe<T> implements AsyncIterable<T> {
   private values: T[] = []
   private readers: ((value: IteratorResult<T>) => void)[] = []
   private ended = false
+  reads = 0
   push(value: T): void {
     if (this.ended) throw new Error('pipe closed')
     const reader = this.readers.shift()
@@ -23,6 +25,7 @@ class Pipe<T> implements AsyncIterable<T> {
     for (const reader of this.readers.splice(0)) reader({ value: undefined, done: true })
   }
   next(): Promise<IteratorResult<T>> {
+    this.reads += 1
     const value = this.values.shift()
     if (value !== undefined) return Promise.resolve({ value, done: false })
     if (this.ended) return Promise.resolve({ value: undefined, done: true })
@@ -36,8 +39,14 @@ interface QueryRequest {
   readonly options: Options
 }
 
-const sdk = vi.hoisted(() => ({ create: undefined as ((request: QueryRequest) => object) | undefined }))
-vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: (request: QueryRequest) => sdk.create!(request) }))
+const sdk = vi.hoisted(() => ({
+  create: undefined as ((request: QueryRequest) => object) | undefined,
+  history: vi.fn<(sessionId: string, agentId: string, options: { offset: number; limit: number }) => Promise<SessionMessage[]>>(),
+}))
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: (request: QueryRequest) => sdk.create!(request),
+  getSubagentMessages: sdk.history,
+}))
 
 const providers: ClaudeManagedProvider[] = []
 afterEach(async () => {
@@ -48,11 +57,26 @@ function fixture() {
   const ctx = new Context()
   const session = testSession('/tmp', 'claude-lifecycle')
   const followups = new Pipe<Parameters<HarnessTurnRequest['agent']['followup']>[0]>()
+  const followup = vi.fn((message: Parameters<HarnessTurnRequest['agent']['followup']>[0]) => { followups.push(message) })
+  const progress = new Pipe<string>()
+  const outcomes = new Pipe<JobOutcome>()
+  ctx.provide('jobs', { start: (spec: JobSpec) => {
+    const id = JobId('claude-1')
+    const job = spec.run({ id, append: () => {}, updateProgress: line => { progress.push(line) } })
+    void job.done.then(outcome => { outcomes.push(outcome) })
+    return id
+  } })
+  const children = new Map<string, ReturnType<typeof testSession>>()
+  ctx.provide('agents', { create: async ({ sessionId }: { sessionId: string }) => {
+    const child = testSession('/tmp', sessionId)
+    children.set(sessionId, child)
+    return { agent: testAgent(ctx, child) }
+  } })
   const removed: string[] = []
   const base = testAgent(ctx, session)
   const agent = {
     ...base,
-    followup: (message: Parameters<typeof base.followup>[0]) => { followups.push(message) },
+    followup,
     inbox: { ...base.inbox, remove: (id: Parameters<typeof base.inbox.remove>[0]) => { removed.push(String(id)); return true } },
   }
   const calls = new Pipe<{
@@ -87,7 +111,7 @@ function fixture() {
     interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
     emit: () => {}, steering: () => {}, ...overrides,
   })
-  return { provider, session, turn, calls, followups, removed, queryCount: () => queryCount }
+  return { provider, children, session, turn, calls, followups, followup, progress, outcomes, removed, queryCount: () => queryCount }
 }
 
 function result(text = 'done'): SDKMessage {
@@ -108,6 +132,94 @@ async function value<T>(pipe: Pipe<T>): Promise<T> {
 }
 
 describe('Claude native session lifecycle', () => {
+  it('keeps an async child running after the parent result and records its later tool activity', async () => {
+    const f = fixture()
+    const records: SessionMessage[] = []
+    sdk.history.mockImplementation(async (_sessionId, _agentId, { offset, limit }) => records.slice(offset, offset + limit))
+    const events: HarnessEvent[] = []
+    const running = f.provider.runTurn(f.turn({ emit: event => { events.push(event) } }))
+    const q = await value(f.calls)
+    const base = { session_id: 'native-session' }
+    const toolId = 'parent-async-agent'
+    const task = { ...base, type: 'system' as const, task_id: 'task-1', run_id: '2' }
+    q.output.push({ ...base, uuid: 'call', type: 'assistant', parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id: toolId, name: 'Agent', input: { prompt: 'Read the source', run_in_background: true } }] },
+    } as SDKMessage)
+    q.output.push({ ...task, uuid: 'started', subtype: 'task_started', tool_use_id: toolId,
+      description: 'Read the source', task_type: 'local_agent', is_backgrounded: true })
+    const launch = { isAsync: true, status: 'async_launched', agentId: 'agent-1' }
+    q.output.push({ ...base, uuid: 'receipt', type: 'user', parent_tool_use_id: null, tool_use_result: launch,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'Started' }] } })
+    q.output.push(result('Parent is done.'))
+    await running
+    const child = [...f.children.values()][0]!
+    expect(f.provider.isProjectedSubagentRunning(child.id)).toBe(true)
+    expect(child.snapshotEvents().map(event => event.type)).not.toContain('step/end')
+    expect(events).toContainEqual(expect.objectContaining({ type: 'tool-completed', id: toolId, output: expect.stringContaining('async_launched') }))
+
+    const childRecord = { ...base, parent_agent_id: null, parent_tool_use_id: toolId }
+    records.push({ ...childRecord, uuid: 'other-call', parent_tool_use_id: 'another-agent', type: 'assistant',
+      message: { content: [{ type: 'text', text: 'Unrelated child' }] } })
+    records.push({ ...childRecord, uuid: 'read-call', type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/tmp/source.ts' } }] } })
+    records.push({ ...childRecord, uuid: 'read-result', type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'read', content: 'source' }] } })
+    await vi.waitFor(() => expect(child.snapshotEvents().some(event => event.type === 'tool/result')).toBe(true), { timeout: 2500 })
+    expect(sdk.history).toHaveBeenCalledWith('native-session', 'agent-1', expect.objectContaining({ dir: '/tmp' }))
+    expect(f.provider.isProjectedSubagentRunning(child.id)).toBe(true)
+    q.output.push({ ...task, uuid: 'late', run_id: '1', subtype: 'task_notification',
+      output_file: '/tmp/unread', summary: 'Old run stopped', status: 'stopped' })
+    records.push({ ...childRecord, uuid: 'answer', type: 'assistant',
+      message: { content: [{ type: 'text', text: 'Read completed.' }] } })
+    const done = { ...task, uuid: 'done', subtype: 'task_notification' as const,
+      output_file: '/tmp/unread', summary: 'Completed', status: 'completed' as const }
+    q.output.push(done)
+    q.output.push({ ...done, uuid: 'duplicate' })
+    await vi.waitFor(() => expect(child.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } }))
+    const rows = child.snapshotEvents()
+    expect(rows.filter(event => event.type === 'step/end')).toHaveLength(1)
+    expect(rows.filter(event => event.type === 'tool/call')).toHaveLength(1)
+    expect(JSON.stringify(rows)).toContain('Read completed.')
+    expect(JSON.stringify(rows)).not.toMatch(/Unrelated child|async_launched/)
+    expect(f.provider.isProjectedSubagentRunning(child.id)).toBe(false)
+    const restore = catalog.createRestore(catalog.encodeCurrentHeader(child.header, 0), { recovery: 'strict', validation: 'current' })
+    for (const row of rows) restore.decodeRow(row)
+    expect(restore.finish().events).toHaveLength(rows.length)
+    expect(events.some(event => event.type === 'sidechain' || event.type === 'native-notice')).toBe(false)
+    expect(f.followup).not.toHaveBeenCalled()
+  })
+
+  it.each(['failed-before-receipt', 'connection-closed'] as const)(
+    'records the async child outcome instead of using its launch receipt (%s)',
+    async outcome => {
+      const f = fixture()
+      sdk.history.mockResolvedValue([])
+      const running = f.provider.runTurn(f.turn())
+      const q = await value(f.calls)
+      q.output.push({ type: 'assistant', uuid: 'parent-call', session_id: 'native-session', parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { prompt: 'Inspect' } }] },
+      } as SDKMessage)
+      if (outcome === 'failed-before-receipt') {
+        q.output.push({ type: 'system', subtype: 'task_notification', uuid: 'early-outcome', session_id: 'native-session',
+          task_id: 'task-a', run_id: '1', tool_use_id: 'agent-call', status: 'failed', output_file: '', summary: 'Native failure' })
+      }
+      q.output.push({ type: 'user', uuid: 'receipt', session_id: 'native-session', parent_tool_use_id: null,
+        tool_use_result: { isAsync: true, status: 'async_launched', agentId: 'agent-x' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'agent-call', content: 'Started' }] } })
+      q.output.push(result())
+      await running
+      const child = [...f.children.values()][0]!
+      if (outcome === 'connection-closed') {
+        expect(f.provider.isProjectedSubagentRunning(child.id)).toBe(true)
+        await f.provider.closeSession(f.session.id)
+      }
+      const reason = outcome === 'connection-closed' ? { kind: 'aborted' } : { kind: 'error', error: { message: 'Native failure' } }
+      await vi.waitFor(() => expect(child.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason } }))
+      expect(child.snapshotEvents().filter(event => event.type === 'assistant/message')).toHaveLength(0)
+      expect(f.provider.isProjectedSubagentRunning(child.id)).toBe(false)
+    },
+  )
+
   it('denies native delegation for configured members even under bypass permissions', async () => {
     const f = fixture()
     const running = f.provider.runTurn(f.turn({
@@ -129,14 +241,7 @@ describe('Claude native session lifecycle', () => {
     async order => {
       const f = fixture()
       f.session.append('turn/start', { turn: 1 })
-      let sawChild!: () => void
-      const childSeen = new Promise<void>(resolve => { sawChild = resolve })
-      const sidechain = {
-        opened: vi.fn(),
-        settled: vi.fn(),
-        frame: vi.fn(() => { sawChild() }),
-      }
-      const projector = new DshTurnProjector(f.session, 1, 1, 'claude', 'deepseek-v4.1-flash', { sidechain })
+      const projector = new DshTurnProjector(f.session, 1, 1, 'claude', 'deepseek-v4.1-flash', {})
       projector.begin([])
       const events: HarnessEvent[] = []
       let sawParent!: () => void
@@ -162,11 +267,11 @@ describe('Claude native session lifecycle', () => {
       const childFrame = { type: 'assistant', uuid: 'child-call', session_id: 'native-session', parent_tool_use_id: 'parent-agent',
         message: { content: [{ type: 'tool_use', id: 'child-read', name: 'Read', input: { file_path: '/tmp/source.ts' } }] },
       } as SDKMessage
-      if (order === 'frame-first') { q.output.push(childFrame); await childSeen }
+      if (order === 'frame-first') { q.output.push(childFrame); await vi.waitFor(() => expect([...f.children.values()][0]?.snapshotEvents().some(event => event.type === 'tool/call')).toBe(true)) }
       await expect(canUseTool('Read', { file_path: '/tmp/source.ts' }, {
         toolUseID: 'child-read', agentID: 'child-agent', requestId: 'child-permission', signal: new AbortController().signal,
       })).resolves.toMatchObject({ behavior: 'allow', toolUseID: 'child-read' })
-      if (order === 'permission-first') { q.output.push(childFrame); await childSeen }
+      if (order === 'permission-first') { q.output.push(childFrame); await vi.waitFor(() => expect([...f.children.values()][0]?.snapshotEvents().some(event => event.type === 'tool/call')).toBe(true)) }
       q.output.push({ type: 'user', uuid: 'child-result', session_id: 'native-session', parent_tool_use_id: 'parent-agent',
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'child-read', content: 'source contents' }] },
       })
@@ -180,10 +285,12 @@ describe('Claude native session lifecycle', () => {
       await running
 
       expect(approve.mock.calls.map(([input]) => input.nativeCallId)).toEqual(['parent-agent', 'child-read'])
-      expect(sidechain.frame).toHaveBeenCalledWith({
-        type: 'sidechain', parent: 'parent-agent',
-        frame: { kind: 'tool-result', id: 'child-read', output: 'source contents', isError: false },
-      })
+      expect(events.some(event => event.type === 'sidechain')).toBe(false)
+      await vi.waitFor(() => expect([...f.children.values()][0]?.snapshotEvents()).toContainEqual(expect.objectContaining({
+        type: 'tool/result', data: expect.objectContaining({ message: expect.objectContaining({
+          toolCallId: 'federated-side:child-read', content: [{ type: 'text', text: 'source contents' }],
+        }) }),
+      })))
       expect(projector.progress().openCalls).toBe(0)
       expect(events.filter(event => event.type === 'tool-started').map(event => event.id))
         .toEqual(['parent-agent', 'parent-agent'])
@@ -413,20 +520,15 @@ describe('Claude native session lifecycle', () => {
     await value(q.prompts)
     q.output.push(result())
     const answer = await first
-    q.output.push(state('running'))
-    await value(f.followups)
     if (!(q.request.prompt instanceof ClaudeTurnInput)) throw new Error('expected the managed prompt input')
     const writes = vi.spyOn(q.request.prompt, 'push')
-    let observeBarrier!: () => void
-    const barrier = new Promise<void>(resolve => { observeBarrier = resolve })
-    const second = f.provider.runTurn(f.turn({ binding: answer.binding, prompt: 'after background', emit: event => {
-      if (event.type === 'native-notice' && event.id === 'after-idle') observeBarrier()
-    } })).catch((error: unknown) => error)
+    const reads = q.output.reads
+    q.output.push(state('running'))
+    await vi.waitFor(() => expect(q.output.reads).toBe(reads + 1))
+    const second = f.provider.runTurn(f.turn({ binding: answer.binding, prompt: 'after background' }))
     const prompt = value(q.prompts)
     q.output.push(state('idle'))
-    q.output.push({ type: 'system', subtype: 'task_progress', task_id: 'monitor-1', description: 'after idle',
-      uuid: 'after-idle', session_id: 'native-session' } as SDKMessage)
-    await barrier
+    await vi.waitFor(() => expect(q.output.reads).toBe(reads + 2))
     expect(writes).not.toHaveBeenCalled()
     q.output.push(result('background complete'))
     expect((await prompt).message.content).toEqual([{ type: 'text', text: 'after background' }])
@@ -435,23 +537,27 @@ describe('Claude native session lifecycle', () => {
     expect(f.queryCount()).toBe(1)
   })
 
-  it('records a task-only background wake without resending the notification or waiting for a result', async () => {
+  it('updates and ends a DSH job from idle task telemetry without opening a turn', async () => {
     const f = fixture()
-    const first = f.provider.runTurn(f.turn())
+    const events: HarnessEvent[] = []
+    const first = f.provider.runTurn(f.turn({ emit: event => events.push(event) }))
     const q = await value(f.calls)
     await value(q.prompts)
     q.output.push(result())
-    const answer = await first
-    q.output.push({ type: 'system', subtype: 'task_notification', task_id: 'monitor-1', status: 'stopped',
-      summary: 'Monitor stopped', output_file: '', uuid: 'task-stopped', session_id: 'native-session' })
-    const wake = await value(f.followups)
-    if (wake.source.kind !== 'federated-background') throw new Error('wrong wake')
-    const events: HarnessEvent[] = []
-    await f.provider.runTurn(f.turn({ binding: answer.binding, continuation: wake.source.continuation, emit: event => events.push(event) }))
-    expect(events).toContainEqual(expect.objectContaining({ type: 'native-notice', summary: 'Monitor stopped' }))
+    await first
+    const eventCount = events.length
+    const base = { type: 'system', task_id: 'monitor-1', run_id: 'run-1', session_id: 'native-session' } as const
+    q.output.push({ ...base, subtype: 'task_started', description: 'Training', uuid: 'task-started' })
+    q.output.push({ ...base, subtype: 'task_progress', description: 'Training', summary: 'epoch 12',
+      usage: { total_tokens: 10, tool_uses: 1, duration_ms: 500 }, uuid: 'task-progress' })
+    await expect(value(f.progress)).resolves.toBe('epoch 12')
+    q.output.push({ ...base, subtype: 'task_updated', patch: { status: 'killed' }, uuid: 'task-patch' })
+    q.output.push({ ...base, subtype: 'task_notification', status: 'stopped',
+      summary: 'Monitor stopped', output_file: '', uuid: 'task-stopped' })
+    await expect(value(f.outcomes)).resolves.toEqual({ status: 'killed', detail: 'Monitor stopped' })
+    expect(f.followup).not.toHaveBeenCalled()
+    expect(events).toHaveLength(eventCount)
     expect(q.inputEnded()).toBe(false)
-    await f.provider.dispose()
-    expect((await q.prompts.next()).done).toBe(true)
   })
 
   it('cancels an active turn and reaches SDK/input quiescence before rejecting it', async () => {

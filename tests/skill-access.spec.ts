@@ -117,6 +117,25 @@ describe('managedSkillMarkdown', () => {
   })
 })
 
+describe('skill resource directory', () => {
+  const routed = { ...GENUI, content: '# GenUI\n\nSee [compare](references/compare.md).\n', resourceBase: { kind: 'directory', path: '/opt/genui' } }
+
+  it('names the directory relative links resolve against, in both the read and the copied file', async () => {
+    const hint = '> Relative paths in this skill resolve against `/opt/genui`.'
+    const read = await readDshSkill(lookupWith(routed as typeof GENUI), 'genui')
+    expect(read.text.startsWith(hint)).toBe(true)
+    expect(read.text).toContain('See [compare](references/compare.md).')
+    const markdown = managedSkillMarkdown(routed)
+    expect(markdown).toContain(`---\n\n${hint}`)
+    expect(markdown.indexOf(hint)).toBeGreaterThan(markdown.indexOf('<!-- managed-by: dsh-federated-harness -->'))
+  })
+
+  it('leaves a skill without a resource directory unchanged', async () => {
+    expect((await readDshSkill(lookupWith(GENUI), 'genui')).text).toBe(GENUI.content)
+    expect(managedSkillMarkdown(GENUI)).not.toContain('Relative paths in this skill')
+  })
+})
+
 describe('materializeDshSkill', () => {
   it('writes the skill under the home and refreshes managed updates', async () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-federated-skillmat-'))

@@ -188,6 +188,8 @@ describe('mid-turn steering', () => {
     const ctx = await mount()
     const registered = deferred<void>()
     const delivered = deferred<string>()
+    const uri = `dsh-session:${Buffer.from(JSON.stringify('referenced-session')).toString('base64url')}`
+    const draft = `also check @[notes](${uri}) and @"/fixture/docs folder/report.md"`
     ctx.federatedHarness.register(provider(async (request) => {
       request.emit({
         type: 'assistant',
@@ -197,7 +199,11 @@ describe('mid-turn steering', () => {
       })
       request.steering(async (message) => { delivered.resolve(message.text) })
       registered.resolve()
-      expect(await delivered.promise).toBe('also update the docs')
+      const modelText = await delivered.promise
+      expect(modelText).toContain('also check @referenced-session and @"/fixture/docs folder/report.md"')
+      expect(modelText).toContain('dsh_session_query')
+      expect(modelText).toContain('File references use @path')
+      expect(modelText).not.toContain(uri)
       request.emit({
         type: 'assistant',
         id: 'after-steer',
@@ -216,7 +222,7 @@ describe('mid-turn steering', () => {
     session.append('turn/start', { turn: 1 })
     const running = runStep(ctx, agent, input('start the refactor'))
     await registered.promise
-    steer(input('also update the docs'))
+    steer(input(draft))
 
     await expect(running).resolves.toEqual({ kind: 'reject' })
     // The product took the message, so its claim splice removed it from the
@@ -226,14 +232,14 @@ describe('mid-turn steering', () => {
     expect(session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [textOf(event.data)] : [])).toEqual([
       'start the refactor',
-      'also update the docs',
+      draft,
     ])
     // The client classifies the row as steering only through this evidence:
     // the claim splice ahead of it names the row's own message and carries no
     // `canceled` outcome — a plain removal would never classify as steering.
     const events = session.snapshotEvents()
     const rowIndex = events.findIndex(event =>
-      event.type === 'user/message' && textOf(event.data) === 'also update the docs')
+      event.type === 'user/message' && textOf(event.data) === draft)
     expect(rowIndex).toBeGreaterThan(0)
     const claim = claimBefore(events, rowIndex)
     expect(claim?.event.data).toMatchObject({ target: 'next-step', removedCount: 1, inserted: [] })

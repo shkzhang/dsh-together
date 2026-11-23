@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 /** Anything the SDK mock needs to capture from one `query()` call. */
 interface CapturedQuery {
   readonly options: {
+    model?: string
+    effort?: string
     canUseTool?: (
       toolName: string,
       input: Record<string, unknown>,
@@ -75,6 +77,23 @@ function turn(
     steering: () => {},
   }
 }
+
+describe('ClaudeManagedProvider model options', () => {
+  it.each(['medium', undefined] as const)('passes model and preserves effort %s at the SDK boundary', async effort => {
+    const { ClaudeManagedProvider } = await import('../src/providers/claude.ts')
+    const provider = new ClaudeManagedProvider(host(), { models: [], env: {}, disposeGraceMs: 1_000 })
+    const model = 'deepseek-v4.1-flash'
+    captured.length = 0
+    const running = provider.runTurn({ ...turn(undefined), model, ...(effort === undefined ? {} : { effort }) })
+    await vi.waitFor(() => expect(captured).toHaveLength(1))
+    const query = captured[0]!
+    query.finish()
+    await expect(running).resolves.toMatchObject({ status: 'completed' })
+    expect(query.options.model).toBe(model)
+    if (effort === undefined) expect(query.options).not.toHaveProperty('effort')
+    else expect(query.options.effort).toBe(effort)
+  })
+})
 
 describe('ClaudeManagedProvider AskUserQuestion bridge', () => {
   it('asks the DSH question service instead of the approval chain, and returns the answer to the product', async () => {

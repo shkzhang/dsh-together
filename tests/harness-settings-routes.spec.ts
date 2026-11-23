@@ -5,10 +5,10 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
-import { BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
+import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
-import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS } from '../src/team-settings.ts'
+import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL } from '../src/team-settings.ts'
 
 type Route = Parameters<ControlRouteHost['register']>[0]
 
@@ -79,6 +79,15 @@ describe('Harness settings routes', () => {
     return { status, body: JSON.parse(text) }
   }
 
+  it('lists individual approval ids including unshared and automatically shared tools without changing settings', async () => {
+    catalog.available = ['present', 'mcp__a__read', 'mcp__b__read']
+    const before = (await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings
+    expect((await call(APPROVAL_TOOL_CATALOG_ROUTE, 'GET')).body.map((row: { name: string }) => row.name)).toEqual([...catalog.available, 'dsh_notes_read', 'dsh_context_read', 'skill'])
+    expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings).toEqual(before)
+    await call(AUTO_APPROVE_SETTINGS_ROUTE, 'POST', { ...before, allowedDshTools: ['mcp__a__read', 'mcp__a__read'], allowList: ['keep'] })
+    expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings).toMatchObject({ allowedDshTools: ['mcp__a__read'], allowList: ['keep'] })
+  })
+
   it('exposes the enabled default template on the registered settings endpoint', async () => {
     const answer = await call(BRIDGE_SETTINGS_ROUTE, 'GET')
     expect(answer).toMatchObject({ status: 200, body: { settings: { systemPromptAppend: { enabled: true, text: DEFAULT_SYSTEM_PROMPT } } } })
@@ -86,7 +95,9 @@ describe('Harness settings routes', () => {
 
   it('validates the complete team catalog and preserves it through unrelated patches', async () => {
     const team = { members: [{ id: 'reviewer', name: '审查员', harness: 'codex', model: 'gpt-5.6-luna', description: '只读代码审查', instructions: 'Do not edit files.' }], allowSubagents: false }
-    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team })).status).toBe(200)
+    const expectedTeamRevision = (await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.teamRevision
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team, expectedTeamRevision })).status).toBe(200)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [] }, expectedTeamRevision })).status).toBe(409)
     await call(BRIDGE_SETTINGS_ROUTE, 'POST', { rememberSelection: false })
     expect(readRemoteBridgeSettings().team).toEqual(team)
     expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { ...team, members: [...team.members, ...team.members] } })).status).toBe(400)
@@ -132,10 +143,11 @@ describe('Harness settings routes', () => {
   })
 
   it('keeps configured member tools automatic and preserves optional official controls without members', async () => {
-    const names = [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS]
+    const always = [...TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL]
+    const names = [...always, ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS]
     catalog.available = [...catalog.available, ...names]
     const member = { id: 'reviewer', name: '审查员', harness: 'codex', model: 'custom-model', description: '只读审查', instructions: '' }
-    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [member] } })
+    const first = await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [member] }, expectedTeamRevision: (await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.teamRevision })
     expect(await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')).toEqual({
       status: 200,
       body: {
@@ -143,9 +155,9 @@ describe('Harness settings routes', () => {
         groups: [{ id: 'core', kind: 'core', tools: [{ name: 'bash', description: 'bash', shared: false }] }],
       },
     })
-    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [] } })
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [] }, expectedTeamRevision: first.body.teamRevision })
     const cleared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
-    expect(cleared.body.automaticallyShared).toEqual([])
-    expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...names])
+    expect(cleared.body.automaticallyShared).toEqual(always.map(name => `dsh_tool_${name}`))
+    expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS])
   })
 })

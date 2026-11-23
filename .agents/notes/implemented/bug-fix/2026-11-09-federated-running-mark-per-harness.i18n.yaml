@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   git hash-object <note>.md <note>.zh.md
-2026-11-09-federated-running-mark-per-harness.md: dc240cfe7b0a63f5ebcf74f1e45137b8770bb38d
-2026-11-09-federated-running-mark-per-harness.zh.md: 0142cd80785b17407bbf0db2f5947bbbf90949be
+2026-11-09-federated-running-mark-per-harness.md: 538bf5c55118ccfedf69227519ae97be2210f502
+2026-11-09-federated-running-mark-per-harness.zh.md: 5c434884164bdd7ba0aa276fcb3e6a37f5c6f3fa

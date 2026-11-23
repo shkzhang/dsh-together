@@ -436,6 +436,7 @@
 }
 
 .chip {
+  gap: 5px;
   display: inline-flex;
   align-items: center;
   height: 24px;
@@ -722,4 +723,30 @@
   .chevron {
     transition: none;
   }
+}
+
+.memberPermissionTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.memberPermissionMenu {
+  width: min(30rem, calc(100vw - 24px));
+}
+
+.memberPermissionOption {
+  display: grid;
+  gap: 2px;
+  padding-block: 3px;
+  white-space: normal;
+}
+
+.memberPermissionDescription {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
 }

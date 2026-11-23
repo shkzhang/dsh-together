@@ -7,7 +7,7 @@
 
 import type { JobHandle, JobId, JobKind, JobOutcome, JobSpec } from '@deepseek-ai/dsh-jobs'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { HarnessNativeNoticeEvent } from '../contracts.ts'
+import type { ClaudeTaskFrame } from './claude-task-events.ts'
 
 declare module '@deepseek-ai/dsh-jobs/view' {
   interface JobKindMap {
@@ -45,14 +45,15 @@ function outcomeFor(status: string | undefined, detail?: string): JobOutcome {
 
 /** One mirrored task: its registry id and the resolver its `done` promise waits on. */
 interface MirroredTask {
-  readonly jobId: JobId
+  readonly job: JobHandle
+  line?: string
+  terminalPatch?: JobOutcome
   settle(outcome: JobOutcome): void
 }
 
 /**
  * Job records for the native tasks of one Claude connection. Registration is
- * best-effort: a composition without a job controller keeps the transcript
- * notices and simply lists nothing.
+ * best-effort: a composition without a job controller lists nothing.
  */
 export class ClaudeTaskJobs {
   private readonly live = new Map<string, MirroredTask>()
@@ -68,47 +69,44 @@ export class ClaudeTaskJobs {
   ) {}
 
   /**
-   * Apply one native task notice to the roster.
-   * @param event - notice whose text is the CLI's own task frame.
+   * Apply one native lifecycle frame to its matching task run.
+   * @param frame - task state reported by the SDK.
    */
-  notice(event: HarnessNativeNoticeEvent): void {
-    const message = parseFrame(event.text)
-    if (message === undefined) return
-    const taskId = message.task_id
-    if (typeof taskId !== 'string') return
-    // A resumed native task keeps its id and earns a new run id, so the run is
-    // the registerable unit: a repeated frame of one run cannot list twice.
-    const runId = typeof message.run_id === 'string' ? message.run_id : ''
-    const key = `${taskId}@${runId}`
-    const subtype = message.subtype
-    if (subtype === 'task_started') {
-      const description = typeof message.description === 'string' ? message.description : undefined
-      this.start(key, taskId, description === undefined || description === '' ? FALLBACK_LABEL : description)
+  frame(frame: ClaudeTaskFrame): void {
+    const key = JSON.stringify([frame.task_id, frame.run_id ?? null])
+    if (frame.subtype === 'task_started') {
+      this.start(key, frame.task_id, frame.description || FALLBACK_LABEL)
       return
     }
-    if (subtype === 'task_notification') {
-      this.settle(key, outcomeFor(
-        typeof message.status === 'string' ? message.status : undefined,
-        typeof message.summary === 'string' ? message.summary : undefined,
-      ))
-      return
-    }
-    if (subtype === 'task_updated') {
-      // The level frame carries no summary; only a terminal patch settles here,
-      // and the notification that follows still reports the task's own reason.
-      const patch = message.patch
-      const status = typeof patch === 'object' && patch !== null
-        ? (patch as { status?: unknown }).status
-        : undefined
-      if (status === 'failed' || status === 'completed') {
-        this.settle(key, outcomeFor(status))
+    const task = this.live.get(key)
+    if (task === undefined) return
+    switch (frame.subtype) {
+      case 'task_progress': {
+        if (task.terminalPatch !== undefined) return
+        const text = frame.summary?.trim() || frame.last_tool_name || frame.description
+        const line = text.replace(/\s+/gu, ' ').trim().slice(0, 500)
+        if (line !== '' && line !== task.line) {
+          task.line = line
+          task.job.updateProgress(line)
+        }
+        return
       }
+      case 'task_updated': {
+        const { status, error } = frame.patch
+        if (status === 'failed' || status === 'completed' || status === 'killed') {
+          // Prefer the terminal notification's summary when both frames arrive.
+          task.terminalPatch = outcomeFor(status, error)
+        }
+        return
+      }
+      case 'task_notification':
+        this.settle(key, outcomeFor(frame.status, frame.summary || task.terminalPatch?.detail))
     }
   }
 
-  /** Settle every still-running mirror when the native connection ends. */
+  /** Settle every remaining mirror when the native connection ends. */
   stopAll(detail: string): void {
-    for (const key of [...this.live.keys()]) this.settle(key, { status: 'killed', detail })
+    for (const [key, task] of this.live) this.settle(key, task.terminalPatch ?? { status: 'killed', detail })
   }
 
   private start(key: string, taskId: string, label: string): void {
@@ -120,7 +118,7 @@ export class ClaudeTaskJobs {
         label,
         owner: this.owner,
         run: (job: JobHandle) => {
-          this.live.set(key, { jobId: job.id, settle: outcome => { settled.resolve(outcome) } })
+          this.live.set(key, { job, settle: outcome => { settled.resolve(outcome) } })
           return {
             cancel: () => { this.stopNativeTask(taskId) },
             done: settled.promise,
@@ -128,8 +126,6 @@ export class ClaudeTaskJobs {
         },
       })
     } catch (error: unknown) {
-      // No controller serves this Session's composition: the tasks stay in the
-      // transcript alone, which is the pre-existing behavior.
       this.unavailable = true
       this.warn(`federated-harness: native background tasks are not listed as DSH jobs: ${
         error instanceof Error ? error.message : String(error)}`)
@@ -145,22 +141,5 @@ export class ClaudeTaskJobs {
     if (this.done.size >= 512) this.done.clear()
     this.done.add(key)
     task.settle(outcome)
-  }
-}
-
-/**
- * Decode one notice body as a task frame.
- * @param text - notice text, normally the CLI frame as JSON.
- * @returns the frame, or undefined when the text is not a task object.
- */
-function parseFrame(text: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(text)
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : undefined
-  } catch {
-    // A notice that is not JSON is a native text input, not task metadata.
-    return undefined
   }
 }

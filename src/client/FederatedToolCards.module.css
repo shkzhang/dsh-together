@@ -50,6 +50,19 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.bridgeBadge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .chevron {
   color: var(--dsw-alias-label-secondary);
 }

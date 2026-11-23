@@ -1,6 +1,7 @@
 import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { HarnessEvent } from '../contracts.ts'
+import type { HarnessEvent, HarnessSidechainEvent } from '../contracts.ts'
+import { isClaudeTelemetry } from './claude-task-events.ts'
 
 type JsonObject = Record<string, unknown>
 
@@ -197,6 +198,7 @@ export class ClaudeMessageMapper {
    * @returns the DSH events this message produces, in order.
    */
   accept(message: SDKMessage): HarnessEvent[] {
+    if (isClaudeTelemetry(message)) return this.mapMessage(message)
     const pending = this.pendingRetry
     this.pendingRetry = undefined
     const events = this.mapMessage(message)
@@ -210,6 +212,7 @@ export class ClaudeMessageMapper {
     if ('session_id' in message && typeof message.session_id === 'string') {
       this.sessionIdValue = message.session_id
     }
+    if (isClaudeTelemetry(message)) return []
     // Subagent frames belong to the product's internal sidechain: their tool
     // calls and results name ids this turn never opened, so mapping them as
     // chain facts would both leak the subagent transcript into the model
@@ -220,7 +223,7 @@ export class ClaudeMessageMapper {
     // main-chain result arrives.
     const parentToolUseId = (message as { parent_tool_use_id?: unknown }).parent_tool_use_id
     if (typeof parentToolUseId === 'string' && parentToolUseId !== '') {
-      return this.sidechain(message as unknown as JsonObject, parentToolUseId)
+      return claudeSidechainFrames(message, parentToolUseId)
     }
     if ((message.type === 'assistant' || message.type === 'user')
       && typeof message.uuid === 'string' && message.uuid.length > 0) {
@@ -231,17 +234,6 @@ export class ClaudeMessageMapper {
     if (message.type === 'system' && message.subtype === 'init') {
       this.modelValue = productModel(message.model) ?? this.modelValue
       return [{ type: 'status', status: 'initialized', detail: `Claude Code ${message.claude_code_version}` }]
-    }
-    if (message.type === 'system' && (message.subtype === 'background_tasks_changed'
-      || message.subtype === 'task_started' || message.subtype === 'task_progress'
-      || message.subtype === 'task_updated' || message.subtype === 'task_notification'
-      || message.subtype === 'session_state_changed')) {
-      const summary = 'summary' in message && typeof message.summary === 'string'
-        ? message.summary
-        : 'description' in message && typeof message.description === 'string'
-          ? message.description
-          : message.subtype
-      return this.notice(String(message.uuid), summary, JSON.stringify(message), false)
     }
     if (message.type === 'system' && message.subtype === 'api_retry') {
       // The CLI retries a transient upstream failure several times before the
@@ -424,71 +416,6 @@ export class ClaudeMessageMapper {
     return [{ type: 'native-notice', id, summary, text, modelInput }]
   }
 
-  /**
-   * Normalize one subagent sidechain frame. Assistant frames keep their prose,
-   * reasoning, and the subagent's own tool calls; user frames keep the results
-   * that settle those calls. Everything else (stream fragments, system notes)
-   * carries nothing for the projection.
-   * @param message - the sidechain frame exactly as the SDK yielded it.
-   * @param parent - native id of the Agent call whose subagent is reporting.
-   * @returns the single sidechain event, or none for a frame with no content.
-   */
-  private sidechain(message: JsonObject, parent: string): HarnessEvent[] {
-    const apiMessage = object(message.message)
-    if (apiMessage === undefined) return []
-    const content = apiMessage.content
-    if (message.type === 'assistant' && Array.isArray(content)) {
-      const blocks: ContentBlock[] = []
-      for (const raw of content) {
-        const block = object(raw)
-        if (block === undefined) continue
-        if (block.type === 'text' && typeof block.text === 'string') {
-          blocks.push({ type: 'text', text: block.text })
-        } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
-          blocks.push({ type: 'reasoning', text: block.thinking })
-        } else if (block.type === 'tool_use'
-          && typeof block.id === 'string'
-          && typeof block.name === 'string') {
-          blocks.push({
-            type: 'tool-call',
-            id: ToolCallId(block.id),
-            name: block.name,
-            arguments: json(block.input ?? {}),
-          })
-        }
-      }
-      if (blocks.length === 0) return []
-      return [{
-        type: 'sidechain',
-        parent,
-        frame: {
-          kind: 'assistant',
-          blocks,
-          ...(typeof apiMessage.model === 'string' && apiMessage.model !== '' ? { model: apiMessage.model } : {}),
-        },
-      }]
-    }
-    if (message.type === 'user' && Array.isArray(content)) {
-      for (const raw of content) {
-        const block = object(raw)
-        if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
-        return [{
-          type: 'sidechain',
-          parent,
-          frame: {
-            kind: 'tool-result',
-            id: block.tool_use_id,
-            output: message.tool_use_result === undefined
-              ? contentText(block.content)
-              : json(message.tool_use_result),
-            isError: block.is_error === true,
-          },
-        }]
-      }
-    }
-    return []
-  }
-
   private result(message: SDKResultMessage): HarnessEvent[] {
     // Capacity rides `modelUsage`, which settles only here, so the route row
     // is published from the result even when its text is a duplicate.
@@ -657,4 +584,72 @@ function dshToolCall(name: string, input: unknown): { name: string; arguments: u
     default:
       return { name, arguments: input ?? {} }
   }
+}
+
+/**
+ * Normalize one subagent sidechain frame. Assistant frames keep their prose,
+ * reasoning, and the subagent's own tool calls; user frames keep the results
+ * that settle those calls. Everything else (stream fragments, system notes)
+ * carries nothing for the projection.
+ * @param message - the sidechain frame exactly as the SDK yielded it.
+ * @param parent - native id of the Agent call whose subagent is reporting.
+ * @returns Events for the assistant blocks or each tool result in the frame.
+ */
+export function claudeSidechainFrames(message: JsonObject, parent: string): HarnessSidechainEvent[] {
+  const apiMessage = object(message.message)
+  if (apiMessage === undefined) return []
+  const content = apiMessage.content
+  if (message.type === 'assistant' && Array.isArray(content)) {
+    const blocks: ContentBlock[] = []
+    for (const raw of content) {
+      const block = object(raw)
+      if (block === undefined) continue
+      if (block.type === 'text' && typeof block.text === 'string') {
+        blocks.push({ type: 'text', text: block.text })
+      } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+        blocks.push({ type: 'reasoning', text: block.thinking })
+      } else if (block.type === 'tool_use'
+        && typeof block.id === 'string'
+        && typeof block.name === 'string') {
+        blocks.push({
+          type: 'tool-call',
+          id: ToolCallId(block.id),
+          name: block.name,
+          arguments: json(block.input ?? {}),
+        })
+      }
+    }
+    if (blocks.length === 0) return []
+    return [{
+      type: 'sidechain',
+      parent,
+      frame: {
+        kind: 'assistant',
+        blocks,
+        ...(typeof apiMessage.id === 'string' ? { nativeMessageId: apiMessage.id } : {}),
+        ...(typeof apiMessage.model === 'string' && apiMessage.model !== '' ? { model: apiMessage.model } : {}),
+      },
+    }]
+  }
+  if (message.type === 'user' && Array.isArray(content)) {
+    const events: HarnessSidechainEvent[] = []
+    for (const raw of content) {
+      const block = object(raw)
+      if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
+      events.push({
+        type: 'sidechain',
+        parent,
+        frame: {
+          kind: 'tool-result',
+          id: block.tool_use_id,
+          output: message.tool_use_result === undefined
+            ? contentText(block.content)
+            : json(message.tool_use_result),
+          isError: block.is_error === true,
+        },
+      })
+    }
+    return events
+  }
+  return []
 }

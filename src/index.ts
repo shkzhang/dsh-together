@@ -18,6 +18,7 @@ declare module '@deepseek-ai/dsh-llm' {
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
+import { isDshToolApproval, productReadFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
@@ -25,6 +26,8 @@ import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexPr
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
+import { installLightweightSessionReferences } from './session-mentions.ts'
+import { sessionQueryDefinition } from './session-query-tool.ts'
 import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { federatedRoot } from './notes-paths.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
@@ -41,7 +44,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { registerWorkflowSkills } from './managed-skills.ts'
 import {
   DEFAULT_AUTO_APPROVE_PRESETS,
-  permissionDefaultsFrom, permissionPresetReaderFrom, type ServiceLookup,
+  permissionDefaultsFrom, permissionPresetReaderFrom, readPermission, type ServiceLookup,
 } from './permissions.ts'
 import { DEFAULT_HANDOFF_ROOT } from './state.ts'
 import { ConfiguredMembers, DEFAULT_TEAM_LIMITS, type TeamLimits } from './team-runtime.ts'
@@ -188,6 +191,8 @@ export interface ZcodeConfig {
 
 /** Deployment configuration for Session routing and both product adapters. */
 export interface Config {
+  /** Resolve canonical session mentions to ids and a retrieval hint instead of a snapshot. */
+  readonly lightweightSessionReferences?: boolean
   /** Deployment limits for configured official member children. */
   readonly team?: Partial<TeamLimits>
   /** Unified Harness and mode defaults for Sessions created without sidecar state. */
@@ -292,6 +297,7 @@ const zcodeSchema: z<ZcodeConfig> = z.object({
 })
 
 export const Config: z<Config> = z.object({
+  lightweightSessionReferences: z.boolean().default(true),
   team: z.object({
     maxDepth: z.number().step(1).min(1).max(16).default(DEFAULT_TEAM_LIMITS.maxDepth),
     outputPageChars: z.number().step(1).min(256).max(65536).default(DEFAULT_TEAM_LIMITS.outputPageChars),
@@ -329,6 +335,7 @@ export const Config: z<Config> = z.object({
 })
 
 interface ResolvedConfig {
+  readonly lightweightSessionReferences: boolean
   readonly newConversationDefaults: NewConversationDefaults
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
@@ -358,6 +365,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     mode: config.newConversation?.mode ?? config.defaultMode ?? 'default',
   }
   return {
+    lightweightSessionReferences: config.lightweightSessionReferences ?? true,
     newConversationDefaults,
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
@@ -485,6 +493,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
     maxHistoryMessages: resolved.maxHistoryMessages,
+    lightweightSessionReferences: resolved.lightweightSessionReferences,
     handoffMode: resolved.handoff.mode,
     handoffLimits: resolved.handoff.limits,
     ...(codexEnabled ? { codexSessionsRoot: () => join(resolveCodexHome(resolved.codex.provider), 'sessions') } : {}),
@@ -500,12 +509,18 @@ export function apply(ctx: Context, config: Config = {}): void {
     seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     catalog,
   })
+  let configuredMembers: ConfiguredMembers | undefined
   ctx.inject(['subagents', 'agents', 'sessions', 'tools', 'llm'], memberCtx => {
-    memberCtx.effect(() => new ConfiguredMembers(memberCtx, runtime, {
-      maxDepth: config.team?.maxDepth ?? DEFAULT_TEAM_LIMITS.maxDepth,
-      outputPageChars: config.team?.outputPageChars ?? DEFAULT_TEAM_LIMITS.outputPageChars,
-      catalogPageSize: config.team?.catalogPageSize ?? DEFAULT_TEAM_LIMITS.catalogPageSize,
-    }).install(), 'federated-harness: configured members')
+    memberCtx.effect(() => {
+      const members = new ConfiguredMembers(memberCtx, runtime, {
+        maxDepth: config.team?.maxDepth ?? DEFAULT_TEAM_LIMITS.maxDepth,
+        outputPageChars: config.team?.outputPageChars ?? DEFAULT_TEAM_LIMITS.outputPageChars,
+        catalogPageSize: config.team?.catalogPageSize ?? DEFAULT_TEAM_LIMITS.catalogPageSize,
+      })
+      const dispose = members.install()
+      configuredMembers = members
+      return () => { configuredMembers = undefined; dispose() }
+    }, 'federated-harness: configured members')
   })
   // The user-configured system-prompt fragment from the Harness settings
   // appends to DSH's own system prompt too: one seam, every harness. The text
@@ -579,6 +594,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     const verdict = await autoApprove.authorize({
       session: request.agent.session,
       toolName: request.toolName,
+      dshTool: isDshToolApproval(request),
+      ...productReadFields(request),
       ...(request.callId === undefined ? {} : { callId: request.callId }),
       ...(request.reason === undefined ? {} : { reason: request.reason }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
@@ -603,7 +620,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   // reviewer can judge it. Pure-read tools stay outside the gate; the
   // denyList/allowList fast paths inside `authorize` keep known-safe
   // commands from paying the LLM round trip.
+  if (resolved.lightweightSessionReferences) installLightweightSessionReferences(ctx, agent => configuredMembers?.isTaskOnly(agent) === true)
   ctx.inject(['tools'], (toolCtx) => {
+    toolCtx.effect(() => toolCtx.tools.register(sessionQueryDefinition(toolCtx)), 'federated-harness: session query tool')
     // The DSH-native notes tools: the same session/project notes the
     // federated MCP server exposes to external harnesses, registered through
     // ctx.tools so a DSH-native turn can maintain them too. Both routes
@@ -617,6 +636,16 @@ export function apply(ctx: Context, config: Config = {}): void {
     )
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
+      // Template writes request approval for the validated mutation and recheck its revision after the decision.
+      if (exec.name === 'manage_team_member_template') return decision
+      const agent = exec.agent
+      const memberMode = agent === undefined ? undefined : configuredMembers?.permissionModeOf(agent)
+      const memberWithoutApproval = agent !== undefined && memberMode !== undefined && memberMode !== 'auto-approve'
+        && readPermission(agent.session).approval === 'never'
+      const escalation = (exec.arguments as { sandbox_permissions?: unknown } | undefined)?.sandbox_permissions
+      if (memberWithoutApproval && (decision.kind === 'ask' || escalation !== undefined)) {
+        return { kind: 'deny', reason: 'This member cannot request approval.' }
+      }
       // A bash command whose every sub-command is a known-safe reader
       // (`ls`, `grep`, `git diff`, `cat …`) changes nothing the reviewer
       // would care about; sending it to the LLM taxes every turn for zero
@@ -633,14 +662,21 @@ export function apply(ctx: Context, config: Config = {}): void {
         // Network is an authorization question on every route, so a route
         // without a sandbox gates its own network tools here.
         || (!(autoApproveStore.snapshot()?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
+      if (memberWithoutApproval && decision.kind === 'allow' && gated) {
+        // The official file tools enforce the selected sandbox at the provider.
+        const fileWrite = exec.name === 'write' || exec.name === 'edit' || exec.name === 'apply_patch'
+        const shell = memberMode === 'danger-full-access' && exec.name === 'bash'
+        if ((!fileWrite && !shell) || memberMode === 'read-only') return { kind: 'deny', reason: 'This member cannot request approval.' }
+        return decision
+      }
       if (decision.kind !== 'allow' || !gated) return decision
-      const agent = exec.agent
       if (agent === undefined) return requestReview(exec.name, exec.arguments)
       // Codex's reviewer answers the call itself and hands its reason back to
       // the model, so a denial is explained instead of silently refused.
       const verdict = await autoApprove.authorize({
         session: agent.session,
         toolName: exec.name,
+        dshTool: true,
         callId: String(exec.callId),
         action: actionText(exec.arguments),
         reason: `a gated ${exec.name} call is about to run`,

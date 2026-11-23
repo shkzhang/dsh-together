@@ -1,3 +1,4 @@
+import { bridgeReadRule, type ReadRule } from '../readonly-approval.ts'
 import { mcpResultText } from '../mcp-result.ts'
 import { Buffer } from 'node:buffer'
 import { realpathSync } from 'node:fs'
@@ -1222,16 +1223,27 @@ export class CodexAppServerProtocol {
     this.config.emit({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
   }
 
-  /**
-   * The pending tool arguments when this elicitation is an MCP tool-call
-   * approval, else undefined — any other elicitation kind is a server form
-   * this adapter cannot render.
-   */
-  private mcpApprovalKind(params: JsonObject): unknown {
+  /** Codex's MCP approval metadata; ordinary server forms are not tool approvals. */
+  private mcpApprovalMeta(params: JsonObject): JsonObject | undefined {
     const meta = params._meta
     if (typeof meta !== 'object' || meta === null) return undefined
-    if ((meta as JsonObject).codex_approval_kind !== 'mcp_tool_call') return undefined
-    return (meta as JsonObject).tool_params
+    const fields = meta as JsonObject
+    return fields.codex_approval_kind === 'mcp_tool_call' && fields.tool_params !== undefined ? fields : undefined
+  }
+
+  /** Identify a read only on the injected bridge; strict or sensitive reviews stay with the reviewer. */
+  private bridgeReadFields(params: JsonObject, meta: JsonObject): { bridgeRead?: ReadRule } {
+    if (!this.config.mcpServers?.includes('dsh_federated') || params.serverName !== 'dsh_federated' || params.mode !== 'form'
+      || (meta.codex_sensitive_action !== undefined && meta.codex_sensitive_action !== false)
+      || (meta.codex_strict_auto_review !== undefined && meta.codex_strict_auto_review !== false)) return {}
+    const marker = typeof meta.tool_description === 'string'
+      ? /^\[DSH reader: (dsh_[a-z_]+)\]\n/u.exec(meta.tool_description)?.[1] : undefined
+    if (meta.tool_name !== undefined) {
+      if (typeof meta.tool_name !== 'string' || (marker !== undefined && marker !== meta.tool_name)) return {}
+      return bridgeReadRule('dsh_federated', `mcp__dsh_federated__${meta.tool_name}`)
+    }
+    if (marker === undefined || params.message !== `Allow the dsh_federated MCP server to run tool "${marker}"?`) return {}
+    return bridgeReadRule('dsh_federated', `mcp__dsh_federated__${marker}`)
   }
 
   /** The in-flight mcpToolCall item id an elicitation asks about, when the turn streamed one. */
@@ -1242,13 +1254,14 @@ export class CodexAppServerProtocol {
     return itemId !== undefined && this.startedTools.has(itemId) ? itemId : undefined
   }
 
-  private async approval(params: JsonObject, name: string, argumentsValue: unknown): Promise<boolean> {
+  private async approval(params: JsonObject, name: string, argumentsValue: unknown, readFields: { bridgeRead?: ReadRule } = {}): Promise<boolean> {
     this.validateIds(params)
     this.ensureApprovalTool(params, name, argumentsValue)
     const reason = optionalString(params.reason)
     return await this.config.interaction.approve({
       nativeCallId: string(params.itemId, 'approval item id'),
       toolName: name,
+      ...readFields,
       ...(reason === undefined ? {} : { reason }),
       arguments: argumentsValue,
       signal: this.config.signal,
@@ -1304,24 +1317,27 @@ export class CodexAppServerProtocol {
         }
         return { answers }
       }
-      case 'mcpServer/elicitation/request':
+      case 'mcpServer/elicitation/request': {
         this.validateIds(params)
         // Codex routes MCP tool-call approvals through the elicitation channel:
         // the approval kind rides `_meta.codex_approval_kind`, and the ask names
         // the pending call through the item stream rather than an itemId. A
         // remaining form elicitation is a server question this adapter cannot
         // render, so it declines.
-        if (this.mcpApprovalKind(params) !== undefined) {
+        const meta = this.mcpApprovalMeta(params)
+        if (meta !== undefined) {
           const itemId = this.mcpItemFor(params) ?? `elicitation:${string(params.turnId, 'elicitation turn id')}`
           const message = optionalString(params.message)
           const allowed = await this.approval(
             { ...params, itemId, ...(message === undefined ? {} : { reason: message }) },
             'codex.mcpToolCall',
-            this.mcpApprovalKind(params),
+            meta.tool_params,
+            this.bridgeReadFields(params, meta),
           )
           return { action: allowed ? 'accept' : 'decline', content: null, _meta: null }
         }
         return { action: 'decline', content: null, _meta: null }
+      }
       case 'item/tool/call': {
         this.validateIds(params)
         const callId = string(params.callId, 'dynamic tool call id')

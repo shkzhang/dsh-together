@@ -1,10 +1,10 @@
 /** Reusable member roles: one collapsed row per role, opened in place to edit. */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, Menu, RiskConfirmation, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
 import type { HarnessId, HarnessModelInfo } from '../contracts.ts'
-import { parseTeamSettings, type TeamMemberConfig, type TeamSettings } from '../team-settings.ts'
+import { DEFAULT_MEMBER_MAX_PARALLEL, parseTeamSettings, teamPermissionModes, type TeamMemberConfig, type TeamPermissionMode, type TeamSettings } from '../team-settings.ts'
 import type { HarnessModelLoader } from './HarnessManagePanel.tsx'
 import { GLYPH_CHEVRON, GLYPH_MEMBER, GLYPH_PLUS } from './glyphs.ts'
 import { harnessIcon } from './icons.ts'
@@ -44,6 +44,52 @@ interface CardProps extends PropsLocale<'federatedHarness'> {
   readonly refresh: () => void
   readonly update: (change: (member: TeamMemberConfig) => TeamMemberConfig) => void
   readonly remove: () => void
+}
+
+const permissionCopy = {
+  'read-only': ['team.permission.readOnly', 'team.permission.readOnlyDesc'],
+  'workspace-write': ['team.permission.workspace', 'team.permission.workspaceDesc'],
+  'danger-full-access': ['team.permission.full', 'team.permission.fullDesc'],
+  'auto-approve': ['team.permission.auto', 'team.permission.autoDesc'],
+} as const
+
+function MemberPermissionSelect({ id, value, disabled, t, select }: PropsLocale<'federatedHarness'> & {
+  readonly id: string
+  readonly value: TeamPermissionMode | undefined
+  readonly disabled: boolean
+  readonly select: (mode: TeamPermissionMode) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [acknowledged, setAcknowledged] = useState(false)
+  const close = () => { setConfirming(false); setAcknowledged(false) }
+  return <div className={css.field}>
+    <label className={css.fieldLabel} htmlFor={id}>{t('team.permission')}</label>
+    <Menu portal autoFocus open={open && !disabled} selectedId={value} onClose={() => { setOpen(false) }}
+      listClassName={css.memberPermissionMenu}
+      items={teamPermissionModes.map(mode => ({ id: mode, label: <span className={css.memberPermissionOption}>
+        <span>{t(permissionCopy[mode][0])}</span>
+        <span className={css.memberPermissionDescription}>{t(permissionCopy[mode][1])}</span>
+      </span> }))}
+      onSelect={id => {
+        setOpen(false)
+        const mode = teamPermissionModes.find(option => option === id)
+        if (mode === undefined || mode === value) return
+        if (mode === 'danger-full-access') setConfirming(true)
+        else select(mode)
+      }}
+      anchor={<button type="button" id={id} className={`${css.plate} ${css.memberPermissionTrigger}`} disabled={disabled}
+        aria-haspopup="menu" aria-expanded={open && !disabled} onClick={() => { setOpen(!open) }}>
+        <span>{value === undefined ? t('team.permission.unset') : t(permissionCopy[value][0])}</span>
+        <IconChevronDownOutlineRegular size={16} />
+      </button>} />
+    {confirming && <RiskConfirmation open title={t('team.permission.fullConfirm')}
+      description={t('team.permission.fullDesc')} acknowledgeLabel={t('team.permission.fullAcknowledge')}
+      cancelLabel={t('team.permission.cancel')} closeLabel={t('team.permission.cancel')}
+      confirmLabel={t('team.permission.full')} acknowledged={acknowledged} disabled={disabled}
+      onAcknowledgedChange={setAcknowledged} onCancel={close}
+      onConfirm={() => { if (acknowledged && !disabled) select('danger-full-access'); close() }} />}
+  </div>
 }
 
 function MemberCard({ t, member, providers, catalog, disabled, open, incomplete, toggle, refresh, update, remove }: CardProps) {
@@ -143,6 +189,25 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
             ? <span className={css.fieldNote}>{t('team.noEfforts')}</span> : null}
         </div>
       </div>
+      <MemberPermissionSelect id={`${id}-permission`} value={member.permissionMode} disabled={disabled || unsupported} t={t}
+        select={permissionMode => { update(current => ({ ...current, permissionMode })) }} />
+      <div className={css.field}>
+        <label className={css.fieldLabel} htmlFor={`${id}-max-parallel`}>{t('team.maxParallel')}</label>
+        <input id={`${id}-max-parallel`} className={`${css.plate} ${css.fill}`} type="number" min={1} step={1}
+          key={member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL} defaultValue={member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL}
+          disabled={disabled || unsupported} aria-describedby={`${id}-max-parallel-note`}
+          onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
+          onBlur={event => {
+            const field = event.currentTarget
+            const maxParallel = field.valueAsNumber
+            if (!Number.isSafeInteger(maxParallel) || maxParallel < 1) {
+              field.value = String(member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL)
+              return
+            }
+            if (maxParallel !== (member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL)) update(current => ({ ...current, maxParallel }))
+          }} />
+        <span id={`${id}-max-parallel-note`} className={css.fieldNote}>{t('team.maxParallelNote')}</span>
+      </div>
       {unsupported ? <p className={css.fieldNote}>{t('team.zcodeUnavailable')}</p> : null}
       <div className={css.field}>
         <label className={css.fieldLabel} htmlFor={`${id}-description`}>{t('team.description')}</label>
@@ -193,7 +258,7 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
   const localOnly = useRef(false)
   const mounted = useRef(false)
   const addButton = useRef<HTMLButtonElement>(null)
-  const disabled = model.loading || model.error === 'load'
+  const disabled = model.loading || model.error === 'load' || model.error === 'team-conflict'
   const incomplete = incompleteIds(value)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => {
@@ -272,7 +337,7 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
           const id = `member-${crypto.randomUUID().slice(0, 8)}`
           commit({
             ...value,
-            members: [...value.members, { id, name: '', harness: 'dsh', model: '', description: '', instructions: '' }],
+            members: [...value.members, { id, name: '', harness: 'dsh', model: '', description: '', instructions: '', permissionMode: 'read-only' }],
           })
           setOpen(current => [...current, id])
         }}>

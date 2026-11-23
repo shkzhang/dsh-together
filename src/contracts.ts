@@ -236,6 +236,8 @@ export type HarnessSidechainFrame =
   | {
     readonly kind: 'assistant'
     readonly blocks: readonly ContentBlock[]
+    /** API message shared by live frames and split saved transcript records. */
+    readonly nativeMessageId?: string
     readonly model?: string
   }
   | {
@@ -257,8 +259,8 @@ export interface HarnessSidechainEvent {
 /** Consumer of one external subagent's sidechain activity. */
 export interface HarnessSidechainSink {
   /**
-   * A native tool call opened. Only `Agent` calls spawn sidechains; the sink
-   * filters by its own vocabulary.
+   * A provider tool call opened. The sink recognizes delegation using the
+   * provider and its normalized tool name.
    * @param nativeId - native id of the opened call.
    * @param name - card-facing call name.
    * @param argsText - JSON text of the call arguments.
@@ -346,6 +348,7 @@ export interface HarnessAskOption {
 export interface HarnessInteractionBridge {
   approve(input: {
     readonly nativeCallId: string
+    readonly bridgeRead?: import('./readonly-approval.ts').ReadRule
     readonly toolName: string
     readonly reason?: string
     readonly arguments?: unknown
@@ -527,6 +530,8 @@ export interface HarnessProvider {
   readonly info: HarnessProviderInfo
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
+  /** Report live activity for a read-only external child session. */
+  isProjectedSubagentRunning?(sessionId: string): boolean
   runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult>
   /**
    * @param sessionId - DSH session owning the native connection.

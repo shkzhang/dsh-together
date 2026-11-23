@@ -40,6 +40,21 @@ export interface SkillBody {
   readonly description?: string
   readonly content: string
   readonly invocation?: { readonly modelInvocable: boolean }
+  /** Directory the skill's relative links (references, assets) resolve against. */
+  readonly resourceBase?: { readonly kind: string; readonly path: string }
+}
+
+/**
+ * The skill body as an external harness should read it: a skill whose links
+ * point at sibling files names the directory they live in, because the harness
+ * reads the body outside that directory (a tool result or a copied SKILL.md).
+ * @param skill - the registry's parsed skill definition.
+ * @returns the body, prefixed with its resource directory when it has one.
+ */
+export function skillBodyForHarness(skill: SkillBody): string {
+  const base = skill.resourceBase
+  if (base === undefined || base.kind !== 'directory' || base.path === '') return skill.content
+  return `> Relative paths in this skill resolve against \`${base.path}\`. Read those files with your file tools.\n\n${skill.content}`
 }
 
 /**
@@ -89,7 +104,7 @@ export async function readDshSkill(
   }
   const found = await lookupDshSkill(lookup, name, options)
   if (!found.ok) return { ok: false, text: found.reason }
-  const body = found.skill.content
+  const body = skillBodyForHarness(found.skill)
   if (Buffer.byteLength(body, 'utf8') <= SKILL_BODY_CAP_BYTES) {
     return { ok: true, text: body }
   }
@@ -108,7 +123,7 @@ export async function readDshSkill(
  */
 export function managedSkillMarkdown(skill: SkillBody): string {
   const description = skill.description === undefined ? '' : `description: ${skill.description}\n`
-  return `---\nname: ${skill.name}\n${description}${SKILL_MANAGED_MARKER}\n---\n\n${skill.content}`
+  return `---\nname: ${skill.name}\n${description}${SKILL_MANAGED_MARKER}\n---\n\n${skillBodyForHarness(skill)}`
 }
 
 /**

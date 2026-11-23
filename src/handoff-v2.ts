@@ -25,6 +25,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { isHandoffMessage } from './providers/claude-task-events.ts'
 import type {
   FederatedSessionState,
   HarnessId,
@@ -170,9 +171,11 @@ const IMAGE_MARKER = '[image attachment]'
 function messageText(
   message: Message,
   attachmentPaths?: ReadonlyMap<string, string>,
+  projectUser?: (message: UserMessage) => UserMessage,
 ): string {
   const parts: string[] = []
-  for (const block of message.content) {
+  const content = message.role === 'user' && projectUser !== undefined ? projectUser(message).content : message.content
+  for (const block of content) {
     if (block.type === 'text') parts.push(block.text)
     else if (block.type === 'tool-call') {
       parts.push(`[tool-call ${block.name}] ${block.arguments.slice(0, TRANSCRIPT_TOOL_LINE_CAP_CHARS)}`)
@@ -217,16 +220,17 @@ function clipUtf8(text: string, capBytes: number): string {
  * next one. Content: the user's requests, newest first within a fixed
  * budget, plus the newest assistant answer.
  * @param session - Session whose model surface is digested.
+ * @param projectUser - optional model input projection for stored user messages.
  * @returns The bounded digest text.
  */
-export function deterministicDigest(session: Session): string {
+export function deterministicDigest(session: Session, projectUser?: (message: UserMessage) => UserMessage): string {
   const messages = session.deriveMessages()
   const requests: string[] = []
   let budget = DIGEST_USER_BUDGET_CHARS
   for (let index = messages.length - 1; index >= 0 && budget > 0; index -= 1) {
     const message = messages[index]
-    if (message === undefined || message.role !== 'user') continue
-    const text = messageText(message).trim()
+    if (message === undefined || message.role !== 'user' || !isHandoffMessage(message)) continue
+    const text = messageText(message, undefined, projectUser).trim()
     if (text === '') continue
     const item = clip(text, DIGEST_USER_ITEM_CAP_CHARS).replace(/\s+/gu, ' ')
     requests.unshift(`- ${item}`)
@@ -255,14 +259,20 @@ export function deterministicDigest(session: Session): string {
  * Render the session's model surface as plain text, newest last. Images with
  * an exported copy name the file the target can open; the rest carry a
  * marker so the reader knows an attachment existed.
+ * @param session - source Session.
+ * @param attachmentPaths - exported paths keyed by attachment id.
+ * @param projectUser - optional model input projection for stored user messages.
+ * @returns the rendered transcript.
  */
 export function renderTranscript(
   session: Session,
   attachmentPaths?: ReadonlyMap<string, string>,
+  projectUser?: (message: UserMessage) => UserMessage,
 ): string {
   const lines: string[] = []
   for (const message of session.deriveMessages()) {
-    let text = messageText(message, attachmentPaths).trim()
+    if (!isHandoffMessage(message)) continue
+    let text = messageText(message, attachmentPaths, projectUser).trim()
     if (text === '') continue
     if (message.role === 'system' && text.length > TRANSCRIPT_SYSTEM_CAP_CHARS) {
       text = `${text.slice(0, TRANSCRIPT_SYSTEM_CAP_CHARS)}\n[… the DSH system prompt head is kept; the tool-instruction tail is omitted …]`
@@ -439,6 +449,8 @@ export function createHandoffEnvelope(input: {
   readonly state: FederatedSessionState
   readonly target: HarnessId
   readonly currentMessages: readonly UserMessage[]
+  /** Model input projection for the deterministic history digest. */
+  readonly projectUser?: (message: UserMessage) => UserMessage
   readonly providers: readonly HarnessProviderInfo[]
   readonly limits: HandoffLimits
   readonly requestedMode: HandoffMode
@@ -483,7 +495,7 @@ export function createHandoffEnvelope(input: {
     ...(input.strategy === 'minimal'
       ? { briefSource: 'none' as const }
       : {
-        brief: summary ?? deterministicDigest(input.session),
+        brief: summary ?? deterministicDigest(input.session, input.projectUser),
         briefSource: summary === undefined ? 'deterministic' as const : 'harness-summary' as const,
       }),
     ...(input.notes === undefined ? {} : {

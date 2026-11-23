@@ -243,5 +243,10 @@ function restoreRedrawn(element: Element): void {
  * @param sweep - whether to also sweep SVG geometry; defaults to the full search.
  */
 export function reconcileWhales(root: ParentNode, harness: HarnessId, sweep: Sweep = 'full'): void {
-  for (const whale of findWhales(root, sweep)) replaceWhale(whale, harness)
+  for (const whale of findWhales(root, sweep)) {
+    // Nested conversations own their own running marks, including on cleanup.
+    if ('matches' in root && (root as Element).matches('[data-conversation-content]')
+      && whale.element.closest('[data-conversation-content]') !== root) continue
+    replaceWhale(whale, harness)
+  }
 }

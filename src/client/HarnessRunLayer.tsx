@@ -14,7 +14,7 @@
  * @module dsh-federated-harness/client/HarnessRunLayer
  */
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
@@ -32,13 +32,16 @@ const RECONCILE_MS = 1_000
 /**
  * Draw the running Harness's mark in place of the shipped whale tail.
  * @param props - the Session projection hook and the dictionary.
- * @returns nothing; the layer only edits the mark the shipped UI rendered.
+ * @returns a hidden anchor identifying the owning conversation subtree.
  */
 export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
+  const anchor = useRef<HTMLSpanElement>(null)
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const harness: HarnessId = projection?.selected.harness ?? 'dsh'
 
   useEffect(() => {
+    const root = anchor.current?.closest('[data-conversation-content]')
+    if (root === undefined || root === null) return
     // This layer's own insertions reach the observer; the guard keeps one
     // reconcile from queueing the next.
     let running = false
@@ -46,7 +49,7 @@ export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
       if (running) return
       running = true
       try {
-        reconcileWhales(document, harness, sweep)
+        reconcileWhales(root, harness, sweep)
       } finally {
         running = false
       }
@@ -58,14 +61,14 @@ export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
     // geometry sweep waits for the slower tick, which is also what catches a
     // whale that appeared without a mutation this layer observes.
     const observer = new MutationObserver(() => { decorate('cheap') })
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(root, { childList: true, subtree: true })
     const timer = setInterval(() => { decorate('full') }, RECONCILE_MS)
     return () => {
       observer.disconnect()
       clearInterval(timer)
-      reconcileWhales(document, 'dsh')
+      reconcileWhales(root, 'dsh')
     }
   }, [harness])
 
-  return null
+  return <span ref={anchor} hidden aria-hidden />
 }

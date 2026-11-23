@@ -55,6 +55,9 @@ export const CONTROL_ROUTE_PREFIX = '/api/federated-harness'
 /** Settings route the auto-approve panel loads and saves through. */
 export const AUTO_APPROVE_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve`
 
+/** Individual DSH registry entries for exact approval rules. */
+export const APPROVAL_TOOL_CATALOG_ROUTE = `${AUTO_APPROVE_SETTINGS_ROUTE}/tools`
+
 /** Review feed route the transcript rows poll. */
 export const AUTO_APPROVE_REVIEWS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve/reviews`
 

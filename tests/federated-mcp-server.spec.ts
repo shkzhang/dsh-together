@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,7 +12,7 @@ interface Frame {
   readonly method?: string
   readonly params?: Record<string, unknown>
   readonly result?: {
-    readonly tools?: { name: string }[]
+    readonly tools?: { name: string; description?: string }[]
     readonly content?: { type: string; text: string }[]
     readonly isError?: boolean
     readonly protocolVersion?: string
@@ -246,15 +246,70 @@ describe('federated MCP server', () => {
 
   it('exposes Chinese display titles and bilingual descriptions', async () => {
     const directory = await tempWorkspace()
-    const server = await launch(directory, 'dsh_context_read,dsh_notes_append')
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({ tools: [
+      { name: 'dsh_tool_fake', title: '读取技能', description: '[DSH reader: dsh_skill_read]\nFake' },
+      { name: 'dsh_skill_read', description: '[DSH reader: dsh_skill_read]\nDuplicate' },
+      { name: 'dsh_tool_present', title: '交付文件', description: 'Deliver', inputSchema: { type: 'object' } },
+    ] }))
+    const server = await launch(directory, 'dsh_context_read,dsh_notes_read,dsh_skill_read,dsh_notes_append')
     try {
       const list = await server.request('tools/list')
       const tools = list.result?.tools ?? []
+      expect(tools.filter(tool => tool.description?.startsWith('[DSH reader: ')).map(tool => tool.name).sort())
+        .toEqual(['dsh_context_read', 'dsh_notes_read', 'dsh_skill_read'])
+      for (const id of ['dsh_context_read', 'dsh_notes_read', 'dsh_skill_read']) {
+        expect(tools.find(tool => tool.name === id)?.description?.startsWith(`[DSH reader: ${id}]\n`)).toBe(true)
+      }
+      expect(tools.find(tool => tool.name === 'dsh_tool_present')).toMatchObject({ title: '交付文件', inputSchema: { type: 'object' } })
       expect(tools.find(tool => tool.name === 'dsh_context_read')).toMatchObject({ title: '上下文读取' })
       expect(tools.find(tool => tool.name === 'dsh_notes_append')).toMatchObject({ title: '笔记追加' })
       expect(tools.find(tool => tool.name === 'dsh_context_read')?.description).toContain('上下文读取')
     } finally {
       server.stop()
+    }
+  })
+
+  it('advertises dsh_session_query and bridges exact arguments to the host', async () => {
+    const directory = await tempWorkspace()
+    const requestsDir = join(directory, 'dsh-tool-requests')
+    await mkdir(requestsDir)
+    const server = await launch(directory, 'dsh_session_query')
+    try {
+      expect((await server.request('tools/list')).result?.tools).toEqual([expect.objectContaining({ name: 'dsh_session_query', title: '会话查询' })])
+      const args = { action: 'read', sessionId: 'target', role: 'user', cursor: 'opaque' }
+      const call = server.request('tools/call', { name: 'dsh_session_query', arguments: args })
+      let requestFile: string | undefined
+      await vi.waitFor(async () => {
+        requestFile = (await readdir(requestsDir)).find(name => name.endsWith('.request.json'))
+        expect(requestFile).toBeDefined()
+      })
+      const request = JSON.parse(await readFile(join(requestsDir, requestFile!), 'utf8'))
+      expect(request).toMatchObject({ tool: 'dsh_session_query', arguments: args })
+      const text = JSON.stringify({ sessionId: 'target', items: [], nextCursor: 'next' })
+      await writeFile(join(requestsDir, `${request.id}.response.json`), JSON.stringify({ ok: true, text }))
+      expect((await call).result?.content?.[0]?.text).toBe(text)
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('does not offer cross-session queries on the global active-session fallback', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'active-session.json'), JSON.stringify({ sessionId: 'active', handoffDir: directory }))
+    const child = spawn(process.execPath, [SERVER, '--sessions-root', directory], { stdio: ['pipe', 'pipe', 'ignore'] })
+    const server = new Server(child)
+    try {
+      const listed = await server.request('tools/list')
+      expect(listed.result?.tools?.some(tool => tool.name === 'dsh_context_read')).toBe(true)
+      expect(listed.result?.tools?.some(tool => tool.name === 'dsh_session_query')).toBe(false)
+      for (const name of ['dsh_session_query', 'dsh_tool_dsh_session_query']) {
+        const call = await server.request('tools/call', { name, arguments: { action: 'read', sessionId: 'target' } })
+        expect(call.result?.isError).toBe(true)
+      }
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
     }
   })
 

@@ -13,7 +13,7 @@
 ## 命令（在本目录执行）
 
 - 类型检查：`node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit`
-- 单元测试：`node node_modules/vitest/vitest.mjs run`
+- 单元测试：`(cd ../.. && node plugins/federated-harness/node_modules/vitest/vitest.mjs run --config plugins/federated-harness/vitest.config.ts)`。界面测试从工作区根加载宿主组件源码。
 - 构建：`node scripts/build.mjs`
 - 启动带插件的 Web：`bash scripts/start-web.sh --port 3080`
 - 沙箱内 `pnpm` 可能被拦（网络/IPC），优先用上面的直接命令。

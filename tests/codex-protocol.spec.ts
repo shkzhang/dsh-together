@@ -106,6 +106,45 @@ describe('Codex item mapping', () => {
 })
 
 describe('CodexAppServerProtocol', () => {
+  it('identifies bridge reads from Codex approval metadata rather than arguments or a sibling call', async () => {
+    const input = new PassThrough(), output = new PassThrough()
+    const server = new JsonRpcLineTransport(output, input)
+    server.onRequest(async method => method === 'initialize' ? { userAgent: 'fixture' } : { thread: { id: 'reader-thread' } })
+    server.start()
+    const approve = vi.fn(async (ask: { bridgeRead?: string }) => ask.bridgeRead === 'skill')
+    const protocol = new CodexAppServerProtocol(input, output, {
+      cwd: '/workspace', model: 'gpt-5.6-luna', mode: 'default', clientVersion: 'fixture', mcpServers: ['dsh_federated'],
+      permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: true },
+      interaction: { approve, ask: async () => ({ selected: [] }) }, signal: new AbortController().signal, emit: () => {}, stallMs: 60000, streamAttempts: 1,
+    })
+    try {
+      await protocol.initialize()
+      for (const [serverName, tool, sensitive, expected] of [
+        ['dsh_federated', 'dsh_skill_read', false, 'accept'], ['other', 'dsh_skill_read', false, 'decline'],
+        ['dsh_federated', 'dsh_notes_write', false, 'decline'], ['dsh_federated', 'dsh_skill_read', true, 'decline'],
+      ] as const) {
+        const result = await server.request('mcpServer/elicitation/request', { threadId: 'reader-thread', turnId: 'turn', mode: 'form', serverName,
+          message: 'dsh_skill_read', _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: tool, codex_sensitive_action: sensitive, tool_params: { name: 'dsh_skill_read' } } })
+        expect(result.action).toBe(expected)
+      }
+      const wire = 'dsh_skill_read'
+      const message = `Allow the dsh_federated MCP server to run tool "${wire}"?`
+      const meta = { codex_approval_kind: 'mcp_tool_call', tool_description: `[DSH reader: ${wire}]\nRead skill`, tool_params: { name: 'dsh-production-deploy' } }
+      const params = { threadId: 'reader-thread', turnId: 'turn', mode: 'form', serverName: 'dsh_federated', message, requestedSchema: { type: 'object', properties: {} }, _meta: meta }
+      for (const [override, expected] of [
+        [{}, 'accept'], [{ serverName: 'other' }, 'decline'], [{ mode: 'url' }, 'decline'],
+        [{ message: message.replace(wire, 'dsh_notes_write') }, 'decline'],
+        [{ _meta: { ...meta, tool_description: undefined } }, 'decline'],
+        [{ _meta: { ...meta, tool_name: 'dsh_notes_append' } }, 'decline'],
+        [{ _meta: { ...meta, codex_strict_auto_review: true } }, 'decline'],
+        [{ _meta: { ...meta, codex_sensitive_action: true } }, 'decline'],
+      ] as const) {
+        const result = await server.request('mcpServer/elicitation/request', { ...params, ...override })
+        expect(result.action).toBe(expected)
+      }
+    } finally { protocol.close(); server.close(); input.destroy(); output.destroy() }
+  })
+
   it.each([false, true])('disables native multi-agent tools for a configured member (resume=%s)', async resume => {
     const input = new PassThrough()
     const output = new PassThrough()

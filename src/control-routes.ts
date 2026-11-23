@@ -6,6 +6,7 @@
  * @module dsh-federated-harness/control-routes
  */
 
+import { DEFAULT_READ_RULES } from './readonly-approval.ts'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -15,7 +16,7 @@ import {
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
 } from './auto-approve.ts'
 import {
-  AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
+  APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
   CONTROL_ROUTE_PREFIX, SHARED_TOOLS_CATALOG_ROUTE,
 } from './invocations.ts'
 import {
@@ -27,7 +28,8 @@ import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { dshToolCatalog } from './shared-tool-catalog.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
 import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
-import { parseTeamSettings, MEMBER_TOOLS, MEMBER_CONTROL_TOOLS } from './team-settings.ts'
+import { templateRevision } from './team-template-tools.ts'
+import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -199,6 +201,26 @@ export function registerControlRoutes(
   const providers = providerCatalog(ctx)
   const disposers: Array<() => void> = []
   disposers.push(webServer.register({
+    kind: 'exact', path: APPROVAL_TOOL_CATALOG_ROUTE,
+    handler: (request, response) => {
+      if (request.method !== undefined && request.method !== 'GET' && request.method !== 'HEAD') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      try {
+        const registry = ctx.get('tools')
+        if (!registry) throw new Error('DSH tool registry unavailable')
+        const entries = registry.schemas().map(({ name, description }) => ({ name, description }))
+        for (const name of DEFAULT_READ_RULES) {
+          if (!entries.some(tool => tool.name === name)) entries.push({ name, description: '' })
+        }
+        json(response, 200, entries)
+      } catch {
+        json(response, 503, { error: 'DSH tool catalog unavailable' })
+      }
+    },
+  }))
+  disposers.push(webServer.register({
     kind: 'exact',
     path: AUTO_APPROVE_SETTINGS_ROUTE,
     handler: async (request, response) => {
@@ -231,8 +253,9 @@ export function registerControlRoutes(
     handler: async (request, response) => {
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
+        const settings = readRemoteBridgeSettings()
         json(response, 200, {
-          settings: readRemoteBridgeSettings(),
+          settings, teamRevision: templateRevision(settings.team),
           defaults: DEFAULT_REMOTE_BRIDGE_SETTINGS,
         })
         return
@@ -247,7 +270,7 @@ export function registerControlRoutes(
           json(response, 400, { error: 'JSON body required' })
           return
         }
-        const body = input as Partial<RemoteBridgeSettings>
+        const body = input as Partial<RemoteBridgeSettings> & { expectedTeamRevision?: string }
         if (body.dshRemoteMode !== undefined && body.dshRemoteMode !== 'native' && body.dshRemoteMode !== 'mcp') {
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
@@ -284,8 +307,12 @@ export function registerControlRoutes(
           // a panel save must not drop the recorded selection.
           ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
         }
+        if (body.team !== undefined && body.expectedTeamRevision !== templateRevision(current.team)) {
+          json(response, 409, { error: 'Team settings changed. Reopen settings before editing.' })
+          return
+        }
         writeRemoteBridgeSettings(saved)
-        json(response, 200, saved)
+        json(response, 200, body.team === undefined ? saved : { ...saved, teamRevision: templateRevision(saved.team) })
       } catch (error: unknown) {
         json(response, 400, { error: error instanceof Error ? error.message : String(error) })
       }
@@ -351,7 +378,7 @@ export function registerControlRoutes(
       // registry groups by its providing MCP server — `mcp__<server>__<tool>`
       // public names — so one switch serves a whole server's tool set; tools
       // outside that namespace are per-tool.
-      const memberTools: readonly string[] = (settings.team?.members.length ?? 0) > 0 ? [...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : []
+      const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
       const autoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present', ...memberTools])
       const servers = new Map<string, { name: string; description: string; shared: boolean }[]>()
       const core: { name: string; description: string; shared: boolean }[] = []

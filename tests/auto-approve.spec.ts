@@ -9,6 +9,7 @@ import {
   parseAutoApproveSettings, parseAutoApproveVerdict, reviewEvidence, reviewSubjectAction,
   type AutoApproveReview, type AutoApproveSettings,
 } from '../src/auto-approve.ts'
+import { bridgeReadRule } from '../src/readonly-approval.ts'
 import { testSession } from './harness.ts'
 
 const roots: string[] = []
@@ -94,11 +95,31 @@ describe('parseAutoApproveSettings', () => {
       model: 'gpt-5.6-luna',
       systemPrompt: DEFAULT_SYSTEM_PROMPT,
       allowList: [],
+      allowedDshTools: ['dsh_notes_read', 'dsh_context_read', 'skill'],
       denyList: [],
       timeoutMs: 20_000,
       onError: 'ask',
       maxTokens: 512,
     })
+  })
+
+  it('respects explicit selections including empty or malformed lists', () => {
+    for (const value of [[], null, 'skill']) expect(parseAutoApproveSettings({ allowedDshTools: value }).allowedDshTools).toEqual([])
+    expect(parseAutoApproveSettings({ allowedDshTools: ['custom'] }).allowedDshTools).toEqual(['custom'])
+  })
+
+  it('seeds absent files and legacy objects but not corrupt documents or saved revocations', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'approval-readers-'))
+    roots.push(directory)
+    const path = join(directory, 'settings.json')
+    const readIds = async () => (await new AutoApproveSettingsStore(path).read()).allowedDshTools
+    expect(await readIds()).toContain('skill')
+    await writeFile(path, '{"denyList":["private"]}')
+    expect(await readIds()).toContain('dsh_context_read')
+    for (const body of ['{', 'null', '[]', '{"allowedDshTools":[]}']) {
+      await writeFile(path, body)
+      expect(await readIds()).toEqual([])
+    }
   })
 
   it('keeps supplied lists and drops blank entries', () => {
@@ -225,6 +246,38 @@ describe('AutoApproveReviewer', () => {
     expect(reviewer.listByCall('gate-call-1')).toMatchObject([{ status: 'approved' }])
   })
 
+  it('defaults to identified DSH knowledge reads, not writes or names mentioned by other tools', async () => {
+    const session = testSession('/tmp/federated-review', 'reader-defaults')
+    const llm = streamingLlm('{"decision":"deny","reason":"not a default reader"}')
+    const reviewer = reviewerFor(settingsStore(), { llm })
+    for (const [wire, id] of [['dsh_notes_read', 'dsh_notes_read'], ['dsh_context_read', 'dsh_context_read'], ['dsh_skill_read', 'skill']]) {
+      const fields = bridgeReadRule('dsh-federated', `mcp__dsh-federated__${wire}`)
+      expect(fields).toEqual({ bridgeRead: id })
+      expect(await reviewer.decide({ session, toolName: 'codex.mcpToolCall', ...fields })).toBe('allow')
+      expect(await reviewer.decide({ session, toolName: id!, dshTool: true })).toBe('allow')
+      for (const name of [wire, `mcp__other__${wire}`, `mcp__dsh-federated__${wire}_extra`, 'mcp__dsh-federated__dsh_notes_write']) {
+        expect(await reviewer.decide({ session, toolName: name!, action: wire, ...bridgeReadRule('dsh-federated', name) })).toBe('deny')
+      }
+    }
+    for (const overrides of [{ allowedDshTools: [] }, { denyList: ['dsh_skill_read'] }]) {
+      expect(await reviewerFor(settingsStore(overrides), { llm }).decide({ session, toolName: 'codex.mcpToolCall', bridgeRead: 'skill' })).toBe('deny')
+    }
+  })
+
+  it('allows only the selected DSH id, after deny rules and independently of text rules', async () => {
+    const id = 'mcp__docs__read'
+    const reviewer = reviewerFor(settingsStore({ allowedDshTools: [id], denyList: ['private'], allowList: ['legacy-token'] }),
+      { llm: streamingLlm('{"decision":"deny","reason":"not authorized"}') })
+    const session = testSession('/tmp/federated-review', 'review-exact-tool')
+    const decide = (toolName: string, action: string, dshTool: boolean) => reviewer.decide({ session, toolName, action, dshTool })
+    expect(await decide(id, '', true)).toBe('allow')
+    expect(await decide(id, 'private', true)).toBe('deny')
+    expect(await decide('mcp__other__read', id, true)).toBe('deny')
+    expect(await decide(id.toUpperCase(), '', true)).toBe('deny')
+    expect(await decide(id, '', false)).toBe('deny')
+    expect(await decide('unrelated', 'legacy-token', false)).toBe('allow')
+  })
+
   it('answers from the deny list before any model call', async () => {
     const llm = { stream: vi.fn() }
     const reviewer = reviewerFor(settingsStore({ denyList: ['rm -rf'] }), { llm })
@@ -255,6 +308,20 @@ describe('AutoApproveReviewer', () => {
     expect(reviewer.list(String(session.id))).toMatchObject([
       { status: 'approved', source: 'model', model: 'gpt-5.6-luna', rationale: 'writes inside the workspace', risk: 'low' },
     ])
+  })
+
+  it.each([undefined, '自定义审查提示词'])('sends the resolved reviewer prompt (%s)', async systemPrompt => {
+    const stream = vi.fn(streamingLlm('{"decision":"deny","risk":"high","reason":"凭据会外发"}').stream)
+    const settings = parseAutoApproveSettings({ systemPrompt })
+    const reviewer = reviewerFor(settingsStore(settings), { llm: { stream } })
+    await expect(reviewer.decide({ session: testSession('/tmp/federated-review', 'review-prompt'), toolName: 'bash' })).resolves.toBe('deny')
+    const expected = systemPrompt ?? DEFAULT_SYSTEM_PROMPT
+    expect(stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ system: expected }))
+    if (systemPrompt === undefined) {
+      expect(expected).toContain('.env')
+      expect(expected.match(/"decision":"deny"/g)).toHaveLength(2)
+      expect(expected).toContain('"decision":"allow"')
+    }
   })
 
   it('delegates to the user and records the escalation when the reviewer fails', async () => {

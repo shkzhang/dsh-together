@@ -1,20 +1,13 @@
-/**
- * Keyed toolviews for the plugin's own synthetic and MCP tool calls: the
- * `federated_handoff` card (summarize + deliver phases) and the federated MCP
- * tools (`dsh_context_read`, `dsh_notes_*`, `dsh_open_file`) render with
- * Chinese titles, structured facts, and a bounded disclosure — instead of the
- * generic raw-name row. The durable call slice is the only input; every view
- * is replay-stable.
- * @module dsh-federated-harness/client/FederatedToolCards
- */
+/** Localized tool rows derived from the durable call and result, including replay. */
 
 import { Fragment, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  IconBrowseOutlineRegular, IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
-  IconEditOutlineRegular, IconInspectOutlineRegular, IconSkillOutlineRegular, StateDot,
+  IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
+  IconInspectOutlineRegular, IconLinkOutlineRegular, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { toolDisplay, viaBridge } from './toolDisplay.ts'
 import css from './FederatedToolCards.module.css'
 import { historicalMcpResultText } from '../mcp-result.ts'
 
@@ -284,23 +277,6 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
   )
 }
 
-/** Kind registry: which Chinese title and glyph one federated MCP tool uses. */
-interface McpToolKind {
-  readonly titleKey: 'card.contextRead.title' | 'card.notesRead.title' | 'card.notesWrite.title'
-  | 'card.notesAppend.title' | 'card.openFile.title'
-  readonly icon: ReactNode
-  /** Argument keys whose first line becomes the collapsed summary, in order. */
-  readonly summaryKeys: readonly string[]
-}
-
-const MCP_KINDS: Readonly<Record<string, McpToolKind>> = {
-  context: { titleKey: 'card.contextRead.title', icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: ['offset', 'limit'] },
-  notesRead: { titleKey: 'card.notesRead.title', icon: <IconSkillOutlineRegular size={14} />, summaryKeys: [] },
-  notesWrite: { titleKey: 'card.notesWrite.title', icon: <IconEditOutlineRegular size={14} />, summaryKeys: ['content'] },
-  notesAppend: { titleKey: 'card.notesAppend.title', icon: <IconSkillOutlineRegular size={14} />, summaryKeys: ['heading', 'entry'] },
-  openFile: { titleKey: 'card.openFile.title', icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: ['path'] },
-}
-
 /**
  * One federated MCP tool call as a titled Chinese row: the collapsed summary
  * names the acted value (path, entry head, page window); the body shows the
@@ -308,25 +284,30 @@ const MCP_KINDS: Readonly<Record<string, McpToolKind>> = {
  * @param props - keyed toolview payload plus the plugin locale seat.
  * @returns the titled row and its disclosure.
  */
-function McpToolCardBody(
-  { block, inspect, t, kind }: ToolCallViewProps & PropsLocale<'federatedHarness'> & { readonly kind: string },
+export function FederatedToolCard(
+  { block, inspect, t, toolName, callId }: ToolCallViewProps & PropsLocale<'federatedHarness'>,
 ) {
-  const model = callModel(block, true)
-  const spec = MCP_KINDS[kind] ?? { titleKey: 'card.openFile.title' as const, icon: <IconBrowseOutlineRegular size={14} />, summaryKeys: [] }
+  const bridged = viaBridge(toolName, callId)
+  const model = callModel(block, bridged)
+  const spec = toolDisplay(toolName)
   const args = parseArgs(model.argsRaw) ?? {}
-  const summarySource = spec.summaryKeys
-    .map(key => (typeof args[key] === 'string' ? String(args[key]) : undefined))
+  const summarySource = spec?.keys
+    .map(key => (typeof args[key] === 'string' || typeof args[key] === 'number' ? String(args[key]) : undefined))
     .find(value => value !== undefined && value !== '')
   const { open, disclosureProps } = useDisclosure(model.output !== null)
-  const status = model.state === 'running' ? stateStatus(model.state, t) : ''
+  const status = model.state === 'running' ? t('card.running') : ''
+  if (!spec) return null
+  const summary = summarySource === undefined ? model.argsRaw === '{}' ? '' : model.argsRaw.slice(0, 120) : firstLine(summarySource)
   return (
     <div className={css.card} data-tool="federated-mcp" data-state={model.state}>
       <div className={css.row} data-expandable={model.output !== null || undefined} {...disclosureProps}>
-        <span className={css.leading}>{disclosureLeading(spec.icon, model.state, open, model.output !== null)}</span>
+        <span className={css.leading}>{disclosureLeading(<spec.Icon size={14} />, model.state, open, model.output !== null)}
+          {bridged && <span className={css.bridgeBadge} role="img" aria-label={t('card.bridge')} title={t('card.bridge')}><IconLinkOutlineRegular size={10} /></span>}
+        </span>
         {status === '' ? null : <span className={css.visuallyHidden}>{status}</span>}
-        <span className={css.title}>{t(spec.titleKey)}</span>
+        <span className={css.title} title={toolName}>{t(spec.title)}</span>
         <span className={css.summary} data-error={model.errorSummary !== null || undefined}>
-          {model.errorSummary ?? (summarySource === undefined ? model.argsRaw.slice(0, 120) : firstLine(summarySource))}
+          {model.errorSummary ?? summary}
         </span>
       </div>
       {open ? (
@@ -345,18 +326,4 @@ function McpToolCardBody(
       ) : null}
     </div>
   )
-}
-
-/**
- * Curried component for the keyed-slot registration: the slot composes every
- * prop except `kind`, so the kind binds at registration time.
- * @param kind - MCP tool kind the card renders.
- * @returns the slot component for that kind.
- */
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
-
-export function federatedMcpToolCard(kind: string) {
-  return function FederatedMcpToolCard(props: DistributiveOmit<ToolCallViewProps & PropsLocale<'federatedHarness'>, 'kind'>) {
-    return <McpToolCardBody {...props} kind={kind} />
-  }
 }

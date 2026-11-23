@@ -43,9 +43,9 @@ export interface RemoteBridgeSettings extends SystemPromptSettings {
   readonly disabled?: Readonly<Record<string, boolean>>
   /** Per-harness starting model/effort (host reload applies). */
   readonly defaults?: Readonly<Record<string, HarnessDefaults>>
-  /** Whether new conversations preselect the last committed selection. */
+  /** Whether new conversations preselect the last explicit Harness choice. */
   readonly rememberSelection?: boolean
-  /** Last selection any Session committed; seeds new conversations when remembered. */
+  /** Last explicit Harness choice, including any external model; seeds new conversations. */
   readonly lastSelection?: Readonly<LastHarnessSelection>
   /** Handoff mode override; absent follows the deployment default. */
   readonly handoff?: {
@@ -272,12 +272,10 @@ export function writeRemoteBridgeSettings(settings: RemoteBridgeSettings, path: 
 }
 
 function readRawDocument(path: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? { ...(parsed as Record<string, unknown>) } : {}
-  } catch {
-    return {}
-  }
+  if (!existsSync(path)) return {}
+  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid Harness settings document; refusing to overwrite it.')
+  return { ...(parsed as Record<string, unknown>) }
 }
 
 /** The MCP server launch dsh-remote-ssh exposes for a mirror workspace. */

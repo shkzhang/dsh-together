@@ -4,6 +4,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { SHARED_TOOLS_CATALOG_ROUTE } from '../invocations.ts'
 import { GLYPH_RELAY } from './glyphs.ts'
+import { toolDisplay } from './toolDisplay.ts'
 import { Mark } from './Mark.tsx'
 import type { HarnessSettingsModel } from './settingsState.ts'
 import css from './SettingsRows.module.css'
@@ -37,8 +38,8 @@ interface CatalogGroup {
 }
 
 const AUTO_INJECTED = [
-  'dsh_context_read', 'dsh_notes_read · dsh_notes_write · dsh_notes_append',
-  'dsh_open_file', 'dsh_goal_update', 'dsh_skill_read', 'dsh_job_run', 'dsh_job_output · dsh_job_kill',
+  'dsh_context_read', 'dsh_session_query', 'dsh_notes_read', 'dsh_notes_write', 'dsh_notes_append',
+  'dsh_open_file', 'dsh_goal_update', 'dsh_skill_read', 'dsh_job_run', 'dsh_job_output', 'dsh_job_kill',
   'dsh_tool_present',
 ] as const
 
@@ -197,9 +198,10 @@ export function HandoffPanel({ t, model }: Props) {
         </button>
       </div>
       {showAlways ? <div className={css.chips}>
-        {[...AUTO_INJECTED, ...automaticallyShared].map(name => (
-          <span key={name} className={`${css.chip} ${css.mono}`}>{name}</span>
-        ))}
+        {[...AUTO_INJECTED, ...automaticallyShared].map(name => {
+          const spec = toolDisplay(name)
+          return <span key={name} className={css.chip} title={name}>{spec ? <><spec.Icon size={14} />{t(spec.title)}</> : name}</span>
+        })}
       </div> : null}
     </section>
   )

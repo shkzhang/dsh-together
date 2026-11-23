@@ -3,9 +3,10 @@ import type { Query, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/clau
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type {
-  HarnessBinding, HarnessContinuationId, HarnessEvent, HarnessNativeNoticeEvent, HarnessTurnImage, HarnessTurnRequest,
+  HarnessBinding, HarnessContinuationId, HarnessEvent, HarnessTurnImage, HarnessTurnRequest,
 } from '../contracts.ts'
 import { claudeApiFailure, ClaudeMessageMapper } from './claude-protocol.ts'
+import { isClaudeTaskFrame, type ClaudeTaskFrame } from './claude-task-events.ts'
 
 /** Prompt stream owned by a native session, not by any one foreground turn. */
 export interface ClaudeSessionInput extends AsyncIterable<SDKUserMessage> {
@@ -51,7 +52,11 @@ export interface ClaudeSessionHooks {
   readonly lastProductError: () => string | undefined
   readonly reportError: (error: unknown) => void
   /** Task metadata the CLI reported for its own background work. */
-  readonly notice?: (event: HarnessNativeNoticeEvent) => void
+  readonly taskFrame?: (frame: ClaudeTaskFrame) => void
+  /** Connection-owned consumers receive facts even when no DSH turn is attached. */
+  readonly observeEvent?: (event: HarnessEvent, nativeSessionId: string | undefined) => void
+  /** Stop all connection-owned projection work at EOF or cancellation. */
+  readonly closeObservers?: () => Promise<void>
 }
 
 /**
@@ -222,11 +227,10 @@ export class ClaudeQuerySession {
           this.lastBinding = this.binding()
           this.active?.request.onBinding?.(this.lastBinding)
         }
+        if (isClaudeTaskFrame(message)) this.hooks.taskFrame?.(message)
         for (const event of events) {
-          this.pending.push({ kind: 'event', event })
-          // Native task frames describe work the CLI owns, so the roster sees
-          // them even when no DSH turn is attached to project them.
-          if (event.type === 'native-notice') this.hooks.notice?.(event)
+          this.hooks.observeEvent?.(event, this.nativeSessionId)
+          if (event.type !== 'sidechain' || this.hooks.observeEvent === undefined) this.pending.push({ kind: 'event', event })
         }
         if (message.type === 'result') {
           if (!this.stateKnown) this.running = false
@@ -247,7 +251,11 @@ export class ClaudeQuerySession {
     } finally {
       this.ended = true
       try {
-        await this.clean()
+        try {
+          await this.clean()
+        } finally {
+          await this.hooks.closeObservers?.()
+        }
       } catch (error: unknown) {
         if (!this.stopped) this.pending.push({ kind: 'error', error })
         else throw error

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
-import type { ChangeEvent, KeyboardEvent } from 'react'
+import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Simulate } from 'react-dom/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,12 +21,50 @@ interface TabItem {
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { createElement } = await import('react')
   return {
+    IconChevronDownOutlineRegular: () => null,
+    IconAgentPresetOutlineRegular: () => null,
+    IconBrowseOutlineRegular: () => null,
+    IconCheckCircleOutlineRegular: () => null,
+    IconChecklistOutlineRegular: () => null,
+    IconClockOutlineRegular: () => null,
+    IconCodeOutlineRegular: () => null,
+    IconContextInjectionOutlineRegular: () => null,
+    IconEditOutlineRegular: () => null,
+    IconFolderOpenOutlineRegular: () => null,
+    IconGoalOutlineRegular: () => null,
+    IconInspectOutlineRegular: () => null,
+    IconListPenOutlineRegular: () => null,
+    IconPanelLeftOutlineRegular: () => null,
+    IconPauseOutlineRegular: () => null,
+    IconPlayOutlineRegular: () => null,
+    IconSendOutlineRegular: () => null,
+    IconShareOutlineRegular: () => null,
+    IconSkillOutlineRegular: () => createElement('svg'),
+    IconSlidersTwoOutlineRegular: () => null,
+    IconUserOutlineRegular: () => null,
+    IconUsersOutlineRegular: () => null,
+    IconCloseOutlineRegular: () => null,
+    IconPlusOutlineRegular: () => null,
     Switch: ({ checked, disabled, label, onChange }: {
       checked: boolean; disabled?: boolean; label: string; onChange(checked: boolean): void
     }) => createElement('input', {
       type: 'checkbox', checked, disabled, 'aria-label': label,
       onChange: (event: ChangeEvent<HTMLInputElement>) => { onChange(event.currentTarget.checked) },
     }),
+    Menu: ({ anchor, open, items, selectedId, onSelect }: {
+      anchor: ReactNode; open: boolean; items: readonly { id: string; label: ReactNode }[];
+      selectedId?: string; onSelect(id: string): void
+    }) => createElement('div', null, anchor, open && createElement('div', { role: 'menu' },
+      items.map(item => createElement('button', { key: item.id, role: 'menuitem', 'data-selected': item.id === selectedId,
+        onClick: () => { onSelect(item.id) } }, item.label)))),
+    RiskConfirmation: ({ title, cancelLabel, acknowledgeLabel, confirmLabel, acknowledged, onAcknowledgedChange, onCancel, onConfirm }: {
+      title: string; cancelLabel: string; acknowledgeLabel: string; confirmLabel: string; acknowledged: boolean;
+      onAcknowledgedChange(checked: boolean): void; onCancel(): void; onConfirm(): void
+    }) => createElement('div', { role: 'dialog' }, title,
+      createElement('label', null, createElement('input', { type: 'checkbox', checked: acknowledged,
+        onChange: (event: ChangeEvent<HTMLInputElement>) => { onAcknowledgedChange(event.currentTarget.checked) } }), acknowledgeLabel),
+      createElement('button', { onClick: onCancel }, cancelLabel),
+      createElement('button', { onClick: onConfirm, disabled: !acknowledged }, confirmLabel)),
     // The host tab strip's contract: a tablist whose tabs carry the panel ids.
     SegmentedTabs: ({ items, value, onChange, label }: {
       items: readonly TabItem[]; value: string; onChange(value: string): void; label: string
@@ -63,6 +101,7 @@ describe('Harness settings interactions', () => {
   let root: Root
   let container: HTMLDivElement
   let settings: RemoteBridgeSettings
+  let teamRevision: string
   let failSave: boolean
   let failLoad: boolean
   let failModels: boolean
@@ -87,6 +126,7 @@ describe('Harness settings interactions', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     settings = { dshRemoteMode: 'native' }
+    teamRevision = 'base'
     failSave = false
     failLoad = false
     failModels = false
@@ -97,20 +137,22 @@ describe('Harness settings interactions', () => {
     loadDshModels.mockClear()
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === BRIDGE_SETTINGS_ROUTE) {
-        if (init?.method !== 'POST') return Response.json(failLoad ? {} : { settings }, { status: failLoad ? 500 : 200 })
-        const patch = JSON.parse(String(init.body)) as Partial<RemoteBridgeSettings>
+        if (init?.method !== 'POST') return Response.json(failLoad ? {} : { settings, teamRevision }, { status: failLoad ? 500 : 200 })
+        const { expectedTeamRevision, ...patch } = JSON.parse(String(init.body)) as Partial<RemoteBridgeSettings> & { expectedTeamRevision?: string }
+        if (patch.team && expectedTeamRevision !== teamRevision) return Response.json({}, { status: 409 })
         patches.push(patch)
         if (failSave) return Response.json({}, { status: 500 })
         settings = { ...settings, ...patch,
           systemPromptAppend: { ...settings.systemPromptAppend, ...patch.systemPromptAppend },
           harnessSystemPrompts: { ...settings.harnessSystemPrompts, ...patch.harnessSystemPrompts },
         }
-        return Response.json(settings)
+        if (patch.team) teamRevision += '-next'
+        return Response.json({ ...settings, ...(patch.team ? { teamRevision } : {}) })
       }
       if (url === SHARED_TOOLS_CATALOG_ROUTE) {
         catalogReads++
         return Response.json({ automaticallyShared: (settings.team?.members.length ?? 0) > 0
-          ? ['dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_send_message'] : [],
+          ? ['dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_interrupt_team_member', 'dsh_tool_send_message'] : [],
         groups: [{ id: 'mcp:example', kind: 'mcp', label: 'example', tools: [
           { name: 'mcp__example__match', description: 'Matching item', shared: false },
           { name: 'mcp__example__other', description: 'Other item', shared: false },
@@ -165,8 +207,39 @@ describe('Harness settings interactions', () => {
       name: '低成本员工', provider: 'deepseek', model: 'deepseek-v4.1-flash', description: '用于批量只读任务',
     }] })
     expect(panel().textContent).not.toContain('待完善')
+    expect(settings.team?.members[0]?.permissionMode).toBe('read-only')
+    expect(input('最大并行数量').value).toBe('1')
+    await act(async () => { const limit = input('最大并行数量'); limit.value = '2.5'; Simulate.blur(limit) })
+    expect(input('最大并行数量').value).toBe('1')
+    expect(settings.team?.members[0]?.maxParallel).toBeUndefined()
+    await act(async () => { const limit = input('最大并行数量'); limit.value = '3'; Simulate.blur(limit) })
+    expect(settings.team?.members[0]?.maxParallel).toBe(3)
+    const mode = panel().querySelector<HTMLButtonElement>('[id$="-permission"]')!
+    await click(mode)
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    expect(options).toHaveLength(4)
+    expect(options[1]?.textContent).toContain('不发起审批')
+    await click(options[3]!)
+    expect(settings.team?.members[0]?.permissionMode).toBe('auto-approve')
+    expect(mode.textContent).toContain('自动审批')
+    await click(mode)
+    await click([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')][2]!)
+    expect(document.body.textContent).toContain('为新成员启用完全权限？')
+    expect(settings.team?.members[0]?.permissionMode).toBe('auto-approve')
+    await click([...document.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '取消')!)
     await click(button('移除成员'))
     expect(settings.team?.members).toEqual([])
+  })
+
+  it('refuses to replace a newer catalog from an already open page', async () => {
+    await render()
+    await tab('团队成员')
+    const panel = find<HTMLElement>('[id$="-team-panel"]')
+    teamRevision = 'changed-by-agent'
+    settings.team = { members: [], allowSubagents: false }
+    await click(panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('成员模板已在别处修改')
+    expect(settings.team.allowSubagents).toBe(false)
   })
 
   it('keeps a role collapsed until it is opened, and shows what it runs on', async () => {
@@ -387,7 +460,9 @@ describe('Harness settings interactions', () => {
     const panel = find<HTMLElement>(`[id="${selected.getAttribute('aria-controls') ?? ''}"]`)
     await click([...panel.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === '查看始终可用的工具')!)
-    expect(panel.textContent).toContain('dsh_tool_present')
+    expect(panel.querySelector('[title="dsh_tool_present"]')?.textContent).toBe('交付文件')
+    expect(panel.querySelector('[title="dsh_skill_read"] svg')).not.toBeNull()
+    expect(panel.textContent).not.toContain('dsh_tool_present')
     expect(panel.textContent).not.toMatch(/remote_exec|remote_read_file|远程工作区工具|远程工具模式/)
     expect(catalogReads).toBe(1)
   })
@@ -407,9 +482,10 @@ describe('Harness settings interactions', () => {
     const panel = find<HTMLElement>('[id$="-tools-panel"]')
     await click([...panel.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === '查看始终可用的工具')!)
-    expect(panel.textContent).toContain('dsh_tool_spawn_team_member')
-    expect(panel.textContent).toContain('dsh_tool_get_team_member_output')
-    expect(panel.textContent).toContain('dsh_tool_send_message')
+    expect(panel.querySelector('[title="dsh_tool_spawn_team_member"]')?.textContent).toBe('启动团队成员')
+    expect(panel.querySelector('[title="dsh_tool_get_team_member_output"]')?.textContent).toBe('读取成员输出')
+    expect(panel.querySelector('[title="dsh_tool_interrupt_team_member"]')?.textContent).toBe('中断团队成员')
+    expect(panel.querySelector('[title="dsh_tool_send_message"]')?.textContent).toBe('发送团队消息')
     expect(panel.querySelector('input[aria-label="spawn_team_member"]')).toBeNull()
     expect(panel.querySelector('input[aria-label="send_message"]')).toBeNull()
     expect(patches).toEqual([])
