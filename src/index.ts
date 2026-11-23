@@ -46,7 +46,7 @@ import {
   DEFAULT_AUTO_APPROVE_PRESETS,
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission, type ServiceLookup,
 } from './permissions.ts'
-import { DEFAULT_HANDOFF_ROOT } from './state.ts'
+import { DEFAULT_HANDOFF_ROOT, readPersistedSelection } from './state.ts'
 import { ConfiguredMembers, DEFAULT_TEAM_LIMITS, type TeamLimits } from './team-runtime.ts'
 
 export type * from './contracts.ts'
@@ -68,6 +68,7 @@ export {
   DEFAULT_HANDOFF_ROOT,
   FederatedStateStore,
   parseFederatedState,
+  readPersistedSelection,
   resolveHandoffDirectory,
 } from './state.ts'
 export {
@@ -727,7 +728,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     // The seed resolves per NEW session, so the remembered selection follows
     // the settings document as it changes — not the apply-time snapshot.
     () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
-    projectionProviders)
+    projectionProviders,
+    // An existing Session's own sidecar outranks that seed: it is what the
+    // next turn routes on, so the seat has to display the same route. A
+    // Session without a sidecar is a new conversation and keeps the seed.
+    header => header.cwd === undefined
+      ? undefined
+      : readPersistedSelection(header.cwd, notesRoot, header.id))
   if (!codexEnabled && !claudeEnabled && !zcodeEnabled) return
   ctx.inject(['subprocess'], (providerCtx) => {
     const providers = []

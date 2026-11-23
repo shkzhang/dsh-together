@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {
@@ -177,6 +178,45 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
     ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),
     updatedAt: input.updatedAt,
+  }
+}
+
+/**
+ * Read one Session's persisted routing selection synchronously.
+ *
+ * A projection initializer runs during the replay fold, where a sidecar read
+ * cannot await. It needs the Session's own routing choice, though: seeding a
+ * projection from the remembered last selection shows a Harness the Session
+ * will not route to, and a client that trusts the seat then skips the very
+ * selection command that would have made the two agree.
+ * @param cwd - Session workspace the handoff root resolves against.
+ * @param root - Configured handoff root.
+ * @param id - Session whose sidecar to read.
+ * @returns The persisted selection, or undefined for a Session with no sidecar.
+ */
+export function readPersistedSelection(
+  cwd: string,
+  root: string,
+  id: SessionId,
+): HarnessSelection | undefined {
+  const path = join(resolveHandoffDirectory(cwd, root, id), 'state.v1.json')
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code
+    // An absent sidecar is a new conversation; anything else is a real fault
+    // the selection seed must not silently paper over with a global default.
+    if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') return undefined
+    throw error
+  }
+  try {
+    return parseFederatedState(JSON.parse(raw), String(id)).selected
+  } catch {
+    // A sidecar this build cannot read names no trustworthy route; treating it
+    // as absent starts the Session on the deployment seed instead of failing
+    // every projection materialization.
+    return undefined
   }
 }
 

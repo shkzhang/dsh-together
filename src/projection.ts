@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ZodType } from 'zod'
 import { z } from 'zod'
@@ -154,6 +154,26 @@ export type ProjectionSeed =
   | Pick<FederatedSessionState, 'selected'>
   | (() => HarnessSelection | Pick<FederatedSessionState, 'selected'>)
 
+/**
+ * The routing selection a Session already committed, read from its own
+ * sidecar while a projection initializes.
+ *
+ * A Session that has ever selected a Harness owns a sidecar, and that file is
+ * what the turn actually routes on. Seeding the client projection from the
+ * remembered last selection instead makes the seat display a Harness the next
+ * turn will not use, and the composer then suppresses the selection click that
+ * would have reconciled them ("already active"). One Session therefore has one
+ * route: this reader feeds the display, and a Session with no sidecar is a new
+ * conversation that legitimately starts from the seed.
+ * @param header - Initializing Session's header, whose workspace keys the root.
+ * @param inheritedEventCount - Unused; present to match `init`'s signature.
+ * @returns The committed selection, or undefined for a new conversation.
+ */
+export type PersistedSelectionReader = (
+  header: SessionHeader,
+  inheritedEventCount: SessionLogOffset,
+) => HarnessSelection | undefined
+
 function resolveSeed(seed: ProjectionSeed): HarnessSelection {
   const value = typeof seed === 'function' ? seed() : seed
   if ('selected' in value) return value.selected
@@ -165,8 +185,9 @@ export function installFederatedHarnessProjection(
   ctx: Context,
   defaults: ProjectionSeed,
   providers: readonly HarnessProviderInfo[],
+  persistedSelection?: PersistedSelectionReader,
 ): void {
-  const definition = createFederatedHarnessProjectionDefinition(defaults, providers)
+  const definition = createFederatedHarnessProjectionDefinition(defaults, providers, persistedSelection)
   ctx.inject(['sessionProjections'], scope => {
     scope.sessionProjections.register(definition)
   })
@@ -176,12 +197,17 @@ export function installFederatedHarnessProjection(
 export function createFederatedHarnessProjectionDefinition(
   defaults: ProjectionSeed,
   providers: readonly HarnessProviderInfo[],
+  persistedSelection?: PersistedSelectionReader,
 ): FederatedHarnessProjectionDefinition {
   // Resolved inside init so a dynamic seed (the remembered last selection)
   // is read when the session's projection materializes, not when the profile
   // composes.
-  const initialSelectedFor = (): HarnessSelection => {
-    const selected = resolveSeed(defaults)
+  const initialSelectedFor = (
+    header: SessionHeader,
+    inheritedEventCount: SessionLogOffset,
+  ): HarnessSelection => {
+    const committed = persistedSelection?.(header, inheritedEventCount)
+    const selected = committed ?? resolveSeed(defaults)
     const initialModel = selected.harness === 'dsh'
       ? undefined
       : selected.model ?? defaultExternalModel(selected.harness, providers)
@@ -196,7 +222,9 @@ export function createFederatedHarnessProjectionDefinition(
     // v5 also reads launch tasks consumed before the transcript received a user message.
     stateVersion: 5,
     stateSchema: projectionObject.extend({ awaitingMember: z.enum(['queued', 'running']).optional() }) as ZodType<FederatedProjectionState>,
-    init: () => ({ selected: initialSelectedFor(), providers, answers: {} }),
+    init: (header: SessionHeader, inheritedEventCount: SessionLogOffset) => ({
+      selected: initialSelectedFor(header, inheritedEventCount), providers, answers: {},
+    }),
     apply: (state, event: SessionEvent) => {
       if (String(event.type) === 'subagent/descriptor') {
         return { ...state, awaitingMember: z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(event.data).success ? 'queued' : undefined }

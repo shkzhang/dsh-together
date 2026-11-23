@@ -1,9 +1,24 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { HarnessProviderInfo } from '../src/contracts.ts'
 import { createFederatedHarnessProjectionDefinition } from '../src/projection.ts'
+import { FederatedStateStore, readPersistedSelection, resolveHandoffDirectory } from '../src/state.ts'
 import { testSession } from './harness.ts'
 import { createUserMessage, MessageId } from '@deepseek-ai/dsh-llm'
 import { memberTask } from '../src/team-settings.ts'
+
+const cleanups: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+/** Absolute handoff root, so a test workspace never decides where it lands. */
+function absoluteHandoffRoot(workspace: string): string {
+  return join(workspace, '.handoff')
+}
 
 const providers: readonly HarnessProviderInfo[] = [
   {
@@ -184,5 +199,46 @@ describe('federated Harness projection', () => {
     })
     expect(switched.selected).toMatchObject({ harness: 'claude', model: 'claude-sonnet-4' })
     expect(switched.selected.effort).toBeUndefined()
+  })
+
+  it('initializes an existing Session from its own sidecar, not the remembered seed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projection-sidecar-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const session = testSession(root, 'projection-sidecar')
+    const store = new FederatedStateStore(absoluteHandoffRoot(root), { harness: 'dsh', mode: 'default' })
+    await store.select(session, 'codex', 'default', 'gpt-5-codex', 'high')
+
+    // The user's latest pick in ANOTHER conversation: the seed this Session
+    // must ignore once it has a route of its own.
+    const definition = createFederatedHarnessProjectionDefinition(
+      () => ({ harness: 'dsh', mode: 'default' }),
+      providers,
+      header => readPersistedSelection(header.cwd ?? '', absoluteHandoffRoot(root), header.id),
+    )
+    const shown = definition.init(session.header, session.inheritedEventCount)
+    expect(shown.selected).toEqual({
+      harness: 'codex', mode: 'default', model: 'gpt-5-codex', effort: 'high', previousHarness: 'dsh',
+    })
+  })
+
+  it('keeps the seed for a Session with no sidecar and for an unreadable one', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projection-new-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const seed = () => ({ harness: 'codex' as const, mode: 'default' as const, model: 'gpt-5-codex' })
+    const definition = createFederatedHarnessProjectionDefinition(seed, providers,
+      header => readPersistedSelection(header.cwd ?? '', absoluteHandoffRoot(root), header.id))
+
+    const fresh = testSession(root, 'projection-fresh')
+    expect(definition.init(fresh.header, fresh.inheritedEventCount).selected)
+      .toMatchObject({ harness: 'codex', model: 'gpt-5-codex' })
+
+    // A sidecar this build cannot parse names no trustworthy route, so the
+    // Session starts from the seed instead of failing materialization.
+    const broken = testSession(root, 'projection-broken')
+    const directory = resolveHandoffDirectory(root, absoluteHandoffRoot(root), broken.id)
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, 'state.v1.json'), '{"schema":"future"}')
+    expect(definition.init(broken.header, broken.inheritedEventCount).selected)
+      .toMatchObject({ harness: 'codex', model: 'gpt-5-codex' })
   })
 })
