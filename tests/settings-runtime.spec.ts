@@ -7,6 +7,9 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalHarnessId, HarnessTurnRequest } from '../src/contracts.ts'
+import { HarnessCatalog } from '../src/catalog.ts'
+import { FederatedHarnessCatalogService } from '../src/remote.ts'
+import type { HarnessRuntimeDetails } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
@@ -256,5 +259,40 @@ describe('settings on external turns', () => {
     const events = fixture.session.snapshotEvents()
     expect(events.filter(event => event.type === 'tool/call').map(event => event.data.name)).toEqual(['artifact'])
     expect(events.find(event => event.type === 'tool/result')?.data.meta).toMatchObject({ ...artifactMeta, federatedToolName: name })
+  })
+})
+
+
+describe('Harness runtime settings diagnostics', () => {
+  it('separates loaded policy from registration and only probes a registered adapter on request', async () => {
+    const { ctx } = await mount()
+    const version = Promise.withResolvers<HarnessRuntimeDetails>()
+    const inspectRuntime = vi.fn(async (probe: boolean): Promise<HarnessRuntimeDetails> => probe
+      ? version.promise
+      : { status: 'resolved', source: 'path', executable: '/host/bin/codex' })
+    ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Codex', transport: 'managed-cli', capabilities: [], models: [] },
+      runTurn: async request => complete(request), inspectRuntime,
+    })
+    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(60_000), {
+      codex: { profileEnabled: true, enabledAtLoad: true, profileModel: 'gpt-5.6-luna' },
+      claude: { profileEnabled: false, enabledAtLoad: false },
+      zcode: { profileEnabled: true, enabledAtLoad: true },
+    })
+    await expect(remote.runtimeStatus('claude', true)).resolves.toEqual({ profileEnabled: false, enabledAtLoad: false, registered: false })
+    await expect(remote.runtimeStatus('zcode', true)).resolves.toEqual({ profileEnabled: true, enabledAtLoad: true, registered: false })
+    expect(inspectRuntime).not.toHaveBeenCalled()
+    await expect(remote.runtimeStatus('codex', false)).resolves.toMatchObject({
+      transport: 'managed-cli', registered: true, profileModel: 'gpt-5.6-luna', runtime: { status: 'resolved' },
+    })
+    const first = remote.runtimeStatus('codex', true)
+    const second = remote.runtimeStatus('codex', true)
+    expect(inspectRuntime.mock.calls).toEqual([[false], [true]])
+    version.resolve({ status: 'verified', version: 'fixture-cli' })
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expect.objectContaining({ runtime: { status: 'verified', version: 'fixture-cli' } }),
+      expect.objectContaining({ runtime: { status: 'verified', version: 'fixture-cli' } }),
+    ])
+    await expect(remote.runtimeStatus('not-a-harness', true)).rejects.toThrow('Unknown external Harness')
   })
 })

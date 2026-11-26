@@ -225,6 +225,22 @@ describe('Codex model probe', () => {
     }
   })
 
+  it('inspects the resolved executable without spawn and does not expose version stderr', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const text = 'private native error'
+    const child: SubprocessHandle = {
+      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+      collected: { stderr: { readFrom: () => ({ text, nextOffset: text.length, lossy: false }) } },
+      done: Promise.resolve({ exitCode: 1, signal: null }),
+      terminate: vi.fn(), waitForExit: vi.fn(async () => true),
+    }
+    const provider = new CodexManagedProvider(host([child], specs), config({ launchMode: 'system', binaryPath: process.execPath }))
+    await expect(provider.inspectRuntime(false)).resolves.toEqual({ status: 'resolved', source: 'explicit', executable: process.execPath })
+    expect(specs).toEqual([])
+    await expect(provider.inspectRuntime(true)).resolves.toEqual({ status: 'probe-failed', source: 'explicit', executable: process.execPath })
+    expect(specs[0]?.argv).toEqual([process.execPath, '--version'])
+  })
+
   it('reports the app-server stderr and exit status behind a closed JSON-RPC input', async () => {
     const specs: SubprocessSpawnSpec[] = []
     const provider = new CodexManagedProvider(

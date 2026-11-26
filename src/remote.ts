@@ -7,8 +7,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { HarnessCatalog } from './catalog.ts'
-import type { HarnessModelInfo } from './contracts.ts'
-import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult } from './invocations.ts'
+import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails } from './contracts.ts'
+import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus } from './invocations.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
 
 export { MODEL_INVOCATIONS as INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult }
@@ -25,6 +25,7 @@ export const TYPERT_MANIFEST = {
       description: 'Resolve the native Codex, Claude Code, and ZCode model catalogs with their reasoning effort levels.',
       tags: [],
       members: [
+        { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
         { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: boolean): Promise<FederatedModelsResult>' },
       ],
       types: [],
@@ -35,19 +36,52 @@ export const TYPERT_MANIFEST = {
   invocations: MODEL_INVOCATIONS,
 }
 
+/** Profile values captured at plugin load, before adapters are registered. */
+export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' | 'enabledAtLoad' | 'profileModel'>
+
 /** Expose the plugin's native model catalogs to the connected clients. */
 export class FederatedHarnessCatalogService extends TypertRemoteService {
+  private readonly runtimeProbes = new Map<ExternalHarnessId, Promise<HarnessRuntimeDetails>>()
   /**
    * @param ctx - owning Cordis Context.
    * @param runtime - router that owns the registered Harness providers.
    * @param catalog - shared probe cache.
+   * @param policy - policy applied when this plugin instance loaded.
    */
   constructor(
     ctx: Context,
     private readonly runtime: FederatedHarnessRuntime,
     private readonly catalog: HarnessCatalog,
+    private readonly policy: Readonly<Record<ExternalHarnessId, LoadedHarnessPolicy>>,
   ) {
     super(ctx, REMOTE_NAMESPACE)
+  }
+
+  /**
+   * @param harness - Configured external Harness identifier.
+   * @param probe - Request a local version probe for an already registered adapter.
+   * @returns The loaded policy, registration and local runtime diagnostics.
+   */
+  async runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus> {
+    if (harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') {
+      throw new Error('Unknown external Harness')
+    }
+    const provider = this.runtime.provider(harness)
+    const policy = this.policy[harness]
+    if (provider === undefined) return { ...policy, registered: false }
+    const base = { ...policy, registered: true, transport: provider.info.transport }
+    if (provider.inspectRuntime === undefined) return base
+    if (!probe) return { ...base, runtime: await provider.inspectRuntime(false) }
+    let pending = this.runtimeProbes.get(harness)
+    if (pending === undefined) {
+      pending = provider.inspectRuntime(true)
+      this.runtimeProbes.set(harness, pending)
+    }
+    try {
+      return { ...base, runtime: await pending }
+    } finally {
+      if (this.runtimeProbes.get(harness) === pending) this.runtimeProbes.delete(harness)
+    }
   }
 
   /**

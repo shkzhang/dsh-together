@@ -257,6 +257,27 @@ describe('probeZcodeBinary', () => {
   })
 })
 
+describe('ZCode runtime inspection', () => {
+  it('reports the source selected at registration without launching the core', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-'))
+    roots.push(root)
+    const inherited = join(root, 'inherited.cjs')
+    const explicit = join(root, 'explicit.cjs')
+    await Promise.all([writeFile(inherited, ''), writeFile(explicit, '')])
+    const config = { models: [], env: {}, disposeGraceMs: 3_000 }
+    vi.stubEnv('GLM_BINARY_PATH', inherited)
+    try {
+      const fromEnv = new ZcodeManagedProvider({} as never, config)
+      const fromConfig = new ZcodeManagedProvider({} as never, { ...config, binary: explicit })
+      vi.stubEnv('GLM_BINARY_PATH', undefined)
+      await expect(fromEnv.inspectRuntime()).resolves.toEqual({ status: 'resolved', source: 'env', executable: inherited })
+      await expect(fromConfig.inspectRuntime()).resolves.toEqual({ status: 'resolved', source: 'explicit', executable: explicit })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('zcode home resolution', () => {
   it('prefers the configured root, then the environment, then the user default', () => {
     expect(resolveZcodeHome({ home: '/opt/zcode' })).toBe('/opt/zcode')

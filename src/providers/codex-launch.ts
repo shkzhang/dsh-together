@@ -18,6 +18,7 @@ interface CodexLaunchConfig {
 /** Resolved executable prefix and environment overrides for a Codex process. */
 export interface CodexLaunch {
   readonly source: 'explicit' | 'path' | 'bundled'
+  readonly executable: string
   readonly argv: readonly [string, ...string[]]
   readonly env: Readonly<Record<string, string>>
 }
@@ -69,9 +70,11 @@ export async function resolveCodexLaunch(
     if (config.binaryPath !== undefined) throw new Error('codex.binaryPath is only valid with codex.launchMode: system')
     const manifestPath = require.resolve('@openai/codex/package.json')
     const manifest = shimManifest.parse(require(manifestPath))
+    const executable = resolve(dirname(manifestPath), manifest.bin.codex)
     return {
+      executable,
       source: 'bundled',
-      argv: [host.execPath, resolve(dirname(manifestPath), manifest.bin.codex)],
+      argv: [host.execPath, executable],
       env: host.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' },
     }
   }
@@ -84,7 +87,7 @@ export async function resolveCodexLaunch(
       throw new Error('codex.binaryPath must point to a native .exe on Windows; .cmd and .bat wrappers are not supported')
     }
     if (!(await canExecute(binary))) throw new Error(`codex.binaryPath is missing or not executable on the DSH Host: ${binary}`)
-    return { source: 'explicit', argv: [binary], env }
+    return { source: 'explicit', executable: binary, argv: [binary], env }
   }
   const override = pathEntry(env, windows)
   const search = override ?? pathEntry(host.env, windows) ?? ''
@@ -92,7 +95,7 @@ export async function resolveCodexLaunch(
     const dir = windows && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw
     if (!absolute(dir)) continue
     const binary = paths.join(dir, windows ? 'codex.exe' : 'codex')
-    if (await canExecute(binary)) return { source: 'path', argv: [binary], env }
+    if (await canExecute(binary)) return { source: 'path', executable: binary, argv: [binary], env }
   }
   throw new Error(`Codex ${windows ? 'codex.exe' : 'CLI'} was not found on the DSH Host PATH; install it or set codex.binaryPath`)
 }

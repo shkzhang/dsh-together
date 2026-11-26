@@ -10,7 +10,7 @@
 
 模型发现和运行轮次共用启动解析。重连复用轮次开始时选定的可执行命令前缀和环境覆盖。固定版本的 npm 包装器只作为显式选择的兼容模式。仅该模式会添加 Electron 的 Node 模式标志。
 
-App-server 握手报告 `dsh-together` 与集成版本。独立的 `--version` 探测报告所选 CLI 的版本，并等待受管进程范围退出，不初始化 app-server。设置页面尚未接入版本探测。
+App-server 握手报告 `dsh-together` 与集成版本。独立的 `--version` 探测报告所选 CLI 的版本，并等待受管进程范围退出，不初始化 app-server。[Harness 设置页](2026-11-26-dsh-together-harness-settings.zh.md) 提供该探测。
 
 ## 兼容性
 

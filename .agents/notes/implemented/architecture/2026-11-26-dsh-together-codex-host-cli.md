@@ -10,7 +10,7 @@ Use the DSH Host's existing Codex installation, as T3 Code does in Existing mode
 
 Model discovery and turns use the same launch resolver. Reconnect reuses the executable prefix and environment overrides selected at turn start. The pinned npm shim is an opt-in compatibility mode. Only that mode adds Electron's Node-mode flag.
 
-The app-server handshake identifies `dsh-together` with the integration version. A separate `--version` probe reports the selected CLI version and waits for the managed process range to exit. It does not initialize the app-server. The version probe is not exposed in the settings UI yet.
+The app-server handshake identifies `dsh-together` with the integration version. A separate `--version` probe reports the selected CLI version and waits for the managed process range to exit. It does not initialize the app-server. The [Harness settings page](2026-11-26-dsh-together-harness-settings.md) exposes the probe.
 
 ## Compatibility
 

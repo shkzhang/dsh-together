@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { HarnessManagePanel, type HarnessModelLoader } from './HarnessManagePanel.tsx'
+import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
@@ -14,6 +14,7 @@ import css from './HarnessSettings.module.css'
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadModels: HarnessModelLoader
+  readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
 }
 
@@ -58,7 +59,7 @@ function useStableScroller(active: Tab) {
  * @param props Locale and the same model loader used by the conversation selector.
  * @returns The tab strip and the open tab's settings panel.
  */
-export function HarnessSettingsPage({ t, loadModels, loadDshModels }: Props) {
+export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels }: Props) {
   const id = useId()
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
@@ -90,7 +91,7 @@ export function HarnessSettingsPage({ t, loadModels, loadDshModels }: Props) {
         <div className={css.pages}>
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
             id={`${id}-general-panel`} aria-labelledby={`${id}-general-tab`}>
-            <HarnessManagePanel t={t} model={model} loadModels={loadModels} />
+            <HarnessManagePanel t={t} model={model} loadModels={loadModels} loadRuntime={loadRuntime} />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'prompts'}
             id={`${id}-prompts-panel`} aria-labelledby={`${id}-prompts-tab`}>

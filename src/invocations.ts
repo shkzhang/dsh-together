@@ -6,7 +6,7 @@
  */
 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
-import type { HarnessModelInfo } from './contracts.ts'
+import type { HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo } from './contracts.ts'
 
 /** Wire namespace shared by the Host service and the Client descriptors. */
 export const REMOTE_NAMESPACE = 'federatedHarnessModels'
@@ -18,6 +18,50 @@ export interface FederatedModelsResult {
   readonly source?: 'native' | 'profile'
   readonly fetchedAt?: string
   readonly error?: string
+}
+
+/** Settings data for one adapter, excluding credentials and launch arguments. */
+export interface FederatedRuntimeStatus {
+  readonly profileEnabled: boolean
+  readonly enabledAtLoad: boolean
+  readonly registered: boolean
+  readonly transport?: HarnessProviderInfo['transport']
+  readonly profileModel?: string
+  readonly runtime?: HarnessRuntimeDetails
+}
+
+function parseRuntimeStatus(value: unknown): FederatedRuntimeStatus {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('expected a Harness status object')
+  const row = value as Record<string, unknown>
+  const { transport, profileModel, runtime } = row
+  if (transport !== undefined && transport !== 'managed-cli' && transport !== 'managed-sdk' && transport !== 'attached-native-host') {
+    throw new TypeError('unknown Harness transport')
+  }
+  let details: HarnessRuntimeDetails | undefined
+  if (runtime !== undefined) {
+    if (typeof runtime !== 'object' || runtime === null || Array.isArray(runtime)) throw new TypeError('expected local runtime details')
+    const { status, source, executable, version } = runtime as Record<string, unknown>
+    if (status !== 'resolved' && status !== 'verified' && status !== 'unavailable' && status !== 'probe-failed') {
+      throw new TypeError('unknown local runtime status')
+    }
+    if (source !== undefined && source !== 'explicit' && source !== 'env' && source !== 'path' && source !== 'bundled' && source !== 'sdk' && source !== 'app') {
+      throw new TypeError('unknown local runtime source')
+    }
+    details = {
+      status,
+      ...(source === undefined ? {} : { source }),
+      ...(executable === undefined ? {} : { executable: parseString(executable) }),
+      ...(version === undefined ? {} : { version: parseString(version) }),
+    }
+  }
+  return {
+    profileEnabled: parseBoolean(row.profileEnabled),
+    enabledAtLoad: parseBoolean(row.enabledAtLoad),
+    registered: parseBoolean(row.registered),
+    ...(transport === undefined ? {} : { transport }),
+    ...(profileModel === undefined ? {} : { profileModel: parseString(profileModel) }),
+    ...(details === undefined ? {} : { runtime: details }),
+  }
 }
 
 function parseString(value: unknown): string {
@@ -79,4 +123,15 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
     { name: 'refresh', wire: 'refresh', source: 'json', codec: codec('Boolean', parseBoolean) },
   ],
   result: codec('ModelsResult', parseModelsResult),
+}, {
+  id: 'dsh-federated-harness#federatedHarnessModels/runtimeStatus',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'runtimeStatus',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'harness', wire: 'harness', source: 'json', codec: codec('HarnessId', parseString) },
+    { name: 'probe', wire: 'probe', source: 'json', codec: codec('Boolean', parseBoolean) },
+  ],
+  result: codec('RuntimeStatus', parseRuntimeStatus),
 }]

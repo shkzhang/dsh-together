@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { bridgeReadRule } from '../readonly-approval.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
@@ -17,6 +18,7 @@ import { claudeModelsFromSupported } from '../catalog.ts'
 import type {
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessRuntimeDetails,
   HarnessModelInfo,
   HarnessTurnImage,
   HarnessTurnRequest,
@@ -364,6 +366,20 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
    */
   private childEnv(): Record<string, string> {
     return { ...scrubbedParentEnv(), ...this.config.env }
+  }
+
+  /** @returns SDK availability and installed SDK version without starting Claude Code. */
+  async inspectRuntime(): Promise<HarnessRuntimeDetails> {
+    try {
+      const entry = import.meta.resolve('@anthropic-ai/claude-agent-sdk')
+      const manifest: unknown = JSON.parse(await readFile(new URL('./package.json', entry), 'utf8'))
+      const version = typeof manifest === 'object' && manifest !== null && 'version' in manifest
+        && typeof manifest.version === 'string' ? manifest.version : undefined
+      return { status: 'resolved', source: 'sdk', ...(version === undefined ? {} : { version }) }
+    } catch (error) {
+      this.ctx.logger.debug('Claude Agent SDK inspection failed: %s', error)
+      return { status: 'unavailable', source: 'sdk' }
+    }
   }
 
   /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */

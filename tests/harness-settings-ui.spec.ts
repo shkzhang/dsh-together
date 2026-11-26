@@ -8,6 +8,9 @@ import { AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALO
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import type { RemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { HarnessSettingsPage } from '../src/client/HarnessSettingsPage.tsx'
+import type { HarnessRuntimeLoader } from '../src/client/HarnessManagePanel.tsx'
+import type { FederatedRuntimeStatus } from '../src/invocations.ts'
+import type { ExternalHarnessId } from '../src/contracts.ts'
 import type { DshModelCatalogLoader } from '../src/client/TeamMembersPanel.tsx'
 import { zh } from '../src/client/locales.ts'
 
@@ -106,6 +109,7 @@ describe('Harness settings interactions', () => {
   let failLoad: boolean
   let failModels: boolean
   let failDshModels: boolean
+  let policyOverrides: Partial<Record<ExternalHarnessId, FederatedRuntimeStatus>>
   let catalogReads: number
   const patches: Partial<RemoteBridgeSettings>[] = []
   const loadModels = vi.fn(async (harness: string) => failModels
@@ -113,6 +117,13 @@ describe('Harness settings interactions', () => {
     : { ok: true, models: [{ id: `${harness}-native-model`, name: `${harness} native model`,
       reasoningEfforts: [{ id: 'budget-1', name: '小预算' }, { id: 'budget-8', name: '大预算' }], defaultReasoningEffort: 'budget-1' },
     { id: `${harness}-no-reasoning`, name: '无可选推理档位' }] })
+  const loadRuntime = vi.fn<HarnessRuntimeLoader>(async (id, probe) => policyOverrides[id] ?? {
+    profileEnabled: true, enabledAtLoad: true, registered: true,
+    ...(id === 'codex' ? { profileModel: 'gpt-5.6-luna', runtime: {
+      status: probe ? 'verified' : 'resolved', source: 'path', executable: '/host/bin/codex',
+      ...(probe ? { version: '0.123.4' } : {}),
+    } } : {}),
+  })
   const loadDshModels = vi.fn<DshModelCatalogLoader>(async () => {
     if (failDshModels) throw new Error('offline DSH directory')
     return { default: { provider: 'deepseek', model: 'deepseek-v4.1-flash' }, routableProviders: ['deepseek', 'other'], failures: [], groups: [
@@ -131,6 +142,8 @@ describe('Harness settings interactions', () => {
     failLoad = false
     failModels = false
     failDshModels = false
+    policyOverrides = {}
+    loadRuntime.mockClear()
     catalogReads = 0
     patches.length = 0
     loadModels.mockClear()
@@ -183,7 +196,7 @@ describe('Harness settings interactions', () => {
 
   async function render() {
     await act(async () => { root.render(createElement(HarnessSettingsPage, {
-      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadDshModels,
+      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadRuntime, loadDshModels,
     })) })
   }
 
@@ -401,6 +414,35 @@ describe('Harness settings interactions', () => {
     expect(select.value).toBe('codex-native-model')
   })
 
+  it('shows the loaded policy without probing versions, and marks a saved toggle as pending reload', async () => {
+    policyOverrides.claude = { profileEnabled: false, enabledAtLoad: false, registered: false }
+    await render()
+    expect(loadRuntime.mock.calls).toEqual([['codex', false], ['claude', false], ['zcode', false]])
+    expect(loadModels.mock.calls).toEqual([['codex', false], ['zcode', false]])
+    expect(container.textContent).toContain('由宿主配置禁用')
+    expect(find<HTMLInputElement>('[aria-label="Claude Code"]').disabled).toBe(true)
+    const codex = find<HTMLInputElement>('[aria-label="Codex"]')
+    await click(codex)
+    expect(patches).toEqual([{ disabled: { codex: true } }])
+    expect(container.textContent).toContain('开关已保存，插件重新加载后生效')
+    expect(container.textContent).toContain('驱动已注册')
+  })
+
+  it('shows Codex version only after a check and keeps usable models when refreshing them fails', async () => {
+    await render()
+    expect(container.textContent).toContain('/host/bin/codex')
+    expect(container.textContent).not.toContain('0.123.4')
+    const select = find<HTMLSelectElement>('#federated-default-codex')
+    expect(select.options[0]?.label).toContain('配置默认: gpt-5.6-luna')
+    failModels = true
+    await click(find<HTMLButtonElement>('[aria-label="Codex 检测并刷新"]'))
+    expect(loadRuntime).toHaveBeenLastCalledWith('codex', true)
+    expect(loadModels).toHaveBeenLastCalledWith('codex', true)
+    expect(container.textContent).toContain('0.123.4')
+    expect([...select.options].map(option => option.value)).toContain('codex-native-model')
+    expect(container.textContent).toContain('模型目录暂不可用')
+  })
+
   it('keeps the configured model when the catalog read fails and reloads it on retry', async () => {
     settings = { dshRemoteMode: 'native', defaults: { codex: { model: 'configured-custom' } } }
     failModels = true
@@ -409,7 +451,7 @@ describe('Harness settings interactions', () => {
     expect([...select.options].map(option => option.value)).toEqual(['', 'configured-custom'])
     expect(select.value).toBe('configured-custom')
     failModels = false
-    await click(find<HTMLButtonElement>('[role="status"] button'))
+    await click(find<HTMLButtonElement>('[aria-label="Codex 检测并刷新"]'))
     const reloaded = find<HTMLSelectElement>('#federated-default-codex')
     expect([...reloaded.options].map(option => option.value)).toEqual(['', 'codex-native-model', 'codex-no-reasoning', 'configured-custom'])
   })

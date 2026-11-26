@@ -525,11 +525,24 @@ export interface HarnessTurnResult {
   readonly status: 'completed' | 'interrupted'
 }
 
+/** Local runtime facts, distinct from model access or account authentication. */
+export interface HarnessRuntimeDetails {
+  readonly status: 'resolved' | 'verified' | 'unavailable' | 'probe-failed'
+  readonly source?: 'explicit' | 'env' | 'path' | 'bundled' | 'sdk' | 'app'
+  readonly executable?: string
+  readonly version?: string
+}
+
 /** Runtime adapter for one full Harness. */
 export interface HarnessProvider {
   readonly info: HarnessProviderInfo
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
+  /**
+   * @param probe - Whether to execute a provider's bounded local version command.
+   * @returns Local runtime details, without testing account access.
+   */
+  inspectRuntime?(probe: boolean): Promise<HarnessRuntimeDetails>
   /** Report live activity for a read-only external child session. */
   isProjectedSubagentRunning?(sessionId: string): boolean
   runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult>

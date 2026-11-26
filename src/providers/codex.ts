@@ -12,6 +12,7 @@ import type {
   HarnessModelInfo,
   HarnessTurnRequest,
   HarnessTurnResult,
+  HarnessRuntimeDetails,
   RemoteMcpInjection,
 } from '../contracts.ts'
 import { codexIntegrationVersion, resolveCodexLaunch, type CodexLaunch, type CodexLaunchMode } from './codex-launch.ts'
@@ -292,11 +293,41 @@ export class CodexManagedProvider implements HarnessProvider {
     this.info = codexProviderInfo(config.models, config.model)
   }
 
-  /** Probe the selected CLI version without starting the app-server or signing in.
-   * @returns The source, absolute executable, and reported CLI version.
+  /**
+   * @param probe - Run `--version` when requested, without starting an app-server.
+   * @returns The local CLI source, executable and, after a successful probe, version.
+   */
+  async inspectRuntime(probe: boolean): Promise<HarnessRuntimeDetails> {
+    let launch: CodexLaunch
+    try {
+      launch = await resolveCodexLaunch(this.config)
+    } catch (error) {
+      // Do not forward filesystem errors or environment data to the settings client.
+      this.ctx.logger.debug('Codex launch resolution failed: %s', error)
+      return this.config.binaryPath === undefined
+        ? { status: 'unavailable' }
+        : { status: 'unavailable', source: 'explicit', executable: this.config.binaryPath }
+    }
+    const { source, executable } = launch
+    if (!probe) return { status: 'resolved', source, executable }
+    try {
+      return { status: 'verified', source, executable, version: await this.readVersion(launch) }
+    } catch (error) {
+      // The status is public to the settings page; subprocess diagnostics stay on the Host.
+      this.ctx.logger.debug('Codex version probe failed: %s', error)
+      return { status: 'probe-failed', source, executable }
+    }
+  }
+
+  /**
+   * @returns The version reported by the selected CLI without starting the app-server.
    */
   async probeVersion(): Promise<{ readonly source: CodexLaunch['source']; readonly executable: string; readonly version: string }> {
     const launch = await resolveCodexLaunch(this.config)
+    return { source: launch.source, executable: launch.executable, version: await this.readVersion(launch) }
+  }
+
+  private async readVersion(launch: CodexLaunch): Promise<string> {
     const timeout = AbortSignal.timeout(this.config.versionProbeTimeoutMs)
     const child = this.ctx.subprocess.spawn({
       argv: [...launch.argv, '--version'],
@@ -315,7 +346,7 @@ export class CodexManagedProvider implements HarnessProvider {
       }
       const version = child.collected.stdout?.readFrom(0).text.trim().match(/^codex-cli (\S+)$/u)?.[1]
       if (version === undefined) throw new Error('Codex --version returned no recognized CLI version')
-      return { source: launch.source, executable: launch.source === 'bundled' ? launch.argv[1] ?? launch.argv[0] : launch.argv[0], version }
+      return version
     } catch (error) {
       if (timeout.aborted) throw new Error(`Codex --version did not finish within ${this.config.versionProbeTimeoutMs} ms`, { cause: error })
       throw error

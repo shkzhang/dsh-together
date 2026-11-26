@@ -734,7 +734,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     }, 'federated-harness: auto-approve control routes')
   })
   ctx.inject(['typert'], (remoteCtx) => {
-    new FederatedHarnessCatalogService(remoteCtx, runtime, catalog)
+    new FederatedHarnessCatalogService(remoteCtx, runtime, catalog, {
+      codex: {
+        profileEnabled: resolved.codex.enabled,
+        enabledAtLoad: codexEnabled,
+        ...(resolved.codex.provider.model === undefined ? {} : { profileModel: resolved.codex.provider.model }),
+      },
+      claude: {
+        profileEnabled: resolved.claude.enabled,
+        enabledAtLoad: claudeEnabled,
+        ...(resolved.claude.provider.model === undefined ? {} : { profileModel: resolved.claude.provider.model }),
+      },
+      zcode: { profileEnabled: resolved.zcode.enabled, enabledAtLoad: zcodeEnabled },
+    })
     remoteCtx.effect(
       () => remoteCtx.typert.register(TYPERT_MANIFEST),
       'federated-harness: typert manifest',

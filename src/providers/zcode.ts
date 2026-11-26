@@ -10,6 +10,7 @@ import type {
   HarnessEvent,
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessRuntimeDetails,
   HarnessModelInfo,
   HarnessTurnImage,
   HarnessTurnRequest,
@@ -218,33 +219,35 @@ export function probeZcodeBinary(
     }
     return config.binary
   }
-  const fromEnv = env[BINARY_ENV]
-  const candidates = [
-    ...(typeof fromEnv === 'string' && fromEnv.length > 0 ? [fromEnv] : []),
-    ...probes.map(expand),
-  ]
-  return candidates.find(candidate => existsSync(candidate))
+  return zcodeBinaryCandidates(config, env, probes).find(({ executable }) => existsSync(executable))?.executable
 }
 
-/**
- * Resolve the bundled agent core or fail the turn that needs it.
- * @param config - provider configuration carrying an explicit override.
- * @returns the absolute path of the `zcode.cjs` script.
- * @throws when no configured, inherited, or probed location holds one.
- */
-export function resolveZcodeBinary(config: Pick<ZcodeProviderConfig, 'binary'> = {}): string {
-  const fromEnv = process.env[BINARY_ENV]
-  const candidates = [
-    ...(config.binary === undefined ? [] : [config.binary]),
-    ...(typeof fromEnv === 'string' && fromEnv.length > 0 ? [fromEnv] : []),
-    ...BINARY_PROBES.map(expand),
-  ]
-  const resolved = candidates.find(candidate => existsSync(candidate))
+interface ZcodeLaunch {
+  readonly executable: string
+  readonly source: 'explicit' | 'env' | 'app'
+}
+
+function zcodeBinaryCandidates(
+  config: Pick<ZcodeProviderConfig, 'binary'>,
+  env: NodeJS.ProcessEnv,
+  probes: readonly string[],
+): readonly ZcodeLaunch[] {
+  const inherited = env[BINARY_ENV]
+  const candidates: ZcodeLaunch[] = []
+  if (config.binary !== undefined) candidates.push({ executable: config.binary, source: 'explicit' })
+  if (inherited) candidates.push({ executable: inherited, source: 'env' })
+  for (const path of probes) candidates.push({ executable: expand(path), source: 'app' })
+  return candidates
+}
+
+function resolveZcodeLaunch(config: Pick<ZcodeProviderConfig, 'binary'>): ZcodeLaunch {
+  const candidates = zcodeBinaryCandidates(config, process.env, BINARY_PROBES)
+  const resolved = candidates.find(({ executable }) => existsSync(executable))
   if (resolved !== undefined) return resolved
   throw new Error(
     'federated-harness: no ZCode agent core found. Install the ZCode desktop app, '
     + `or set zcode.binary in the Bundle config (or ${BINARY_ENV}) to the bundled `
-    + `zcode.cjs. Probed: ${candidates.join(', ')}`,
+    + `zcode.cjs. Probed: ${candidates.map(({ executable }) => executable).join(', ')}`,
   )
 }
 
@@ -672,6 +675,7 @@ function text(value: unknown): string | undefined {
 export class ZcodeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
   private readonly binary: string
+  private readonly binarySource: ZcodeLaunch['source']
   private client: ZcodeAppServerClient | undefined
   private clientChild: SubprocessHandle | undefined
   private readonly active = new Map<string, ActiveZcodeTurn>()
@@ -681,7 +685,9 @@ export class ZcodeManagedProvider implements HarnessProvider {
     private readonly config: ZcodeProviderConfig,
   ) {
     this.info = zcodeProviderInfo(config.models)
-    this.binary = resolveZcodeBinary(config)
+    const launch = resolveZcodeLaunch(config)
+    this.binary = launch.executable
+    this.binarySource = launch.source
   }
 
   /** Read the home directory this provider resolves its product facts from. */
@@ -715,6 +721,14 @@ export class ZcodeManagedProvider implements HarnessProvider {
     ])
     const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys, builtin)
     return { userConfig, managed: planRules.length === 0 ? undefined : zcodeManagedProviderConfig(userConfig, planRules) }
+  }
+
+  /** @returns The registered ZCode core path and the installed app version, when known. */
+  async inspectRuntime(): Promise<HarnessRuntimeDetails> {
+    const source = this.binarySource
+    if (!existsSync(this.binary)) return { status: 'unavailable', source, executable: this.binary }
+    const version = zcodeDesktopAppVersion(this.binary)
+    return { status: 'resolved', source, executable: this.binary, ...(version === undefined ? {} : { version }) }
   }
 
   /**

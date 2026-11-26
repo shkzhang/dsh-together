@@ -30,6 +30,7 @@ import {
   MODEL_INVOCATIONS,
   REMOTE_NAMESPACE,
   type FederatedModelsResult,
+  type FederatedRuntimeStatus,
 } from '../invocations.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -45,11 +46,13 @@ export const inject = ['slots', 'locale', 'sessions', 'uiConversation', 'remote'
  * answers the transport envelope (`{ ok, value }`) around the Host face's own
  * result, so the unwrapping happens here rather than at each call site.
  */
+type RemoteAnswer<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: { readonly message: string } }
+
 interface RemoteModelsHandle {
-  models(harness: string, refresh: boolean): Promise<
-    | { readonly ok: true; readonly value: FederatedModelsResult }
-    | { readonly ok: false; readonly error: { readonly message: string } }
-  >
+  models(harness: string, refresh: boolean): Promise<RemoteAnswer<FederatedModelsResult>>
+  runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
 }
 
 function mountedModels(ctx: ClientContext): RemoteModelsHandle | undefined {
@@ -93,6 +96,11 @@ export function apply(ctx: ClientContext): void {
   const loadModels = async (harness: string, refresh: boolean): Promise<FederatedModelsResult> => {
     const handle = await mountModels()
     const result = await handle.models(harness, refresh)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
+  const loadRuntime = async (harness: string, probe: boolean): Promise<FederatedRuntimeStatus> => {
+    const result = await (await mountModels()).runtimeStatus(harness, probe)
     if (!result.ok) throw new Error(result.error.message)
     return result.value
   }
@@ -247,7 +255,7 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-      inject: () => ({ loadModels, loadDshModels: async () => {
+      inject: () => ({ loadModels, loadRuntime, loadDshModels: async () => {
         const result = await scope.remote.session.modelCatalog()
         if (!result.ok) throw new Error(result.error.message)
         return result.value

@@ -11,7 +11,7 @@ describe('Codex launch resolution', () => {
   it('prefers an explicit executable without searching PATH and preserves spaces', async () => {
     const canExecute = vi.fn(async () => true)
     const launch = await resolveCodexLaunch({ ...system, binaryPath: '/Tools With Spaces/codex', home: '/isolated' }, host, canExecute)
-    expect(launch).toEqual({ source: 'explicit', argv: ['/Tools With Spaces/codex'], env: { CODEX_HOME: '/isolated' } })
+    expect(launch).toEqual({ source: 'explicit', executable: '/Tools With Spaces/codex', argv: ['/Tools With Spaces/codex'], env: { CODEX_HOME: '/isolated' } })
     expect(canExecute.mock.calls).toHaveLength(1)
   })
 
