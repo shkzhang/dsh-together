@@ -142,7 +142,10 @@ describe('Harness settings interactions', () => {
     failLoad = false
     failModels = false
     failDshModels = false
-    policyOverrides = {}
+    policyOverrides = {
+      copilot: { profileEnabled: false, enabledAtLoad: false, registered: false },
+      opencode: { profileEnabled: false, enabledAtLoad: false, registered: false },
+    }
     loadRuntime.mockClear()
     catalogReads = 0
     patches.length = 0
@@ -417,7 +420,7 @@ describe('Harness settings interactions', () => {
   it('shows the loaded policy without probing versions, and marks a saved toggle as pending reload', async () => {
     policyOverrides.claude = { profileEnabled: false, enabledAtLoad: false, registered: false }
     await render()
-    expect(loadRuntime.mock.calls).toEqual([['codex', false], ['claude', false], ['zcode', false]])
+    expect(loadRuntime.mock.calls).toEqual([['codex', false], ['claude', false], ['zcode', false], ['copilot', false], ['opencode', false]])
     expect(loadModels.mock.calls).toEqual([['codex', false], ['zcode', false]])
     expect(container.textContent).toContain('由宿主配置禁用')
     expect(find<HTMLInputElement>('[aria-label="Claude Code"]').disabled).toBe(true)
@@ -441,6 +444,19 @@ describe('Harness settings interactions', () => {
     expect(container.textContent).toContain('0.123.4')
     expect([...select.options].map(option => option.value)).toContain('codex-native-model')
     expect(container.textContent).toContain('模型目录暂不可用')
+  })
+
+  it('enables an ACP product allowed by the profile and saves a model ID without a catalog', async () => {
+    policyOverrides.opencode = { profileEnabled: true, enabledAtLoad: false, registered: false }
+    settings = { dshRemoteMode: 'native', disabled: { opencode: true } }
+    await render()
+    expect(loadModels.mock.calls.some(([id]) => id === 'opencode')).toBe(false)
+    expect(container.textContent).toContain('不执行 DSH 沙箱')
+    await click(find<HTMLInputElement>('[aria-label="OpenCode"]'))
+    expect(patches).toContainEqual({ disabled: { opencode: false } })
+    expect(container.textContent).toContain('插件重新加载后生效')
+    await fill(find<HTMLInputElement>('#federated-default-opencode'), ' fixture/selected ')
+    expect(patches).toContainEqual({ defaults: { opencode: { model: 'fixture/selected' } } })
   })
 
   it('keeps the configured model when the catalog read fails and reloads it on retry', async () => {

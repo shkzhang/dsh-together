@@ -5,7 +5,7 @@ description: "安装一个 DSH Session 路由器，使工作可通过原生 Code
 kind: "package-bundle"
 ---
 
-# dsh-federated-harness
+# dsh-together
 
 [English](README.md) | 中文
 
@@ -315,7 +315,7 @@ DSH root Session
 
 ### 产品适配器
 
-Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动锁定包中的 wrapper，然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。app-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
+Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动解析到的宿主 CLI（显式设置 `bundled` 时使用锁定的 wrapper），然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。app-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
 
 Claude 的任务生命周期事件更新 DSH 中对应的 `claude` 任务。任务列表显示名称、最新进度和结束原因，停止任务会请求 CLI 停止对应任务。进度和状态事件不会开启回合或添加「上下文注入」消息。Claude 真正发给模型的任务结果和权限请求仍走原有通道。没有 job controller 的组合不列出这些任务。交接导出排除旧版 Claude 状态记录，不改写已保存的会话。
 
@@ -324,6 +324,14 @@ Claude 的任务生命周期事件更新 DSH 中对应的 `claude` 任务。任�
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。每个 DSH 会话保留一个串行 SDK 连接，前台结果不会关闭提示流和控制通道。后台输出先缓冲，再通过 inbox 唤醒由新 DSH 回合接管投影、审批和取消信号；唤醒不会重复发送原生模型已收到的输入。`canUseTool` 和 MCP elicitation 获取当前接管回合，不保留旧回合的回调。`AskUserQuestion` 使用 DSH 提问并返回原生 `answers` 编码。普通提示词会等原生 idle 和上一轮 result 都到达后再进入保留的连接。切换路由、模型、权限或系统提示词，编辑、取消、释放会话及卸载插件会停止受影响连接并等待清理；未完成的工具不会被自动重放。参见 [Claude 连接生命周期决策](.agents/notes/implemented/bug-fix/2026-11-11-federated-claude-background-lifetime.md)。
 
 ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。子代理活动会被中继进父会话事件流两次——带完整生命周期的命名空间 id，以及永不结算的裸 id 重报——调用按原生 id 尾缀匹配，重报因此无法打开一个无人应答的调用；线上投递彻底丢失 result 的调用（长时 Agent 调用已观测到）在轮末按持久化时间线记录的状态补结算。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。未答复的询问会按退避定时器重发（1 秒起、倍增到 10 秒）；每次重发都折进同一个答案，因此一次询问只呈现一次、一次授权只记录一次。
+
+**试验性 ACP 适配器。** GitHub Copilot 使用 `copilot --acp --stdio`，OpenCode 使用 `opencode acp`。两者都启动已安装的 CLI，不捆绑二进制，也不启动 HTTP 服务。握手向本地 CLI 报告 `dsh-together` 和插件版本；CLI 自行决定向模型服务发送的 HTTP 客户端信息。每轮启动独立进程。只有产品声明支持 `session/load` 才续接；否则报错，不创建替代会话。
+
+在宿主 profile 中将 `copilot.enabled` 或 `opencode.enabled` 设为 `true` 后才能使用。两者各自支持 `binaryPath`（绝对路径，Windows 要求原生 `.exe`，未配置则查宿主 PATH）、`model`（可选原生模型 ID）、`models`（宿主模型目录，默认 `[]`）、`env`（DSH 凭据清洗后的显式覆盖）、`startupTimeoutMs`（默认 `15000`）和 `disposeGraceMs`（默认 `3000`）。设置页可查看注册和可执行文件状态、探测版本，无宿主模型目录时可直接填写默认模型 ID；不会查询产品模型目录。
+
+ACP 仅处理已允许完整访问、网络访问和交互审批的普通轮次。DSH 不对 CLI 执行沙箱，也不拦截所有工具调用；只处理产品主动发出的权限请求。不支持计划模式、推理档位、旧轮编辑和配置型团队成员。图片要求产品声明支持。
+
+ACP 将统一规则、配置提示、交接材料和用户正文按顺序作为独立文本块发送，不是独立系统角色。发送交接前保存新分配的原生绑定，并在 `delivery/` 下写入未确认回执；收到有效 `session/prompt` 响应才确认。未确认不代表提示未送达；同一 DSH 尝试不会自动重发，用户发起的新轮次可以创建新尝试。其他适配器仍按原有方式投递。当前覆盖离线协议回放，未验收登录后的 CLI 或各平台宿主。
 
 ### 投影与进程生命周期
 

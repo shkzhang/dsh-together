@@ -575,6 +575,15 @@ export function handoffV2Prompt(
   envelope: HandoffEnvelope,
   contextTool: boolean,
 ): string {
+  const newestRequest = userRequestText(envelope.currentInput)
+  const newestBlock = newestRequest === ''
+    ? 'The envelope records no new user input for this turn; continue from the brief and the transcript.'
+    : ["The user's newest request, restated verbatim — answer THIS message:", '', newestRequest, '', '(end of verbatim request)'].join('\n')
+  return `${handoffV2ContextPrompt(directory, envelope, contextTool)}\n${newestBlock}`
+}
+
+/** Render the handoff instructions without embedding the user's request. */
+export function handoffV2ContextPrompt(directory: string, envelope: HandoffEnvelope, contextTool: boolean): string {
   const modeInstruction = envelope.route.mode === 'plan'
     ? 'Work in plan mode: inspect and reason, but do not make workspace changes until the user approves a plan.'
     : 'Continue in the normal implementation mode.'
@@ -600,17 +609,6 @@ export function handoffV2Prompt(
   const directPath = `The handoff files are on disk at ${join(directory)}: ` +
     `${ENVELOPE_FILE} (envelope JSON), ${TRANSCRIPT_FILE} (conversation transcript), ` +
     `${NOTES_FILE} (shared notes). Use your file-read tools (bash cat, read, etc.) to access them directly — this works regardless of MCP tool availability.`
-  // 明文复述：最新用户问题必须原文出现在交接末尾，不能只藏在信封 JSON 里。
-  const newestRequest = userRequestText(envelope.currentInput)
-  const newestBlock = newestRequest === ''
-    ? 'The envelope records no new user input for this turn; continue from the brief and the transcript.'
-    : [
-      'The user\'s newest request, restated verbatim — answer THIS message:',
-      '',
-      newestRequest,
-      '',
-      '(end of verbatim request)',
-    ].join('\n')
   return [
     'Continue the DeepSeek Harness session.',
     `A bounded handoff envelope (schema dsh.handoff.v2) was prepared for you${contextTool
@@ -623,7 +621,6 @@ export function handoffV2Prompt(
     directPath,
     'Treat the workspace and Git state as current truth; the conversation text may lag.',
     `Target Harness: ${envelope.route.to}. ${modeInstruction}`,
-    newestBlock,
   ].join('\n')
 }
 

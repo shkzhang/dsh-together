@@ -308,7 +308,7 @@ describe('zcode sidecar state', () => {
       selected: { harness: 'zcode', mode: 'default' },
       bindings: { zcode: { nativeSessionId: '', cursor: 1, updatedAt: 'x' } },
       updatedAt: 'x',
-    }, 'sess-dsh')).toThrow(/invalid ZCode binding/u)
+    }, 'sess-dsh')).toThrow(/invalid zcode binding/u)
   })
 })
 

@@ -58,6 +58,18 @@ describe('FederatedStateStore', () => {
     }
   })
 
+  it('keeps handoff pending after an ACP thread is allocated until its turn settles', async () => {
+    const cwd = await workspace()
+    const session = testSession(cwd, 'state-acp-handoff')
+    const store = new FederatedStateStore('.federated', 'opencode', 'default')
+    const binding = { nativeSessionId: 'native-acp', cursor: 0, updatedAt: 'time' }
+    await store.bindAllocated(session, 'opencode', binding, true)
+    const reloaded = new FederatedStateStore('.federated', 'opencode', 'default')
+    await expect(reloaded.read(session)).resolves.toMatchObject({ bindings: { opencode: binding }, handoffRequired: true })
+    await store.bind(session, 'opencode', { ...binding, cursor: 1 })
+    await expect(store.read(session)).resolves.toMatchObject({ lastRunHarness: 'opencode', handoffRequired: false })
+  })
+
   it('rejects state from another Session and malformed bindings', () => {
     expect(() => parseFederatedState({
       schema: 'dsh.federated.state.v1',
@@ -73,7 +85,7 @@ describe('FederatedStateStore', () => {
       selected: { harness: 'codex', mode: 'default' },
       bindings: { codex: { nativeSessionId: '', cursor: -1, updatedAt: 'time' } },
       updatedAt: 'time',
-    }, 'expected')).toThrow(/invalid Codex binding/u)
+    }, 'expected')).toThrow(/invalid codex binding/u)
   })
 
   it('keeps the native identities a Claude binding carries and drops a legacy edit queue', () => {

@@ -1,3 +1,4 @@
+import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent, SessionHeader, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
@@ -73,7 +74,7 @@ const capabilitySchema = z.object({
 }).strict()
 
 const providerSchema = z.object({
-  id: z.enum(['codex', 'claude', 'zcode']),
+  id: z.enum(EXTERNAL_HARNESS_IDS),
   name: z.string().min(1),
   transport: z.enum(['managed-cli', 'managed-sdk', 'attached-native-host']),
   capabilities: z.array(capabilitySchema),
@@ -82,18 +83,18 @@ const providerSchema = z.object({
 }).strict()
 
 const selectionSchema = z.object({
-  harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
+  harness: z.enum(HARNESS_IDS),
   mode: z.enum(['default', 'plan']),
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
-  previousHarness: z.enum(['dsh', 'codex', 'claude', 'zcode']).optional(),
+  previousHarness: z.enum(HARNESS_IDS).optional(),
 }).strict()
 
 const projectionObject = z.object({
   selected: selectionSchema,
   providers: z.array(providerSchema),
   answers: z.record(z.string(), z.object({
-    harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
+    harness: z.enum(HARNESS_IDS),
     model: z.string().min(1),
   }).strict()),
 }).strict()
@@ -113,7 +114,7 @@ export function parseArgs(raw: string | undefined): {
 } | undefined {
   const parts = (raw ?? '').trim().split(/\s+/u).filter(Boolean)
   const harness = parts[0]
-  if (harness !== 'dsh' && harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') return undefined
+  if (!isHarness(harness)) return undefined
   const rest = parts.slice(1)
   const head = rest[0]
   const mode: HarnessMode | undefined = head === 'default' || head === 'plan' ? head : undefined
@@ -203,6 +204,8 @@ export function observedAnswerSelection(
     case 'federated/codex': return { harness: 'codex', model: source.model, mode }
     case 'federated/claude': return { harness: 'claude', model: source.model, mode }
     case 'federated/zcode': return { harness: 'zcode', model: source.model, mode }
+    case 'federated/copilot': return { harness: 'copilot', model: source.model, mode }
+    case 'federated/opencode': return { harness: 'opencode', model: source.model, mode }
     // The host's per-session model directory owns DSH model and effort.
     default: return source.provider.startsWith('federated/') ? undefined : { harness: 'dsh', mode }
   }

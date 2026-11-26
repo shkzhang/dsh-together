@@ -22,6 +22,8 @@ import mistral from './icons/mistral-color.svg'
 import openai from './icons/openai.svg'
 import qwen from './icons/qwen-color.svg'
 import zcode from './icons/zcode.svg'
+import copilot from './icons/copilot.svg'
+import opencode from './icons/opencode.svg'
 import settingsMark from './icons/settings-mark.svg'
 import type { HarnessId } from '../contracts.ts'
 
@@ -31,7 +33,7 @@ import type { HarnessId } from '../contracts.ts'
  * glyph (not the ChatGPT blossom), and ZCode its Z-in-square mark (not the
  * GLM/Zhipu one).
  */
-const BY_HARNESS: Record<HarnessId, string> = { dsh, codex, claude, zcode }
+const BY_HARNESS: Record<HarnessId, string> = { dsh, codex, claude, zcode, copilot, opencode }
 
 /**
  * Model-id fragments mapped to the mark of the family they belong to. Order

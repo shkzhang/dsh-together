@@ -1,3 +1,4 @@
+import { EXTERNAL_HARNESS_IDS, isAcpHarness } from '../harness-ids.ts'
 /** Per-Harness enablement, native model defaults, and new-conversation memory. */
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -21,7 +22,6 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadRuntime: HarnessRuntimeLoader
 }
 
-const HARNESSES: readonly ExternalHarnessId[] = ['codex', 'claude', 'zcode']
 
 interface ModelState {
   readonly models: readonly HarnessModelInfo[]
@@ -79,14 +79,14 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime }: Props)
   useEffect(() => {
     const controller = new AbortController()
     setLifetime(controller.signal)
-    for (const id of HARNESSES) void load(id, false, controller.signal)
+    for (const id of EXTERNAL_HARNESS_IDS) void load(id, false, controller.signal)
     return () => { controller.abort() }
   }, [load])
 
   return (
     <section className={css.rows} aria-label={t('manage.heading')}>
       <div className={css.group}>{t('manage.heading')}</div>
-      {HARNESSES.map(id => {
+      {EXTERNAL_HARNESS_IDS.map(id => {
         const inspection = runtimes[id]
         const applied = inspection?.value
         const facts = applied?.runtime
@@ -107,6 +107,7 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime }: Props)
                   <Mark svg={harnessIcon(id)} className={css.mark} />
                   {t(`harness.${id}`)}
                 </span>
+                {isAcpHarness(id) ? <p className={css.rowDesc}>{t('manage.acpPermissions')}</p> : null}
               </div>
               <Switch checked={enabled} disabled={disabled || applied?.profileEnabled !== true} label={t(`harness.${id}`)}
                 onChange={value => { void model.save({ disabled: { [id]: !value } }) }} />
@@ -140,7 +141,22 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime }: Props)
                 {catalog?.source === undefined ? null : <p className={css.rowDesc}>{t(`manage.catalog.${catalog.source}`)}</p>}
               </div>
               <div className={css.rowControl}>
-                <select id={`federated-default-${id}`} className={`${css.plate} ${css.select}`} value={selected}
+                {isAcpHarness(id) && models.length === 0 ? (
+                  <input key={`${id}:${selected}`} id={`federated-default-${id}`} className={`${css.plate} ${css.select}`}
+                    defaultValue={selected} aria-label={`${t(`harness.${id}`)} ${t('manage.defaultModel')}`}
+                    placeholder={applied?.profileModel ?? t('manage.modelIdPlaceholder')}
+                    disabled={disabled || applied?.profileEnabled !== true}
+                    onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }}
+                    onBlur={event => {
+                      const value = event.currentTarget.value.trim()
+                      event.currentTarget.value = value
+                      if (value === selected) return
+                      const next = { ...settings.defaults?.[id] }
+                      if (value === '') delete next.model
+                      else next.model = value
+                      void model.save({ defaults: { [id]: next } })
+                    }} />
+                ) : <select id={`federated-default-${id}`} className={`${css.plate} ${css.select}`} value={selected}
                   aria-label={`${t(`harness.${id}`)} ${t('manage.defaultModel')}`}
                   disabled={disabled} onChange={event => {
                     const next = { ...settings.defaults?.[id] }
@@ -153,7 +169,7 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime }: Props)
                   {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                   {selected !== '' && !models.some(item => item.id === selected)
                     ? <option value={selected}>{selected}</option> : null}
-                </select>
+                </select>}
               </div>
             </div>
           </Fragment>

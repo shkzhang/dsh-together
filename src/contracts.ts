@@ -3,6 +3,7 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, ContextFormed, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { HarnessPermission } from './permissions.ts'
+import type { HARNESS_IDS } from './harness-ids.ts'
 
 /** Identity of one retained native connection; invalid after that connection closes. */
 export type HarnessContinuationId = Branded<'HarnessContinuationId'>
@@ -20,7 +21,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 /** Harnesses selectable for the next DSH turn. */
-export type HarnessId = 'dsh' | 'codex' | 'claude' | 'zcode'
+export type HarnessId = typeof HARNESS_IDS[number]
 
 /** Collaboration modes shared by the Codex, Claude Code, and ZCode adapters. */
 export type HarnessMode = 'default' | 'plan'
@@ -414,6 +415,8 @@ export interface HarnessTurnRequest {
    * Called at most once per turn; the settled turn's own binding supersedes it.
    */
   readonly onBinding?: (binding: HarnessBinding) => void
+  /** Persist the native identity before sending input, without marking a handoff delivered. */
+  readonly persistBinding?: (binding: HarnessBinding) => Promise<void>
   /**
    * Permission snapshot this turn runs under. Providers translate it into
    * their native sandbox and permission controls, never wider than the DSH
@@ -494,6 +497,12 @@ export interface HarnessTurnRequest {
   readonly currentMessages: readonly UserMessage[]
   /** Handoff document written for this turn; absent when the product just continues. */
   readonly handoffPath?: string
+  /** Separate user input and instructions for adapters that support structured prompt blocks. */
+  readonly structuredHandoff?: {
+    readonly context: string
+    readonly userText: string
+    readonly recordAttempt: (nativeSessionId: string) => Promise<{ readonly acknowledge: (stopReason: string) => Promise<void> }>
+  }
   readonly binding?: HarnessBinding
   /**
    * Newest native item this Session already shows for the bound thread, when

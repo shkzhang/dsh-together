@@ -1,5 +1,6 @@
 import { rm, mkdir, readFile, copyFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
+import { basename, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
@@ -48,7 +49,7 @@ const cssModules = {
       // Scope every class by its own stylesheet: two plugin modules may both
       // declare `.row`, and a shared prefix would let the first injected rule
       // win for the other module's elements.
-      const file = (new URL(args.path, 'file:').pathname.split('/').pop() ?? '')
+      const file = basename(args.path)
         .replace(/\.module\.css$/u, '')
         .replace(/[^A-Za-z0-9]+/gu, '')
       const scope = file === '' ? 'style' : file
@@ -57,7 +58,7 @@ const cssModules = {
       return {
         contents: `if (typeof document !== 'undefined') { const style = document.createElement('style'); style.dataset.pluginCss = ${JSON.stringify(`federated-harness/${scope}`)}; style.textContent = ${JSON.stringify(rewritten)}; document.head.appendChild(style); } export default ${JSON.stringify(classes)};`,
         loader: 'js',
-        resolveDir: new URL('.', `file://${args.path}`).pathname,
+        resolveDir: dirname(args.path),
       }
     })
   },

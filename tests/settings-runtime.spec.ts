@@ -264,6 +264,24 @@ describe('settings on external turns', () => {
 
 
 describe('Harness runtime settings diagnostics', () => {
+  it('keeps ACP profile catalogs labeled on refresh, even when no models are configured', async () => {
+    const { ctx } = await mount()
+    const on = { profileEnabled: true, enabledAtLoad: true }
+    const off = { profileEnabled: false, enabledAtLoad: false }
+    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(60_000), {
+      codex: off, claude: off, zcode: off, copilot: on, opencode: on,
+    })
+    ctx.federatedHarness.register({
+      info: { id: 'copilot', name: 'Copilot', transport: 'managed-cli', capabilities: [], models: [] }, runTurn: async request => complete(request),
+    })
+    const models = [{ id: 'fixture-model', name: 'Fixture' }]
+    ctx.federatedHarness.register({
+      info: { id: 'opencode', name: 'OpenCode', transport: 'managed-cli', capabilities: [], models }, runTurn: async request => complete(request),
+    })
+    await expect(remote.models('copilot', true)).resolves.toEqual({ ok: true, source: 'profile', models: [] })
+    await expect(remote.models('opencode', true)).resolves.toEqual({ ok: true, source: 'profile', models })
+  })
+
   it('separates loaded policy from registration and only probes a registered adapter on request', async () => {
     const { ctx } = await mount()
     const version = Promise.withResolvers<HarnessRuntimeDetails>()
@@ -278,6 +296,8 @@ describe('Harness runtime settings diagnostics', () => {
       codex: { profileEnabled: true, enabledAtLoad: true, profileModel: 'gpt-5.6-luna' },
       claude: { profileEnabled: false, enabledAtLoad: false },
       zcode: { profileEnabled: true, enabledAtLoad: true },
+      copilot: { profileEnabled: false, enabledAtLoad: false },
+      opencode: { profileEnabled: false, enabledAtLoad: false },
     })
     await expect(remote.runtimeStatus('claude', true)).resolves.toEqual({ profileEnabled: false, enabledAtLoad: false, registered: false })
     await expect(remote.runtimeStatus('zcode', true)).resolves.toEqual({ profileEnabled: true, enabledAtLoad: true, registered: false })

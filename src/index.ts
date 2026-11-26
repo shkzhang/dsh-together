@@ -1,3 +1,4 @@
+import { HARNESS_IDS } from './harness-ids.ts'
 /**
  * Installable DSH Bundle that routes complete turns through Codex or Claude Code.
  * @module dsh-federated-harness
@@ -20,7 +21,8 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { isDshToolApproval, productReadFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
-import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
+import { AcpManagedProvider, COPILOT_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
+import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessProvider, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import type { CodexLaunchMode } from './providers/codex-launch.ts'
 import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
@@ -265,6 +267,8 @@ export interface Config {
   readonly claude?: ClaudeConfig
   /** ZCode product settings. */
   readonly zcode?: ZcodeConfig
+  readonly copilot?: AcpConfig
+  readonly opencode?: AcpConfig
 }
 
 const DEFAULT_CODEX_VERSION_PROBE_TIMEOUT_MS = 5_000
@@ -298,6 +302,39 @@ const claudeSchema: z<ClaudeConfig> = z.object({
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
 
+interface AcpConfig {
+  readonly enabled?: boolean
+  readonly binaryPath?: string
+  readonly model?: string
+  readonly models?: HarnessModelInfo[]
+  readonly env?: Record<string, string>
+  readonly startupTimeoutMs?: number
+  readonly disposeGraceMs?: number
+}
+
+const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP] as const
+const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 15_000
+
+function resolveAcpConfig(config: AcpConfig | undefined): { readonly enabled: boolean; readonly provider: AcpProviderConfig } {
+  return { enabled: config?.enabled ?? false, provider: {
+    models: config?.models ?? [], env: config?.env ?? {},
+    startupTimeoutMs: config?.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS,
+    disposeGraceMs: config?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
+    ...(config?.binaryPath === undefined ? {} : { binaryPath: config.binaryPath }),
+    ...(config?.model === undefined ? {} : { model: config.model }),
+  } }
+}
+
+const acpSchema: z<AcpConfig> = z.object({
+  enabled: z.boolean().default(false),
+  binaryPath: z.string().min(1),
+  model: z.string().min(1),
+  models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
+  env: z.dict(z.string()).default({}),
+  startupTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ACP_STARTUP_TIMEOUT_MS),
+  disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_DISPOSE_GRACE_MS),
+})
+
 const zcodeSchema: z<ZcodeConfig> = z.object({
   enabled: z.boolean().default(true),
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
@@ -317,10 +354,10 @@ export const Config: z<Config> = z.object({
     catalogPageSize: z.number().step(1).min(1).max(128).default(DEFAULT_TEAM_LIMITS.catalogPageSize),
   }),
   newConversation: z.object({
-    harness: z.union(['dsh', 'codex', 'claude', 'zcode'] as const),
+    harness: z.union(HARNESS_IDS),
     mode: z.union(['default', 'plan'] as const),
   }),
-  defaultHarness: z.union(['dsh', 'codex', 'claude', 'zcode'] as const).default('dsh'),
+  defaultHarness: z.union(HARNESS_IDS).default('dsh'),
   defaultMode: z.union(['default', 'plan'] as const).default('default'),
   handoffRoot: z.string().min(1).default(DEFAULT_HANDOFF_ROOT),
   maxHistoryMessages: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)
@@ -345,6 +382,8 @@ export const Config: z<Config> = z.object({
   codex: codexSchema,
   claude: claudeSchema,
   zcode: zcodeSchema,
+  copilot: acpSchema,
+  opencode: acpSchema,
 })
 
 interface ResolvedConfig {
@@ -367,6 +406,7 @@ interface ResolvedConfig {
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
   readonly zcode: { readonly enabled: boolean; readonly provider: ZcodeProviderConfig }
+  readonly acp: Readonly<Record<'copilot' | 'opencode', { readonly enabled: boolean; readonly provider: AcpProviderConfig }>>
 }
 
 function resolveConfig(config: Config): ResolvedConfig {
@@ -432,6 +472,7 @@ function resolveConfig(config: Config): ResolvedConfig {
         ...(claude?.effort === undefined ? {} : { effort: claude.effort }),
       },
     },
+    acp: { copilot: resolveAcpConfig(config.copilot), opencode: resolveAcpConfig(config.opencode) },
     zcode: {
       enabled: zcode?.enabled ?? true,
       provider: {
@@ -464,6 +505,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (resolved.newConversationDefaults.harness === 'claude' && !resolved.claude.enabled) {
     throw new Error('federated-harness: defaultHarness claude requires claude.enabled')
   }
+  for (const { id } of ACP_PRODUCTS) {
+    if (resolved.newConversationDefaults.harness === id && !resolved.acp[id].enabled) {
+      throw new Error(`federated-harness: defaultHarness ${id} requires ${id}.enabled`)
+    }
+  }
   if (resolved.newConversationDefaults.harness === 'zcode' && !resolved.zcode.enabled) {
     throw new Error('federated-harness: defaultHarness zcode requires zcode.enabled')
   }
@@ -476,10 +522,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   const codexEnabled = resolved.codex.enabled && disabled.codex !== true
   const claudeEnabled = resolved.claude.enabled && disabled.claude !== true
   const zcodeEnabled = resolved.zcode.enabled && disabled.zcode !== true
+  const enabledAcp = ACP_PRODUCTS.filter(({ id }) => resolved.acp[id].enabled && disabled[id] !== true)
   const newConversationDefaults: NewConversationDefaults = {
     harness: resolved.newConversationDefaults.harness === 'codex' && !codexEnabled
       || resolved.newConversationDefaults.harness === 'claude' && !claudeEnabled
       || resolved.newConversationDefaults.harness === 'zcode' && !zcodeEnabled
+      || ACP_PRODUCTS.some(({ id }) => resolved.newConversationDefaults.harness === id && !enabledAcp.some(product => product.id === id))
       ? 'dsh'
       : resolved.newConversationDefaults.harness,
     mode: resolved.newConversationDefaults.mode,
@@ -733,6 +781,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       for (const dispose of disposers) dispose()
     }, 'federated-harness: auto-approve control routes')
   })
+  const acpPolicy = (id: 'copilot' | 'opencode') => {
+    const { enabled, provider } = resolved.acp[id]
+    return { profileEnabled: enabled, enabledAtLoad: enabledAcp.some(product => product.id === id),
+      ...(provider.model === undefined ? {} : { profileModel: provider.model }) }
+  }
   ctx.inject(['typert'], (remoteCtx) => {
     new FederatedHarnessCatalogService(remoteCtx, runtime, catalog, {
       codex: {
@@ -746,6 +799,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...(resolved.claude.provider.model === undefined ? {} : { profileModel: resolved.claude.provider.model }),
       },
       zcode: { profileEnabled: resolved.zcode.enabled, enabledAtLoad: zcodeEnabled },
+      copilot: acpPolicy('copilot'),
+      opencode: acpPolicy('opencode'),
     })
     remoteCtx.effect(
       () => remoteCtx.typert.register(TYPERT_MANIFEST),
@@ -756,6 +811,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...(codexEnabled ? [codexProviderInfo(resolved.codex.provider.models, resolved.codex.provider.model)] : []),
     ...(claudeEnabled ? [claudeProviderInfo(resolved.claude.provider.models, resolved.claude.provider.model)] : []),
     ...(zcodeEnabled ? [zcodeProviderInfo(resolved.zcode.provider.models)] : []),
+    ...enabledAcp.map(product => acpProviderInfo(product, resolved.acp[product.id].provider)),
   ]
   installFederatedHarnessProjection(ctx,
     // The seed resolves per NEW session, so the remembered selection follows
@@ -766,9 +822,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     header => header.cwd === undefined
       ? undefined
       : readPersistedSelection(header.cwd, notesRoot, header.id))
-  if (!codexEnabled && !claudeEnabled && !zcodeEnabled) return
+  if (!codexEnabled && !claudeEnabled && !zcodeEnabled && enabledAcp.length === 0) return
   ctx.inject(['subprocess'], (providerCtx) => {
-    const providers = []
+    const providers: HarnessProvider[] = []
     if (codexEnabled) {
       const provider = new CodexManagedProvider(
         providerCtx,
@@ -804,6 +860,11 @@ export function apply(ctx: Context, config: Config = {}): void {
         providerCtx.federatedHarness.register(provider)
         providers.push(provider)
       }
+    }
+    for (const product of enabledAcp) {
+      const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider)
+      providerCtx.federatedHarness.register(provider)
+      providers.push(provider)
     }
     if (resolved.modelProbeWarmup) {
       for (const provider of providers) {

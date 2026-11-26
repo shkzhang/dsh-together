@@ -1,3 +1,5 @@
+import { EXTERNAL_HARNESS_IDS, isHarness } from './harness-ids.ts'
+import { beginHandoffDelivery } from './handoff-delivery.ts'
 /**
  * Session-scoped Harness selection and external-turn projection into DSH.
  * @module dsh-federated-harness/runtime
@@ -37,7 +39,7 @@ import type {
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
 import {
-  createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2Prompt,
+  createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2ContextPrompt, handoffV2Prompt,
   ATTACHMENTS_DIR, MAX_EXPORTED_ATTACHMENTS, mediaExtension, NOTES_FILE, readNotes, readProjectNotes,
   renderTranscript, replaceHandoffFiles, TRANSCRIPT_FILE, writeTranscriptExport,
   type HandoffAttachment, type HandoffEnvelope, type HandoffLimits, type HandoffMode,
@@ -130,10 +132,6 @@ interface PreStepPayload {
   readonly signal: AbortSignal
 }
 
-function isHarness(value: string): value is HarnessId {
-  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
-}
-
 /**
  * Tool names whose successful completion means the product's model left plan
  * mode through its own native mechanism. DSH needs no entry (its
@@ -145,6 +143,8 @@ const PLAN_EXIT_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> = 
   codex: [],
   claude: ['ExitPlanMode'],
   zcode: ['exit_plan_mode', 'ExitPlanMode'],
+  copilot: [],
+  opencode: [],
 }
 
 /**
@@ -158,6 +158,8 @@ const PLAN_ENTER_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> =
   codex: [],
   claude: [],
   zcode: ['EnterPlanMode'],
+  copilot: [],
+  opencode: [],
 }
 
 /** Join the text blocks of the accepted user messages into one prompt. */
@@ -313,11 +315,11 @@ function parseSelection(rawInput: string):
   if (trimmed === '' || trimmed === 'status') return { kind: 'show' }
   const parts = trimmed.split(/\s+/u)
   if (parts.length > 4) {
-    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude|zcode] [default|plan] [model|@native] [effort|@native]' }
+    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude|zcode|copilot|opencode] [default|plan] [model|@native] [effort|@native]' }
   }
   const harness = parts[0]
   if (harness === undefined || !isHarness(harness)) {
-    return { kind: 'error', message: 'Harness must be one of dsh, codex, claude, or zcode.' }
+    return { kind: 'error', message: 'Harness must be one of dsh, codex, claude, zcode, copilot, or opencode.' }
   }
   // The mode is a closed vocabulary, so the model may follow the harness
   // directly: a non-mode token in the mode slot shifts the rest one position.
@@ -494,7 +496,7 @@ export class FederatedHarnessRuntime extends Service {
       commandCtx.commands.register({
         name: 'harness',
         description: 'Show or select the Harness and mode',
-        input: { hint: '[dsh|codex|claude|zcode] [default|plan] [model|@native] [effort|@native]' },
+        input: { hint: '[dsh|codex|claude|zcode|copilot|opencode] [default|plan] [model|@native] [effort|@native]' },
         handler: async ({ agent, rawInput }) => {
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
@@ -551,7 +553,7 @@ export class FederatedHarnessRuntime extends Service {
 
   /** Return immutable provider metadata in stable Harness order. */
   list(): readonly HarnessProviderInfo[] {
-    return ['codex', 'claude', 'zcode']
+    return EXTERNAL_HARNESS_IDS
       .flatMap(id => {
         const provider = this.providers.get(id as ExternalHarnessId)
         return provider === undefined ? [] : [provider.info]
@@ -772,9 +774,8 @@ export class FederatedHarnessRuntime extends Service {
       ...(state.selected.effort === undefined ? [] : [`Reasoning effort: ${state.selected.effort}`]),
       `Available: ${available.join(', ')}`,
       'Native sessions:',
-      bindingLine('codex', state),
-      bindingLine('claude', state),
-      bindingLine('zcode', state),
+      ...EXTERNAL_HARNESS_IDS.map(id => bindingLine(id, state)),
+
     ]
     const cwd = agent.session.header.cwd
     if (cwd !== undefined) {
@@ -983,7 +984,9 @@ export class FederatedHarnessRuntime extends Service {
         const source = lastAssistant.source.provider
         const previous = source === 'federated/codex' ? 'codex'
           : source === 'federated/claude' ? 'claude'
-          : source === 'federated/zcode' ? 'zcode' : undefined
+          : source === 'federated/zcode' ? 'zcode'
+          : source === 'federated/copilot' ? 'copilot'
+          : source === 'federated/opencode' ? 'opencode' : undefined
         if (previous !== undefined) state = { ...state, lastRunHarness: previous }
       }
     }
@@ -1384,12 +1387,20 @@ export class FederatedHarnessRuntime extends Service {
         prompt,
         images,
         currentMessages: modelMessages,
-        ...(needsHandoff ? { handoffPath: join(handoffDirectory, ENVELOPE_FILE) } : {}),
+        ...(handoff === undefined ? {} : { handoffPath: join(handoffDirectory, ENVELOPE_FILE), structuredHandoff: {
+          context: handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true) + imageNote + planExitNote,
+          userText: userMessageText(modelMessages),
+          recordAttempt: nativeSessionId => beginHandoffDelivery({
+            directory: handoffDirectory, harness, turn: payload.turn, sequence: Number(payload.agent.session.header.isSeeded ? payload.agent.session.inheritedEventCount : 0),
+            nativeSessionId, transcriptDigest: handoff.envelope.transcript.sha256,
+          }),
+        } }),
         ...(binding === undefined ? {} : { binding }),
         // The binding lands the moment the product owns its native session, so
         // a turn that fails afterwards still leaves the resume handle behind
         // and the next message continues the same thread instead of handing
         // off to a fresh one. The settled turn re-commits the full binding.
+        persistBinding: async early => { await this.state.bindAllocated(payload.agent.session, harness, early, handoff !== undefined) },
         onBinding: early => {
           void this.state.bind(payload.agent.session, harness, early).catch((error: unknown) => {
             this.ctx.logger.warn(

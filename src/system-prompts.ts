@@ -1,8 +1,9 @@
+import { HARNESS_IDS } from './harness-ids.ts'
 /** Shared defaults and per-Harness prompt composition, without Host dependencies. */
 import type { HarnessId } from './contracts.ts'
 
 /** Harnesses with independently configurable prompt additions. */
-export const PROMPT_HARNESSES = ['dsh', 'codex', 'claude', 'zcode'] as const
+export const PROMPT_HARNESSES = HARNESS_IDS
 
 /** Editable DSH environment instructions used when no shared text is stored. */
 export const DEFAULT_SYSTEM_PROMPT = `You collaborate with the user through DeepSeek Harness (DSH). Your ordinary text output appears in the DSH interface. Preserve your current Harness identity, native instructions, and capabilities.

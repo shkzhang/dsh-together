@@ -1,3 +1,4 @@
+import { EXTERNAL_HARNESS_IDS, isHarness, isExternalHarness } from './harness-ids.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -62,16 +63,8 @@ export async function atomicWriteJson(path: string, value: unknown): Promise<voi
   }
 }
 
-function isHarness(value: unknown): value is HarnessId {
-  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
-}
-
 function isMode(value: unknown): value is HarnessMode {
   return value === 'default' || value === 'plan'
-}
-
-function isExternalHarness(value: unknown): value is ExternalHarnessId {
-  return value === 'codex' || value === 'claude' || value === 'zcode'
 }
 
 function binding(value: unknown): HarnessBinding | undefined {
@@ -139,17 +132,13 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     throw new Error('federated-harness: state bindings must be an object')
   }
   const bindingsInput = input.bindings as Record<string, unknown>
-  const codex = binding(bindingsInput.codex)
-  const claude = binding(bindingsInput.claude)
-  const zcode = binding(bindingsInput.zcode)
-  if (bindingsInput.codex !== undefined && codex === undefined) {
-    throw new Error('federated-harness: invalid Codex binding')
-  }
-  if (bindingsInput.claude !== undefined && claude === undefined) {
-    throw new Error('federated-harness: invalid Claude binding')
-  }
-  if (bindingsInput.zcode !== undefined && zcode === undefined) {
-    throw new Error('federated-harness: invalid ZCode binding')
+  const bindings: Partial<Record<ExternalHarnessId, HarnessBinding>> = {}
+  for (const id of EXTERNAL_HARNESS_IDS) {
+    const value = bindingsInput[id]
+    if (value === undefined) continue
+    const decoded = binding(value)
+    if (decoded === undefined) throw new Error(`federated-harness: invalid ${id} binding`)
+    bindings[id] = decoded
   }
   if (typeof input.updatedAt !== 'string') {
     throw new Error('federated-harness: state updatedAt must be a string')
@@ -170,11 +159,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
       ...(selectedEffort === undefined ? {} : { effort: selectedEffort }),
       ...(selected.previousHarness === undefined ? {} : { previousHarness: selected.previousHarness }),
     },
-    bindings: {
-      ...(codex === undefined ? {} : { codex }),
-      ...(claude === undefined ? {} : { claude }),
-      ...(zcode === undefined ? {} : { zcode }),
-    },
+    bindings,
     ...(input.lastRunHarness === undefined ? {} : { lastRunHarness: input.lastRunHarness }),
     ...(input.handoffRequired === undefined ? {} : { handoffRequired: input.handoffRequired }),
     updatedAt: input.updatedAt,
@@ -526,6 +511,16 @@ export class FederatedStateStore {
       if (current.lastRunHarness === harness) delete (next as { lastRunHarness?: unknown }).lastRunHarness
       return next
     })
+  }
+
+  /** Store an allocated native thread without claiming that it has received its first prompt. */
+  bindAllocated(session: Session, harness: ExternalHarnessId, value: HarnessBinding, pendingHandoff: boolean): Promise<FederatedSessionState> {
+    return this.update(session, current => ({
+      ...current,
+      bindings: { ...current.bindings, [harness]: value },
+      ...(pendingHandoff ? { handoffRequired: true } : {}),
+      updatedAt: new Date().toISOString(),
+    }))
   }
 
   /** Commit one provider-issued binding after a completed or interrupted turn. */

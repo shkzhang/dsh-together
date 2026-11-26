@@ -1,3 +1,5 @@
+import { isHarness } from './harness-ids.ts'
+import type { HarnessId } from './contracts.ts'
 /**
  * Persisted Harness selection, prompt additions, and tool-sharing settings.
  * Legacy remote-workspace fields and explicit MCP launch helpers remain
@@ -19,7 +21,7 @@ export interface HarnessDefaults {
 
 /** One user selection as it was last committed in any Session. */
 export interface LastHarnessSelection {
-  readonly harness: 'dsh' | 'codex' | 'claude' | 'zcode'
+  readonly harness: HarnessId
   readonly mode: 'default' | 'plan'
   readonly model?: string
   readonly effort?: string
@@ -27,7 +29,7 @@ export interface LastHarnessSelection {
 
 /** Selection a brand-new Session starts with. */
 export interface SeededSelection {
-  readonly harness: 'dsh' | 'codex' | 'claude' | 'zcode'
+  readonly harness: HarnessId
   readonly mode: 'default' | 'plan'
   readonly model?: string
   readonly effort?: string
@@ -234,7 +236,7 @@ function parseSharedTools(value: unknown): Readonly<Record<string, boolean>> | u
 }
 
 function isHarnessId(value: unknown): value is LastHarnessSelection['harness'] {
-  return value === 'dsh' || value === 'codex' || value === 'claude' || value === 'zcode'
+  return isHarness(value)
 }
 
 function isMode(value: unknown): value is LastHarnessSelection['mode'] {

@@ -60,7 +60,6 @@ export async function resolveCodexLaunch(
   canExecute: (path: string) => Promise<boolean> = executable,
 ): Promise<CodexLaunch> {
   const windows = host.platform === 'win32'
-  const paths = windows ? win32 : posix
   const env = { ...config.env }
   if (config.home !== undefined) {
     if (windows) for (const key of Object.keys(env)) if (key.toUpperCase() === 'CODEX_HOME') delete env[key]
@@ -78,24 +77,38 @@ export async function resolveCodexLaunch(
       env: host.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' },
     }
   }
+  const discovered = await resolveHostExecutable('codex', config.binaryPath, env, host, canExecute)
+  return { ...discovered, argv: [discovered.executable], env }
+}
+
+/** Resolve an existing native CLI, without shell wrappers or workspace-relative PATH entries. */
+export async function resolveHostExecutable(
+  command: string,
+  binaryPath: string | undefined,
+  env: NodeJS.ProcessEnv,
+  host: Pick<NodeJS.Process, 'platform' | 'env'> = process,
+  canExecute: (path: string) => Promise<boolean> = executable,
+): Promise<{ readonly executable: string; readonly source: 'explicit' | 'path' }> {
+  const windows = host.platform === 'win32'
+  const paths = windows ? win32 : posix
   // A Windows rooted path such as `\bin\codex.exe` still depends on the current drive.
   const absolute = (value: string) => paths.isAbsolute(value) && (!windows || /^(?:[a-z]:|[\\/]{2})/iu.test(value))
-  if (config.binaryPath !== undefined) {
-    const binary = config.binaryPath
-    if (!absolute(binary)) throw new Error('codex.binaryPath must be an absolute path on the DSH Host')
+  if (binaryPath !== undefined) {
+    const binary = binaryPath
+    if (!absolute(binary)) throw new Error(`${command}.binaryPath must be an absolute path on the DSH Host`)
     if (windows && paths.extname(binary).toLowerCase() !== '.exe') {
-      throw new Error('codex.binaryPath must point to a native .exe on Windows; .cmd and .bat wrappers are not supported')
+      throw new Error(`${command}.binaryPath must point to a native .exe on Windows; .cmd and .bat wrappers are not supported`)
     }
-    if (!(await canExecute(binary))) throw new Error(`codex.binaryPath is missing or not executable on the DSH Host: ${binary}`)
-    return { source: 'explicit', executable: binary, argv: [binary], env }
+    if (!(await canExecute(binary))) throw new Error(`${command}.binaryPath is missing or not executable on the DSH Host: ${binary}`)
+    return { source: 'explicit', executable: binary }
   }
   const override = pathEntry(env, windows)
   const search = override ?? pathEntry(host.env, windows) ?? ''
   for (const raw of search.split(paths.delimiter)) {
     const dir = windows && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw
     if (!absolute(dir)) continue
-    const binary = paths.join(dir, windows ? 'codex.exe' : 'codex')
-    if (await canExecute(binary)) return { source: 'path', executable: binary, argv: [binary], env }
+    const binary = paths.join(dir, windows ? `${command}.exe` : command)
+    if (await canExecute(binary)) return { source: 'path', executable: binary }
   }
-  throw new Error(`Codex ${windows ? 'codex.exe' : 'CLI'} was not found on the DSH Host PATH; install it or set codex.binaryPath`)
+  throw new Error(`${command === 'codex' ? 'Codex' : command} ${windows ? `${command}.exe` : 'CLI'} was not found on the DSH Host PATH; install it or set ${command}.binaryPath`)
 }

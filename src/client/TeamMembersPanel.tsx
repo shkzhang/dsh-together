@@ -130,7 +130,7 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
           <label className={css.fieldLabel} htmlFor={`${id}-harness`}>{t('team.harness')}</label>
           <select id={`${id}-harness`} className={`${css.plate} ${css.fill}`} value={member.harness} disabled={disabled}
             onChange={event => {
-              const harness = event.target.value as HarnessId
+              const harness = event.target.value as TeamMemberConfig['harness']
               update(current => ({ ...current, harness, provider: undefined, model: '', effort: undefined }))
             }}>
             {(['dsh', 'codex', 'claude', 'zcode'] as const).map(harness =>

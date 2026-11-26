@@ -14,6 +14,8 @@
  */
 
 import type { HarnessId } from '../contracts.ts'
+import copilot from './icons/copilot.svg'
+import opencode from './icons/opencode.svg'
 
 /**
  * Claude: the starburst its product mark draws, as twelve 1.1-unit rays. The
@@ -55,7 +57,7 @@ const ZCODE = `<svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/200
  * `dsh` has none: the shipped indicator already draws DSH's own whale, so
  * replacing it would only lose the product's own animation.
  */
-const BY_HARNESS: Record<HarnessId, string> = { dsh: '', claude: CLAUDE, codex: CODEX, zcode: ZCODE }
+const BY_HARNESS: Record<HarnessId, string> = { dsh: '', claude: CLAUDE, codex: CODEX, zcode: ZCODE, copilot, opencode }
 
 /**
  * @param harness - Harness the running turn is routed through.

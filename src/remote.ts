@@ -1,3 +1,4 @@
+import { isExternalHarness } from './harness-ids.ts'
 /**
  * Host Remote namespace that resolves native Harness model catalogs for the
  * Web client on demand, so the selector never needs a Session-log round trip.
@@ -22,7 +23,7 @@ export const TYPERT_MANIFEST = {
     services: [{
       key: REMOTE_NAMESPACE,
       exportName: 'FederatedHarnessCatalogService',
-      description: 'Resolve the native Codex, Claude Code, and ZCode model catalogs with their reasoning effort levels.',
+      description: 'Resolve each registered Harness model catalog and runtime diagnostics.',
       tags: [],
       members: [
         { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
@@ -63,7 +64,7 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
    * @returns The loaded policy, registration and local runtime diagnostics.
    */
   async runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus> {
-    if (harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') {
+    if (!isExternalHarness(harness)) {
       throw new Error('Unknown external Harness')
     }
     const provider = this.runtime.provider(harness)
@@ -87,22 +88,24 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
   /**
    * Resolve one Harness catalog, probing the product interface on a cold or
    * refreshed cache.
-   * @param harness - `codex`, `claude`, or `zcode`.
+   * @param harness - External Harness configuration key.
    * @param refresh - true forces a new probe and reports probe failures.
    * @returns Model rows with their reasoning effort levels, or a failure message.
    */
   async models(harness: string, refresh: boolean): Promise<FederatedModelsResult> {
-    if (harness !== 'codex' && harness !== 'claude' && harness !== 'zcode') {
+    if (!isExternalHarness(harness)) {
       return { ok: false, error: `federated-harness: unknown Harness ${JSON.stringify(harness)}` }
     }
     const provider = this.runtime.provider(harness)
     if (provider === undefined) {
       return { ok: false, error: `federated-harness: ${harness} is not enabled in this profile` }
     }
+    const listModels = provider.listModels?.bind(provider)
+    if (listModels === undefined) return { ok: true, models: [...(provider.info.models ?? [])], source: 'profile' }
     try {
       const entry = await this.catalog.models(
         harness,
-        async () => await provider.listModels?.() ?? provider.info.models,
+        listModels,
         provider.info.models,
         { refresh },
       )
