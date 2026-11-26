@@ -81,6 +81,9 @@ importers:
       '@deepseek-ai/dsh-compaction-basic':
         specifier: link:../../packages/compaction/compaction-basic
         version: link:../../packages/compaction/compaction-basic
+      '@deepseek-ai/dsh-jobs':
+        specifier: link:../../packages/jobs/jobs
+        version: link:../../packages/jobs/jobs
       '@deepseek-ai/dsh-llm':
         specifier: link:../../packages/llm/llm
         version: link:../../packages/llm/llm
@@ -96,12 +99,12 @@ importers:
       '@deepseek-ai/dsh-sandbox-policy':
         specifier: link:../../packages/sandbox/sandbox-policy
         version: link:../../packages/sandbox/sandbox-policy
-      '@deepseek-ai/dsh-sdk-protocol':
-        specifier: link:../../packages/sdk/protocol
-        version: link:../../packages/sdk/protocol
       '@deepseek-ai/dsh-scope':
         specifier: link:../../packages/core/scope
         version: link:../../packages/core/scope
+      '@deepseek-ai/dsh-sdk-protocol':
+        specifier: link:../../packages/sdk/protocol
+        version: link:../../packages/sdk/protocol
       '@deepseek-ai/dsh-session':
         specifier: link:../../packages/core/session
         version: link:../../packages/core/session
@@ -171,6 +174,7 @@ importers:
       vitest:
         specifier: ^4.1.8
         version: 4.1.11(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(esbuild@0.25.12))
+
 packages:
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.319':

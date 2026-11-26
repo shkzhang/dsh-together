@@ -309,7 +309,7 @@ describe('CodexAppServerProtocol', () => {
       // CLI's own rather than a host-specific one.
       expect(requests.find(request => request.method === 'initialize')?.params)
         .toMatchObject({
-          clientInfo: { name: 'codex-tui', version: 'test-cli' },
+          clientInfo: { name: 'dsh-together', version: 'test-cli' },
           capabilities: { experimentalApi: true, requestAttestation: false },
         })
       expect(requests.find(request => request.method === 'thread/resume')?.params)

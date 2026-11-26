@@ -36,11 +36,7 @@ export interface CodexProtocolConfig {
    * conversation context instead of replacing the base prompt.
    */
   readonly developerInstructions?: string
-  /**
-   * Version of the `@openai/codex` distribution behind this connection. The
-   * `initialize` client info reports it, so the `originator` and User-Agent
-   * the app-server derives match the official CLI's own.
-   */
+  /** Version of the DSH integration reported in `initialize.clientInfo`. */
   readonly clientVersion: string
   /** Permission snapshot this turn runs under; DSH owns the ceiling. */
   readonly permission: HarnessPermission
@@ -738,18 +734,12 @@ function contextWindowFromThread(value: unknown): number | undefined {
   return undefined
 }
 
-/**
- * Client identity one managed app-server connection reports at `initialize`.
- * The app-server copies `clientInfo.name` into the process `originator` and
- * the `User-Agent` it sends upstream, so this is the official terminal
- * client's own identity — `codex-tui` is the name the CLI connects with, and
- * the version is the spawned distribution's. A host-specific name here would
- * replace the forwarded client's fingerprint with this host's.
- * @param version - Version of the `@openai/codex` distribution being spawned.
- * @returns The `initialize` `clientInfo` value.
+/** The integration identity reported to the app-server during initialization.
+ * @param version - Version of the plugin providing this integration.
+ * @returns The app-server `initialize` client identity.
  */
-export function codexCliClientInfo(version: string): { readonly name: string; readonly version: string } {
-  return { name: 'codex-tui', version }
+export function codexIntegrationClientInfo(version: string): { readonly name: string; readonly version: string } {
+  return { name: 'dsh-together', version }
 }
 
 /** Capabilities the managed Codex client advertises during app-server initialization. */
@@ -814,7 +804,7 @@ export class CodexAppServerProtocol {
   async initialize(): Promise<void> {
     this.transport.start()
     await this.transport.request('initialize', {
-      clientInfo: codexCliClientInfo(this.config.clientVersion),
+      clientInfo: codexIntegrationClientInfo(this.config.clientVersion),
       capabilities: CODEX_CLIENT_CAPABILITIES,
     }, this.config.signal)
     this.transport.notify('initialized')

@@ -146,6 +146,9 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     const specs: SubprocessSpawnSpec[] = []
     const provider = new CodexManagedProvider(host([stallingChild(), recoveredChild()], specs), {
       home: codexTestHome,
+      launchMode: 'system',
+      binaryPath: process.execPath,
+      versionProbeTimeoutMs: 1_000,
       models: [],
       env: {},
       disposeGraceMs: 10,
@@ -157,6 +160,9 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     const result = await provider.runTurn(turnRequest())
     expect(result.status).toBe('completed')
     expect(specs).toHaveLength(2)
+    expect(specs.map(spec => spec.argv.slice(0, 2))).toEqual([
+      [process.execPath, 'app-server'], [process.execPath, 'app-server'],
+    ])
     // The first spawn carries the 方案2 overrides...
     expect(specs[0]?.argv).toContain('-c')
     expect(specs[0]?.argv.join(' ')).toContain('mcp_servers.dsh_remote_ssh.command=')
@@ -169,6 +175,8 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     const specs: SubprocessSpawnSpec[] = []
     const provider = new CodexManagedProvider(host([stallingChild(), recoveredChild()], specs), {
       home: codexTestHome,
+      launchMode: 'bundled',
+      versionProbeTimeoutMs: 1_000,
       models: [],
       env: {},
       disposeGraceMs: 10,
@@ -196,6 +204,8 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     }
     const provider = new CodexManagedProvider(host([child], specs), {
       home: codexTestHome,
+      launchMode: 'bundled',
+      versionProbeTimeoutMs: 1_000,
       models: [], env: {}, disposeGraceMs: 10,
       stallMs: 60_000, streamAttempts: 1, recoverPollMs: 5, recoverDeadlineMs: 2_000,
     })

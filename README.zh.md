@@ -103,6 +103,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
     modelProbeWarmup: true
     codex:
       enabled: true
+      launchMode: system
       effort: high
       models:
         - id: gpt-5-codex
@@ -126,6 +127,8 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
       disposeGraceMs: 3000
 ```
 
+Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用或服务没有继承终端的 PATH，请把 `codex.binaryPath` 设为可执行文件的绝对路径。Windows 系统模式要求使用 `codex.exe`，不支持 npm 生成的 `.cmd` 或 `.bat` 包装器。若需使用固定版本的兼容分发，请显式设置 `codex.launchMode: bundled`；找不到系统 CLI 时不会自动切换。
+
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `newConversation.harness` | `dsh` | Session 初始路由：`dsh`、`codex`、`claude` 或 `zcode` |
@@ -148,6 +151,9 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 | `handoff.injectUnifiedSkill` | `false` | 是否将交接协议 Skill 物化到各 Harness 的 skills 目录 |
 | `handoff.injectNotesSkill` | `true` | 是否将笔记 Skill（dsh_notes_* 用法）物化到各 Harness 的 skills 目录 |
 | `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
+| `codex.launchMode` | `system` | 使用 Host 已安装的 CLI；设为 `bundled` 则选用固定版本的兼容分发 |
+| `codex.binaryPath` | Host `PATH` | 系统模式使用的 CLI 绝对路径，优先于 PATH 查找 |
+| `codex.versionProbeTimeoutMs` | `5000` | 诊断命令 `codex --version` 的超时，单位为毫秒 |
 | `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `codex.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
 | `codex.models` | `[]` | Web Harness 选择器显示的模型 |

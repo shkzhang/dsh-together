@@ -22,6 +22,7 @@ import { isDshToolApproval, productReadFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
+import type { CodexLaunchMode } from './providers/codex-launch.ts'
 import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
 import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
@@ -109,6 +110,12 @@ const DEFAULT_CODEX_RECOVER_POLL_MS = 1_000
 export interface CodexConfig {
   /** Whether this profile exposes Codex as a selectable Harness. */
   readonly enabled?: boolean
+  /** Select the Host CLI or the bundled compatibility distribution. */
+  readonly launchMode?: CodexLaunchMode
+  /** Absolute Host path to the CLI in system mode. */
+  readonly binaryPath?: string
+  /** Deadline for the CLI version command, in milliseconds. */
+  readonly versionProbeTimeoutMs?: number
   /** Native model override; omission leaves Codex settings authoritative. */
   readonly model?: string
   /** Native reasoning effort override; omission leaves Codex settings authoritative. */
@@ -260,8 +267,13 @@ export interface Config {
   readonly zcode?: ZcodeConfig
 }
 
+const DEFAULT_CODEX_VERSION_PROBE_TIMEOUT_MS = 5_000
+
 const codexSchema: z<CodexConfig> = z.object({
   enabled: z.boolean().default(true),
+  launchMode: z.union(['system', 'bundled'] as const).default('system'),
+  binaryPath: z.string().min(1),
+  versionProbeTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CODEX_VERSION_PROBE_TIMEOUT_MS),
   model: z.string().min(1),
   effort: z.string().min(1),
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
@@ -394,6 +406,9 @@ function resolveConfig(config: Config): ResolvedConfig {
     codex: {
       enabled: codex?.enabled ?? true,
       provider: {
+        launchMode: codex?.launchMode ?? 'system',
+        ...(codex?.binaryPath === undefined ? {} : { binaryPath: codex.binaryPath }),
+        versionProbeTimeoutMs: codex?.versionProbeTimeoutMs ?? DEFAULT_CODEX_VERSION_PROBE_TIMEOUT_MS,
         models: codex?.models ?? [],
         env: codex?.env ?? {},
         ...(codex?.home === undefined ? {} : { home: codex.home }),

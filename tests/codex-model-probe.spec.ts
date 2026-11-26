@@ -120,7 +120,11 @@ function host(children: readonly SubprocessHandle[], specs: SubprocessSpawnSpec[
 }
 
 function config(overrides: Partial<CodexProviderConfig> = {}): CodexProviderConfig {
-  return { models: [], env: {}, disposeGraceMs: 1_000, ...overrides }
+  return {
+    launchMode: 'bundled', models: [], env: {}, disposeGraceMs: 1_000, versionProbeTimeoutMs: 100,
+    stallMs: 60_000, streamAttempts: 3, recoverDeadlineMs: 600_000, recoverPollMs: 1_000,
+    ...overrides,
+  }
 }
 
 /** Run `body` while the process reports an Electron host, as DSH Desktop does. */
@@ -164,18 +168,15 @@ describe('Codex model probe', () => {
       const models = await provider.listModels()
       expect(models.map(model => model.id)).toEqual(['gpt-5.6-luna'])
       expect(models[0]?.reasoningEfforts?.map(effort => effort.id)).toEqual(['low'])
-      expect(specs[0]?.argv.slice(2)).toEqual(['app-server', '--stdio'])
+      expect(specs[0]?.argv.slice(2)).toEqual(['app-server'])
       expect(specs[0]?.argv[1]?.endsWith('codex.js')).toBe(true)
       expect(specs[0]?.env?.CODEX_HOME).toBe('/tmp/isolated-codex-home')
       // Outside Electron the shim already runs as Node; the flag would be noise.
       expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe(undefined)
-      // The app-server copies the initialize clientInfo into the originator
-      // and User-Agent it sends upstream, so the probe reports the official
-      // CLI's name with the spawned distribution's version.
       const clientInfo = (requests.find(request => request.method === 'initialize')?.params as {
         clientInfo?: { name?: string; version?: string }
       }).clientInfo
-      expect(clientInfo?.name).toBe('codex-tui')
+      expect(clientInfo?.name).toBe('dsh-together')
       expect(clientInfo?.version).toMatch(/^\d+\.\d+\.\d+/)
     })
   })
@@ -187,6 +188,41 @@ describe('Codex model probe', () => {
       await provider.listModels()
       expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe('1')
     })
+  })
+
+  it('reports the selected executable and CLI version separately from the integration', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const stdout = 'codex-cli 0.123.4\n'
+    const child: SubprocessHandle = {
+      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+      collected: { stdout: { readFrom: () => ({ text: stdout, nextOffset: stdout.length, lossy: false }) } },
+      done: Promise.resolve({ exitCode: 0, signal: null }),
+      terminate: vi.fn(), waitForExit: vi.fn(async () => true),
+    }
+    await withElectron(async () => {
+      const provider = new CodexManagedProvider(host([child], specs), config({ launchMode: 'system', binaryPath: process.execPath }))
+      await expect(provider.probeVersion()).resolves.toEqual({ source: 'explicit', executable: process.execPath, version: '0.123.4' })
+      expect(specs[0]?.argv).toEqual([process.execPath, '--version'])
+      expect(specs[0]?.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
+      expect(child.waitForExit).toHaveBeenCalledOnce()
+    })
+  })
+
+  it('names a version timeout and waits for the managed range', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort())
+    const child: SubprocessHandle = {
+      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined, collected: {},
+      done: Promise.resolve({ exitCode: null, signal: 'SIGTERM' }),
+      terminate: vi.fn(), waitForExit: vi.fn(async () => true),
+    }
+    try {
+      const provider = new CodexManagedProvider(host([child], []), config())
+      await expect(provider.probeVersion()).rejects.toThrow('Codex --version did not finish within 100 ms')
+      expect(child.terminate).toHaveBeenCalledOnce()
+      expect(child.waitForExit).toHaveBeenCalledOnce()
+    } finally {
+      timeout.mockRestore()
+    }
   })
 
   it('reports the app-server stderr and exit status behind a closed JSON-RPC input', async () => {

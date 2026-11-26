@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessOutcome } from '@deepseek-ai/dsh-subprocess'
@@ -15,33 +14,27 @@ import type {
   HarnessTurnResult,
   RemoteMcpInjection,
 } from '../contracts.ts'
+import { codexIntegrationVersion, resolveCodexLaunch, type CodexLaunch, type CodexLaunchMode } from './codex-launch.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
 import {
   CODEX_CLIENT_CAPABILITIES,
   CodexAppServerProtocol,
   CodexStreamLostError,
-  codexCliClientInfo,
+  codexIntegrationClientInfo,
   codexTurnInput,
   isActiveWriterConflict,
 } from './codex-protocol.ts'
 import type { CodexProtocolResult } from './codex-protocol.ts'
 
-interface CodexManifest {
-  readonly bin: { readonly codex: string }
-  readonly version: string
-}
-
-/** The spawned `@openai/codex` distribution: its shim path and version. */
-interface CodexDistribution {
-  /** Absolute path of the package's `codex` shim. */
-  readonly bin: string
-  /** Package version, the value the official CLI reports for itself. */
-  readonly version: string
-}
-
 /** Deployment-owned Codex process and thread settings. */
 export interface CodexProviderConfig {
+  /** Choose the Host CLI or the bundled compatibility distribution. */
+  readonly launchMode: CodexLaunchMode
+  /** Explicit absolute Host CLI path in system mode. */
+  readonly binaryPath?: string
+  /** Deadline for the selected CLI to report its version. */
+  readonly versionProbeTimeoutMs: number
   readonly model?: string
   readonly effort?: string
   readonly models: readonly HarnessModelInfo[]
@@ -94,41 +87,12 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
   }
 }
 
-let distribution: CodexDistribution | undefined
-
-/**
- * Resolve the `@openai/codex` distribution this provider spawns, once. The
- * version feeds the `initialize` client info, so the `originator` and
- * User-Agent the app-server derives upstream match the official CLI's own.
- */
-function codexDistribution(): CodexDistribution {
-  if (distribution === undefined) {
-    const packageJson = createRequire(import.meta.url).resolve('@openai/codex/package.json')
-    const manifest = JSON.parse(readFileSync(packageJson, 'utf8')) as CodexManifest
-    distribution = {
-      bin: resolve(dirname(packageJson), manifest.bin.codex),
-      version: manifest.version,
-    }
-  }
-  return distribution
-}
-
-/**
- * Turn one provider-level home setting into the child process environment.
- * DSH Desktop hosts the harness inside Electron, where `process.execPath` is
- * the Electron helper: it executes the Codex Node shim only in Node mode, so
- * every managed Codex child needs that mode spelled out there.
- */
-function spawnEnv(config: CodexProviderConfig): Record<string, string> {
-  const env = config.home === undefined
-    ? config.env
-    : { ...config.env, CODEX_HOME: config.home }
-  return process.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' }
-}
-
-/** The CODEX_HOME managed children read, resolved the same way spawnEnv sets it. */
+/** The CODEX_HOME managed children read, including explicit environment overrides. */
 export function resolveCodexHome(config: CodexProviderConfig): string {
-  return config.home ?? join(homedir(), '.codex')
+  const explicitEnv = process.platform === 'win32'
+    ? Object.entries(config.env).findLast(([key]) => key.toUpperCase() === 'CODEX_HOME')?.[1]
+    : config.env.CODEX_HOME
+  return config.home ?? ((explicitEnv ?? process.env.CODEX_HOME) || join(homedir(), '.codex'))
 }
 
 /**
@@ -173,10 +137,6 @@ function describeStartFailure(error: unknown, binding: HarnessTurnRequest['bindi
     + 'the Bundle config to give DSH its own isolated Codex home. '
     + `Original error: ${message}`,
   )
-}
-
-function codexArgv(): string[] {
-  return [process.execPath, codexDistribution().bin, 'app-server', '--stdio']
 }
 
 /**
@@ -321,6 +281,7 @@ interface LiveTurn {
 /** Persistent-thread Codex provider over one managed app-server process per turn. */
 export class CodexManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
+  private readonly integrationVersion = codexIntegrationVersion()
   /** Turns this provider drives, so DSH quitting stops every one of them. */
   private readonly live = new Set<LiveTurn>()
 
@@ -329,6 +290,39 @@ export class CodexManagedProvider implements HarnessProvider {
     private readonly config: CodexProviderConfig,
   ) {
     this.info = codexProviderInfo(config.models, config.model)
+  }
+
+  /** Probe the selected CLI version without starting the app-server or signing in.
+   * @returns The source, absolute executable, and reported CLI version.
+   */
+  async probeVersion(): Promise<{ readonly source: CodexLaunch['source']; readonly executable: string; readonly version: string }> {
+    const launch = await resolveCodexLaunch(this.config)
+    const timeout = AbortSignal.timeout(this.config.versionProbeTimeoutMs)
+    const child = this.ctx.subprocess.spawn({
+      argv: [...launch.argv, '--version'],
+      cwd: process.cwd(),
+      stdio: { stdin: 'ignore', stdout: { maxBytes: 1_024 }, stderr: { maxBytes: 1_024 } },
+      graceMs: this.config.disposeGraceMs,
+      env: launch.env,
+      signal: timeout,
+    })
+    try {
+      const outcome = await child.done
+      timeout.throwIfAborted()
+      if (outcome.exitCode !== 0) {
+        const detail = child.collected.stderr?.readFrom(0).text.trim()
+        throw new Error(`Codex --version failed (${outcome.signal ?? outcome.exitCode})${detail ? `: ${detail}` : ''}`)
+      }
+      const version = child.collected.stdout?.readFrom(0).text.trim().match(/^codex-cli (\S+)$/u)?.[1]
+      if (version === undefined) throw new Error('Codex --version returned no recognized CLI version')
+      return { source: launch.source, executable: launch.source === 'bundled' ? launch.argv[1] ?? launch.argv[0] : launch.argv[0], version }
+    } catch (error) {
+      if (timeout.aborted) throw new Error(`Codex --version did not finish within ${this.config.versionProbeTimeoutMs} ms`, { cause: error })
+      throw error
+    } finally {
+      child.terminate()
+      await child.waitForExit()
+    }
   }
 
   /** Read the signed-in account's Codex model catalog from the app server. */
@@ -348,13 +342,14 @@ export class CodexManagedProvider implements HarnessProvider {
    * @throws when the app-server stops before answering `model/list`.
    */
   private async probeModels(facts: ModelProbeFacts): Promise<readonly HarnessModelInfo[]> {
+    const launch = await resolveCodexLaunch(this.config)
     const timeout = AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS)
     const child = this.ctx.subprocess.spawn({
-      argv: codexArgv(),
+      argv: [...launch.argv, 'app-server'],
       cwd: process.cwd(),
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,
-      env: spawnEnv(this.config),
+      env: launch.env,
       signal: timeout,
     })
     child.stderr?.on('data', (chunk: Buffer | string) => {
@@ -367,7 +362,7 @@ export class CodexManagedProvider implements HarnessProvider {
     try {
       transport.start()
       await transport.request('initialize', {
-        clientInfo: codexCliClientInfo(codexDistribution().version),
+        clientInfo: codexIntegrationClientInfo(this.integrationVersion),
         capabilities: CODEX_CLIENT_CAPABILITIES,
       })
       transport.notify('initialized')
@@ -388,15 +383,18 @@ export class CodexManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    request.signal.throwIfAborted()
+    const launch = await resolveCodexLaunch(this.config)
+    request.signal.throwIfAborted()
     const mcpArgv = codexMcpArgv(request)
     ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
     const instructions = developerInstructions(request)
     const child = this.ctx.subprocess.spawn({
-      argv: [...codexArgv(), ...mcpArgv],
+      argv: [...launch.argv, 'app-server', ...mcpArgv],
       cwd: request.cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,
-      env: spawnEnv(this.config),
+      env: launch.env,
       signal: request.signal,
     })
     const protocol = new CodexAppServerProtocol(
@@ -410,7 +408,7 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
-        clientVersion: codexDistribution().version,
+        clientVersion: this.integrationVersion,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
@@ -465,7 +463,7 @@ export class CodexManagedProvider implements HarnessProvider {
         // still holds the turn, so the conversation reconnects instead of
         // failing on an app-server that is already gone.
         if (!(error instanceof CodexStreamLostError)) throw error
-        return await this.reconnect(request, protocol, error)
+        return await this.reconnect(request, protocol, error, launch)
       }
       return {
         status: result.status,
@@ -507,12 +505,14 @@ export class CodexManagedProvider implements HarnessProvider {
    * @param request - The turn that lost its stream.
    * @param lost - The protocol whose stream died, source of what it delivered.
    * @param cause - Failure to raise when the record cannot be followed.
+   * @param launch - The executable and overrides resolved at turn start.
    * @returns The followed turn's outcome and the updated thread binding.
    */
   private async reconnect(
     request: HarnessTurnRequest,
     lost: CodexAppServerProtocol,
     cause: CodexStreamLostError,
+    launch: CodexLaunch,
   ): Promise<HarnessTurnResult> {
     const binding = request.binding
     if (binding === undefined) throw cause
@@ -532,11 +532,11 @@ export class CodexManagedProvider implements HarnessProvider {
     const instructions = developerInstructions(request)
     ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
     const child = this.ctx.subprocess.spawn({
-      argv: [...codexArgv(), ...mcpArgv],
+      argv: [...launch.argv, 'app-server', ...mcpArgv],
       cwd: request.cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: this.config.disposeGraceMs,
-      env: spawnEnv(this.config),
+      env: launch.env,
       signal: request.signal,
     })
     const protocol = new CodexAppServerProtocol(
@@ -550,7 +550,7 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
-        clientVersion: codexDistribution().version,
+        clientVersion: this.integrationVersion,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),

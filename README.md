@@ -105,6 +105,7 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
     modelProbeWarmup: true
     codex:
       enabled: true
+      launchMode: system
       effort: high
       models:
         - id: gpt-5-codex
@@ -128,6 +129,8 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
       disposeGraceMs: 3000
 ```
 
+Codex uses the executable installed on the DSH Host by default. If the desktop app or service does not inherit your terminal’s PATH, set `codex.binaryPath` to the absolute executable path. Windows system mode requires `codex.exe`, not an npm `.cmd` or `.bat` shim. Set `codex.launchMode: bundled` explicitly to use the pinned compatibility distribution; a missing system CLI never selects it automatically.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `newConversation.harness` | `dsh` | Initial Session route: `dsh`, `codex`, `claude`, or `zcode` |
@@ -150,6 +153,9 @@ The Bundle inserts row `federated-harness`. A later Profile patch can replace th
 | `handoff.injectUnifiedSkill` | `false` | Materialize the handoff-protocol skill into each harness's skills directory |
 | `handoff.injectNotesSkill` | `true` | Materialize the notes skill (dsh_notes_* usage) into each harness's skills directory |
 | `codex.enabled` | `true` | Register Codex when the subprocess service is available |
+| `codex.launchMode` | `system` | Use the installed Host CLI, or choose `bundled` for the pinned compatibility distribution |
+| `codex.binaryPath` | Host `PATH` | Absolute CLI path in system mode; takes precedence over PATH discovery |
+| `codex.versionProbeTimeoutMs` | `5000` | Deadline in milliseconds for a diagnostic `codex --version` probe |
 | `codex.model` | native setting | Optional non-empty native model override |
 | `codex.effort` | native setting | Optional native reasoning effort override |
 | `codex.models` | `[]` | Models shown by the Web Harness selector |
