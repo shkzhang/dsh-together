@@ -735,9 +735,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // the settings document as it changes — not the apply-time snapshot.
     () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
     projectionProviders,
-    // An existing Session's own sidecar outranks that seed: it is what the
-    // next turn routes on, so the seat has to display the same route. A
-    // Session without a sidecar is a new conversation and keeps the seed.
+    // Replay uses the Session's sidecar or log before the global seed.
     header => header.cwd === undefined
       ? undefined
       : readPersistedSelection(header.cwd, notesRoot, header.id))

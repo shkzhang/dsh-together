@@ -167,21 +167,20 @@ export function zcodeBundledProviderSeed(binary: string): string | undefined {
 }
 
 /**
- * Newest app-cached provider registry under `<home>/v2/runtime/provider` — the
- * copy the desktop app itself hands its CLI children when the bundle carries
- * no seed. Same scan as the catalog reader; this returns the path.
+ * Find the newest app-cached registry under `<home>/v2/runtime/provider`.
  * @param home - root of the ZCode installation.
+ * @param version - desktop bundle version to match, if known.
  * @returns the newest cached `zcode-builtin.json`, or undefined when none.
  */
-export async function newestZcodeRuntimeConfig(home: string): Promise<string | undefined> {
+export async function newestZcodeRuntimeConfig(home: string, version?: string): Promise<string | undefined> {
   const root = join(home, 'v2', 'runtime', 'provider')
   if (!existsSync(root)) return undefined
   let files: readonly string[]
   try {
     files = (await readdir(root, { recursive: true }))
       .filter((entry): entry is string => typeof entry === 'string')
+      .filter(path => path.endsWith('/zcode-builtin.json') && (version === undefined || path.split('/')[1] === version))
       .map(entry => join(root, entry))
-      .filter(path => path.endsWith('/zcode-builtin.json'))
   } catch {
     return undefined
   }
@@ -318,7 +317,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
       { id: 'user-input', availability: 'bridged', detail: 'Structured questions the product asks are presented through DSH user questions.' },
       { id: 'live-text-stream', availability: 'native', detail: 'Assistant text and reasoning stream while the turn runs, and tool calls publish their cards and results as the product reports them.' },
       { id: 'mid-turn-steering', availability: 'unavailable', detail: 'The protocol rejects a second prompt for the same session while a turn runs, so a mid-turn message waits for the next DSH step.' },
-      { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels are read from the endpoint registry the ZCode app caches and the personal providers configured inside ZCode. Official plan models stay unoffered: the product serves them through its own account-provider management, which a third-party host cannot replicate.' },
+      { id: 'model-catalog', availability: 'native', detail: 'Model rows and reasoning levels come from the ZCode provider registry, personal providers, and the bridge for eligible authenticated plans.' },
       { id: 'per-session-model', availability: 'native', detail: 'A model chosen in the Harness selector is sent to the turn as the protocol modelSelection, personal provider rows included.' },
     ],
     models,
@@ -650,43 +649,6 @@ function nativeOptionValue(question: ZcodeUserQuestion | undefined, label: strin
   return question?.options.find(option => option.label === label)?.value ?? label
 }
 
-/**
- * Read the newest endpoint registry the installed app cached. Every app
- * version writes its own copy, so the newest `zcode-builtin.json` under the
- * provider runtime is the registry the installed app actually runs with.
- * @param home - root of the ZCode installation.
- * @returns the parsed registry, or undefined when no copy is readable.
- */
-async function readEndpointRegistry(home: string): Promise<unknown> {
-  const root = join(home, 'v2', 'runtime', 'provider')
-  if (!existsSync(root)) return undefined
-  let files: readonly string[]
-  try {
-    files = (await readdir(root, { recursive: true }))
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map(entry => join(root, entry))
-      .filter(path => path.endsWith('/zcode-builtin.json'))
-  } catch {
-    return undefined
-  }
-  let newest: { readonly path: string; readonly mtime: number } | undefined
-  for (const path of files) {
-    try {
-      const mtime = (await stat(path)).mtimeMs
-      if (newest === undefined || mtime > newest.mtime) newest = { path, mtime }
-    } catch {
-      continue
-    }
-  }
-  if (newest === undefined) return undefined
-  try {
-    return JSON.parse(await readFile(newest.path, 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
-/** Read one optional JSON document under the installation root. */
 async function readJsonOptional(path: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, 'utf8'))
@@ -731,54 +693,45 @@ export class ZcodeManagedProvider implements HarnessProvider {
     return this.config.dbPath ?? zcodeDbPath(this.home())
   }
 
-  /**
-   * The personal provider config the child should see: the user's own rules
-   * plus one synthesized rule per authenticated ZCode plan (endpoint and key
-   * read live from the product's active config). A plan the picker currently
-   * points at sorts first. Unreadable sources degrade to the user config
-   * alone — the bridge never fails a turn.
-   * @returns the merged personal provider config, or undefined when the user
-   * has none and no plan qualifies.
-   */
-  private async managedPersonalConfig(): Promise<unknown | undefined> {
+  /** Resolve the built-in registry used for both model discovery and app-server launch. */
+  private async builtinProviderConfigPath(): Promise<string | undefined> {
+    const inherited = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim()
+    if (inherited) return inherited
     const home = this.home()
-    const userConfig = await readZcodeUserProviderConfig(home)
-    const [activeConfig, planCache, setting] = await Promise.all([
+    const version = zcodeDesktopAppVersion(this.binary)
+    const cached = await newestZcodeRuntimeConfig(home, version)
+    return cached ?? zcodeBundledProviderSeed(this.binary)
+      ?? (version === undefined ? undefined : await newestZcodeRuntimeConfig(home))
+  }
+
+  /** Resolve personal providers without writing to either product's config. */
+  private async personalConfigs(builtin: unknown): Promise<{ userConfig: unknown; managed: ReturnType<typeof zcodeManagedProviderConfig> }> {
+    const home = this.home()
+    const [userConfig, activeConfig, planCache, setting] = await Promise.all([
+      readZcodeUserProviderConfig(home),
       readJsonOptional(join(home, 'v2', 'config.json')),
       readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
       readJsonOptional(join(home, 'v2', 'setting.json')),
     ])
-    if (activeConfig === undefined) return userConfig
-    const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys)
-    if (planRules.length === 0) return userConfig
-    return zcodeManagedProviderConfig(userConfig, planRules)
+    const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys, builtin)
+    return { userConfig, managed: planRules.length === 0 ? undefined : zcodeManagedProviderConfig(userConfig, planRules) }
   }
 
   /**
-   * Read the model catalog out of the product's own local caches: the
-   * endpoint registry the app refreshes (reasoning-effort metadata), the
-   * personal providers configured inside ZCode, and the plan bridge — every
-   * authenticated plan becomes a selectable provider row with its own
-   * endpoint and key. Reading credentials is structurally impossible for
-   * outside parties — the personal reader keeps a field whitelist — and any
-   * unreadable cache leaves the catalog to the profile.
-   * @returns the models the installed ZCode offers, current plan first.
-   * @throws when no endpoint registry exists because the app never ran.
+   * List personal and bridged account models using the app-server registry.
+   * @returns the model rows with provider-qualified ids and registry metadata.
+   * @throws when the selected built-in registry is missing or unreadable.
    */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
-    const home = this.home()
-    const builtin = await readEndpointRegistry(home)
+    const path = await this.builtinProviderConfigPath()
+    const builtin = path === undefined ? undefined : await readJsonOptional(path)
     if (builtin === undefined) {
-      throw new Error(
-        `federated-harness: no ZCode endpoint registry under ${JSON.stringify(join(home, 'v2', 'runtime', 'provider'))} `
-        + '— open the ZCode desktop app once so it caches its registry',
-      )
+      throw new Error(path === undefined
+        ? `federated-harness: no ZCode endpoint registry under ${JSON.stringify(join(this.home(), 'v2', 'runtime', 'provider'))} — open the ZCode desktop app once so it caches its registry`
+        : `federated-harness: cannot read ZCode endpoint registry ${JSON.stringify(path)}`)
     }
-    const personal = zcodePersonalProviders(await this.managedPersonalConfig())
-    return zcodeModelsFromEndpointRegistry({
-      builtin,
-      personal,
-    })
+    const { userConfig, managed } = await this.personalConfigs(builtin)
+    return zcodeModelsFromEndpointRegistry({ builtin, personal: zcodePersonalProviders(managed ?? userConfig) })
   }
 
   private readonly clientEvents: ZcodeAppServerEvents = {
@@ -903,50 +856,22 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
   }
 
-  /**
-   * The provider config files the child reads. The builtin seed keeps honest
-   * inheritance — a ZCode-desktop-hosted parent carries the runtime copy the
-   * desktop itself uses. The personal path is always the DSH-managed merge
-   * when the plan bridge has rows: it is a superset of the user's own file,
-   * and an inherited personal path (a desktop-hosted parent carries one)
-   * would point past the bridge rows entirely.
-   */
+  /** The managed personal merge takes precedence over an inherited user-only path. */
   private async providerConfigEnv(): Promise<Record<string, string>> {
-    const home = this.home()
-    const builtin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim()
-      || zcodeBundledProviderSeed(this.binary)
-      || await newestZcodeRuntimeConfig(home)
-    const managedPersonal = await this.buildManagedPersonalConfig()
-    return {
-      ...(builtin === undefined ? {} : { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtin }),
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: managedPersonal
-        ?? process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
-        ?? join(home, 'v2', 'provider_config.json'),
+    const builtinPath = await this.builtinProviderConfigPath()
+    const builtin = builtinPath === undefined ? undefined : await readJsonOptional(builtinPath)
+    const { managed } = await this.personalConfigs(builtin)
+    let managedPath: string | undefined
+    if (managed !== undefined) {
+      managedPath = zcodeManagedProviderConfigPath(zcodeDshHome())
+      await writeZcodeManagedProviderConfig(managedPath, managed)
     }
-  }
-
-  /**
-   * Materialize the DSH-managed personal provider config (user rules plus the
-   * plan bridge) and return its path. When the bridge has nothing to add —
-   * no active config, no qualifying plan — nothing is written and undefined
-   * tells the caller to fall back to the user's own file.
-   */
-  private async buildManagedPersonalConfig(): Promise<string | undefined> {
-    const home = this.home()
-    const userConfig = await readZcodeUserProviderConfig(home)
-    const [activeConfig, planCache, setting] = await Promise.all([
-      readJsonOptional(join(home, 'v2', 'config.json')),
-      readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
-      readJsonOptional(join(home, 'v2', 'setting.json')),
-    ])
-    if (activeConfig === undefined) return undefined
-    const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys)
-    if (planRules.length === 0) return undefined
-    const managed = zcodeManagedProviderConfig(userConfig, planRules)
-    if (managed === undefined) return undefined
-    const path = zcodeManagedProviderConfigPath(zcodeDshHome())
-    await writeZcodeManagedProviderConfig(path, managed)
-    return path
+    return {
+      ...(builtinPath === undefined ? {} : { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinPath }),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: managedPath
+        ?? process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
+        ?? join(this.home(), 'v2', 'provider_config.json'),
+    }
   }
 
   private async ensureClient(cwd: string): Promise<ZcodeAppServerClient> {

@@ -205,8 +205,7 @@ export function readPersistedSelection(
     raw = readFileSync(path, 'utf8')
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code
-    // An absent sidecar is a new conversation; anything else is a real fault
-    // the selection seed must not silently paper over with a global default.
+    // A missing sidecar lets replay recover from the Session log.
     if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') return undefined
     throw error
   }
@@ -214,8 +213,7 @@ export function readPersistedSelection(
     return parseFederatedState(JSON.parse(raw), String(id)).selected
   } catch {
     // A sidecar this build cannot read names no trustworthy route; treating it
-    // as absent starts the Session on the deployment seed instead of failing
-    // every projection materialization.
+    // as absent lets the projection recover from the log.
     return undefined
   }
 }
@@ -313,10 +311,11 @@ export class FederatedStateStore {
   }
 
   /**
-   * Persist a selection inherited from the Session log (a fork reusing its
-   * parent's `/harness` choices) as this Session's own sidecar. Bindings stay
-   * empty: the parent's native thread cannot serve the fork, so its first
-   * external turn goes through a handoff.
+   * Persist the selection recovered from this Session's log. Native bindings
+   * are recovered separately; selection alone does not authorize thread reuse.
+   * @param session - Session without a sidecar.
+   * @param selection - Route recovered from its log.
+   * @returns The persisted Session state.
    */
   adoptInheritedSelection(session: Session, selection: HarnessSelection): Promise<FederatedSessionState> {
     return this.update(session, current => ({

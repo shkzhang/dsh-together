@@ -25,6 +25,8 @@ Status: implemented
 2. 把这些规则合并到用户自己的规则之后（用户 id 优先），写入 **DSH 托管配置文件** `~/.dsh/federated-harness/zcode-provider-config.json`——原子写入、内容不变则不写；
 3. 把 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 指向托管文件，使子进程 registry 原生实例化套餐行。
 
+ZCode 4.0 的内置注册表加入新模型后，旧套餐条目的 `models` 可能保持不变。选择器与 app-server 共用注册表路径和套餐解析逻辑。除非父进程明确指定注册表，否则当前安装版本的端点缓存优先于随包种子。对满足桥接条件的旧个人套餐或体验套餐，解析器按准确的账号 provider 匹配，读取有序的 `builtinModelIds`，排除该 provider 明确禁用的模型；没有可用的匹配名单时才使用旧配置里的模型键。注册表不授予套餐资格，也不提供套餐凭据；个人套餐不会采用团队套餐的模型名单。思考强度滑块也从这份内置注册表读取档位；只替换请求映射的端点规则不会移除从模型系列继承的档位。
+
 目录随即列出 `bigmodel-coding-plan/<model>` 行（ZCode 选择器当前指向的套餐排在最前）与个人行并列；选中哪行就消耗哪个套餐的额度。不写任何 ZCode 拥有的文件；用户在 ZCode 里切换套餐后，下一次 DSH spawn 即生效。
 
 子进程还会从安装 app 的 Info.plist 读取 `ZCODE_APP_VERSION`（环境未携带时）——这是事实来源信息（runtime 正提取自该 app），使 `User-Agent: ZCode/3.12.3` 与 `X-ZCode-App-Version` 与桌面端一致。`X-Title` 宿主标记保持 `Z Code@cli`：它是唯一如实说明宿主不是桌面 app 的头，伪造它等于误报客户端身份。

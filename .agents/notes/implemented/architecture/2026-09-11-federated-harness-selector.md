@@ -17,6 +17,8 @@ The client unwraps the transport envelope around every Remote answer (`{ ok, val
 A handoff document is written only when the route changed or the target product has no native session yet, and only when the Session already holds conversation to carry: an empty Session's first message is a plain forward. A route change sets a persisted flag that one completing turn clears, so a detour through DSH asks for a fresh handoff on the way back. Every other turn forwards the user's own text and attached images, so the product's own history carries the conversation and the sidecar stays small. Images come from the attachment store and are encoded into each product's native image input.
 Switching to another external Harness selects that provider's `defaultModel`, or its first configured model when no default is set, so a model id never carries over between products.
 
+A native DSH conversation can have replies without a federated sidecar. In that case both composer replay and turn routing recover from the Session log: explicit `/harness` choices outrank answer observations, and either outranks the cross-conversation default. Native model selection stays with the host model directory.
+
 ## Consequences
 
 The Web selector changes with the selected Harness and preserves native provider execution. Previewing a Harness or mode alone changes no Session selection; a model row or effort gesture is the commit action. Existing DSH model selection remains owned by the standard model directory and `model/selection` event. The plugin does not add a core Session event or copy native Harness settings, Skills, MCP servers, or credentials.

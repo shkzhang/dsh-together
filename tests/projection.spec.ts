@@ -6,7 +6,7 @@ import type { HarnessProviderInfo } from '../src/contracts.ts'
 import { createFederatedHarnessProjectionDefinition } from '../src/projection.ts'
 import { FederatedStateStore, readPersistedSelection, resolveHandoffDirectory } from '../src/state.ts'
 import { testSession } from './harness.ts'
-import { createUserMessage, MessageId } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, MessageId } from '@deepseek-ai/dsh-llm'
 import { memberTask } from '../src/team-settings.ts'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -62,7 +62,7 @@ describe('federated Harness projection', () => {
     const later = { ...task, seq: 3, data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: memberTask({ ...snapshot, member: { ...snapshot.member, harness: 'claude' } }, 'Ignore') }] }) }
     expect(definition.apply(state, later).selected.harness).toBe('codex')
     expect(definition.wire.view(state)).not.toHaveProperty('awaitingMember')
-    expect(definition.stateVersion).toBe(5)
+    expect(definition.stateVersion).toBe(6)
   })
   it('selects the target Harness default model when a command omits one', () => {
     const definition = createFederatedHarnessProjectionDefinition(
@@ -219,6 +219,39 @@ describe('federated Harness projection', () => {
     expect(shown.selected).toEqual({
       harness: 'codex', mode: 'default', model: 'gpt-5-codex', effort: 'high', previousHarness: 'dsh',
     })
+  })
+
+  it('restores a native answer without a sidecar and keeps an explicit preselection', () => {
+    const definition = createFederatedHarnessProjectionDefinition(
+      { harness: 'claude', mode: 'default', model: 'claude-sonnet-4' }, providers,
+    )
+    const session = testSession(tmpdir(), 'projection-native-history')
+    const answer = session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'Native answer' }],
+        source: { provider: 'deepseek', model: 'deepseek-v4.1-flash' },
+      }),
+    }, { surfaceOp: 'append' })
+    const initial = definition.init(session.header, session.inheritedEventCount)
+    expect(initial.selected.harness).toBe('claude')
+    const restored = definition.apply(initial, answer)
+    expect(restored.selected).toEqual({ harness: 'dsh', mode: 'default' })
+    const withSource = (provider: string, model: string) => ({
+      ...answer, data: { ...answer.data, message: createAssistantMessage({
+        content: [{ type: 'text', text: 'Recorded answer' }], source: { provider, model },
+      }) },
+    })
+    expect(definition.apply(restored, withSource('federated/claude-sidechain', 'subagent')).selected)
+      .toEqual(restored.selected)
+    expect(definition.apply(restored, withSource('federated/codex', 'gpt-5.6-luna')).selected)
+      .toEqual({ harness: 'codex', model: 'gpt-5.6-luna', mode: 'default' })
+    const picked = definition.apply(restored, session.append('command/run', {
+      commandId: 'select-next', name: 'harness', args: 'claude claude-sonnet-4', source: { kind: 'user' },
+    }))
+    expect(definition.apply(picked, answer).selected.harness).toBe('claude')
+    const committed = createFederatedHarnessProjectionDefinition(initial.selected, providers, () => initial.selected)
+    expect(committed.apply(committed.init(session.header, session.inheritedEventCount), answer).selected.harness).toBe('claude')
   })
 
   it('keeps the seed for a Session with no sidecar and for an unreadable one', async () => {

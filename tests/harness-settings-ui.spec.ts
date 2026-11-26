@@ -156,6 +156,9 @@ describe('Harness settings interactions', () => {
         groups: [{ id: 'mcp:example', kind: 'mcp', label: 'example', tools: [
           { name: 'mcp__example__match', description: 'Matching item', shared: false },
           { name: 'mcp__example__other', description: 'Other item', shared: false },
+        ] }, { id: 'core', kind: 'core', tools: [
+          { name: 'web_search', description: 'Search the web', shared: settings.sharedTools?.web_search === true },
+          { name: 'web_fetch', description: 'Fetch a web page', shared: false },
         ] }] })
       }
       if (url === AUTO_APPROVE_SETTINGS_ROUTE) return Response.json({ providers: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-v4.1-flash', name: 'Flash' }] }] })
@@ -465,6 +468,17 @@ describe('Harness settings interactions', () => {
     expect(panel.textContent).not.toContain('dsh_tool_present')
     expect(panel.textContent).not.toMatch(/remote_exec|remote_read_file|远程工作区工具|远程工具模式/)
     expect(catalogReads).toBe(1)
+  })
+
+  it('finds and shares a single built-in web tool by name', async () => {
+    await render()
+    await tab('交接与工具')
+    await change(find<HTMLInputElement>('input[type="search"]'), 'web_s')
+    expect(container.querySelector('input[aria-label="web_fetch"]')).toBeNull()
+    const search = find<HTMLInputElement>('input[aria-label="web_search"]')
+    expect(search.checked).toBe(false)
+    await click(search)
+    expect(patches).toEqual([{ sharedTools: { web_search: true } }])
   })
 
   it('toggles the entire MCP group even when the search matches just one member', async () => {

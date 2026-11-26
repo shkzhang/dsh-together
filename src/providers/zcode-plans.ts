@@ -40,21 +40,56 @@ const KIND_API_TYPES: Record<string, string> = {
   openai: 'openai-responses',
 }
 
+// Legacy coding-plan entries represent personal subscriptions, not team plans.
+const ACCOUNT_PROVIDER_IDS = new Map([
+  ['builtin:bigmodel-coding-plan', 'account:bigmodel-individual-coding-plan'],
+  ['builtin:zai-coding-plan', 'account:zai-individual-coding-plan'],
+  ['builtin:bigmodel-start-plan', 'account:bigmodel-start-plan'],
+  ['builtin:zai-start-plan', 'account:zai-start-plan'],
+])
+
+function accountPlanModels(registry: unknown, entryId: string): readonly string[] | undefined {
+  const providerId = ACCOUNT_PROVIDER_IDS.get(entryId)
+  if (providerId === undefined) return undefined
+  const config = object(object(registry)?.config)
+  const providers = object(config?.providerConfigRules)?.providerRules
+  if (!Array.isArray(providers)) return undefined
+  const provider = providers.map(object).find(rule => rule?.providerId === providerId)
+  const models = object(provider?.config)?.builtinModelIds
+  if (!Array.isArray(models) || !models.every((id): id is string => text(id) !== undefined)) return undefined
+  const overrides = object(config?.modelConfigRules)?.builtinProviderModelRules
+  const disabled = new Set<string>()
+  if (Array.isArray(overrides)) {
+    for (const entry of overrides) {
+      const rule = object(entry)
+      const modelId = text(rule?.modelId)
+      if (rule?.providerId === providerId && modelId !== undefined && object(rule.config)?.enabled === false) {
+        disabled.add(modelId)
+      }
+    }
+  }
+  return [...new Set(models)].filter(id => !disabled.has(id))
+}
+
 /**
  * Reduce the active provider config into plan rules. A plan qualifies when
  * its entry is enabled, carries an api key, and the plan cache marks it
- * available; the provider id is `dsh-plan-<plan>` so the user's own rules can
+ * available or does not record its status. The matched account registry
+ * supplies model ids when present; older registries keep the legacy list.
+ * The provider id is `dsh-plan-<plan>` so the user's own rules can
  * never collide by accident, and the entry the ZCode picker points at is
  * flagged {@link ZcodePlanRule.current}.
  * @param activeConfig - parsed `config.json` of the ZCode installation.
  * @param planCache - parsed `coding-plan-cache.json`.
  * @param familySelection - parsed `modelProviderFamilySelectedKeys`.
+ * @param registry - parsed built-in provider registry used by the child.
  * @returns one rule per qualifying plan, in config order, current first.
  */
 export function zcodePlanRules(
   activeConfig: unknown,
   planCache: unknown,
   familySelection: unknown,
+  registry?: unknown,
 ): readonly ZcodePlanRule[] {
   const providers = object(object(activeConfig)?.provider)
   const availability = object(object(object(planCache)?.entryStatus)?.items)
@@ -78,7 +113,7 @@ export function zcodePlanRules(
     if (apiKey.split('.').length !== 2) continue
     const status = object(availability?.[entryId])?.status
     if (status !== undefined && status !== 'available') continue
-    const models = Object.keys(object(plan.models) ?? {})
+    const models = accountPlanModels(registry, entryId) ?? Object.keys(object(plan.models) ?? {})
     if (models.length === 0) continue
     // The picker writes `<planKind>:<entryId>`; the entry id is the tail.
     const current = Object.values(selected).some(value => {

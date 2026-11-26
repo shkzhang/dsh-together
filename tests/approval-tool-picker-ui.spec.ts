@@ -21,7 +21,7 @@ it('browses, searches, adds once, reopens and removes without changing text rule
   let writes = 0, unavailable = true
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === APPROVAL_TOOL_CATALOG_ROUTE) return unavailable ? { ok: false } : { ok: true, json: async () => [
-      { name: 'list_team_members' }, { name: 'mcp__a__read', description: 'A reader' }, { name: 'mcp__b__read' },
+      { name: 'web_search' }, { name: 'web_fetch' }, { name: 'list_team_members' }, { name: 'mcp__a__read', description: 'A reader' }, { name: 'mcp__b__read' },
     ] }
     if (init?.method === 'POST') { writes++; settings = JSON.parse(String(init.body)); return { ok: true, json: async () => settings } }
     return { ok: true, json: async () => ({ settings, defaults: settings }) }
@@ -48,6 +48,9 @@ it('browses, searches, adds once, reopens and removes without changing text rule
     expect(host.querySelector<HTMLTextAreaElement>('#federated-auto-allow')?.value).toBe('keep-allow')
     unavailable = false
     await click('重试')
+    search('web_s')
+    expect(button('加入 web_search')).toBeDefined()
+    expect(button('加入 web_fetch')).toBeUndefined()
     search('成员模板')
     expect(button('加入 list_team_members')).toBeDefined()
     expect(button('加入 mcp__b__read')).toBeUndefined()

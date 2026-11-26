@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { HarnessProvider } from '../src/contracts.ts'
 import { readRemoteBridgeSettings, seedSelectionFrom } from '../src/remote-bridge.ts'
 import { testAgent, testSession } from './harness.ts'
@@ -338,6 +338,32 @@ describe('selection remembering', () => {
     const state = await ctx.federatedHarness.select(agent, 'dsh', 'plan')
     expect(state.selected).toMatchObject({ harness: 'dsh', mode: 'default' })
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('continues a native conversation without a sidecar even when another conversation picked Codex', async () => {
+    const { ctx, root, requests } = await mountWithDefaultRoot()
+    const workspace = await newWorkspace()
+    const session = testSession(workspace, 'recover-native-route')
+    const settingsPath = join(root, 'settings.json')
+    const remembered = { harness: 'codex', mode: 'default', model: 'gpt-5.6-luna' }
+    try {
+      session.append('assistant/message', {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({
+          content: [{ type: 'text', text: 'Native answer' }],
+          source: { provider: 'deepseek', model: 'deepseek-v4.1-flash' },
+        }),
+      }, { surfaceOp: 'append' })
+      await writeFile(settingsPath, JSON.stringify({ lastSelection: remembered }))
+      const agent = testAgent(ctx, session)
+      session.append('turn/start', { turn: 2 })
+      await expect(dispatchPreStep(ctx, agent, input('Continue'), 2)).resolves.toMatchObject({ decision: { kind: 'enter' } })
+      expect(requests).toHaveLength(0)
+      expect(readRemoteBridgeSettings(settingsPath).lastSelection).toEqual(remembered)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(workspace, { recursive: true, force: true })
+    }
   })
 
   it('seeds new conversations from the latest pick even when an older conversation sends again', async () => {

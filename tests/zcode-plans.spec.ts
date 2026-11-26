@@ -83,6 +83,38 @@ describe('zcodePlanRules', () => {
     expect(ids).toEqual(['dsh-plan-bigmodel-coding-plan'])
   })
 
+  it('uses only enabled models from the matching authenticated account plan', () => {
+    const registry = {
+      config: {
+        providerConfigRules: { providerRules: [
+          { providerId: 'account:bigmodel-team-coding-plan', config: { builtinModelIds: ['team-only'] } },
+          { providerId: 'account:bigmodel-start-plan', config: { builtinModelIds: ['trial-only'] } },
+          { providerId: 'account:zai-individual-coding-plan', config: { builtinModelIds: ['zai-only'] } },
+          { providerId: 'account:bigmodel-individual-coding-plan', config: {
+            builtinModelIds: ['GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash', 'GLM-5.4'],
+          } },
+        ] },
+        modelConfigRules: { builtinProviderModelRules: [
+          { providerId: 'account:bigmodel-team-coding-plan', modelId: 'GLM-5.4', config: { enabled: false } },
+          { providerId: 'account:bigmodel-individual-coding-plan', modelId: 'GLM-5.3-Flash', config: { enabled: false } },
+        ] },
+      },
+    }
+    expect(zcodePlanRules(ACTIVE_CONFIG, PLAN_CACHE, FAMILY_SELECTION, registry)).toMatchObject([
+      { rule: { providerId: 'dsh-plan-bigmodel-coding-plan', config: { personalModelIds: ['GLM-5.4', 'GLM-5.3'] } } },
+    ])
+  })
+
+  it('retains legacy models only when the registry has no matching account list', () => {
+    const registry = (providerId: string) => ({
+      config: { providerConfigRules: { providerRules: [{ providerId, config: { builtinModelIds: [] } }] } },
+    })
+    expect(zcodePlanRules(ACTIVE_CONFIG, PLAN_CACHE, FAMILY_SELECTION, registry('account:bigmodel-team-coding-plan')))
+      .toEqual(zcodePlanRules(ACTIVE_CONFIG, PLAN_CACHE, FAMILY_SELECTION))
+    expect(zcodePlanRules(ACTIVE_CONFIG, PLAN_CACHE, FAMILY_SELECTION, registry('account:bigmodel-individual-coding-plan')))
+      .toEqual([])
+  })
+
   it('returns nothing without an active config', () => {
     expect(zcodePlanRules(undefined, PLAN_CACHE, {})).toEqual([])
   })

@@ -337,12 +337,18 @@ export interface ZcodePersonalProvider {
   readonly providerName?: string
   /** Model ids in the provider's own display order (`modelOrder`, else `personalModelIds`). */
   readonly models: readonly string[]
+  /** API protocol used by the app-server when matching model rules. */
+  readonly apiType?: string
+  /** Endpoint URL used by the app-server when matching site rules. */
+  readonly baseUrl?: string
+  /** Built-in template used by the app-server, if any. */
+  readonly templateId?: string
 }
 
 /**
  * Reduce ZCode's personal provider configuration to its model rows. The
  * personal configuration file also carries credentials, so this reader takes a
- * field whitelist — provider ids, names, and model id lists — and never reads
+ * field whitelist for model discovery and never reads
  * `access`, `apiKey`, or any other secret-bearing member.
  * @param config - parsed `provider_config.json` of the ZCode installation.
  * @returns personal providers with their model rows, in configuration order.
@@ -366,16 +372,23 @@ export function zcodePersonalProviders(config: unknown): readonly ZcodePersonalP
     const models = [...new Set(order === undefined || order.length === 0 ? declared : order)]
     if (models.length === 0) continue
     const providerName = text(rule?.providerName)
+    const api = object(providerConfig?.api)
+    const apiType = text(api?.type)
+    const baseUrl = text(api?.baseUrl)
+    const templateId = text(rule?.templateId)
     providers.push({
       providerId,
       ...(providerName === undefined ? {} : { providerName }),
       models,
+      ...(apiType === undefined ? {} : { apiType }),
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+      ...(templateId === undefined ? {} : { templateId }),
     })
   }
   return providers
 }
 
-/** Reasoning levels one model accepts, matched against the registry's site rules. */
+/** Context window reported by the registry's site rules. */
 function zcodeContextWindow(modelId: string, siteRules: readonly unknown[]): number | undefined {
   const lower = modelId.toLowerCase()
   for (const entry of siteRules) {
@@ -394,36 +407,68 @@ function zcodeContextWindow(modelId: string, siteRules: readonly unknown[]): num
   return undefined
 }
 
-function zcodeEfforts(modelId: string, siteRules: readonly unknown[]): readonly HarnessReasoningEffort[] {
-  const lower = modelId.toLowerCase()
-  for (const entry of siteRules) {
-    const rule = object(entry)
-    if (rule === undefined || typeof rule.modelMatch !== 'string') continue
-    let pattern: RegExp | undefined
-    try {
-      pattern = new RegExp(rule.modelMatch, 'u')
-    } catch {
-      continue
-    }
-    if (!pattern.test(lower)) continue
-    const values = object(object(object(rule.config)?.optionSpecs)?.reasoningLevel)?.values
-    if (!Array.isArray(values)) continue
-    const levels = values.filter((value): value is string => typeof value === 'string' && value.length > 0)
-    return levels.map(level => ({ id: level, name: level }))
+function matchesModelRule(pattern: unknown, value: string | undefined, flags?: string): boolean {
+  if (typeof pattern !== 'string' || value === undefined) return false
+  try {
+    return new RegExp(`^(?:${pattern})$`, flags).test(value)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return false
   }
-  return []
+}
+
+function normalizeRuleBaseUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  try {
+    const url = new URL(raw)
+    const suffix = url.search + url.hash
+    return url.href.slice(0, url.href.length - suffix.length).replace(/\/+$/u, '') + suffix
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    return undefined
+  }
+}
+
+function zcodeEfforts(
+  modelId: string,
+  provider: ZcodePersonalProvider,
+  rules: Record<string, unknown> | undefined,
+): readonly HarnessReasoningEffort[] {
+  const baseUrl = normalizeRuleBaseUrl(provider.baseUrl)
+  let values: unknown
+  // ZCode takes later declarations at each field; a map-only rule inherits the enum.
+  for (const layer of ['modelRules', 'modelApiRules', 'providerSiteRules', 'templateModelRules', 'builtinProviderModelRules'] as const) {
+    const entries = rules?.[layer]
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries) {
+      const rule = object(entry)
+      if (rule === undefined) continue
+      if (layer === 'builtinProviderModelRules') {
+        if (rule.providerId !== provider.providerId || rule.modelId !== modelId) continue
+      } else if (layer === 'templateModelRules') {
+        if (provider.templateId === undefined || rule.templateId !== provider.templateId || rule.modelId !== modelId) continue
+      } else {
+        if (!matchesModelRule(rule.modelMatch, modelId, 'i')) continue
+        if (rule.apiTypeMatch !== undefined && !matchesModelRule(rule.apiTypeMatch, provider.apiType)) continue
+        if (layer === 'providerSiteRules' && !matchesModelRule(rule.baseUrlMatch, baseUrl)) continue
+      }
+      const specs = object(rule.config)?.optionSpecs
+      const effort = object(specs)?.reasoningLevel
+      const declared = object(effort)?.values
+      if (specs === null || effort === null) values = undefined
+      else if (declared !== undefined) values = declared
+    }
+  }
+  if (!Array.isArray(values)) return []
+  return values.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    .map(level => ({ id: level, name: level }))
 }
 
 /**
- * Assemble the ZCode model catalog from the product's own local caches: the
- * endpoint registry the app refreshes (`zcode-builtin.json`) and the personal
- * providers the user configured. Only personal-provider rows are offered: the
- * official plan models are served through the product's own account-provider
- * management, which the desktop app pushes into each CLI child and a
- * third-party host cannot replicate, so a plan row would be selectable and
- * then fail at model creation. Model ids of personal providers are qualified
- * (`sub2api/glm-5.3`) so a model both a plan and a personal provider offers
- * stays one unambiguous row.
+ * Build provider-qualified model rows from the personal config, including
+ * authenticated plan rules materialized by the bridge. The built-in registry
+ * adds context windows and resolves built-in reasoning enums in rule order;
+ * it does not independently authorize any provider row.
  * @param input - parsed registry and reduced personal providers.
  * @returns the personal provider rows, in configuration order.
  */
@@ -439,7 +484,7 @@ export function zcodeModelsFromEndpointRegistry(input: {
     const label = provider.providerName ?? provider.providerId
     const slug = label.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '')
     for (const modelId of provider.models) {
-      const efforts = zcodeEfforts(modelId, siteRules)
+      const efforts = zcodeEfforts(modelId, provider, rules)
       // ZCode resolves capacity inside its own registry rather than reporting
       // it per turn, so the row carries it and the turn publishes it: without
       // a window the context meter stays hidden for every ZCode turn.

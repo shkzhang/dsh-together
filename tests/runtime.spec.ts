@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -93,6 +94,63 @@ class TestPlanMode extends Service {
 }
 
 describe('FederatedHarnessRuntime', () => {
+  it('dispatches a bridged goal pause in its own driver after another session starts the poller', async () => {
+    const ctx = await mount()
+    const cwd = await workspace()
+    const driver = new AsyncLocalStorage<Agent>()
+    const first = testAgent(ctx, testSession(cwd, 'goal-poll-first'))
+    const second = testAgent(ctx, testSession(cwd, 'goal-poll-second'))
+    const execute = vi.fn(async ({ agent, calls }: { agent: Agent; calls: { id: string; name: string; arguments: unknown }[] }) => ({
+      results: [{ callId: calls[0]!.id, result: {
+        isError: driver.getStore() !== agent,
+        content: [{ type: 'text', text: driver.getStore() === agent ? 'paused' : 'wrong driver' }],
+      } }],
+    }))
+    class Goals extends Service {
+      constructor() { super(ctx, 'goals') }
+      get() { return { id: 'goal-poll', revision: 1 } }
+    }
+    class Tools extends Service {
+      constructor() { super(ctx, 'tools') }
+      schemas() { return [] }
+      execute = execute
+    }
+    new Goals()
+    new Tools()
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        if (request.agent === second) {
+          const directory = join(resolveHandoffDirectory(cwd, '.federated', second.id), 'dsh-tool-requests')
+          await mkdir(directory, { recursive: true })
+          await atomicWriteJson(join(directory, 'pause.request.json'), {
+            id: 'pause', tool: 'dsh_goal_update', arguments: { action: 'pause' },
+          })
+          await vi.waitFor(async () => {
+            const response = JSON.parse(await readFile(join(directory, 'pause.response.json'), 'utf8'))
+            expect(response).toEqual({ ok: true, text: 'paused' })
+          }, { timeout: 2000 })
+        }
+        request.emit({ type: 'assistant', id: 'goal-ack', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+        return { status: 'completed', binding: { nativeSessionId: String(request.agent.id), updatedAt: '2026-11-20T00:00:00.000Z' } }
+      },
+    })
+    for (const agent of [first, second]) {
+      await ctx.federatedHarness.select(agent, 'codex', 'default')
+      const messages = [input('Pause this goal')]
+      agent.session.append('turn/start', { turn: 1 })
+      await driver.run(agent, () => ctx.waterfall(ctx, 'agent/pre-step', {
+        agent, messages, turn: 1, step: 1, signal: new AbortController().signal,
+      }, async () => ({ kind: 'enter', messages })))
+    }
+    expect(execute).toHaveBeenCalledOnce()
+    const [dispatch] = execute.mock.calls[0]!
+    expect(dispatch.agent.id).toBe(second.id)
+    expect(dispatch.calls).toEqual([{
+      id: 'dsh-shared-pause', name: 'update_goal', arguments: { action: 'pause', goal_id: 'goal-poll', revision: 1 },
+    }])
+  })
+
   it.each([false, true])('retains raw references in user rows and projects external input (lightweight: %s)', async lightweight => {
     const ctx = await mount(undefined, lightweight)
     if (lightweight) installLightweightSessionReferences(ctx)
@@ -1096,6 +1154,55 @@ describe('FederatedHarnessRuntime', () => {
       spied.mockRestore()
     }
     expect(preStepOptions).toEqual([{ prepend: true }])
+  })
+
+  it('projects the answer before waiting and wakes a follow-up queued during the wait', async () => {
+    const ctx = await mount()
+    const session = testSession(lastMountRoot, 'runtime-presentation-wait')
+    const signal = new AbortController().signal
+    let release = () => {}
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const completed = vi.fn(async (owner: Session, turn: number, turnSignal: AbortSignal) => {
+      expect(owner).toBe(session)
+      expect(turn).toBe(1)
+      expect(turnSignal).toBe(signal)
+      expect(owner.snapshotEvents().some(event => event.type === 'assistant/message')).toBe(true)
+      await wait
+    })
+    ctx.provide('genuiAnswerPresentation' as never, { guidance: '', completed } as never)
+    ctx.federatedHarness.register({
+      info: info(),
+      runTurn: async request => {
+        request.emit({ type: 'assistant', id: 'wait-answer', phase: 'final',
+          content: [{ type: 'text', text: 'External answer.' }], model: 'fake-gpt' })
+        return { status: 'completed', binding: { nativeSessionId: 'native-wait', cursor: 1, updatedAt: 'x' } }
+      },
+    })
+    const base = testAgent(ctx, session)
+    const queued = input('next message')
+    const nextTurn: typeof queued[] = []
+    const remove = vi.fn(() => nextTurn.shift() !== undefined)
+    const followup = vi.fn()
+    const idle = Promise.withResolvers<void>()
+    const whenIdle = vi.fn(() => idle.promise)
+    const agent: Agent = { ...base, inbox: { ...base.inbox, nextTurn, remove }, whenIdle, followup }
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const messages = [input('run')]
+    let closed = false
+    const result = ctx.waterfall(ctx as never, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal },
+      async () => ({ kind: 'enter' as const, messages })).then(decision => { closed = true; return decision })
+    try {
+      await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce())
+      expect(closed).toBe(false)
+      nextTurn.push(queued)
+      expect(whenIdle).not.toHaveBeenCalled()
+    } finally {
+      release()
+      try { await result } finally { idle.resolve() }
+    }
+    expect(await result).toEqual({ kind: 'reject' })
+    expect(remove).toHaveBeenCalledWith(queued.id)
+    expect(followup).toHaveBeenCalledWith(queued)
   })
 
   it('ends a finished leg as a reject that no prepend appender can repopulate', async () => {

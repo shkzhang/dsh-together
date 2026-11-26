@@ -40,6 +40,7 @@ export interface FederatedHarnessProjection {
 
 interface FederatedProjectionState extends FederatedHarnessProjection {
   readonly awaitingMember?: 'queued' | 'running' | undefined
+  readonly routeCommitted?: true
 }
 
 type FederatedHarnessProjectionDefinition = Omit<
@@ -158,16 +159,11 @@ export type ProjectionSeed =
  * The routing selection a Session already committed, read from its own
  * sidecar while a projection initializes.
  *
- * A Session that has ever selected a Harness owns a sidecar, and that file is
- * what the turn actually routes on. Seeding the client projection from the
- * remembered last selection instead makes the seat display a Harness the next
- * turn will not use, and the composer then suppresses the selection click that
- * would have reconciled them ("already active"). One Session therefore has one
- * route: this reader feeds the display, and a Session with no sidecar is a new
- * conversation that legitimately starts from the seed.
+ * A persisted selection is authoritative over observed answers. Without one,
+ * replay can recover a route from the log before relying on the global seed.
  * @param header - Initializing Session's header, whose workspace keys the root.
  * @param inheritedEventCount - Unused; present to match `init`'s signature.
- * @returns The committed selection, or undefined for a new conversation.
+ * @returns The committed selection, or undefined when no readable sidecar exists.
  */
 export type PersistedSelectionReader = (
   header: SessionHeader,
@@ -193,6 +189,25 @@ export function installFederatedHarnessProjection(
   })
 }
 
+/** Recover a route from a top-level answer when there is no committed selection.
+ * @param source - Assistant message source recorded in the Session log.
+ * @param mode - Current collaboration mode.
+ * @returns The observed route, excluding configured-member answers.
+ */
+export function observedAnswerSelection(
+  source: { readonly provider: string; readonly model: string },
+  mode: HarnessMode,
+): HarnessSelection | undefined {
+  if (source.model === '' || source.provider.startsWith(`${TEAM_PROVIDER}:`)) return undefined
+  switch (source.provider) {
+    case 'federated/codex': return { harness: 'codex', model: source.model, mode }
+    case 'federated/claude': return { harness: 'claude', model: source.model, mode }
+    case 'federated/zcode': return { harness: 'zcode', model: source.model, mode }
+    // The host's per-session model directory owns DSH model and effort.
+    default: return source.provider.startsWith('federated/') ? undefined : { harness: 'dsh', mode }
+  }
+}
+
 /** Create the pure projection definition used by Host registration and replay tests. */
 export function createFederatedHarnessProjectionDefinition(
   defaults: ProjectionSeed,
@@ -202,29 +217,28 @@ export function createFederatedHarnessProjectionDefinition(
   // Resolved inside init so a dynamic seed (the remembered last selection)
   // is read when the session's projection materializes, not when the profile
   // composes.
-  const initialSelectedFor = (
-    header: SessionHeader,
-    inheritedEventCount: SessionLogOffset,
-  ): HarnessSelection => {
+  const init = (header: SessionHeader, inheritedEventCount: SessionLogOffset): FederatedProjectionState => {
     const committed = persistedSelection?.(header, inheritedEventCount)
     const selected = committed ?? resolveSeed(defaults)
     const initialModel = selected.harness === 'dsh'
       ? undefined
       : selected.model ?? defaultExternalModel(selected.harness, providers)
     return {
-      ...selected,
-      ...(initialModel === undefined ? {} : { model: initialModel }),
+      selected: { ...selected, ...(initialModel === undefined ? {} : { model: initialModel }) },
+      providers,
+      answers: {},
+      ...(committed === undefined ? {} : { routeCommitted: true }),
     }
   }
 
   const definition = {
     key: 'federatedHarness',
-    // v5 also reads launch tasks consumed before the transcript received a user message.
-    stateVersion: 5,
-    stateSchema: projectionObject.extend({ awaitingMember: z.enum(['queued', 'running']).optional() }) as ZodType<FederatedProjectionState>,
-    init: (header: SessionHeader, inheritedEventCount: SessionLogOffset) => ({
-      selected: initialSelectedFor(header, inheritedEventCount), providers, answers: {},
-    }),
+    stateVersion: 6,
+    stateSchema: projectionObject.extend({
+      awaitingMember: z.enum(['queued', 'running']).optional(),
+      routeCommitted: z.literal(true).optional(),
+    }) as ZodType<FederatedProjectionState>,
+    init,
     apply: (state, event: SessionEvent) => {
       if (String(event.type) === 'subagent/descriptor') {
         return { ...state, awaitingMember: z.object({ provider: z.literal(TEAM_PROVIDER) }).safeParse(event.data).success ? 'queued' : undefined }
@@ -238,7 +252,7 @@ export function createFederatedHarnessProjectionDefinition(
           const snapshot = first?.type === 'text' ? memberSnapshotFromTask(first.text) : undefined
           if (snapshot === undefined) return { ...state, awaitingMember: undefined }
           const { harness, model, effort } = snapshot.member
-          return { ...state, awaitingMember: undefined, selected: {
+          return { ...state, awaitingMember: undefined, routeCommitted: true, selected: {
             harness, mode: 'default' as const,
             ...(harness === 'dsh' ? {} : { model, ...(effort === undefined ? {} : { effort }) }),
           } }
@@ -249,14 +263,13 @@ export function createFederatedHarnessProjectionDefinition(
       // after the Session switches Harness.
       if (event.type === 'assistant/message') {
         const message = event.data.message
-        const provider = message.source.provider
-        const routed = provider.startsWith('federated/') ? provider.slice('federated/'.length) : undefined
-        const harness: HarnessId = provider.startsWith(`${TEAM_PROVIDER}:`)
-          ? state.selected.harness
-          : routed === 'codex' || routed === 'claude' || routed === 'zcode' ? routed : 'dsh'
         if (message.source.model === '') return state
+        const observed = observedAnswerSelection(message.source, state.selected.mode)
+        const harness = observed?.harness
+          ?? (message.source.provider.startsWith(`${TEAM_PROVIDER}:`) ? state.selected.harness : 'dsh')
         return {
           ...state,
+          ...(state.routeCommitted || observed === undefined ? {} : { selected: observed }),
           answers: {
             ...state.answers,
             [String(message.id)]: { harness, model: message.source.model },
@@ -298,11 +311,11 @@ export function createFederatedHarnessProjectionDefinition(
         ...(selectedEffort === undefined ? {} : { effort: selectedEffort }),
         previousHarness: state.selected.harness,
       }
-      return sameSelection(state.selected, selected)
+      return state.routeCommitted && sameSelection(state.selected, selected)
         ? state
-        : { ...state, selected }
+        : { ...state, selected, routeCommitted: true }
     },
-    wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, ...view }) => view },
+    wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, routeCommitted: _committed, ...view }) => view },
   } satisfies FederatedHarnessProjectionDefinition
   return definition
 }

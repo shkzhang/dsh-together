@@ -24,7 +24,10 @@ class WebHost extends Service {
 class CatalogTools extends Service {
   available: readonly string[] = ['present', 'bash']
   constructor(ctx: Context) { super(ctx, 'tools') }
-  schemas() { return this.available.map(name => ({ name, description: name })) }
+  scoped = new Map<object, readonly string[]>()
+  schemas(scope?: object) {
+    return [...this.available, ...(this.scoped.get(scope ?? this) ?? [])].map(name => ({ name, description: name }))
+  }
 }
 
 function request(method: string, body?: unknown): Parameters<Route['handler']>[0] {
@@ -86,6 +89,44 @@ describe('Harness settings routes', () => {
     expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings).toEqual(before)
     await call(AUTO_APPROVE_SETTINGS_ROUTE, 'POST', { ...before, allowedDshTools: ['mcp__a__read', 'mcp__a__read'], allowList: ['keep'] })
     expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings).toMatchObject({ allowedDshTools: ['mcp__a__read'], allowList: ['keep'] })
+  })
+
+  it('lists preset-registered web tools in both settings without sharing or approving them', async () => {
+    const standard = {}
+    const ptc = {}
+    const disposed = vi.fn(async () => {})
+    catalog.scoped.set(standard, ['bash', 'web_search', 'web_fetch'])
+    catalog.scoped.set(ptc, ['web_search'])
+    const acquireScope = vi.fn(async (id: string) => {
+      if (id === 'removed') throw new Error('preset removed after listing')
+      return { key: id === 'standard' ? standard : ptc, [Symbol.asyncDispose]: disposed }
+    })
+    class Presets extends Service {
+      constructor() { super(ctx, 'agentPresets') }
+      async list() {
+        return [{ id: 'broken', broken: 'not loaded' }, { id: 'removed' }, { id: 'standard' }, { id: 'ptc' }]
+      }
+      acquireScope = acquireScope
+    }
+    new Presets()
+
+    const approval = await call(APPROVAL_TOOL_CATALOG_ROUTE, 'GET')
+    expect(approval.status).toBe(200)
+    expect(approval.body.map((row: { name: string }) => row.name)).toEqual([
+      'present', 'bash', 'web_search', 'web_fetch', 'dsh_notes_read', 'dsh_context_read', 'skill',
+    ])
+    const shared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
+    expect(shared).toEqual({ status: 200, body: { automaticallyShared: [], groups: [{
+      id: 'core', kind: 'core', tools: ['bash', 'web_search', 'web_fetch'].map(name => ({ name, description: name, shared: false })),
+    }] } })
+    expect(acquireScope).not.toHaveBeenCalledWith('broken')
+    expect(disposed).toHaveBeenCalledTimes(4)
+
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { sharedTools: { web_search: true } })
+    expect((await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')).body.groups[0].tools).toContainEqual({
+      name: 'web_search', description: 'web_search', shared: true,
+    })
+    expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings.allowedDshTools).not.toContain('web_search')
   })
 
   it('exposes the enabled default template on the registered settings endpoint', async () => {

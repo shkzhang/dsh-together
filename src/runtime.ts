@@ -8,6 +8,7 @@ import { modelReferenceMessage, originalReferenceMessage } from './session-menti
 import { productApproval } from './approval-origin.ts'
 import { sharedToolTitle } from './tool-titles.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
@@ -57,7 +58,7 @@ import { NativeHandoffCompaction } from './native-handoff.ts'
 import { SharedResultMetaLog, dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
-import { parseArgs } from './projection.ts'
+import { observedAnswerSelection, parseArgs } from './projection.ts'
 import { ExternalSubagentProjector } from './sidechain.ts'
 import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
@@ -220,23 +221,29 @@ export function lastProjectedNativeItem(
 }
 
 /**
- * Reduce a Session's logged `/harness` commands and `plan/mode` events (in
- * order) into the selection they leave behind — the same reduction the client
- * projection renders. A fork inherits these events from its parent while
- * starting with no sidecar of its own, so this is what reconciles the fork's
- * send-time routing with its menu.
+ * Recover a Session without a sidecar from its explicit Harness commands or,
+ * if it has none, its most recent recorded answer.
+ * @param session - Session whose log supplies the route.
+ * @param providers - Registered external providers and their default models.
+ * @param seedMode - Collaboration mode before the first logged choice.
+ * @returns The recovered selection, or undefined for a log with no route evidence.
  */
 export function inheritedHarnessSelection(
   session: Agent['session'],
   providers: ReadonlyMap<Exclude<HarnessId, 'dsh'>, HarnessProvider>,
+  seedMode: HarnessMode = 'default',
 ): HarnessSelection | undefined {
   let selected: HarnessSelection | undefined
+  let mode = seedMode
+  let explicit = false
   for (const event of session.snapshotEvents()) {
-    // The logged plan state moves the mode for every Harness; a later /harness
-    // command that names a mode overrides it again.
     if (event.type === 'plan/mode') {
-      if (selected === undefined) continue
-      selected = { ...selected, mode: event.data.active ? 'plan' : 'default' }
+      mode = event.data.active ? 'plan' : 'default'
+      if (selected !== undefined) selected = { ...selected, mode }
+      continue
+    }
+    if (!explicit && event.type === 'assistant/message') {
+      selected = observedAnswerSelection(event.data.message.source, mode) ?? selected
       continue
     }
     if (event.type !== 'command/run' || event.data.name !== 'harness') continue
@@ -253,7 +260,8 @@ export function inheritedHarnessSelection(
       ? undefined
       : parsed.effort ?? (selected?.harness === parsed.harness ? selected?.effort : undefined)
     // A command that named no mode keeps the mode so far, mirroring select().
-    const mode = parsed.mode ?? selected?.mode ?? 'default'
+    mode = parsed.mode ?? mode
+    explicit = true
     selected = {
       harness: parsed.harness,
       mode,
@@ -354,6 +362,13 @@ function workspaceProjectNotesFile(cwd: string, handoffRoot: string): string {
 }
 
 /** Federated Harness controller mounted once in the DSH Host. */
+interface SharedToolTurn {
+  readonly agent: Agent
+  readonly directory: string
+  readonly signal?: AbortSignal
+  readonly runInDriver: ReturnType<typeof AsyncLocalStorage.snapshot>
+}
+
 /**
  * Flatten an execution failure into the text the federated MCP server relays.
  * A wrapped error names the wrapper only; its `cause` chain carries the reason
@@ -396,7 +411,7 @@ export class FederatedHarnessRuntime extends Service {
    * Live external turns keyed by session id: the agent to execute shared-tool
    * requests against and the handoff directory carrying the request files.
    */
-  private readonly turnAgents = new Map<string, { readonly agent: Agent; readonly directory: string; readonly signal?: AbortSignal }>()
+  private readonly turnAgents = new Map<string, SharedToolTurn>()
   private toolRequestPoller: ReturnType<typeof setInterval> | undefined
   /** Shared-tool requests already dispatched (dedup while the poller runs). */
   private readonly inFlightToolRequests = new Set<string>()
@@ -914,19 +929,10 @@ export class FederatedHarnessRuntime extends Service {
   ): Promise<PreStepDecision> {
     if (isFederatedMember(payload.agent.session)) return next()
     let state = await this.state.read(payload.agent.session)
-    // A fork inherits its parent's `/harness` events (the menu renders them)
-    // but starts with no sidecar, so the fresh seed would route this turn to
-    // DSH behind a Codex label. Adopt the log's selection — with no bindings —
-    // and the fork's first external turn takes the handoff path instead.
     if (this.state.isUnpersisted(payload.agent.session)) {
-      const inherited = inheritedHarnessSelection(payload.agent.session, this.providers)
-      const drift = inherited !== undefined
-        && (inherited.harness !== state.selected.harness
-          || inherited.mode !== state.selected.mode
-          || inherited.model !== state.selected.model
-          || inherited.effort !== state.selected.effort)
-      if (drift) {
-        state = await this.state.adoptInheritedSelection(payload.agent.session, inherited!)
+      const recovered = inheritedHarnessSelection(payload.agent.session, this.providers, state.selected.mode)
+      if (recovered !== undefined) {
+        state = await this.state.adoptInheritedSelection(payload.agent.session, recovered)
       }
     }
     // A plan state logged outside this plugin while the sidecar lagged — a
@@ -1122,7 +1128,6 @@ export class FederatedHarnessRuntime extends Service {
     // handoffs: the notes stay fresh exactly because the tools are present
     // while one harness keeps serving the conversation.
     const webOrigin = this.webOrigin()
-    this.turnAgents.set(String(payload.agent.session.id), { agent: payload.agent, directory: handoffDirectory, signal: payload.signal })
     await this.writeSharedToolsManifest(
       handoffDirectory,
       state.selected.mode === 'plan' ? { harness } : undefined,
@@ -1320,6 +1325,10 @@ export class FederatedHarnessRuntime extends Service {
       pendingSteers.add(forwarding)
       void forwarding.finally(() => pendingSteers.delete(forwarding))
     })
+    const toolTurn: SharedToolTurn = {
+      agent: payload.agent, directory: handoffDirectory, signal: payload.signal, runInDriver: AsyncLocalStorage.snapshot(),
+    }
+    this.turnAgents.set(sessionKey, toolTurn)
     try {
       projector.begin(
         needsHandoff ? [] : loggedMessages,
@@ -1463,6 +1472,11 @@ export class FederatedHarnessRuntime extends Service {
         projectedEvents: Number(payload.agent.session.seq),
       })
       payload.signal.throwIfAborted()
+      if (presentation !== null && typeof presentation === 'object' && 'completed' in presentation
+        && typeof presentation.completed === 'function') {
+        await presentation.completed(payload.agent.session, payload.turn, payload.signal)
+        payload.signal.throwIfAborted()
+      }
       // The loop treats a zero-message pre-step result as "turn complete" and
       // returns without the queue-continuation check (the step-0 early return
       // in agent.ts, still present in rc.2) — the external leg runs inside
@@ -1498,10 +1512,6 @@ export class FederatedHarnessRuntime extends Service {
       // through unchanged whatever the ordering, and the loop ends the turn
       // the same way it ends the empty-enter one — no native model step, the
       // queue-continuation wake above still carries queued messages.
-      if (presentation !== null && typeof presentation === 'object' && 'completed' in presentation
-        && typeof presentation.completed === 'function') {
-        presentation.completed(payload.agent.session, payload.turn)
-      }
       return { kind: 'reject' }
     } catch (error: unknown) {
       steer = undefined
@@ -1535,7 +1545,7 @@ export class FederatedHarnessRuntime extends Service {
       // The next turn continues this Agent's frame-revision sequence.
       this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
-      this.turnAgents.delete(String(payload.agent.session.id))
+      if (this.turnAgents.get(sessionKey) === toolTurn) this.turnAgents.delete(sessionKey)
       // Close out subagent children the turn leaves unsettled (abort, failure).
       sidechainSink?.dispose()
     }
@@ -1598,7 +1608,7 @@ export class FederatedHarnessRuntime extends Service {
     const prompt = modelMessages.map(message => stripMemberSnapshot(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))).join('\n\n')
     const state = await this.state.read(agent.session)
     const binding = state.bindings[harness]
-    const turn = { agent, directory, signal }
+    const turn: SharedToolTurn = { agent, directory, signal, runInDriver: AsyncLocalStorage.snapshot() }
     this.turnAgents.set(String(agent.id), turn)
     let bindingWrite = Promise.resolve()
     try {
@@ -1778,7 +1788,10 @@ export class FederatedHarnessRuntime extends Service {
         const id = file.replace(/\.request\.json$/u, '')
         if (this.inFlightToolRequests.has(id)) continue
         this.inFlightToolRequests.add(id)
-        void this.executeSharedToolRequest(sessionKey, turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`))
+        // The process-wide poller can inherit a different turn's initiator.
+        void turn.runInDriver(() => this.executeSharedToolRequest(
+          sessionKey, turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`),
+        ))
           .finally(() => { this.inFlightToolRequests.delete(id) })
       }
     }
@@ -1786,7 +1799,7 @@ export class FederatedHarnessRuntime extends Service {
 
   private async executeSharedToolRequest(
     sessionKey: string,
-    turn: { readonly agent: Agent; readonly directory: string; readonly signal?: AbortSignal },
+    turn: SharedToolTurn,
     requestPath: string,
     responsePath: string,
   ): Promise<void> {
@@ -1796,6 +1809,8 @@ export class FederatedHarnessRuntime extends Service {
         readonly tool: string
         readonly arguments?: unknown
       }
+      if (this.turnAgents.get(sessionKey) !== turn) throw new Error('the external tool turn has ended')
+      turn.signal?.throwIfAborted()
       if (request.tool === 'dsh_open_file') {
         // UI 动作：交给该会话的 Web 客户端执行（打开侧栏预览），不经工具管道。
         // 自动注入组不受共享开关约束。

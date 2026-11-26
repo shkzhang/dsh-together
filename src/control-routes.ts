@@ -10,7 +10,6 @@ import { DEFAULT_READ_RULES } from './readonly-approval.ts'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { ServiceLookup } from './permissions.ts'
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
@@ -25,7 +24,6 @@ import {
 } from './remote-bridge.ts'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
-import { dshToolCatalog } from './shared-tool-catalog.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
 import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
 import { templateRevision } from './team-template-tools.ts'
@@ -42,6 +40,32 @@ function mcpServerOf(name: string): string | undefined {
   const rest = name.slice('mcp__'.length)
   const separator = rest.indexOf('__')
   return separator > 0 ? rest.slice(0, separator) : undefined
+}
+
+interface PresetToolScopes {
+  list(): Promise<readonly { id: string; broken?: string }[]>
+  acquireScope(id: string): Promise<AsyncDisposable & { key: NonNullable<Parameters<Context['tools']['schemas']>[0]> }>
+}
+
+/** Settings candidates include tools registered by usable presets, even without a live Agent. */
+async function settingsToolCatalog(ctx: Context): Promise<{ name: string; description: string }[]> {
+  const registry = ctx.get('tools')
+  if (registry === undefined) throw new Error('DSH tool registry unavailable')
+  const entries = new Map(registry.schemas().map(({ name, description }) => [name, { name, description }]))
+  const presets = ctx.get('agentPresets') as PresetToolScopes | undefined
+  if (typeof presets?.acquireScope !== 'function') return [...entries.values()]
+  for (const preset of await presets.list()) {
+    if (preset.broken !== undefined) continue
+    try {
+      await using scope = await presets.acquireScope(preset.id)
+      for (const { name, description } of registry.schemas(scope.key)) {
+        if (!entries.has(name)) entries.set(name, { name, description })
+      }
+    } catch (error) {
+      ctx.logger.debug('federated-harness: cannot read tool catalog for preset %s: %s', preset.id, error)
+    }
+  }
+  return [...entries.values()]
 }
 
 /** Minimal HTTP request shape the route handler reads. */
@@ -202,15 +226,13 @@ export function registerControlRoutes(
   const disposers: Array<() => void> = []
   disposers.push(webServer.register({
     kind: 'exact', path: APPROVAL_TOOL_CATALOG_ROUTE,
-    handler: (request, response) => {
+    handler: async (request, response) => {
       if (request.method !== undefined && request.method !== 'GET' && request.method !== 'HEAD') {
         json(response, 405, { error: 'method not allowed' })
         return
       }
       try {
-        const registry = ctx.get('tools')
-        if (!registry) throw new Error('DSH tool registry unavailable')
-        const entries = registry.schemas().map(({ name, description }) => ({ name, description }))
+        const entries = await settingsToolCatalog(ctx)
         for (const name of DEFAULT_READ_RULES) {
           if (!entries.some(tool => tool.name === name)) entries.push({ name, description: '' })
         }
@@ -364,14 +386,21 @@ export function registerControlRoutes(
   disposers.push(webServer.register({
     kind: 'exact',
     path: SHARED_TOOLS_CATALOG_ROUTE,
-    handler: (request, response) => {
+    handler: async (request, response) => {
       const method = request.method ?? 'GET'
       if (method !== 'GET' && method !== 'HEAD') {
         json(response, 405, { error: 'method not allowed' })
         return
       }
       const settings = readRemoteBridgeSettings()
-      const catalog = dshToolCatalog(ctx as unknown as ServiceLookup)
+      let catalog: Awaited<ReturnType<typeof settingsToolCatalog>>
+      try {
+        catalog = await settingsToolCatalog(ctx)
+      } catch (error) {
+        ctx.logger.debug('federated-harness: cannot read shared tool catalog: %s', error)
+        json(response, 503, { error: 'DSH tool catalog unavailable' })
+        return
+      }
       // The auto-inject group owns dsh_open_file and dsh_goal_update (plugin
       // tools, never listed here) and the curated job tools, which supersede
       // the registry's own job_output/job_kill entries. The rest of the

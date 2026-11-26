@@ -625,6 +625,7 @@ function providerWith(
     {
       models: [], env: {}, disposeGraceMs: 3_000,
       binary: existingFile,
+      home: '/nonexistent/zcode-home',
       dbPath: '/nonexistent/zcode-db.sqlite',
       ...config,
     },
@@ -1169,12 +1170,31 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   })
 
-  it('points the personal config at the managed merge even when the parent carried one', async () => {
+  it('uses the same account registry models for the catalog and the child managed config', async () => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-bridge-home-'))
     roots.push(home)
     const dshHome = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-bridge-dsh-'))
     roots.push(dshHome)
-    await mkdir(join(home, 'v2'), { recursive: true })
+    const contents = join(home, 'ZCode.app', 'Contents')
+    const binary = join(contents, 'Resources', 'glm', 'zcode.cjs')
+    const seed = join(contents, 'Resources', 'config', 'provider', 'zcode-builtin.json')
+    await mkdir(dirname(binary), { recursive: true })
+    await writeFile(binary, '')
+    await mkdir(dirname(seed), { recursive: true })
+    await writeFile(seed, '{}')
+    await writeFile(join(contents, 'Info.plist'), '<key>CFBundleShortVersionString</key><string>4.0.0</string>')
+    const endpoint = join(home, 'v2', 'runtime', 'provider', 'darwin-aarch64', '4.0.0', 'endpoint-x')
+    await mkdir(endpoint, { recursive: true })
+    const registryPath = join(endpoint, 'zcode-builtin.json')
+    await writeFile(registryPath, JSON.stringify({
+      config: { providerConfigRules: { providerRules: [{
+        providerId: 'account:bigmodel-individual-coding-plan',
+        config: { builtinModelIds: ['GLM-5.4', 'GLM-5.3'] },
+      }] } },
+    }))
+    const otherVersion = join(endpoint, '..', '..', '3.17.2', 'endpoint-x')
+    await mkdir(otherVersion, { recursive: true })
+    await writeFile(join(otherVersion, 'zcode-builtin.json'), '{}')
     await writeFile(join(home, 'v2', 'config.json'), JSON.stringify({
       provider: {
         'builtin:bigmodel-coding-plan': {
@@ -1196,24 +1216,36 @@ describe('ZcodeManagedProvider.runTurn', () => {
     }))
     // A ZCode-desktop-hosted parent carries this variable pointing at the
     // user's own file; the managed merge must still win.
+    const inheritedBuiltin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
     const inheritedPersonal = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
     const inheritedDshHome = process.env.DSH_HOME
+    delete process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
     process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = join(home, 'v2', 'provider_config.json')
     process.env.DSH_HOME = dshHome
     const server = scriptedAppServer({})
     let spec: SubprocessSpawnSpec | undefined
     const provider = new ZcodeManagedProvider(
       { logger: { warn: () => {}, info: () => {} }, subprocess: { spawn: s => { spec = s; return server.handle } } } as never,
-      { models: [], env: {}, disposeGraceMs: 3000, binary: existingFile, dbPath: '/nonexistent/zcode-db.sqlite', home },
+      { models: [], env: {}, disposeGraceMs: 3000, binary, dbPath: '/nonexistent/zcode-db.sqlite', home },
     )
     try {
-      await provider.runTurn(turnRequest())
+      expect((await provider.listModels()).map(row => row.id)).toEqual([
+        'mine/m1', 'bigmodel-coding-plan/GLM-5.4', 'bigmodel-coding-plan/GLM-5.3',
+      ])
+      await provider.runTurn(turnRequest({ model: 'bigmodel-coding-plan/GLM-5.3' }))
+      expect(spec?.env?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(registryPath)
       const managedPath = join(dshHome, 'federated-harness', 'zcode-provider-config.json')
       expect(spec?.env?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE).toBe(managedPath)
       const managed = JSON.parse(await readFile(managedPath, 'utf8'))
-      expect(managed.config.providerConfigRules.providerRules.map(rule => rule.providerId))
-        .toEqual(['mine', 'dsh-plan-bigmodel-coding-plan'])
+      expect(managed.config.providerConfigRules.providerRules).toMatchObject([
+        { providerId: 'mine' },
+        { providerId: 'dsh-plan-bigmodel-coding-plan', config: {
+          personalModelIds: ['GLM-5.4', 'GLM-5.3'], modelOrder: ['GLM-5.4', 'GLM-5.3'],
+        } },
+      ])
     } finally {
+      if (inheritedBuiltin === undefined) delete process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
+      else process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = inheritedBuiltin
       if (inheritedPersonal === undefined) delete process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
       else process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = inheritedPersonal
       if (inheritedDshHome === undefined) delete process.env.DSH_HOME
@@ -1282,9 +1314,9 @@ const REGISTRY = {
         { providerId: 'account:zai-team-coding-plan', modelId: 'GLM-5.3', config: { enabled: true } },
       ],
       providerSiteRules: [
-        { modelMatch: 'glm-5\\.3$', config: { optionSpecs: { reasoningLevel: { values: ['low', 'high', 'max'] } } } },
-        { modelMatch: 'glm-5\\.3-flash', config: { optionSpecs: { reasoningLevel: { values: ['low', 'high'] } } } },
-        { modelMatch: 'deepseek-v4\\.1-flash', config: { optionSpecs: { reasoningLevel: { values: ['low', 'medium', 'high'] } } } },
+        { modelMatch: 'glm-5\\.3$', baseUrlMatch: 'https://example\\.com/api', config: { optionSpecs: { reasoningLevel: { values: ['low', 'high', 'max'] } } } },
+        { modelMatch: 'glm-5\\.3-flash', baseUrlMatch: 'https://example\\.com/api', config: { optionSpecs: { reasoningLevel: { values: ['low', 'high'] } } } },
+        { modelMatch: 'deepseek-v4\\.1-flash', baseUrlMatch: 'https://example\\.com/api', config: { optionSpecs: { reasoningLevel: { values: ['low', 'medium', 'high'] } } } },
         { modelMatch: '.*', config: {} },
       ],
     },
@@ -1301,6 +1333,7 @@ const PERSONAL_CONFIG = {
         providerName: 'Sub2API',
         config: {
           access: { type: 'api-key', apiKey: 'not-a-real-secret' },
+          api: { type: 'anthropic-messages', baseUrl: 'https://example.com/api/' },
           personalModelIds: ['glm-5.3-flash', 'deepseek-v4.1-flash', 'glm-5.3'],
           modelOrder: ['deepseek-v4.1-flash', 'glm-5.3', 'glm-5.3-flash'],
         },
@@ -1316,6 +1349,8 @@ describe('zcodePersonalProviders', () => {
       providerId: '14b51cb1-e7c3-4170-bd79-cba0c21ab5e9',
       providerName: 'Sub2API',
       models: ['deepseek-v4.1-flash', 'glm-5.3', 'glm-5.3-flash'],
+      apiType: 'anthropic-messages',
+      baseUrl: 'https://example.com/api/',
     }])
     expect(JSON.stringify(providers)).not.toContain('not-a-real-secret')
   })
@@ -1371,6 +1406,35 @@ describe('zcodeModelsFromEndpointRegistry', () => {
         ],
       },
     ])
+  })
+
+  it('inherits GLM family levels when the endpoint rule only maps request options', () => {
+    const models = zcodeModelsFromEndpointRegistry({
+      builtin: { config: { modelConfigRules: {
+        modelRules: [
+          { modelMatch: '.*', config: { optionSpecs: { reasoningLevel: { values: ['disabled', 'enabled'] } } } },
+          { modelMatch: '(?:.*/)?glm[^/]*', config: { optionSpecs: { reasoningLevel: { values: ['low', 'high', 'max'] } } } },
+        ],
+        modelApiRules: [
+          { modelMatch: '.*', apiTypeMatch: 'openai-responses', config: { optionSpecs: { reasoningLevel: { values: ['medium'] } } } },
+        ],
+        providerSiteRules: [
+          { modelMatch: '.*glm-.*', baseUrlMatch: 'https://example\\.com/api', config: { optionSpecs: { reasoningLevel: { map: '{}' } } } },
+          { modelMatch: '.*glm-.*', baseUrlMatch: 'https://other\\.example/api', config: { optionSpecs: { reasoningLevel: { values: ['high'] } } } },
+        ],
+      } } },
+      personal: [
+        { providerId: 'dsh-plan-bigmodel-coding-plan', providerName: 'BigModel Coding Plan', models: ['GLM-5.4'], apiType: 'anthropic-messages', baseUrl: 'https://example.com/api/' },
+        { providerId: 'other', models: ['GLM-5.4'], apiType: 'openai-responses', baseUrl: 'https://other.example/api' },
+        { providerId: 'responses', models: ['GLM-5.4'], apiType: 'openai-responses' },
+      ],
+    })
+    expect(models[0]).toMatchObject({
+      id: 'bigmodel-coding-plan/GLM-5.4',
+      reasoningEfforts: ['low', 'high', 'max'].map(id => ({ id, name: id })),
+    })
+    expect(models[1]?.reasoningEfforts).toEqual([{ id: 'high', name: 'high' }])
+    expect(models[2]?.reasoningEfforts).toEqual([{ id: 'medium', name: 'medium' }])
   })
 
   it('never offers official plan models — the adapter cannot serve them', () => {
