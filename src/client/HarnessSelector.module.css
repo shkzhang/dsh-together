@@ -82,8 +82,9 @@
   z-index: 1100;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
   width: min(320px, calc(100vw - 24px));
-  max-height: min(440px, calc(100vh - 96px));
+  max-height: min(352px, calc(100dvh - 16px));
   overflow: hidden;
   padding: 8px;
   border: 0;
@@ -99,6 +100,7 @@
 .harnessRow {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 0 2px 8px;
@@ -171,6 +173,8 @@
   flex-direction: column;
   gap: 2px;
   min-height: 0;
+  max-height: 264px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -269,9 +273,7 @@
   white-space: nowrap;
 }
 
-/* Effort slider: one dot per level the selected model accepts, with the knob
-   drawn over them. Filled dots mark every level at or below the knob, and the
-   name beside the track is the level the knob is on. */
+/* The filled dots and thumb mark the slider value; a ring marks hover only. */
 .slider {
   display: inline-flex;
   flex: 0 0 auto;
@@ -293,8 +295,12 @@
   white-space: nowrap;
 }
 
+.slider .effortName {
+  width: 52px;
+}
+
 .modelRow[data-active='true'] .effortName,
-.effortName[data-dragging='true'] {
+.effortName[data-previewing='true'] {
   color: var(--dsw-alias-label-primary);
 }
 
@@ -305,6 +311,7 @@
   align-items: center;
   width: 76px;
   height: 22px;
+  direction: ltr;
 }
 
 .ticks {
@@ -313,19 +320,47 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 7px;
+  padding-inline: calc((var(--effort-thumb-size) - 6px) / 2);
   pointer-events: none;
 }
 
 .tick {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--dsw-alias-label-dimmed);
+  transition: transform 140ms ease-out, background-color 140ms ease-out;
+}
+
+.tick::after {
+  position: absolute;
+  inset: -3px;
+  border: 1px solid var(--dsw-alias-label-secondary);
+  border-radius: 50%;
+  opacity: 0;
+  content: '';
+  transition: opacity 140ms ease-out;
 }
 
 .tick[data-on='true'] {
   background: var(--dsw-alias-label-primary);
+}
+
+.tick[data-preview='true'] {
+  background: var(--dsw-alias-label-primary);
+  transform: scale(1.4);
+}
+
+.tick[data-preview='true']::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tick,
+  .tick::after {
+    transition: none;
+  }
 }
 
 .range {
@@ -333,7 +368,9 @@
   inset: 0;
   width: 100%;
   height: 22px;
+  box-sizing: border-box;
   margin: 0;
+  padding: 0;
   border: none;
   outline: none;
   background: transparent;
@@ -349,8 +386,9 @@
 
 .range::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 13px;
-  height: 13px;
+  box-sizing: border-box;
+  width: var(--effort-thumb-size);
+  height: var(--effort-thumb-size);
   margin-top: 4.5px;
   border: 2px solid var(--dsw-specific-menu);
   border-radius: 50%;
@@ -364,8 +402,9 @@
 }
 
 .range::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
+  box-sizing: border-box;
+  width: var(--effort-thumb-size);
+  height: var(--effort-thumb-size);
   border: 2px solid var(--dsw-specific-menu);
   border-radius: 50%;
   background: var(--dsw-alias-label-primary);
@@ -393,40 +432,23 @@
 .footer {
   display: flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-end;
   margin-top: 6px;
   padding: 6px 4px 0 6px;
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
-.source {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.preview {
-  flex: 0 0 auto;
-  color: var(--dsw-alias-state-warn-primary);
-  font-size: 11px;
-  line-height: 16px;
-}
-
 .refresh {
   flex: 0 0 auto;
-  padding: 2px 8px;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   border: none;
   border-radius: 10px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 20px;
   cursor: pointer;
 }
 

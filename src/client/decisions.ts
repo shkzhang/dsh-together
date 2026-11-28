@@ -38,16 +38,6 @@ export function seatRoute(committed: HarnessRoute, open: boolean, preview: Harne
 }
 
 /**
- * Whether the seat is showing a route the Session has not committed.
- * @param committed - Route the Session holds.
- * @param shown - Route the seat shows.
- * @returns True while the shown route differs from the committed one.
- */
-export function seatPreviewing(committed: HarnessRoute, shown: HarnessRoute): boolean {
-  return shown.harness !== committed.harness || shown.mode !== committed.mode
-}
-
-/**
  * Whether a settings draft carries edits the last save did not write.
  * @param draft - Values the panel currently holds.
  * @param saved - Values the last successful save wrote, absent before any save.

@@ -90,6 +90,7 @@ describe('parseAutoApproveSettings', () => {
   it('fills every missing field from the documented defaults', () => {
     expect(parseAutoApproveSettings({})).toEqual({
       enabled: true,
+      trigger: 'native-request',
       network: false,
       provider: 'sub2api',
       model: 'gpt-5.6-luna',
@@ -98,9 +99,19 @@ describe('parseAutoApproveSettings', () => {
       allowedDshTools: ['dsh_notes_read', 'dsh_context_read', 'skill'],
       denyList: [],
       timeoutMs: 20_000,
+      maxAttempts: 2,
       onError: 'ask',
       maxTokens: 512,
     })
+  })
+
+  it('accepts a bounded integer attempt count and defaults old or invalid settings', () => {
+    for (const maxAttempts of [undefined, 0, -1, 1.5, 6, '4']) {
+      expect(parseAutoApproveSettings({ maxAttempts }).maxAttempts).toBe(2)
+    }
+    for (const maxAttempts of [1, 3, 5]) {
+      expect(parseAutoApproveSettings({ maxAttempts }).maxAttempts).toBe(maxAttempts)
+    }
   })
 
   it('respects explicit selections including empty or malformed lists', () => {
@@ -120,6 +131,21 @@ describe('parseAutoApproveSettings', () => {
       await writeFile(path, body)
       expect(await readIds()).toEqual([])
     }
+  })
+
+  it('keeps proactive review for existing settings until an explicit trigger is saved', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'approval-trigger-'))
+    roots.push(directory)
+    const path = join(directory, 'settings.json')
+    expect((await new AutoApproveSettingsStore(path).read()).trigger).toBe('native-request')
+    for (const body of ['{"enabled":false}', '{', '{"trigger":"typo"}']) {
+      await writeFile(path, body)
+      expect((await new AutoApproveSettingsStore(path).read()).trigger).toBe('proactive')
+    }
+    const store = new AutoApproveSettingsStore(path)
+    expect((await store.save({ enabled: false })).trigger).toBe('proactive')
+    expect((await store.save({ enabled: false, trigger: 'native-request' })).trigger).toBe('native-request')
+    expect(await new AutoApproveSettingsStore(path).read()).toMatchObject({ enabled: false, trigger: 'native-request' })
   })
 
   it('keeps supplied lists and drops blank entries', () => {
@@ -278,6 +304,17 @@ describe('AutoApproveReviewer', () => {
     expect(await decide('unrelated', 'legacy-token', false)).toBe('allow')
   })
 
+  it('asks a human rather than fail open for an unclassified tool', async () => {
+    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }))
+    const session = testSession('/tmp/federated-review', 'mandatory-tool-review')
+    expect(await reviewer.authorize({
+      session, toolName: 'fixture_custom', dshTool: true, requireExactToolGrant: true,
+    })).toMatchObject({ decision: 'ask', reason: expect.stringContaining('llm service is unavailable') })
+    expect(reviewer.list(String(session.id))).toEqual([
+      expect.objectContaining({ status: 'escalated', source: 'human' }),
+    ])
+  })
+
   it('answers from the deny list before any model call', async () => {
     const llm = { stream: vi.fn() }
     const reviewer = reviewerFor(settingsStore({ denyList: ['rm -rf'] }), { llm })
@@ -342,6 +379,30 @@ describe('AutoApproveReviewer', () => {
     expect(reviewer.list(String(session.id))).toEqual([])
   })
 
+  it.each(['native-request', 'proactive'] as const)('applies rules before model eligibility under %s', async trigger => {
+    const directory = await mkdtemp(join(tmpdir(), 'approval-independent-rules-'))
+    roots.push(directory)
+    const session = testSession(directory, 'independent-rules')
+    for (const { enabled, preset } of [{ enabled: false, preset: 'auto-approve' }, { enabled: true, preset: 'default' }]) {
+      const stream = vi.fn(() => { throw new Error('unexpected model review') })
+      const reviewer = reviewerFor(settingsStore({ enabled, trigger, allowedDshTools: ['skill'], allowList: ['listed-command'], denyList: ['restricted'] }), {
+        llm: { stream }, preset,
+      })
+      expect(await reviewer.authorize({ session, toolName: 'skill', dshTool: true })).toMatchObject({ decision: 'allow' })
+      expect(await reviewer.authorize({ session, toolName: 'codex.command_execution', action: 'listed-command' })).toMatchObject({ decision: 'allow' })
+      expect(await reviewer.authorize({ session, toolName: 'codex.command_execution', action: 'listed-command restricted' })).toMatchObject({ decision: 'deny' })
+      expect(await reviewer.authorize({ session, toolName: 'skill' })).toEqual({ decision: 'ask' })
+      expect(stream).not.toHaveBeenCalled()
+      expect(reviewer.list(String(session.id))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ status: 'approved', source: 'list' }),
+        expect.objectContaining({ status: 'denied', source: 'list' }),
+      ]))
+    }
+    session.append('approval/policy', { policy: 'never' })
+    const reviewer = reviewerFor(settingsStore({ trigger, allowedDshTools: ['skill'] }))
+    expect(await reviewer.authorize({ session, toolName: 'skill', dshTool: true })).toMatchObject({ decision: 'deny' })
+  })
+
   it('finds a review that ran before this process started', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-federated-audit-'))
     roots.push(directory)
@@ -374,23 +435,80 @@ describe('AutoApproveReviewer', () => {
 
 
 describe('approval service failure policy', () => {
-  it.each(['allow', 'deny', 'ask'] as const)('preserves the service error when configured to %s', async onError => {
-    const session = testSession('/tmp/federated-review', 'failure-policy')
-    const reviewer = reviewerFor(settingsStore({ onError }), {
-      llm: { stream: async function* () { throw new Error('review endpoint unavailable: 503') } },
-    })
-    expect(await reviewer.authorize({ session, toolName: 'bash' })).toEqual({
-      decision: onError, reason: 'Auto-approval service error: review endpoint unavailable: 503',
-    })
-    expect(reviewer.list(String(session.id))[0]?.rationale).toContain('503')
+  const cases = [
+    ['deny', 'denied', 'Retry the same approval request once. If automatic approval fails again, stop and ask the user for explicit approval before proceeding.'],
+    ['ask', 'escalated', 'The configured fallback requires user approval.'],
+    ['allow', 'approved', 'The configured fallback policy allowed this request.'],
+  ] as const
+
+  it.each(cases)('explains a review timeout without changing the %s fallback', async (onError, status, guidance) => {
+    const reason = `The automatic approval service timed out.\n${guidance}`
+    vi.useFakeTimers()
+    try {
+      const session = testSession('/tmp/federated-review', 'review-timeout')
+      const stream = vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        yield { type: 'finish', reason: { kind: 'aborted' } }
+      })
+      const reviewer = reviewerFor(settingsStore({ onError, timeoutMs: 50 }), { llm: { stream } })
+      const verdict = reviewer.authorize({ session, toolName: 'bash' })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await verdict).toEqual({ decision: onError, reason })
+      expect(reviewer.list(String(session.id))).toMatchObject([{ status, rationale: reason }])
+      expect(stream).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('keeps a model denial separate from the allow-on-error policy', async () => {
-    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), {
-      llm: streamingLlm('{"decision":"deny","reason":"unrelated deletion"}'),
-    })
+  it.each(cases)('preserves a service diagnostic without changing the %s fallback', async (onError, status, guidance) => {
+    const session = testSession('/tmp/federated-review', 'failure-policy')
+    const stream = vi.fn(async function* () { throw new Error('review endpoint unavailable: 503') })
+    const reviewer = reviewerFor(settingsStore({ onError }), { llm: { stream } })
+    const reason = `Auto-approval service error: review endpoint unavailable: 503\n${guidance}`
+    expect(await reviewer.authorize({ session, toolName: 'bash' })).toEqual({ decision: onError, reason })
+    expect(reviewer.list(String(session.id))).toMatchObject([{ status, rationale: reason }])
+    expect(stream).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a timed-out attempt with a fresh signal, then honors a valid denial', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        yield { type: 'finish', reason: { kind: 'aborted' } }
+      })
+      const stream = vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
+        expect(signal.aborted).toBe(false)
+        yield { type: 'text-delta', text: '{"decision":"deny","reason":"outside the workspace"}' }
+      }).mockImplementationOnce(first)
+      const reviewer = reviewerFor(settingsStore({ timeoutMs: 50, onError: 'allow' }), { llm: { stream } })
+      const session = testSession('/tmp/federated-review', 'one-retry')
+      const verdict = reviewer.authorize({ session, toolName: 'bash' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(await verdict).toEqual({ decision: 'deny', reason: 'outside the workspace' })
+      expect(stream).toHaveBeenCalledTimes(2)
+      expect(stream.mock.calls[0]?.[0].signal).not.toBe(stream.mock.calls[1]?.[0].signal)
+      expect(reviewer.list(String(session.id))).toMatchObject([{ status: 'denied', source: 'model' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([1, 3])('applies the failure policy after %s configured attempts', async maxAttempts => {
+    const stream = vi.fn(async function* () { throw new Error('503') })
+    const reviewer = reviewerFor(settingsStore({ maxAttempts }), { llm: { stream } })
+    const session = testSession('/tmp/federated-review', 'attempt-limit')
+    expect(await reviewer.authorize({ session, toolName: 'bash' })).toMatchObject({ decision: 'ask' })
+    expect(stream).toHaveBeenCalledTimes(maxAttempts)
+  })
+
+  it('keeps a model denial separate from the allow-on-error policy and does not retry it', async () => {
+    const stream = vi.fn(streamingLlm('{"decision":"deny","reason":"unrelated deletion"}').stream)
+    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), { llm: { stream } })
     expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'deny'), toolName: 'bash' }))
       .toEqual({ decision: 'deny', reason: 'unrelated deletion' })
+    expect(stream).toHaveBeenCalledOnce()
   })
 
   it('does not treat a reasoning decision as the final answer', async () => {
@@ -400,21 +518,21 @@ describe('approval service failure policy', () => {
         yield { type: 'text-delta', text: 'No valid result' }
       } },
     })
-    expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'reasoning'), toolName: 'bash' }))
-      .toMatchObject({ decision: 'deny', reason: expect.stringContaining('no usable decision') })
+    expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'reasoning'), toolName: 'codex.mcpToolCall' }))
+      .toEqual({ decision: 'deny', reason: `Auto-approval service error: the reviewer returned no usable decision\n${cases[0][2]}` })
     expect(parseAutoApproveVerdict('I cannot allow this')).toBeUndefined()
   })
 
   it('never grants a withdrawn action under allow-on-error', async () => {
     const controller = new AbortController()
-    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), {
-      llm: { stream: async function* () {
-        controller.abort(new Error('user cancelled'))
-        throw new Error('aborted')
-      } },
+    const stream = vi.fn(async function* () {
+      controller.abort(new Error('user cancelled'))
+      throw new Error('aborted')
     })
+    const reviewer = reviewerFor(settingsStore({ onError: 'allow' }), { llm: { stream } })
     await expect(reviewer.authorize({ session: testSession('/tmp/federated-review', 'cancel'), toolName: 'bash', signal: controller.signal }))
       .rejects.toThrow('user cancelled')
+    expect(stream).toHaveBeenCalledOnce()
   })
 
   it('keeps concurrent decisions paired with their own reason', async () => {

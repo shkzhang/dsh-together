@@ -1,11 +1,14 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
+import { DshTurnProjector } from '../src/projector.ts'
+import { testSession } from './harness.ts'
 import {
   CodexAppServerProtocol,
   codexToolCompleted,
@@ -113,7 +116,8 @@ describe('CodexAppServerProtocol', () => {
     server.start()
     const approve = vi.fn(async (ask: { bridgeRead?: string }) => ask.bridgeRead === 'skill')
     const protocol = new CodexAppServerProtocol(input, output, {
-      cwd: '/workspace', model: 'gpt-5.6-luna', mode: 'default', clientVersion: 'fixture', mcpServers: ['dsh_federated'],
+      clientVersion: '0.123.4',
+      cwd: '/workspace', model: 'gpt-5.6-luna', mode: 'default', mcpServers: ['dsh_federated'],
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: true },
       interaction: { approve, ask: async () => ({ selected: [] }) }, signal: new AbortController().signal, emit: () => {}, stallMs: 60000, streamAttempts: 1,
     })
@@ -158,6 +162,7 @@ describe('CodexAppServerProtocol', () => {
     })
     server.start()
     const protocol = new CodexAppServerProtocol(input, output, {
+      clientVersion: '0.123.4',
       cwd: '/workspace', model: 'gpt-5.6-luna', allowSubagents: false,
       mode: 'default', permission: { sandbox: 'workspace-write', approval: 'on-request', autoApprove: false },
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
@@ -275,10 +280,10 @@ describe('CodexAppServerProtocol', () => {
     server.start()
 
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      clientVersion: '0.123.4',
       cwd: '/workspace',
       model: 'gpt-test',
       effort: 'high',
-      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'plan',
       binding: {
@@ -304,12 +309,9 @@ describe('CodexAppServerProtocol', () => {
         .toEqual({ threadId: 'thread-1', beforeTurnId: 'turn-1' })
 
       expect(notifications).toContain('initialized')
-      // The app-server copies clientInfo into the process originator and
-      // User-Agent it sends upstream, so the identity stays the official
-      // CLI's own rather than a host-specific one.
       expect(requests.find(request => request.method === 'initialize')?.params)
         .toMatchObject({
-          clientInfo: { name: 'dsh-together', version: 'test-cli' },
+          clientInfo: { name: 'codex-tui', version: '0.123.4' },
           capabilities: { experimentalApi: true, requestAttestation: false },
         })
       expect(requests.find(request => request.method === 'thread/resume')?.params)
@@ -417,8 +419,8 @@ describe('CodexAppServerProtocol', () => {
     server.start()
 
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      clientVersion: '0.123.4',
       cwd: '/workspace',
-      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'never', autoApprove: false },
       mode: 'default',
       binding: {
@@ -492,8 +494,8 @@ describe('CodexAppServerProtocol', () => {
     server.start()
 
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      clientVersion: '0.123.4',
       cwd: '/workspace',
-      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
@@ -533,11 +535,11 @@ describe('CodexAppServerProtocol recovery', () => {
   /**
    * One protocol over a fake app-server answering `respond`.
    * @param respond - Handler for every request the protocol sends.
-   * @param options - Stall threshold and attempt budget under test.
+   * @param options - Optional event sink and recovery timing under test.
    */
   function connect(
     respond: (method: string, params: Record<string, unknown>) => unknown | Promise<unknown>,
-    options: { readonly stallMs?: number; readonly streamAttempts?: number } = {},
+    options: { readonly stallMs?: number; readonly streamAttempts?: number; readonly emit?: (event: HarnessEvent) => void } = {},
   ) {
     const clientInput = new PassThrough()
     const clientOutput = new PassThrough()
@@ -545,20 +547,175 @@ describe('CodexAppServerProtocol recovery', () => {
     const events: HarnessEvent[] = []
     server.onRequest(async (method, params) => respond(method, params))
     const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+      clientVersion: '0.123.4',
       cwd: '/workspace',
-      clientVersion: 'test-cli',
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       binding: { nativeSessionId: 'thread-1', cursor: 0, updatedAt: '2026-09-14T00:00:00.000Z' },
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
       signal: new AbortController().signal,
-      emit: event => { events.push(event) },
+      emit: event => { events.push(event); options.emit?.(event) },
       stallMs: options.stallMs ?? 60_000,
       streamAttempts: options.streamAttempts ?? 1,
     })
     server.start()
     return { protocol, events, server, clientInput, clientOutput }
   }
+
+  it.each(['live', 'follow'] as const)('places missing Codex failures around the original items (%s)', async delivery => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-rollout-'))
+    const path = join(root, 'rollout-fixture-thread-1.jsonl')
+    const turnId = 'turn-active'
+    const row = (type: string, payload: object) => JSON.stringify({ type, payload })
+    const turn = (id: string, records: readonly string[]) => [
+      row('event_msg', { type: 'task_started', turn_id: id }),
+      ...records,
+      row('event_msg', { type: 'task_complete', turn_id: id }),
+    ]
+    const call = (id: string) => row('response_item', { type: 'function_call', id: `fc_${id}`, name: 'exec_command', call_id: id,
+      arguments: JSON.stringify({ cmd: 'fixture-command', workdir: root }) })
+    const result = (id: string, exit: number) => row('response_item', { type: 'function_call_output', call_id: id,
+      output: `Chunk ID: 123\nWall time: 0.01 seconds\nProcess exited with code ${exit}\nOriginal token count: 4\nOutput:\nOperation not permitted\n` })
+    const rawItem = (id: string, type: string) => row('event_msg', { type: 'item_completed', turn_id: turnId, item: { type, id } })
+    const command = (id: string, status: string) => ({ type: 'commandExecution', id, command: 'fixture-command', status })
+    const commentary = { type: 'agentMessage', id: 'commentary', phase: 'commentary', text: 'Trying now.' }
+    const reasoning = { type: 'reasoning', id: 'reasoning', summary: ['That did not work.'] }
+    const native = { ...command('native-failure', 'failed'), exitCode: 2, aggregatedOutput: 'Native result' }
+    const partial = command('partial', 'inProgress')
+    const answer = { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: 'Done.' }
+    const items = [commentary, reasoning, native, partial, answer]
+    const session = testSession(root, 'codex-rollout-position')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'native')
+    projector.begin([createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'do it' }] })])
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', path } }
+      if (method === 'turn/start') return { turn: { id: turnId } }
+      if (method === 'thread/turns/list') return { data: [{ id: turnId, status: 'completed', items }] }
+      throw new Error(`unexpected request ${method}`)
+    }, { emit: event => projector.accept(event) })
+    try {
+      await writeFile(path, [
+        ...turn('turn-before', [call('old'), result('old', 1)]),
+        ...turn(turnId, [
+          rawItem('commentary', 'AgentMessage'), call('raw-failure'), result('raw-failure', 1),
+          rawItem('reasoning', 'Reasoning'), call('native-failure'), result('native-failure', 2),
+          call('partial'), result('partial', 3), call('success'), result('success', 0),
+          call('unplaced'), result('unplaced', 4),
+        ]),
+        ...turn('turn-after', [call('later'), result('later', 1)]),
+      ].join('\n'))
+      await connection.protocol.initialize()
+      if (delivery === 'follow') {
+        await expect(connection.protocol.follow(turnId, { pollMs: 0, deadlineMs: 0 })).resolves.toMatchObject({ status: 'completed' })
+      } else {
+        const active = Promise.withResolvers<void>()
+        const running = connection.protocol.run('do it', [], () => { active.resolve() })
+        await active.promise
+        const params = { threadId: 'thread-1', turnId }
+        const complete = (item: object) => connection.server.notify('item/completed', { ...params, item })
+        complete(commentary)
+        connection.server.notify('item/reasoning/summaryTextDelta', { ...params, itemId: reasoning.id, delta: 'That did not work.' })
+        complete(reasoning)
+        complete(native)
+        connection.server.notify('item/started', { ...params, item: partial })
+        complete(answer)
+        connection.server.notify('turn/completed', { ...params, turn: { id: turnId, status: 'completed' } })
+        await running
+      }
+      const events = connection.events.filter(event => event.type === 'assistant' || event.type === 'assistant-delta'
+        || event.type === 'tool-started' || event.type === 'tool-completed')
+      expect(events).toMatchObject([
+        { type: 'assistant', id: 'commentary' },
+        { type: 'tool-started', id: 'raw-failure', name: 'bash', historyItem: false, arguments: { command: 'fixture-command', workdir: root } },
+        { type: 'tool-completed', id: 'raw-failure', output: 'Operation not permitted\n', isError: true,
+          meta: { federatedHarness: { exitCode: 1 } } },
+        ...(delivery === 'live' ? [{ type: 'assistant-delta', id: 'reasoning' }] : []),
+        { type: 'assistant', id: 'reasoning' },
+        { type: 'tool-started', id: 'native-failure' },
+        { type: 'tool-completed', id: 'native-failure', output: 'Native result', isError: true },
+        { type: 'tool-started', id: 'partial' },
+        { type: 'tool-completed', id: 'partial', output: 'Operation not permitted\n', isError: true },
+        { type: 'tool-started', id: 'unplaced', historyItem: false,
+          arguments: { description: 'Recovered from Codex log (original position unavailable)' } },
+        { type: 'tool-completed', id: 'unplaced', output: expect.stringContaining('original position unavailable'), isError: true },
+        { type: 'assistant', id: 'answer' },
+      ])
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const visible = session.deriveMessages().flatMap(message => message.role === 'tool'
+        ? [String(message.toolCallId)]
+        : message.role === 'assistant' ? message.content.flatMap(block =>
+          block.type === 'text' || block.type === 'reasoning' ? [block.text] : []) : [])
+      expect(visible).toEqual([
+        'Trying now.', 'codex:raw-failure', 'That did not work.', 'codex:native-failure',
+        'codex:partial', 'codex:unplaced', 'Done.',
+      ])
+      expect(projector.progress().lastNativeItemId).toBe('answer')
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([false, true])('checks a late final-answer anchor against already published items (past anchor: %s)', async pastAnchor => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-late-rollout-'))
+    const path = join(root, 'rollout-fixture-thread-1.jsonl')
+    const params = { threadId: 'thread-1', turnId: 'turn-active' }
+    const append = (...rows: object[]) => appendFile(path, rows.map(row => `${JSON.stringify(row)}\n`).join(''))
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: params.threadId, path } }
+      if (method === 'turn/start') return { turn: { id: params.turnId } }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await append(
+        { type: 'event_msg', payload: { type: 'task_started', turn_id: params.turnId } },
+        { type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'raw', arguments: '{"cmd":"fixture-command"}' } },
+        ...(pastAnchor ? [{ type: 'response_item', payload: { type: 'message', id: 'progress', role: 'assistant' } }] : []),
+        { type: 'response_item', payload: { type: 'function_call_output', call_id: 'raw',
+          output: 'Chunk ID: 123\nWall time: 0.01 seconds\nProcess exited with code 1\nOutput:\nfixture failure' } },
+      )
+      await connection.protocol.initialize()
+      const active = Promise.withResolvers<void>()
+      const running = connection.protocol.run('do it', [], () => { active.resolve() })
+      await active.promise
+      if (pastAnchor) connection.server.notify('item/completed', { ...params, item: { type: 'agentMessage', id: 'progress', phase: 'commentary', text: 'Progress.' } })
+      connection.server.notify('item/agentMessage/delta', { ...params, itemId: 'answer', delta: 'Done.' })
+      connection.server.notify('item/completed', { ...params, item: { type: 'agentMessage', id: 'answer', text: 'Done.' } })
+      // This request is answered only after all preceding notifications have been projected.
+      await connection.server.request('item/tool/requestUserInput', { ...params, questions: [] })
+      const preview = [
+        ...(pastAnchor ? [{ type: 'assistant', id: 'progress' }] : []),
+        { type: 'assistant-delta', id: 'answer' },
+      ]
+      expect(connection.events.filter(event => 'id' in event)).toMatchObject(preview)
+      await append(
+        { type: 'response_item', payload: { type: 'message', id: 'answer', role: 'assistant' } },
+        { type: 'event_msg', payload: { type: 'task_complete', turn_id: params.turnId } },
+      )
+      connection.server.notify('turn/completed', { ...params, turn: { id: params.turnId, status: 'completed' } })
+      await running
+      expect(connection.events.filter(event => 'id' in event)).toMatchObject([
+        ...preview,
+        { type: 'tool-started', id: 'raw', historyItem: false },
+        { type: 'tool-completed', id: 'raw', output: pastAnchor
+          ? expect.stringContaining('original position unavailable') : 'fixture failure' },
+        { type: 'assistant', id: 'answer' },
+      ])
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 
   it.each([false, true])('settles an active turn when closed (interrupt first: %s)', async interruptFirst => {
     const methods: string[] = []

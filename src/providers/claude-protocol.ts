@@ -465,7 +465,8 @@ export function claudeApiFailure(message: SDKMessage): string | undefined {
     .flatMap(block => block.type === 'text' ? [block.text] : [])
     .join('\n')
     .trim()
-  return CLAUDE_UPSTREAM_FAILURE.test(text) ? text : undefined
+  const apiRejection = message.message.model === SYNTHETIC_MODEL && /^API Error:\s*400\b/iu.test(text)
+  return apiRejection || CLAUDE_UPSTREAM_FAILURE.test(text) ? text : undefined
 }
 
 /**
@@ -511,6 +512,10 @@ export function assertClaudeResult(message: SDKResultMessage): 'completed' | 'in
     throw new Error('federated-harness: Claude Code finished without an answer'
       + (details === '' ? ' (the CLI could not reach the API)' : `: ${details}`))
   }
+  if (subtype === 'success') {
+    const detail = message.result.trim()
+    throw new Error(detail || 'federated-harness: Claude Code reported an API error without details')
+  }
   throw new Error(`federated-harness: Claude Code turn failed (${subtype})${details === '' ? '' : `: ${details}`}`)
 }
 /**
@@ -538,7 +543,10 @@ function dshToolCall(name: string, input: unknown): { name: string; arguments: u
         : `Claude Code: ${command.slice(0, 80)}`
       return {
         name: 'bash',
-        arguments: defined({ command, description, timeoutMs: number('timeout') }),
+        arguments: defined({
+          command, description, timeoutMs: number('timeout'),
+          dangerouslyDisableSandbox: typeof args.dangerouslyDisableSandbox === 'boolean' ? args.dangerouslyDisableSandbox : undefined,
+        }),
       }
     }
     case 'Read':

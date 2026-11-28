@@ -1,4 +1,5 @@
-import { EXTERNAL_HARNESS_IDS, isHarness } from './harness-ids.ts'
+import { harnessAvailable, modelAvailable } from './selection-availability.ts'
+import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
 import { beginHandoffDelivery } from './handoff-delivery.ts'
 /**
  * Session-scoped Harness selection and external-turn projection into DSH.
@@ -35,6 +36,7 @@ import type {
   HarnessBinding,
   HarnessEvent,
   HarnessTurnImage,
+  HarnessTurnRequest,
   NewConversationDefaults,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
@@ -68,6 +70,8 @@ import {
 } from './permissions.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
 import { systemPromptFor } from './system-prompts.ts'
+import { readInstructionTraces, recordInstructionTrace } from './instruction-trace.ts'
+import type { InstructionTrace } from './invocations.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
 import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
 import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
@@ -145,6 +149,9 @@ const PLAN_EXIT_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> = 
   zcode: ['exit_plan_mode', 'ExitPlanMode'],
   copilot: [],
   opencode: [],
+  antigravity: [],
+  cursor: [],
+  grok: [],
 }
 
 /**
@@ -160,6 +167,9 @@ const PLAN_ENTER_TOOLS: Readonly<Record<ExternalHarnessId, readonly string[]>> =
   zcode: ['EnterPlanMode'],
   copilot: [],
   opencode: [],
+  antigravity: [],
+  cursor: [],
+  grok: [],
 }
 
 /** Join the text blocks of the accepted user messages into one prompt. */
@@ -315,11 +325,11 @@ function parseSelection(rawInput: string):
   if (trimmed === '' || trimmed === 'status') return { kind: 'show' }
   const parts = trimmed.split(/\s+/u)
   if (parts.length > 4) {
-    return { kind: 'error', message: 'Usage: /harness [dsh|codex|claude|zcode|copilot|opencode] [default|plan] [model|@native] [effort|@native]' }
+    return { kind: 'error', message: `Usage: /harness [${HARNESS_IDS.join('|')}] [default|plan] [model|@native] [effort|@native]` }
   }
   const harness = parts[0]
   if (harness === undefined || !isHarness(harness)) {
-    return { kind: 'error', message: 'Harness must be one of dsh, codex, claude, zcode, copilot, or opencode.' }
+    return { kind: 'error', message: `Harness must be one of: ${HARNESS_IDS.join(', ')}.` }
   }
   // The mode is a closed vocabulary, so the model may follow the harness
   // directly: a non-mode token in the mode slot shifts the rest one position.
@@ -431,6 +441,20 @@ export class FederatedHarnessRuntime extends Service {
     readonly prompt: string
   }>()
 
+  /** @returns Display-only outgoing diagnostics for the requested Session turn. */
+  instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]> {
+    return readInstructionTraces(federatedRoot(this.config.handoffRoot), sessionId, turn)
+  }
+
+  private outgoingTrace(agent: Agent, turn: number, harness: ExternalHarnessId, enabled?: boolean): Pick<HarnessTurnRequest, 'onInstructions'> {
+    if (enabled !== true) return {}
+    return { onInstructions: (channel, text) => {
+      if (text.trim() === '') return
+      try { recordInstructionTrace(federatedRoot(this.config.handoffRoot), String(agent.session.id), turn, { harness, channel, text }) }
+      catch (error) { this.ctx.logger.warn('federated-harness: could not save outgoing instruction trace (%s)', (error as NodeJS.ErrnoException).code ?? 'unknown error') }
+    } }
+  }
+
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
     super(ctx, 'federatedHarness')
     this.catalog = config.catalog
@@ -496,7 +520,7 @@ export class FederatedHarnessRuntime extends Service {
       commandCtx.commands.register({
         name: 'harness',
         description: 'Show or select the Harness and mode',
-        input: { hint: '[dsh|codex|claude|zcode|copilot|opencode] [default|plan] [model|@native] [effort|@native]' },
+        input: { hint: `[${HARNESS_IDS.join('|')}] [default|plan] [model|@native] [effort|@native]` },
         handler: async ({ agent, rawInput }) => {
           const parsed = parseSelection(rawInput)
           if (parsed.kind === 'error') return { kind: 'error', text: parsed.message }
@@ -604,6 +628,10 @@ export class FederatedHarnessRuntime extends Service {
     }
     const current = await this.state.read(agent.session)
     const sameHarness = current.selected.harness === harness
+    const availability = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    if (!harnessAvailable(availability, harness) && (!sameHarness || model !== undefined || resetModel)) {
+      throw new Error(`federated-harness: ${harness} is disabled in Harness settings`)
+    }
     const selectedModel = harness === 'dsh'
       ? undefined
       : resetModel
@@ -611,6 +639,9 @@ export class FederatedHarnessRuntime extends Service {
         : model ?? (sameHarness
           ? current.selected.model
           : defaultExternalModel(harness, this.providers))
+    if (selectedModel !== undefined && (!sameHarness || model !== undefined) && !modelAvailable(availability, harness, selectedModel)) {
+      throw new Error(`federated-harness: ${harness} model ${selectedModel} is disabled in Harness settings`)
+    }
     // Effort resolution: an explicit token wins; staying on the same harness
     // carries the session's prior effort; otherwise the per-model memory from
     // the last turn that actually ran with this model fills the gap; the
@@ -624,6 +655,15 @@ export class FederatedHarnessRuntime extends Service {
         ? undefined
         : effort ?? (sameHarness ? current.selected.effort : undefined) ?? rememberedEffort
     const selectedEffort = this.supportedEffort(harness, selectedModel, requestedEffort)
+    if (harness !== 'dsh' && selectedModel !== undefined && (!sameHarness || model !== undefined)) {
+      const rows = this.catalog?.peek(harness)?.models ?? []
+      const base = rows.find(row => row.id === selectedModel || row.reasoningModelAliases?.some(alias => alias.id === selectedModel))
+      const level = base?.reasoningModelAliases?.find(alias => alias.effort === selectedEffort)
+      if (base !== undefined && (!modelAvailable(availability, harness, base.id)
+        || level !== undefined && !modelAvailable(availability, harness, level.id))) {
+        throw new Error(`federated-harness: ${harness} model ${selectedModel} or its selected effort is disabled in Harness settings`)
+      }
+    }
     const selected = current.selected.harness === harness
       && current.selected.mode === selectedMode
       && current.selected.model === selectedModel
@@ -982,11 +1022,7 @@ export class FederatedHarnessRuntime extends Service {
       const lastAssistant = payload.agent.session.deriveMessages().findLast(message => message.role === 'assistant')
       if (lastAssistant?.role === 'assistant') {
         const source = lastAssistant.source.provider
-        const previous = source === 'federated/codex' ? 'codex'
-          : source === 'federated/claude' ? 'claude'
-          : source === 'federated/zcode' ? 'zcode'
-          : source === 'federated/copilot' ? 'copilot'
-          : source === 'federated/opencode' ? 'opencode' : undefined
+        const previous = EXTERNAL_HARNESS_IDS.find(id => source === `federated/${id}`)
         if (previous !== undefined) state = { ...state, lastRunHarness: previous }
       }
     }
@@ -1349,11 +1385,12 @@ export class FederatedHarnessRuntime extends Service {
       const planExitNote = state.selected.mode === 'plan' && harness === 'codex'
         ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dsh_tool_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
         : ''
-      const prompt = handoff === undefined
-        ? userMessageText(modelMessages) + imageNote + planExitNote
-        : handoff.prompt + imageNote + planExitNote
-      // ZCode has no system-prompt seam: on a handoff that creates its session,
-      // the unified rules and the brief ride the native imported history.
+      const handoffInstructions = handoff === undefined ? ''
+        : handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true)
+      const turnInstructions = imageNote + planExitNote
+      const prompt = (handoff?.prompt ?? userMessageText(modelMessages)) + turnInstructions
+      // Only the instruction portions of the payload belong in diagnostics.
+      const promptInstructions = [handoffInstructions, turnInstructions].filter(Boolean)
       const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
         ? {
           title: `DSH handoff to ZCode (${handoff.envelope.handoff.mode})`,
@@ -1370,6 +1407,8 @@ export class FederatedHarnessRuntime extends Service {
         : undefined
       const result = await provider.runTurn({
         agent: payload.agent,
+        ...this.outgoingTrace(payload.agent, payload.turn, harness, turnSettings.debugOutgoingInstructions),
+        ...(promptInstructions.length === 0 ? {} : { promptInstructions }),
         dshSessionId: payload.agent.session.id,
         ...(continuation === undefined ? {} : { continuation }),
         cwd,
@@ -1388,7 +1427,7 @@ export class FederatedHarnessRuntime extends Service {
         images,
         currentMessages: modelMessages,
         ...(handoff === undefined ? {} : { handoffPath: join(handoffDirectory, ENVELOPE_FILE), structuredHandoff: {
-          context: handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true) + imageNote + planExitNote,
+          context: handoffInstructions + turnInstructions,
           userText: userMessageText(modelMessages),
           recordAttempt: nativeSessionId => beginHandoffDelivery({
             directory: handoffDirectory, harness, turn: payload.turn, sequence: Number(payload.agent.session.header.isSeeded ? payload.agent.session.inheritedEventCount : 0),
@@ -1644,7 +1683,10 @@ export class FederatedHarnessRuntime extends Service {
       }
       recordRequest(request)
       const permission = this.permission(agent.session)
+      const memberTurn = settings.debugOutgoingInstructions === true
+        ? this.ctx.get('sessionProjections')?.stateOf(agent.session, 'turnBoundary')?.lastTurn : undefined
       const result = await provider.runTurn({
+        ...(memberTurn === undefined ? {} : this.outgoingTrace(agent, memberTurn, harness, true)),
         agent, dshSessionId: agent.id, cwd, mode: 'default',
         permission, ...nativeSelection,
         allowSubagents: false,
@@ -2312,6 +2354,9 @@ export class FederatedHarnessRuntime extends Service {
         mode: 'default',
         permission: this.permission(input.agent.session),
         unifiedPrompt: unifiedHandoffPrompt(true),
+        promptInstructions: [summarizePrompt],
+        ...this.outgoingTrace(input.agent, input.turn, input.source.harness,
+          readRemoteBridgeSettings(this.config.remoteSettingsPath).debugOutgoingInstructions),
         prompt: summarizePrompt,
         images: [],
         currentMessages: [],

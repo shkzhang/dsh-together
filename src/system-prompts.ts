@@ -32,6 +32,8 @@ export interface PromptAppend {
 
 /** Persisted prompt additions shared by the Host and settings UI. */
 export interface SystemPromptSettings {
+  /** Record outgoing external-Harness instructions in the local session. Off by default. */
+  readonly debugOutgoingInstructions?: boolean
   readonly systemPromptAppend?: PromptAppend
   readonly harnessSystemPrompts?: Readonly<Partial<Record<HarnessId, PromptAppend>>>
 }

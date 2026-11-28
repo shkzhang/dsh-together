@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { HarnessCatalog, claudeModelsFromSupported, codexModelsFromList } from '../src/catalog.ts'
 import type { HarnessModelInfo } from '../src/contracts.ts'
 
@@ -86,7 +89,7 @@ describe('HarnessCatalog', () => {
   const profileRows: readonly HarnessModelInfo[] = [{ id: 'profile-model', name: 'Profile model' }]
 
   it('probes once, serves the cache, and forces a new probe on refresh', async () => {
-    const catalog = new HarnessCatalog(60_000)
+    const catalog = new HarnessCatalog()
     let probes = 0
     const probe = async (): Promise<readonly HarnessModelInfo[]> => {
       probes += 1
@@ -104,7 +107,7 @@ describe('HarnessCatalog', () => {
   })
 
   it('collapses concurrent probes for one Harness', async () => {
-    const catalog = new HarnessCatalog(60_000)
+    const catalog = new HarnessCatalog()
     let probes = 0
     const probe = async (): Promise<readonly HarnessModelInfo[]> => {
       probes += 1
@@ -120,8 +123,68 @@ describe('HarnessCatalog', () => {
     expect(probes).toBe(1)
   })
 
+  it('serves a disk snapshot before probing and refreshes it once per Harness after restart', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-model-catalog-'))
+    const old = codexModelsFromList(codexPayload)
+    const fresh = [{ id: 'refreshed', name: 'Refreshed' }]
+    const manual = [{ id: 'manual', name: 'Manual' }]
+    try {
+      await new HarnessCatalog(root).models('codex', async () => old, profileRows)
+      const host = new HarnessCatalog(root)
+      let finish!: (rows: readonly HarnessModelInfo[]) => void
+      const pending = new Promise<readonly HarnessModelInfo[]>(resolve => { finish = resolve })
+      const probe = vi.fn(() => pending)
+      const read = () => host.models('codex', probe, profileRows)
+      const auto = () => host.models('codex', probe, profileRows, { refresh: 'if-stale' })
+      expect(await read()).toMatchObject({ models: old, needsRefresh: true })
+      expect(probe).not.toHaveBeenCalled()
+      const first = auto()
+      const second = auto()
+      expect(await read()).toMatchObject({ models: old, needsRefresh: true })
+      expect(probe).toHaveBeenCalledOnce()
+      finish(fresh)
+      expect(await first).toMatchObject({ models: fresh })
+      expect(await second).toBe(await first)
+      expect(await auto()).not.toHaveProperty('needsRefresh')
+      expect(probe).toHaveBeenCalledOnce()
+      const reopened = new HarnessCatalog(root)
+      expect(await reopened.models('codex', probe, profileRows)).toMatchObject({ models: fresh, needsRefresh: true })
+      expect(await reopened.models('codex', async () => manual, profileRows, { refresh: true })).toMatchObject({ models: manual })
+      expect(await new HarnessCatalog(root).models('codex', probe, profileRows)).toMatchObject({ models: manual, needsRefresh: true })
+      expect(probe).toHaveBeenCalledOnce()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves native disk rows on probe failure and never persists profile fallback rows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-model-catalog-'))
+    const native = [{ id: 'stored', name: 'Stored' }]
+    const fail = vi.fn(async () => { throw new Error('offline') })
+    try {
+      await new HarnessCatalog(root).models('codex', async () => native, profileRows)
+      const host = new HarnessCatalog(root)
+      const file = join(root, 'codex.json')
+      const saved = await readFile(file, 'utf8')
+      const refresh = (mode: 'if-stale' | true) => host.models('codex', fail, profileRows, { refresh: mode })
+      const auto = refresh('if-stale')
+      const manual = expect(refresh(true)).rejects.toThrow('offline')
+      expect(await auto).toMatchObject({ models: native, source: 'native' })
+      await manual
+      expect(await refresh('if-stale')).not.toHaveProperty('needsRefresh')
+      expect(fail).toHaveBeenCalledOnce()
+      expect(await readFile(file, 'utf8')).toBe(saved)
+      expect(await host.models('cursor', fail, profileRows)).toMatchObject({ source: 'profile', models: profileRows })
+      await expect(readFile(join(root, 'cursor.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(join(root, 'cursor.json'), '{"version":1,"models":[null]}')
+      expect(await new HarnessCatalog(root).models('cursor', async () => native, profileRows)).toMatchObject({ models: native, source: 'native' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to profile rows on a failed probe and reports it when refreshing', async () => {
-    const catalog = new HarnessCatalog(60_000)
+    const catalog = new HarnessCatalog()
     const failing = async (): Promise<readonly HarnessModelInfo[]> => {
       throw new Error('sdk unavailable')
     }

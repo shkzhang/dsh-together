@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import { AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
+import { AUTO_APPROVE_ATTEMPTS, AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
 import { ApprovalToolPicker } from './ApprovalToolPicker.tsx'
 import { GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
@@ -18,6 +18,7 @@ import css from './SettingsRows.module.css'
 /** Settings document the reviewer stores, as the form edits it. */
 interface AutoApproveSettings {
   readonly enabled: boolean
+  readonly trigger: 'native-request' | 'proactive'
   readonly network: boolean
   readonly defaultSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
   readonly provider: string
@@ -27,6 +28,7 @@ interface AutoApproveSettings {
   readonly allowList: readonly string[]
   readonly denyList: readonly string[]
   readonly timeoutMs: number
+  readonly maxAttempts: number
   readonly onError: 'allow' | 'deny' | 'ask'
   readonly maxTokens: number
 }
@@ -34,6 +36,7 @@ interface AutoApproveSettings {
 /** Form state: the same document with its lists as line-separated text. */
 interface Draft {
   enabled: boolean
+  trigger: AutoApproveSettings['trigger']
   network: boolean
   defaultSandbox: string
   provider: string
@@ -43,6 +46,7 @@ interface Draft {
   allowList: string
   denyList: string
   timeoutMs: string
+  maxAttempts: number
   onError: 'allow' | 'deny' | 'ask'
   maxTokens: string
 }
@@ -57,6 +61,7 @@ interface ProviderOption {
 function draftOf(settings: AutoApproveSettings): Draft {
   return {
     enabled: settings.enabled,
+    trigger: settings.trigger,
     network: settings.network,
     defaultSandbox: settings.defaultSandbox ?? '',
     provider: settings.provider,
@@ -66,6 +71,7 @@ function draftOf(settings: AutoApproveSettings): Draft {
     allowList: settings.allowList.join('\n'),
     denyList: settings.denyList.join('\n'),
     timeoutMs: String(settings.timeoutMs),
+    maxAttempts: settings.maxAttempts ?? AUTO_APPROVE_ATTEMPTS.default,
     maxTokens: String(settings.maxTokens),
     onError: settings.onError,
   }
@@ -82,6 +88,7 @@ function bodyOf(draft: Draft): AutoApproveSettings | undefined {
   if (!Number.isFinite(timeoutMs) || !Number.isFinite(maxTokens)) return undefined
   return {
     enabled: draft.enabled,
+    trigger: draft.trigger,
     network: draft.network,
     ...(draft.defaultSandbox === ''
       ? {}
@@ -93,6 +100,7 @@ function bodyOf(draft: Draft): AutoApproveSettings | undefined {
     allowList: draft.allowList.split('\n').map(line => line.trim()).filter(line => line !== ''),
     denyList: draft.denyList.split('\n').map(line => line.trim()).filter(line => line !== ''),
     timeoutMs,
+    maxAttempts: draft.maxAttempts,
     maxTokens,
     onError: draft.onError,
   }
@@ -220,28 +228,38 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
       <div className={css.group}>{t('perm.auto.title')}</div>
       <div className={css.row}>
         <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.enabled')}</span>
-        </div>
-        <Switch checked={draft.enabled} onChange={next => { update('enabled', next) }} label={t('autoApprove.enabled')} />
-      </div>
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('autoApprove.model')}</span>
+          <label className={css.rowTitle} htmlFor="federated-approval-trigger">{t('autoApprove.trigger')}</label>
         </div>
         <div className={css.rowControl}>
-          <select className={`${css.plate} ${css.select}`} value={draft.provider}
+          <select id="federated-approval-trigger" className={`${css.plate} ${css.select}`} value={draft.trigger}
+            onChange={event => { update('trigger', event.target.value === 'proactive' ? 'proactive' : 'native-request') }}>
+            <option value="native-request">{t('autoApprove.trigger.native')}</option>
+            <option value="proactive">{t('autoApprove.trigger.proactive')}</option>
+          </select>
+        </div>
+      </div>
+      <div className={`${css.row} ${css.reviewerRow}`}>
+        <span className={`${css.rowTitle} ${css.reviewerTitle}`}>{t('autoApprove.model')}</span>
+        <div className={css.reviewerControls}>
+          <select className={`${css.plate} ${css.select}`} value={draft.enabled ? `provider:${draft.provider}` : 'manual'}
             aria-label={t('autoApprove.provider')}
             onChange={event => {
-              const provider = event.target.value
-              commit({ ...draft, provider, model: providers.find(item => item.id === provider)?.models[0]?.id ?? '' })
+              const value = event.target.value
+              if (value === 'manual') { update('enabled', false); return }
+              const provider = value.slice('provider:'.length)
+              const model = provider === draft.provider ? draft.model : providers.find(item => item.id === provider)?.models[0]?.id ?? ''
+              commit({ ...draft, enabled: true, provider, model })
             }}>
+            <option value="manual">{t('autoApprove.manual')}</option>
+            {draft.provider === '' ? <option value="provider:">{t('autoApprove.unconfigured')}</option> : null}
             {optionRows(providers, draft.provider).map(option => (
-              <option key={option.id} value={option.id}>{option.label}</option>
+              <option key={option.id} value={`provider:${option.id}`}>{option.label}</option>
             ))}
           </select>
-          <select className={`${css.plate} ${css.select}`} value={draft.model}
+          <select className={`${css.plate} ${css.select}`} value={draft.model} disabled={!draft.enabled}
             aria-label={t('autoApprove.model')}
             onChange={event => { update('model', event.target.value) }}>
+            {draft.model === '' ? <option value="">{t('autoApprove.unconfigured')}</option> : null}
             {optionRows(models, draft.model).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
@@ -262,6 +280,19 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
             <option value="ask">{t('autoApprove.onErrorAsk')}</option>
             <option value="deny">{t('autoApprove.onErrorDeny')}</option>
             <option value="allow">{t('autoApprove.onErrorAllow')}</option>
+          </select>
+        </div>
+      </div>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <label className={css.rowTitle} htmlFor="federated-review-attempts">{t('autoApprove.maxAttempts')}</label>
+        </div>
+        <div className={css.rowControl}>
+          <select id="federated-review-attempts" className={`${css.plate} ${css.select}`} value={draft.maxAttempts}
+            onChange={event => { update('maxAttempts', Number(event.target.value)) }}>
+            {Array.from({ length: AUTO_APPROVE_ATTEMPTS.max }, (_, index) => index + 1).map(attempts => (
+              <option key={attempts} value={attempts}>{attempts}</option>
+            ))}
           </select>
         </div>
       </div>

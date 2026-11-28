@@ -125,3 +125,36 @@
     animation: none;
   }
 }
+
+.page .tabStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-inline-size: 0;
+  padding: 3px;
+  border-radius: 9px;
+}
+
+/* The host's moving indicator assumes one grid row. Each button owns its
+ * selected background here because the settings tabs can wrap. */
+.tabStrip > [aria-hidden='true'] { display: none; }
+
+.page .tabStrip > [role='tab'] {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.page .tabStrip > [aria-selected='true'] {
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+}
+
+.tabLabel { display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+.tabIcon { display: inline-flex; width: 12px; height: 12px; flex: none; }
+.tabIcon svg { display: block; width: 100%; height: 100%; }

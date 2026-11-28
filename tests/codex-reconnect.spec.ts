@@ -26,6 +26,7 @@ afterEach(async () => {
 interface WrittenRequest {
   readonly id?: number
   readonly method?: string
+  readonly params?: unknown
 }
 
 /** Assemble the handle around streams this fake owns; the provider reads only these members. */
@@ -47,7 +48,7 @@ function handle(stdout: Readable, stderr: Readable, stdin: Writable): Subprocess
  * every later `thread/turns/list` with a JSON-RPC error — the app-server is
  * alive but its stream is gone, which is what triggers a reconnect.
  */
-function stallingChild(): SubprocessHandle {
+function stallingChild(initializations: unknown[] = []): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
   const stdin = new Writable({
@@ -59,6 +60,7 @@ function stallingChild(): SubprocessHandle {
       }
       const message = JSON.parse(line) as WrittenRequest
       if (message.method === 'initialize') {
+        initializations.push(message.params)
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { userAgent: 'fake' } })}\n`)
       } else if (message.method === 'thread/resume') {
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { thread: { id: 'thread-1', model: 'gpt-test' } } })}\n`)
@@ -77,7 +79,7 @@ function stallingChild(): SubprocessHandle {
  * The reconnected app-server: the same thread, whose record now holds the turn
  * the lost stream never delivered, settled.
  */
-function recoveredChild(): SubprocessHandle {
+function recoveredChild(initializations: unknown[] = []): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
   const stdin = new Writable({
@@ -89,6 +91,7 @@ function recoveredChild(): SubprocessHandle {
       }
       const message = JSON.parse(line) as WrittenRequest
       if (message.method === 'initialize') {
+        initializations.push(message.params)
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { userAgent: 'fake' } })}\n`)
       } else if (message.method === 'thread/resume') {
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { thread: { id: 'thread-1', model: 'gpt-test' } } })}\n`)
@@ -144,7 +147,15 @@ function turnRequest(overrides: Partial<HarnessTurnRequest> = {}): HarnessTurnRe
 describe('Codex reconnect keeps the remote MCP server', () => {
   it('respawns the app-server with the -c MCP overrides after the stream is lost', async () => {
     const specs: SubprocessSpawnSpec[] = []
-    const provider = new CodexManagedProvider(host([stallingChild(), recoveredChild()], specs), {
+    const initializations: unknown[] = []
+    const stdout = 'codex-cli 0.123.4\n'
+    const versionProbe: SubprocessHandle = {
+      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+      collected: { stdout: { readFrom: () => ({ text: stdout, nextOffset: stdout.length, lossy: false }) } },
+      done: Promise.resolve({ exitCode: 0, signal: null }),
+      terminate: () => {}, waitForExit: async () => true,
+    }
+    const provider = new CodexManagedProvider(host([versionProbe, stallingChild(initializations), recoveredChild(initializations)], specs), {
       home: codexTestHome,
       launchMode: 'system',
       binaryPath: process.execPath,
@@ -159,16 +170,17 @@ describe('Codex reconnect keeps the remote MCP server', () => {
     } as CodexProviderConfig)
     const result = await provider.runTurn(turnRequest())
     expect(result.status).toBe('completed')
-    expect(specs).toHaveLength(2)
     expect(specs.map(spec => spec.argv.slice(0, 2))).toEqual([
-      [process.execPath, 'app-server'], [process.execPath, 'app-server'],
+      [process.execPath, '--version'], [process.execPath, 'app-server'], [process.execPath, 'app-server'],
     ])
-    // The first spawn carries the 方案2 overrides...
-    expect(specs[0]?.argv).toContain('-c')
-    expect(specs[0]?.argv.join(' ')).toContain('mcp_servers.dsh_remote_ssh.command=')
-    // ...and the reconnect must carry them too: the resumed thread keeps its
-    // remote tools only when the fresh app-server registers the server again.
-    expect(specs[1]?.argv.join(' ')).toContain('mcp_servers.dsh_remote_ssh.command=')
+    expect(initializations).toEqual([0, 1].map(() => ({
+      clientInfo: { name: 'codex-tui', version: '0.123.4' },
+      capabilities: { experimentalApi: true, requestAttestation: false },
+    })))
+    for (const spec of specs.slice(1)) {
+      expect(spec.argv).toContain('-c')
+      expect(spec.argv.join(' ')).toContain('mcp_servers.dsh_remote_ssh.command=')
+    }
   })
 
   it('keeps both spawns plain when the turn is not in a remote workspace', async () => {

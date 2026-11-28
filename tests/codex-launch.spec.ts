@@ -15,6 +15,12 @@ describe('Codex launch resolution', () => {
     expect(canExecute.mock.calls).toHaveLength(1)
   })
 
+  it('preserves an explicit deployment environment without adding identity variables', async () => {
+    const env = { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'profile-integration', SAMPLE: 'value' }
+    const launch = await resolveCodexLaunch({ ...system, env }, host, async () => true)
+    expect(launch.env).toEqual(env)
+  })
+
   it('checks only absolute entries of the configured Host PATH; does not fall back to the bundling', async () => {
     const canExecute = vi.fn(async (path: string) => path === '/second/codex')
     const settings = { ...system, env: { PATH: ':/first:relative:/second' } }

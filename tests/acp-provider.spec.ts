@@ -1,12 +1,14 @@
 /** Replay ACP requests and replies without an installed or signed-in product. */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessEvent, HarnessTurnRequest } from '../src/contracts.ts'
-import { AcpManagedProvider, COPILOT_ACP, OPENCODE_ACP } from '../src/providers/acp.ts'
+import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP } from '../src/providers/acp.ts'
 
 import { beginHandoffDelivery } from '../src/handoff-delivery.ts'
 
@@ -20,7 +22,7 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 type Frame = { readonly id?: number | string; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: unknown }
-function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, product = COPILOT_ACP) {
+function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, product = COPILOT_ACP, env: Record<string, string> = {}) {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const sent: Frame[] = []
@@ -40,9 +42,9 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
       queueMicrotask(() => reply(frame, send))
     }
   })
-  const spawn = vi.fn(() => child)
+  const spawn = vi.fn((_spec: { cwd: string; argv: readonly string[]; env: Record<string, string> }) => child)
   const context = { subprocess: { spawn } }
-  const provider = new AcpManagedProvider(context as never, product, { binaryPath, models: [], env: {}, startupTimeoutMs: 5000, disposeGraceMs: 50 })
+  const provider = new AcpManagedProvider(context as never, product, { binaryPath, models: [], env, startupTimeoutMs: 5000, disposeGraceMs: 50 })
   const events: HarnessEvent[] = []
   const approve = vi.fn(async () => true)
   const persistBinding = vi.fn(async () => {})
@@ -64,6 +66,265 @@ function update(send: (frame: Frame) => void, sessionUpdate: string, fields: Rec
 }
 
 describe('managed ACP provider', () => {
+  it('lists both ACP model formats before the first turn without granting permissions, sharing tools, or sending a prompt', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: 'approval', method: 'session/request_permission' })
+      if (frame.id === 'approval') send({ id: 'fs', method: 'fs/read_text_file' })
+      if (frame.id === 'fs') send({ id: f.sent.find(item => item.method === 'session/new')!.id!, result: {
+        sessionId: 'catalog-1',
+        models: { availableModels: [{ modelId: 'legacy', name: 'Legacy' }, { modelId: 'shared', name: 'Old name' }] },
+        configOptions: [
+          { category: 'model', options: [{ value: 'shared', name: 'Shared' }, { value: ' ', name: 'Invalid' }] },
+          { category: 'model', options: [{ group: 'vendor', options: [{ value: 'grouped', description: 'Grouped choice' }] }] },
+          { category: 'mode', options: [{ value: 'code' }] },
+        ],
+      } })
+    })
+    const [models, repeated] = await Promise.all([f.provider.listModels(), f.provider.listModels()])
+    expect(repeated).toBe(models)
+    expect(models).toEqual([
+      { id: 'legacy', name: 'Legacy' }, { id: 'shared', name: 'Shared' },
+      { id: 'grouped', name: 'grouped', description: 'Grouped choice' },
+    ])
+    expect(f.spawn).toHaveBeenCalledTimes(1)
+    const cwd = f.spawn.mock.calls[0]?.[0]?.cwd
+    expect(cwd).toEqual(expect.stringContaining('dsh-acp-models-'))
+    expect(f.sent.filter(frame => frame.method !== undefined).map(frame => frame.method)).toEqual(['initialize', 'session/new'])
+    expect(f.sent.find(frame => frame.method === 'initialize')?.params).toMatchObject({ clientCapabilities: {} })
+    expect(f.sent.find(frame => frame.method === 'session/new')?.params).toEqual({ cwd, mcpServers: [] })
+    expect(f.sent.find(frame => frame.id === 'approval')?.result).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(f.sent.find(frame => frame.id === 'fs')?.error).toBeDefined()
+    expect(f.persistBinding).not.toHaveBeenCalled()
+    expect(f.child.terminate).toHaveBeenCalledOnce()
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
+    await expect(readdir(cwd!)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('lists only the Grok CLI thought levels and default declared for its current model', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'catalog-1', configOptions: [
+          { id: 'model', category: 'model', type: 'select', currentValue: 'fixture-grok', options: [
+            { value: 'fixture-grok', name: 'Grok' }, { value: 'other', name: 'Other' },
+          ] },
+          { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [
+            { value: 'high', name: 'High' }, { value: 'low', name: 'Low' },
+          ] },
+        ],
+      } })
+    }, GROK_ACP)
+    expect(await f.provider.listModels()).toEqual([
+      { id: 'fixture-grok', name: 'Grok', defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+      { id: 'other', name: 'Other' },
+    ])
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
+  })
+
+  it('collapses Antigravity legacy IDs that match slider levels and keeps unrelated model rows', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'catalog-1', models: { currentModelId: 'fixture-a-high', availableModels: [
+          { modelId: 'fixture-a-high' }, { modelId: 'fixture-b-high' }, { modelId: 'fixture-b-low' }, { modelId: 'other-high' },
+        ] }, configOptions: [
+          { id: 'model', category: 'model', type: 'select', currentValue: 'fixture-a', options: [
+            { value: 'fixture-a' }, { value: 'fixture-b' },
+          ] },
+          { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [
+            { value: 'high' }, { value: 'xhigh' },
+          ] },
+        ],
+      } })
+    }, ANTIGRAVITY_ACP)
+    expect(await f.provider.listModels()).toEqual([
+      { id: 'other-high', name: 'other-high' },
+      { id: 'fixture-a', name: 'fixture-a', reasoningModelAliases: [{ id: 'fixture-a-high', effort: 'high' }], defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'high', name: 'high' }, { id: 'xhigh', name: 'xhigh' }] },
+      { id: 'fixture-b', name: 'fixture-b', reasoningModelAliases: [{ id: 'fixture-b-low', effort: 'low' }, { id: 'fixture-b-high', effort: 'high' }], reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }] },
+    ])
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
+  })
+
+  it('reads Cursor per-model reasoning without starting a session or changing its model', async () => {
+    const thought = { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [
+      { value: 'high' }, { value: 'low' },
+    ] }
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'cursor/list_available_models') send({ id: frame.id!, result: { models: [
+        { value: 'fixture', name: 'Fixture', configOptions: [thought] }, { value: 'plain', name: 'Plain', configOptions: [] },
+      ] } })
+    }, CURSOR_ACP)
+    expect(await f.provider.listModels()).toEqual([
+      { id: 'fixture', name: 'Fixture', defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }] },
+      { id: 'plain', name: 'Plain' },
+    ])
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'cursor/list_available_models'])
+    expect(f.sent[0]?.params).toMatchObject({ clientCapabilities: { _meta: { parameterizedModelPicker: true } } })
+  })
+
+  it('writes the current Cursor model effort using its advertised config ID', async () => {
+    const model = { id: 'model', category: 'model', currentValue: 'auto', options: [{ value: 'auto' }, { value: 'fixture' }] }
+    const thought = { id: 'native-reasoning-id', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] }
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: { sessionId: 'native-1', configOptions: [model] } })
+      if (frame.method === 'session/set_config_option') send({ id: frame.id!, result: { configOptions: [{ ...model, currentValue: 'fixture' }, thought] } })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, CURSOR_ACP)
+    await f.provider.runTurn({ ...f.request, model: 'fixture', effort: 'low' })
+    expect(f.sent.filter(frame => frame.method === 'session/set_config_option').map(frame => frame.params)).toEqual([
+      { sessionId: 'native-1', configId: 'model', value: 'fixture' },
+      { sessionId: 'native-1', configId: 'native-reasoning-id', value: 'low' },
+    ])
+  })
+
+  it('preserves the Cursor model parameters and exposes an informational effort, not a selectable level', async () => {
+    const id = 'fixture[context=256k,reasoning_effort=high,fast=true]'
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'cursor/list_available_models') send({ id: frame.id!, error: { code: -32601, message: 'Unsupported method' } })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'catalog-1', configOptions: [{ id: 'm', category: 'model', type: 'select',
+          currentValue: 'default[]', options: [{ value: 'default[]', name: 'Auto' }, { value: id, name: 'Fixture' }] }],
+      } })
+    }, CURSOR_ACP)
+    expect(await f.provider.listModels()).toEqual([
+      { id: 'default[]', name: 'Auto' }, { id, name: 'Fixture', defaultReasoningEffort: 'high' },
+    ])
+  })
+
+  it.each([{ model: 'fixture-b', effort: 'low' }, { model: 'fixture-b-low' }])('applies $model and its requested level before sending a prompt', async selection => {
+    const modelOption = { id: 'm', category: 'model', type: 'select', currentValue: 'fixture-a', options: [
+      { value: 'fixture-a' }, { value: 'fixture-b' },
+    ] }
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'native-1', models: { availableModels: [{ modelId: 'fixture-b-low' }] }, configOptions: [modelOption],
+      } })
+      if (frame.method === 'session/set_config_option') send({ id: frame.id!, result: { configOptions: [
+        { ...modelOption, currentValue: 'fixture-b' }, { id: 'b-thought', category: 'thought_level', type: 'select',
+          currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
+      ] } })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    expect(await f.provider.runTurn({ ...f.request, ...selection })).toMatchObject({ status: 'completed' })
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt'])
+    expect(f.sent.slice(2, 4).map(frame => frame.params)).toEqual([
+      { sessionId: 'native-1', configId: 'm', value: 'fixture-b' },
+      { sessionId: 'native-1', configId: 'b-thought', value: 'low' },
+    ])
+  })
+
+  it('does not send a prompt if switching models removes the advertised thought level', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: { ...newSession, configOptions: [
+        ...newSession.configOptions, { id: 'old-thought', category: 'thought_level', type: 'select', options: [{ value: 'high' }] },
+      ] } })
+      if (frame.method === 'session/set_config_option') send({ id: frame.id!, result: { configOptions: newSession.configOptions } })
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn({ ...f.request, model: 'different', effort: 'high' })).rejects.toThrow('did not advertise reasoning effort high')
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_config_option'])
+  })
+
+  it('reuses a cold ACP catalog until refresh queries the CLI again', async () => {
+    const agent = (modelId: string) => fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'cursor/list_available_models') send({ id: frame.id!, error: { code: -32601, message: 'Method not found' } })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'catalog-1', models: { availableModels: [{ modelId, name: modelId }] },
+      } })
+    }, CURSOR_ACP)
+    const first = agent('first')
+    const second = agent('second')
+    first.spawn.mockReturnValueOnce(first.child).mockReturnValueOnce(second.child)
+    const catalog = new HarnessCatalog()
+    const query = (refresh: boolean) => catalog.models('cursor', () => first.provider.listModels(), [], { refresh })
+
+    const initial = await query(false)
+    expect(initial).toMatchObject({ source: 'native', models: [{ id: 'first' }] })
+    expect(await query(false)).toBe(initial)
+    expect(first.spawn).toHaveBeenCalledOnce()
+    expect(await query(true)).toMatchObject({ source: 'native', models: [{ id: 'second' }] })
+    expect(first.spawn).toHaveBeenCalledTimes(2)
+  })
+
+  it('terminates a CLI that does not answer the model probe within the startup timeout', async () => {
+    const timeout = new AbortController()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal)
+    const f = fixture(frame => {
+      if (frame.method === 'initialize') timeout.abort(new DOMException('Model probe timed out', 'TimeoutError'))
+    })
+    const pending = f.provider.listModels()
+    spy.mockRestore()
+    await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(f.child.terminate).toHaveBeenCalledOnce()
+    await expect(readdir(f.spawn.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('aborts an in-flight directory probe when the adapter is disposed', async () => {
+    let markOpened!: () => void
+    const opening = new Promise<void>(resolve => { markOpened = resolve })
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') markOpened()
+    })
+    const failure = expect(f.provider.listModels()).rejects.toThrow(/disposed/u)
+    await opening
+    await f.provider.dispose()
+    await failure
+    await expect(readdir(f.spawn.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(f.provider.listModels()).rejects.toThrow(/disposed/u)
+    expect(f.spawn).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    [ANTIGRAVITY_ACP, ['acp']], [CURSOR_ACP, ['acp']], [GROK_ACP, ['--no-auto-update', 'agent', 'stdio']],
+  ] as const)('launches $0.name locally and streams a reply', async (product, argv) => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: {
+        sessionId: 'native-1', configOptions: [{ id: 'choice', category: 'model', options: [
+          { group: 'fixture', options: [{ value: 'fixture-model', name: 'Fixture model' }] },
+        ] }],
+      } })
+      if (frame.method === 'session/prompt') {
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Fixture output' } })
+        send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+      }
+    }, product)
+    expect(await f.provider.runTurn(f.request)).toMatchObject({ status: 'completed' })
+    expect(f.spawn).toHaveBeenCalledWith(expect.objectContaining({ argv: [binaryPath, ...argv] }))
+    expect(f.events).toContainEqual(expect.objectContaining({ type: 'assistant-delta', text: 'Fixture output' }))
+  })
+
+  it.each([ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP])('resolves $name from the Windows Host Path as a native executable', async product => {
+    const { resolveHostExecutable } = await import('../src/providers/codex-launch.ts')
+    const path = `C:\\Program Files\\CLIs\\${product.command}.exe`
+    const host = { platform: 'win32', env: { Path: '"C:\\Program Files\\CLIs"' } } as const
+    const canExecute = async (candidate: string) => candidate === path
+    await expect(resolveHostExecutable(product.command, undefined, {}, host, canExecute))
+      .resolves.toEqual({ source: 'path', executable: path })
+  })
+
+  it('resumes an existing thread when only the ACP resume method was advertised', async () => {
+    const f = fixture((frame, send) => {
+      const responses = {
+        initialize: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
+        'session/resume': {}, 'session/prompt': { stopReason: 'end_turn' },
+      }
+      if (frame.method !== undefined && frame.method in responses) {
+        send({ id: frame.id!, result: responses[frame.method as keyof typeof responses] })
+      }
+    }, ANTIGRAVITY_ACP)
+    expect(await f.provider.runTurn({ ...f.request, binding: { nativeSessionId: 'native-1', cursor: 2, updatedAt: '' } }))
+      .toMatchObject({ status: 'completed', binding: { nativeSessionId: 'native-1', cursor: 3 } })
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/prompt'])
+  })
+
   it('records the binding first, negotiates a model, bridges only one-time approval, and streams in order', async () => {
     const f = fixture((frame, send) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
@@ -95,11 +356,87 @@ describe('managed ACP provider', () => {
     expect(f.child.waitForExit).toHaveBeenCalled()
   })
 
-  it('rejects unsupported sandbox and auto-approval policies before spawning', async () => {
+  it.each([ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP, COPILOT_ACP, OPENCODE_ACP])(
+    'runs $name under the workspace preset and sends native requests to DSH', async product => {
+      const f = fixture((frame, send) => {
+        if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+        if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+        if (frame.method === 'session/prompt') send({ id: 'ask', method: 'session/request_permission', params: {
+          sessionId: 'native-1', toolCall: { toolCallId: 'edit', title: 'Edit', rawInput: { path: './fixture.txt' } },
+          options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+        } })
+        if (frame.id === 'ask') send({ id: f.sent.find(item => item.method === 'session/prompt')!.id!, result: { stopReason: 'end_turn' } })
+      }, product)
+      f.approve.mockResolvedValue(product !== ANTIGRAVITY_ACP)
+      await expect(f.provider.runTurn({ ...f.request, permission: {
+        sandbox: 'workspace-write', network: false, approval: 'ask', autoApprove: product === ANTIGRAVITY_ACP,
+      } })).resolves.toMatchObject({ status: 'completed' })
+      expect(f.approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        nativeCallId: 'acp:1:edit', toolName: 'Edit', arguments: { path: './fixture.txt' },
+      }))
+      expect(f.sent.find(frame => frame.id === 'ask')?.result).toEqual({ outcome: {
+        outcome: 'selected', optionId: product === ANTIGRAVITY_ACP ? 'no' : 'yes',
+      } })
+    },
+  )
+
+  it('rejects a strict read-only preset or a preset without approval before spawning', async () => {
     const f = fixture(() => {})
-    await expect(f.provider.runTurn({ ...f.request, permission: { ...f.request.permission, sandbox: 'workspace-write' } })).rejects.toThrow(/cannot enforce the DSH sandbox/u)
-    await expect(f.provider.runTurn({ ...f.request, permission: { ...f.request.permission, autoApprove: true } })).rejects.toThrow(/interactive approval/u)
+    await expect(f.provider.runTurn({ ...f.request, permission: { ...f.request.permission, sandbox: 'read-only' } })).rejects.toThrow(/cannot enforce DSH read-only/u)
+    await expect(f.provider.runTurn({ ...f.request, permission: { ...f.request.permission, approval: 'never' } })).rejects.toThrow(/preset that can answer native permission/u)
     expect(f.spawn).not.toHaveBeenCalled()
+  })
+
+  const antigravityMode = { id: 'native-mode', category: 'mode', type: 'select', currentValue: 'auto', options: [
+    { value: 'auto' }, { value: 'default' },
+  ] }
+
+  it('switches a loaded Antigravity session to Default after model selection even under DSH Auto', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/load') send({ id: frame.id!, result: { configOptions: [...newSession.configOptions, antigravityMode] } })
+      if (frame.method === 'session/set_config_option') {
+        const params = frame.params as { configId: string }
+        send({ id: frame.id!, result: { configOptions: params.configId === 'm' ? newSession.configOptions : [
+          { ...antigravityMode, currentValue: 'default' },
+        ] } })
+      }
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    await f.provider.runTurn({ ...f.request, model: 'fixture-selected',
+      binding: { nativeSessionId: 'native-1', cursor: 3, updatedAt: new Date(0).toISOString() },
+      permission: { ...f.request.permission, autoApprove: true },
+    })
+    expect(f.sent.map(frame => frame.method)).toEqual([
+      'initialize', 'session/load', 'session/set_config_option', 'session/set_config_option', 'session/prompt',
+    ])
+    expect(f.sent[3]?.params).toEqual({ sessionId: 'native-1', configId: 'native-mode', value: 'default' })
+  })
+
+  it('uses the legacy Antigravity mode endpoint when only legacy modes are advertised', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: { ...newSession,
+        modes: { currentModeId: 'auto', availableModes: [{ id: 'default' }, { id: 'auto' }] },
+      } })
+      if (frame.method === 'session/set_mode') send({ id: frame.id!, result: {} })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    await f.provider.runTurn(f.request)
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_mode', 'session/prompt'])
+    expect(f.sent[2]?.params).toEqual({ sessionId: 'native-1', modeId: 'default' })
+  })
+
+  it('does not prompt when Antigravity reports that it stayed in native Auto', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new' || frame.method === 'session/set_config_option') send({ id: frame.id!, result: {
+        ...newSession, configOptions: [antigravityMode],
+      } })
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn(f.request)).rejects.toThrow('did not enter its Default approval mode')
+    expect(f.sent.some(frame => frame.method === 'session/prompt')).toBe(false)
+    expect(f.child.terminate).toHaveBeenCalled()
   })
 
   it('loads the exact native thread, ignores replay, and cancels the prompt', async () => {
@@ -120,7 +457,7 @@ describe('managed ACP provider', () => {
     expect(f.child.terminate).toHaveBeenCalled()
   })
 
-  it('launches OpenCode over stdio and records delivery before sending four ordered prompt blocks', async () => {
+  it('launches OpenCode over stdio and records delivery before sending the handoff and user blocks separately from native rules', async () => {
     const f = fixture((frame, send) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
       if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
@@ -139,7 +476,7 @@ describe('managed ACP provider', () => {
     })
     expect(f.spawn).toHaveBeenCalledWith(expect.objectContaining({ argv: [binaryPath, 'acp'] }))
     expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1',
-      prompt: ['Rules', 'Extra', 'Previous work', 'Verbatim request'].map(text => ({ type: 'text', text })),
+      prompt: ['Previous work', 'Verbatim request'].map(text => ({ type: 'text', text })),
     })
     expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ status: 'acknowledged', stopReason: 'end_turn' })
   })
@@ -186,6 +523,164 @@ describe('managed ACP provider', () => {
     expect(second.sent.map(frame => frame.method)).toEqual(['initialize', 'session/load'])
     expect(second.persistBinding).not.toHaveBeenCalled()
     expect(await readFile(path, 'utf8')).toBe(before)
+  })
+
+  it.each(['session/new', 'session/load', 'session/resume'] as const)('appends instructions at %s without adding them to the user prompt', async method => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: { protocolVersion: 1,
+        agentCapabilities: { loadSession: method === 'session/load', sessionCapabilities: { resume: {}, systemPrompt: {} } },
+      } })
+      if (frame.method === method) send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, GROK_ACP)
+    const onInstructions = vi.fn()
+    await f.provider.runTurn({ ...f.request, onInstructions,
+      ...(method === 'session/new' ? {} : { binding: { nativeSessionId: 'native-1', cursor: 0, updatedAt: 'fixture' } }),
+      unifiedPrompt: 'Host instructions', customSystemPrompt: 'Shared instructions\n\nHarness instructions',
+    })
+    expect(onInstructions.mock.calls).toEqual([
+      ['system', 'Host instructions'], ['system', 'Shared instructions\n\nHarness instructions'],
+    ])
+    expect(f.sent.find(frame => frame.method === method)?.params).toMatchObject({ systemPrompt: { mode: 'append', content: [
+      { type: 'text', text: 'Host instructions' }, { type: 'text', text: 'Shared instructions\n\nHarness instructions' },
+    ] } })
+    expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1', prompt: [
+      { type: 'text', text: 'Verbatim request' },
+    ] })
+  })
+
+  it.each([{ capability: null, prompt: 'Shared rules' }, { capability: {}, prompt: '  ' }])('omits unnegotiated or empty system prompts', async ({ capability, prompt }) => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: { protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { systemPrompt: capability } },
+      } })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, GROK_ACP)
+    const onInstructions = vi.fn()
+    await f.provider.runTurn({ ...f.request, customSystemPrompt: prompt, onInstructions })
+    expect(onInstructions.mock.calls).toEqual(prompt.trim() === '' ? [] : [['prefix', prompt]])
+    expect(f.sent.find(frame => frame.method === 'session/new')?.params).not.toHaveProperty('systemPrompt')
+    expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1', prompt:
+      [...(prompt.trim() === '' ? [] : [prompt]), 'Verbatim request'].map(text => ({ type: 'text', text })),
+    })
+  })
+
+  it.each([COPILOT_ACP, OPENCODE_ACP, CURSOR_ACP, ANTIGRAVITY_ACP])('$name prepares a private rules snapshot for each run and removes it after exit', async product => {
+    const replies = (frame: Frame, send: (frame: Frame) => void) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: {
+        protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { systemPrompt: {} } },
+      } })
+      if (frame.method === 'session/new' || frame.method === 'session/load') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }
+    const projectRules = join(root, 'AGENTS.md')
+    await writeFile(projectRules, 'Existing project rules\n', 'utf8')
+    const ruleFiles: string[] = []
+    const binding = { nativeSessionId: 'native-1', cursor: 1, updatedAt: 'fixture' }
+    for (const [index, customSystemPrompt] of ['Shared v1\n\nSpecific v1', 'Specific v2', ''].entries()) {
+      const f = fixture(replies, product, { COPILOT_CUSTOM_INSTRUCTIONS_DIRS: '/external/user-rules' })
+      f.spawn.mockImplementation(spec => {
+        expect(spec.cwd).toBe(root)
+        if (index === 2) {
+          expect(spec.argv).toEqual([binaryPath, ...product.argv])
+          expect(spec.env).toEqual({ COPILOT_CUSTOM_INSTRUCTIONS_DIRS: '/external/user-rules' })
+          return f.child
+        }
+        const file = product.id === 'copilot' ? (() => {
+          expect(spec.env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS).toMatch(/^\/external\/user-rules,/u)
+          return join(spec.env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS!.split(',').at(-1)!, 'dsh-together.instructions.md')
+        })() : product.id === 'opencode'
+          ? JSON.parse(spec.env.OPENCODE_CONFIG_CONTENT!).instructions[0] as string
+          : product.id === 'antigravity' ? join(spec.argv.at(-1)!, 'AGENTS.md')
+            : join(spec.argv[2]!, 'rules', 'dsh-together.mdc')
+        const rule = readFileSync(file, 'utf8')
+        expect(rule).toContain(`${customSystemPrompt}\n`)
+        expect(rule).not.toContain('Verbatim request')
+        if (index === 1) expect(rule).not.toContain('Shared v1')
+        if (product.id === 'antigravity') {
+          expect(spec.argv).toEqual([binaryPath, ...product.argv, '--add-dir', spec.argv.at(-1)])
+        }
+        if (product.id === 'cursor') {
+          expect(spec.argv).toEqual([binaryPath, '--plugin-dir', spec.argv[2], ...product.argv])
+          expect(rule).toContain('alwaysApply: true')
+          expect(JSON.parse(readFileSync(join(spec.argv[2]!, '.cursor-plugin', 'plugin.json'), 'utf8'))).toHaveProperty('name')
+        }
+        ruleFiles.push(file)
+        f.child.waitForExit = async () => {
+          expect(existsSync(file)).toBe(true)
+          return true
+        }
+        return f.child
+      })
+      const onInstructions = vi.fn()
+      await f.provider.runTurn({ ...f.request, customSystemPrompt, onInstructions, ...(index > 0 ? { binding } : {}) })
+      if (customSystemPrompt === '') expect(onInstructions).not.toHaveBeenCalled()
+      else expect(onInstructions.mock.calls).toEqual([['rules', `${customSystemPrompt}\n`]])
+      expect(f.sent.find(frame => frame.method === (index === 0 ? 'session/new' : 'session/load'))?.params).not.toHaveProperty('systemPrompt')
+      expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1', prompt: [
+        { type: 'text', text: 'Verbatim request' },
+      ] })
+      if (index < 2) expect(existsSync(ruleFiles[index]!)).toBe(false)
+    }
+    expect(new Set(ruleFiles).size).toBe(2)
+    expect(await readFile(projectRules, 'utf8')).toBe('Existing project rules\n')
+    expect((await readdir(root)).sort()).toEqual(['AGENTS.md', binaryPath.split(/[/\\]/u).at(-1)].sort())
+  })
+
+  it('removes the private rules snapshot when the subprocess cannot start', async () => {
+    const f = fixture(() => {}, CURSOR_ACP)
+    let file: string | undefined
+    f.spawn.mockImplementation(spec => {
+      file = join(spec.argv[2]!, 'rules', 'dsh-together.mdc')
+      expect(existsSync(file)).toBe(true)
+      throw new Error('fixture spawn failed')
+    })
+    await expect(f.provider.runTurn({ ...f.request, customSystemPrompt: 'Rules' })).rejects.toThrow('fixture spawn failed')
+    expect(file).toBeDefined()
+    expect(existsSync(file!)).toBe(false)
+  })
+
+  it.each([GROK_ACP, OPENCODE_ACP])('$name keeps the prompt context when no safe native rules route is available', async product => {
+    const env = { OPENCODE_CONFIG: 'user.jsonc', OPENCODE_CONFIG_CONTENT: '{ /* existing */ }' }
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, product, env)
+    const onInstructions = vi.fn()
+    await f.provider.runTurn({ ...f.request, unifiedPrompt: 'Host rules', customSystemPrompt: 'Shared\n\nSpecific', onInstructions })
+    expect(onInstructions.mock.calls).toEqual([['prefix', 'Host rules'], ['prefix', 'Shared\n\nSpecific']])
+    expect(f.spawn.mock.calls[0]?.[0]).toMatchObject({ argv: [binaryPath, ...product.argv], env })
+    expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1', prompt:
+      ['Host rules', 'Shared\n\nSpecific', 'Verbatim request'].map(text => ({ type: 'text', text })),
+    })
+  })
+
+  it('shows OpenCode questions in the active DSH turn and returns native values, not labels', async () => {
+    const params = { mode: 'form', sessionId: 'native-1', message: 'Web Search', requestedSchema: { type: 'object', required: ['choice'], properties: {
+      choice: { type: 'string', description: 'Allow OpenCode to search the web?', oneOf: [{ const: 'random', title: 'Use default provider' }, { const: 'disable', title: 'Disable web search' }] },
+    } } }
+    let promptId: Frame['id']
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        promptId = frame.id
+        send({ id: 'foreign', method: 'elicitation/create', params: { ...params, sessionId: 'other-session' } })
+      }
+      if (frame.id === 'foreign') send({ id: 'request-scoped', method: 'elicitation/create', params: { ...params, requestId: 123 } })
+      if (frame.id === 'request-scoped') send({ id: 'form', method: 'elicitation/create', params })
+      if (frame.id === 'form') send({ id: promptId!, result: { stopReason: 'end_turn' } })
+    }, OPENCODE_ACP)
+    const ask = vi.fn(async () => ({ selected: ['Use default provider'] }))
+    await f.provider.runTurn({ ...f.request, interaction: { ...f.request.interaction, ask } })
+    expect(f.sent[0]?.params).toMatchObject({ clientCapabilities: { elicitation: { form: {} } } })
+    expect(ask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'Allow OpenCode to search the web?', detail: 'Web Search' }))
+    expect(f.approve).not.toHaveBeenCalled()
+    expect(f.sent.find(frame => frame.id === 'foreign')?.result).toEqual({ action: 'cancel' })
+    expect(f.sent.find(frame => frame.id === 'request-scoped')?.result).toEqual({ action: 'cancel' })
+    expect(f.sent.find(frame => frame.id === 'form')?.result).toEqual({ action: 'accept', content: { choice: 'random' } })
   })
 
   it('does not silently open a new thread when resume is not advertised', async () => {

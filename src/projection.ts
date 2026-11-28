@@ -200,15 +200,9 @@ export function observedAnswerSelection(
   mode: HarnessMode,
 ): HarnessSelection | undefined {
   if (source.model === '' || source.provider.startsWith(`${TEAM_PROVIDER}:`)) return undefined
-  switch (source.provider) {
-    case 'federated/codex': return { harness: 'codex', model: source.model, mode }
-    case 'federated/claude': return { harness: 'claude', model: source.model, mode }
-    case 'federated/zcode': return { harness: 'zcode', model: source.model, mode }
-    case 'federated/copilot': return { harness: 'copilot', model: source.model, mode }
-    case 'federated/opencode': return { harness: 'opencode', model: source.model, mode }
-    // The host's per-session model directory owns DSH model and effort.
-    default: return source.provider.startsWith('federated/') ? undefined : { harness: 'dsh', mode }
-  }
+  if (!source.provider.startsWith('federated/')) return { harness: 'dsh', mode }
+  const harness = EXTERNAL_HARNESS_IDS.find(id => source.provider === `federated/${id}`)
+  return harness === undefined ? undefined : { harness, model: source.model, mode }
 }
 
 /** Create the pure projection definition used by Host registration and replay tests. */

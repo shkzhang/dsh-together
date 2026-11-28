@@ -268,7 +268,7 @@ describe('Harness runtime settings diagnostics', () => {
     const { ctx } = await mount()
     const on = { profileEnabled: true, enabledAtLoad: true }
     const off = { profileEnabled: false, enabledAtLoad: false }
-    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(60_000), {
+    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(), {
       codex: off, claude: off, zcode: off, copilot: on, opencode: on,
     })
     ctx.federatedHarness.register({
@@ -292,12 +292,15 @@ describe('Harness runtime settings diagnostics', () => {
       info: { id: 'codex', name: 'Codex', transport: 'managed-cli', capabilities: [], models: [] },
       runTurn: async request => complete(request), inspectRuntime,
     })
-    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(60_000), {
+    const remote = new FederatedHarnessCatalogService(ctx, ctx.federatedHarness, new HarnessCatalog(), {
       codex: { profileEnabled: true, enabledAtLoad: true, profileModel: 'gpt-5.6-luna' },
       claude: { profileEnabled: false, enabledAtLoad: false },
       zcode: { profileEnabled: true, enabledAtLoad: true },
       copilot: { profileEnabled: false, enabledAtLoad: false },
       opencode: { profileEnabled: false, enabledAtLoad: false },
+      antigravity: { profileEnabled: false, enabledAtLoad: false },
+      cursor: { profileEnabled: false, enabledAtLoad: false },
+      grok: { profileEnabled: false, enabledAtLoad: false },
     })
     await expect(remote.runtimeStatus('claude', true)).resolves.toEqual({ profileEnabled: false, enabledAtLoad: false, registered: false })
     await expect(remote.runtimeStatus('zcode', true)).resolves.toEqual({ profileEnabled: true, enabledAtLoad: true, registered: false })

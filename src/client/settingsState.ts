@@ -6,6 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { mergeModelAvailability } from '../selection-availability.ts'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
@@ -53,8 +54,12 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
       harnessSystemPrompts[harness] = { ...harnessSystemPrompts[harness], ...value }
     }
   }
-  return { ...pending, ...next, ...shared, ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
+  const modelAvailability = mergeModelAvailability(pending.modelAvailability, next.modelAvailability)
+  return { ...pending, ...next, ...shared, ...(modelAvailability === undefined ? {} : { modelAvailability }), ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
 }
+
+/** Browser event carrying confirmed settings to an open composer menu. */
+export const HARNESS_SETTINGS_CHANGED = 'dsh-federated-harness:settings-changed'
 
 class TeamConflict extends Error {}
 
@@ -109,6 +114,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
 
   const written = useCallback((document: SettingsPatch): void => {
     setSettings(current => ({ ...current, ...document }))
+    window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: document }))
     setError(undefined)
     setSaved(true)
     if (savedTimer.current !== undefined) window.clearTimeout(savedTimer.current)

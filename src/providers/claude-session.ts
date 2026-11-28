@@ -54,6 +54,7 @@ export interface ClaudeSessionHooks {
   /** Task metadata the CLI reported for its own background work. */
   readonly taskFrame?: (frame: ClaudeTaskFrame) => void
   /** Connection-owned consumers receive facts even when no DSH turn is attached. */
+  readonly promptSubmitted?: (request: HarnessTurnRequest, first: boolean) => void
   readonly observeEvent?: (event: HarnessEvent, nativeSessionId: string | undefined) => void
   /** Stop all connection-owned projection work at EOF or cancellation. */
   readonly closeObservers?: () => Promise<void>
@@ -209,6 +210,7 @@ export class ClaudeQuerySession {
   private async read(): Promise<void> {
     try {
       this.query = this.hooks.start(this)
+      if (this.active !== undefined) this.hooks.promptSubmitted?.(this.active.request, true)
       for await (const message of this.query) {
         if (this.stopped) break
         const failure = claudeApiFailure(message)
@@ -288,6 +290,7 @@ export class ClaudeQuerySession {
         this.awaitingResult = true
         this.running = true
         this.input.push(this.hooks.message(active.request.prompt, active.request.images, this.promptUuid))
+        this.hooks.promptSubmitted?.(active.request, false)
       } else if (active.request.continuation !== undefined && !this.awaitingResult && !this.running) {
         this.finish({ binding: this.binding() })
       }

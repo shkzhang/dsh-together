@@ -126,83 +126,85 @@ export function HandoffPanel({ t, model }: Props) {
         ))}
       </div>
       <p className={css.notice}>{t(`handoff.detail.${mode}`)}</p>
-      <div className={css.group}>{t('handoff.tools.catalogTitle')}</div>
-      <div className={css.searchRow}>
-        <input type="search" className={`${css.plate} ${css.search}`} placeholder={t('handoff.tools.search')}
-          aria-label={t('handoff.tools.search')} value={query} onChange={event => { setQuery(event.target.value) }} />
-        {failed ? (
-          <div className={css.actions} role="alert">
-            <span className={`${css.status} ${css.statusError}`}>{t('handoff.tools.catalogError')}</span>
-            <button type="button" className={css.textButton} disabled={loading}
-              onClick={() => { void loadCatalog() }}>{t('settings.retry')}</button>
+      <section className={css.catalogCard} aria-label={t('handoff.tools.catalogTitle')}>
+        <h3 className={css.catalogTitle}>{t('handoff.tools.catalogTitle')}</h3>
+        <div className={css.searchRow}>
+          <input type="search" className={`${css.plate} ${css.search}`} placeholder={t('handoff.tools.search')}
+            aria-label={t('handoff.tools.search')} value={query} onChange={event => { setQuery(event.target.value) }} />
+          {failed ? (
+            <div className={css.actions} role="alert">
+              <span className={`${css.status} ${css.statusError}`}>{t('handoff.tools.catalogError')}</span>
+              <button type="button" className={css.textButton} disabled={loading}
+                onClick={() => { void loadCatalog() }}>{t('settings.retry')}</button>
+            </div>
+          ) : null}
+          <div className={css.searchActions}>
+            <button type="button" className={css.textButton}
+              disabled={loading || disabled || visibleTools.length === 0}
+              onClick={() => { toggleTools(visibleTools, true) }}>
+              {`${t('handoff.tools.selectAll')} (${String(visibleTools.length)})`}
+            </button>
+            <button type="button" className={css.textButton}
+              disabled={loading || disabled || visibleTools.length === 0}
+              onClick={() => { toggleTools(visibleTools, false) }}>
+              {t('handoff.tools.selectNone')}
+            </button>
           </div>
-        ) : null}
-        <div className={css.searchActions}>
-          <button type="button" className={css.textButton}
-            disabled={loading || disabled || visibleTools.length === 0}
-            onClick={() => { toggleTools(visibleTools, true) }}>
-            {`${t('handoff.tools.selectAll')} (${String(visibleTools.length)})`}
-          </button>
-          <button type="button" className={css.textButton}
-            disabled={loading || disabled || visibleTools.length === 0}
-            onClick={() => { toggleTools(visibleTools, false) }}>
-            {t('handoff.tools.selectNone')}
-          </button>
         </div>
-      </div>
-      <div className={css.catalog}>
-        {loading && groups.length === 0 ? <p className={css.notice}>{t('settings.loading')}</p>
-          : groups.length === 0 ? <p className={css.notice}>{t('handoff.tools.catalogEmpty')}</p>
-            : filtered.length === 0 ? <p className={css.notice}>{t('handoff.tools.searchEmpty')}</p>
-              : filtered.map(group => {
-                const whole = groups.find(candidate => candidate.id === group.id) ?? group
-                return group.kind === 'mcp' ? (
-                  <div key={group.id} className={css.row}>
-                    <div className={css.rowText}>
-                      <span className={css.rowTitle}>{group.label}</span>
-                      <span className={css.rowDesc}>
-                        {String(whole.tools.length)} {t('handoff.tools.groupCount')}
-                      </span>
-                    </div>
-                    <Switch checked={whole.tools.every(tool => tool.shared)} disabled={disabled || loading}
-                      label={group.label ?? group.id} onChange={value => { toggleTools(whole.tools, value) }} />
-                  </div>
-                ) : (
-                  <Fragment key={group.id}>
-                    <div className={css.group}>{t('handoff.tools.coreTitle')}</div>
-                    {group.tools.map(tool => (
-                      <div key={tool.name} className={css.row}>
-                        <div className={css.rowText}>
-                          <span className={`${css.rowTitle} ${css.mono}`}>{tool.name}</span>
-                          {tool.description === ''
-                            ? null : <span className={css.rowDesc}>{tool.description}</span>}
-                        </div>
-                        <Switch checked={tool.shared} disabled={disabled || loading} label={tool.name}
-                          onChange={value => { toggleTools([tool], value) }} />
+        <div className={css.catalog}>
+          {loading && groups.length === 0 ? <p className={css.notice}>{t('settings.loading')}</p>
+            : groups.length === 0 ? <p className={css.notice}>{t('handoff.tools.catalogEmpty')}</p>
+              : filtered.length === 0 ? <p className={css.notice}>{t('handoff.tools.searchEmpty')}</p>
+                : filtered.map(group => {
+                  const whole = groups.find(candidate => candidate.id === group.id) ?? group
+                  return group.kind === 'mcp' ? (
+                    <div key={group.id} className={css.row}>
+                      <div className={css.rowText}>
+                        <span className={css.rowTitle}>{group.label}</span>
+                        <span className={css.rowDesc}>
+                          {String(whole.tools.length)} {t('handoff.tools.groupCount')}
+                        </span>
                       </div>
-                    ))}
-                  </Fragment>
-                )
-              })}
-      </div>
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>
-            <Mark svg={GLYPH_RELAY} className={css.mark} />
-            {t('handoff.tools.autoInjected')}
-          </span>
+                      <Switch checked={whole.tools.every(tool => tool.shared)} disabled={disabled || loading}
+                        label={group.label ?? group.id} onChange={value => { toggleTools(whole.tools, value) }} />
+                    </div>
+                  ) : (
+                    <Fragment key={group.id}>
+                      <div className={css.group}>{t('handoff.tools.coreTitle')}</div>
+                      {group.tools.map(tool => (
+                        <div key={tool.name} className={css.row}>
+                          <div className={css.rowText}>
+                            <span className={`${css.rowTitle} ${css.mono}`}>{tool.name}</span>
+                            {tool.description === ''
+                              ? null : <span className={css.rowDesc}>{tool.description}</span>}
+                          </div>
+                          <Switch checked={tool.shared} disabled={disabled || loading} label={tool.name}
+                            onChange={value => { toggleTools([tool], value) }} />
+                        </div>
+                      ))}
+                    </Fragment>
+                  )
+                })}
         </div>
-        <button type="button" className={css.textButton} aria-expanded={showAlways}
-          onClick={() => { setShowAlways(value => !value) }}>
-          {showAlways ? t('handoff.tools.hideAlways') : t('handoff.tools.showAlways')}
-        </button>
-      </div>
-      {showAlways ? <div className={css.chips}>
-        {[...AUTO_INJECTED, ...automaticallyShared].map(name => {
-          const spec = toolDisplay(name)
-          return <span key={name} className={css.chip} title={name}>{spec ? <><spec.Icon size={14} />{t(spec.title)}</> : name}</span>
-        })}
-      </div> : null}
+        <div className={css.row}>
+          <div className={css.rowText}>
+            <span className={css.rowTitle}>
+              <Mark svg={GLYPH_RELAY} className={css.mark} />
+              {t('handoff.tools.autoInjected')}
+            </span>
+          </div>
+          <button type="button" className={css.textButton} aria-expanded={showAlways}
+            onClick={() => { setShowAlways(value => !value) }}>
+            {showAlways ? t('handoff.tools.hideAlways') : t('handoff.tools.showAlways')}
+          </button>
+        </div>
+        {showAlways ? <div className={css.chips}>
+          {[...AUTO_INJECTED, ...automaticallyShared].map(name => {
+            const spec = toolDisplay(name)
+            return <span key={name} className={css.chip} title={name}>{spec ? <><spec.Icon size={14} />{t(spec.title)}</> : name}</span>
+          })}
+        </div> : null}
+      </section>
     </section>
   )
 }

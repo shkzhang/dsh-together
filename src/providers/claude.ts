@@ -359,10 +359,8 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
   }
 
   /**
-   * Child environment for the Claude CLI: the scrubbed parent environment plus
-   * deployment config. `CLAUDE_AGENT_SDK_CLIENT_APP` stays unset — the CLI
-   * appends it to every upstream User-Agent, and the official Agent SDK's own
-   * client fingerprint is what a forwarded Claude Code client must keep.
+   * Pass the scrubbed parent environment and deployment overrides to the SDK.
+   * The plugin does not set an SDK entrypoint or client-app marker.
    */
   private childEnv(): Record<string, string> {
     return { ...scrubbedParentEnv(), ...this.config.env }
@@ -454,7 +452,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     const settings = JSON.stringify([
       request.cwd, request.mode, request.permission, request.model ?? this.config.model,
       claudeEffort(request.effort ?? this.config.effort), request.remoteMcp, request.federatedMcp,
-      request.customSystemPrompt,
+      request.unifiedPrompt, request.customSystemPrompt,
     ])
     let owned = this.sessions.get(key)
     if (owned?.runner.busy) throw new Error('federated-harness: Claude session already has an active turn')
@@ -521,6 +519,9 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     const permissionMode: PermissionMode = claudePermissionModeFor(request.permission, request.mode)
     const disallowedTools = [...claudeDisallowedToolsFor(request.permission), ...(request.allowSubagents === false ? ['Agent', 'Task'] : [])]
     const effort = claudeEffort(request.effort ?? this.config.effort)
+    const instructions = [request.unifiedPrompt, request.customSystemPrompt]
+      .filter((part): part is string => part !== undefined && part.trim() !== '')
+      .join('\n\n')
     const options: Options = {
       cwd: request.cwd,
       persistSession: true,
@@ -612,9 +613,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       // fragment append to Claude Code's own prompt; the preset stays intact
       // so every shipped behavior keeps its instructions.
       ...(() => {
-        const append = [request.unifiedPrompt, request.customSystemPrompt]
-          .filter((part): part is string => part !== undefined && part.trim() !== '')
-          .join('\n\n')
+        const append = instructions
         return append === '' ? {} : {
           systemPrompt: { type: 'preset', preset: 'claude_code', append },
         }
@@ -645,6 +644,10 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     )
     session = new ClaudeQuerySession(request, promptUuid, input, {
       start: runner => sdk.query({ prompt: input, options: { ...options, abortController: runner.controller } }),
+      promptSubmitted: (current, first) => {
+        if (instructions !== '') current.onInstructions?.(first ? 'system' : 'retained', instructions)
+        for (const text of current.promptInstructions ?? []) current.onInstructions?.('prefix', text)
+      },
       cleanup: handle => dispose(handle, children),
       message: (text, images, uuid) => claudeUserMessage(text, images, uuid as ClaudePromptUuid),
       lastProductError: () => { refreshCliError(); return cliError },

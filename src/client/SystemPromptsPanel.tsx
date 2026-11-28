@@ -100,6 +100,15 @@ export function SystemPromptsPanel({ t, model }: Props) {
   }
   return (
     <div className={css.rows} aria-label={t('settings.tab.prompts')}>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <span className={css.rowTitle}>{t('prompts.debug.title')}</span>
+          <span className={css.rowDesc}>{t('prompts.debug.detail')}</span>
+        </div>
+        <Switch checked={model.settings.debugOutgoingInstructions === true}
+          disabled={model.loading || model.error === 'load'} label={t('prompts.debug.title')}
+          onChange={debugOutgoingInstructions => { model.save({ debugOutgoingInstructions }) }} />
+      </div>
       <div className={css.scopeTabs} role="tablist" aria-label={t('prompts.scope.label')}>
         {tabs.map((item, index) => (
           <button key={item.value} type="button" role="tab"

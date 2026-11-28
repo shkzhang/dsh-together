@@ -1,3 +1,4 @@
+import { mergeModelAvailability, parseModelAvailability } from './selection-availability.ts'
 /**
  * Host HTTP surface for the reviewer's settings panel and the review rows the
  * transcript shows. The Web client reads and writes through these routes
@@ -293,6 +294,10 @@ export function registerControlRoutes(
           return
         }
         const body = input as Partial<RemoteBridgeSettings> & { expectedTeamRevision?: string }
+        if (body.debugOutgoingInstructions !== undefined && typeof body.debugOutgoingInstructions !== 'boolean') {
+          json(response, 400, { error: 'debugOutgoingInstructions must be a boolean' })
+          return
+        }
         if (body.dshRemoteMode !== undefined && body.dshRemoteMode !== 'native' && body.dshRemoteMode !== 'mcp') {
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
@@ -311,7 +316,9 @@ export function registerControlRoutes(
           ? current.systemPromptAppend
           : { ...current.systemPromptAppend, ...addition }
         const harnessSystemPrompts = harnessPromptPatch(current.harnessSystemPrompts, body.harnessSystemPrompts)
+        const modelAvailability = mergeModelAvailability(current.modelAvailability, parseModelAvailability(body.modelAvailability))
         const saved: RemoteBridgeSettings = {
+          ...(modelAvailability === undefined ? {} : { modelAvailability }),
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
           ...(body.team === undefined && current.team === undefined ? {} : {
             team: body.team === undefined ? current.team : parseTeamSettings(body.team),
@@ -324,6 +331,9 @@ export function registerControlRoutes(
           ...(handoff === undefined ? {} : { handoff }),
           ...(sharedTools === undefined ? {} : { sharedTools }),
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
+          ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {
+            debugOutgoingInstructions: body.debugOutgoingInstructions ?? current.debugOutgoingInstructions,
+          }),
           ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
           // `lastSelection` is written by the runtime when a selection commits;
           // a panel save must not drop the recorded selection.

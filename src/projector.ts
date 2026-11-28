@@ -34,6 +34,7 @@ const SURFACE_TYPES: ReadonlySet<string> = new Set([
 ])
 
 interface ToolTrace {
+  readonly historyItem?: false
   readonly callId: ToolCallId
   readonly name: string
   readonly arguments: string
@@ -537,8 +538,8 @@ export class DshTurnProjector {
   /** Close one native call: its result is on the transcript and cannot be reopened. */
   private settleCall(nativeId: string): void {
     this.settledCalls.add(nativeId)
+    if (this.tools.get(nativeId)?.historyItem !== false) this.lastNativeItemId = nativeId
     this.tools.delete(nativeId)
-    this.lastNativeItemId = nativeId
     if (this.tools.size === 0) this.newerFacts = 0
   }
 
@@ -890,8 +891,9 @@ export class DshTurnProjector {
       name,
       arguments: argumentsText,
     })
-    this.lastNativeItemId = event.id
+    if (event.historyItem !== false) this.lastNativeItemId = event.id
     this.tools.set(event.id, {
+      ...(event.historyItem === false ? { historyItem: false } : {}),
       callId,
       name,
       arguments: argumentsText,

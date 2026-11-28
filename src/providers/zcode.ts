@@ -893,7 +893,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     // A DSH Desktop host runs inside Electron, whose execPath only executes
     // a plain Node script in Node mode.
     const configEnv = await this.providerConfigEnv()
-    const appVersion = process.env.ZCODE_APP_VERSION ?? zcodeDesktopAppVersion(this.binary)
+    const appVersion = this.config.env.ZCODE_APP_VERSION ?? zcodeDesktopAppVersion(this.binary) ?? process.env.ZCODE_APP_VERSION
     const env: Record<string, string> = {
       ...this.config.env,
       ...configEnv,
@@ -963,6 +963,12 @@ export class ZcodeManagedProvider implements HarnessProvider {
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
+    // The app-server has no session-local append field. Snapshot the compatibility
+    // text before opening the thread; never edit the user's shared AGENTS.md.
+    const promptPrefix = [request.unifiedPrompt, request.customSystemPrompt]
+      .filter((part): part is string => part !== undefined && part.trim() !== '')
+      .map(part => part.trim())
+      .join('\n\n---\n\n')
     // Remote-workspace turns register the dsh-remote-ssh MCP server (方案2) in
     // the workspace config before the session starts: ZCode sessions read it
     // at creation, so a resumed session only needs the file to already hold
@@ -1105,7 +1111,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
       settle: settleCompletion,
       fail: failCompletion,
     })
-    const runLeg = async (content: string, images: readonly HarnessTurnImage[]): Promise<Record<string, unknown>> => {
+    const runLeg = async (content: string, images: readonly HarnessTurnImage[], instructions: readonly string[] = []): Promise<Record<string, unknown>> => {
       // The new leg invalidates any pending stop watchdog from the previous leg.
       clearTimeout(stopWatchdog)
       settled = false
@@ -1146,18 +1152,12 @@ export class ZcodeManagedProvider implements HarnessProvider {
       if (sendResponse.accepted !== true) {
         throw new Error(`federated-harness: ZCode refused the turn: ${JSON.stringify(sendResponse).slice(0, 300)}`)
       }
+      for (const text of instructions) request.onInstructions?.('prefix', text)
       return await leg
     }
     try {
-      // ZCode has no system-prompt seam, so the federated routing fragment
-      // (notes mechanism on continuation turns, handoff rules on handoff
-      // turns) and the user-configured fragment from the Harness settings
-      // both ride the turn prompt as a prefixed block instead.
-      const promptPrefix = [request.unifiedPrompt, request.customSystemPrompt]
-        .filter((part): part is string => part !== undefined && part.trim() !== '')
-        .map(part => part.trim())
-        .join('\n\n---\n\n')
-      let payload = await runLeg(`${promptPrefix}${request.prompt}`, request.images)
+      const instructions = [...(promptPrefix === '' ? [] : [promptPrefix]), ...(request.promptInstructions ?? [])]
+      let payload = await runLeg(promptPrefix === '' ? request.prompt : `${promptPrefix}\n\n---\n\n${request.prompt}`, request.images, instructions)
       let resultType = text(payload.resultType) ?? 'success'
       this.ctx.logger.info('federated-harness: ZCode turn %s settled as %s', sessionId!, resultType)
       // A queued interjection stopped this leg: continue on the same native

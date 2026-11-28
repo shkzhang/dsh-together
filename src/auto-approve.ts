@@ -1,7 +1,6 @@
 /**
- * The plugin's own approval reviewer. A Session whose permission preset names
- * the reviewer answers every approval request through one pipeline: the
- * configured deny list, then the allow list, then a model review that judges
+ * The plugin's own approval reviewer. Requests that may ask for approval use
+ * the configured deny list, then the allow list, then an optional model review that judges
  * reversibility, blast radius, intent, and sensitivity, and finally the human
  * answerer when configured. Service failures follow the explicitly saved
  * allow, deny, or ask policy and retain their diagnostic reason.
@@ -13,6 +12,8 @@
  */
 
 import { DEFAULT_READ_RULES, type ReadRule } from './readonly-approval.ts'
+import { actionText } from './tool-gate.ts'
+import { AUTO_APPROVE_ATTEMPTS } from './invocations.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open, readFile, rename } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -24,8 +25,10 @@ import { readPermission, type PermissionPresetReader, type PermissionDefaults } 
 
 /** Settings the settings panel reads and writes for the reviewer. */
 export interface AutoApproveSettings {
-  /** Whether a preset-named Session answers approvals with the reviewer. */
+  /** Whether a preset-named Session uses the model for requests not matched by rules. */
   readonly enabled: boolean
+  /** Whether otherwise allowed, effectful DSH tools also enter the approval chain. */
+  readonly trigger: 'native-request' | 'proactive'
   /** Whether a sandboxed turn may reach the network without asking. */
   readonly network: boolean
   /**
@@ -46,8 +49,10 @@ export interface AutoApproveSettings {
   readonly allowedDshTools: readonly string[]
   /** Case-insensitive substrings that reject a request without a model call. */
   readonly denyList: readonly string[]
-  /** Milliseconds one review call may take before the ask falls back to the user. */
+  /** Milliseconds allowed for each review attempt. */
   readonly timeoutMs: number
+  /** Total reviewer calls per approval, including the first attempt. */
+  readonly maxAttempts: number
   /** Action on service failure, timeout, or an unusable response. */
   readonly onError: 'allow' | 'deny' | 'ask'
   /** Token ceiling for one review answer. */
@@ -85,6 +90,7 @@ export const DEFAULT_SYSTEM_PROMPT = `你是自主编码代理的审批审查员
 /** Reviewer defaults: enabled, on the workspace's default reviewer model. */
 export const DEFAULT_AUTO_APPROVE_SETTINGS: AutoApproveSettings = {
   enabled: true,
+  trigger: 'native-request',
   network: false,
   provider: 'sub2api',
   model: 'gpt-5.6-luna',
@@ -93,6 +99,7 @@ export const DEFAULT_AUTO_APPROVE_SETTINGS: AutoApproveSettings = {
   allowedDshTools: DEFAULT_READ_RULES,
   denyList: [],
   timeoutMs: 20_000,
+  maxAttempts: AUTO_APPROVE_ATTEMPTS.default,
   onError: 'ask',
   maxTokens: 512,
 }
@@ -120,6 +127,8 @@ export function parseAutoApproveSettings(value: unknown): AutoApproveSettings {
   const input = isRecord(value) ? value : {}
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_AUTO_APPROVE_SETTINGS.enabled,
+    trigger: input.trigger === undefined ? DEFAULT_AUTO_APPROVE_SETTINGS.trigger
+      : input.trigger === 'native-request' ? 'native-request' : 'proactive',
     network: typeof input.network === 'boolean' ? input.network : DEFAULT_AUTO_APPROVE_SETTINGS.network,
     ...(input.defaultSandbox === 'read-only' || input.defaultSandbox === 'workspace-write' || input.defaultSandbox === 'danger-full-access'
       ? { defaultSandbox: input.defaultSandbox }
@@ -137,6 +146,9 @@ export function parseAutoApproveSettings(value: unknown): AutoApproveSettings {
     allowedDshTools: input.allowedDshTools === undefined ? DEFAULT_READ_RULES : [...new Set(strings(input.allowedDshTools, []))],
     denyList: strings(input.denyList, DEFAULT_AUTO_APPROVE_SETTINGS.denyList),
     timeoutMs: positive(input.timeoutMs, DEFAULT_AUTO_APPROVE_SETTINGS.timeoutMs),
+    maxAttempts: typeof input.maxAttempts === 'number' && Number.isInteger(input.maxAttempts)
+      && input.maxAttempts >= 1 && input.maxAttempts <= AUTO_APPROVE_ATTEMPTS.max
+      ? input.maxAttempts : DEFAULT_AUTO_APPROVE_SETTINGS.maxAttempts,
     onError: input.onError === 'allow' || input.onError === 'deny' || input.onError === 'ask'
       ? input.onError : DEFAULT_AUTO_APPROVE_SETTINGS.onError,
     maxTokens: positive(input.maxTokens, DEFAULT_AUTO_APPROVE_SETTINGS.maxTokens),
@@ -174,11 +186,12 @@ export class AutoApproveSettingsStore {
     try {
       const document: unknown = JSON.parse(await readFile(this.path, 'utf8'))
       if (!isRecord(document)) throw new Error('Expected approval settings object')
-      this.cached = parseAutoApproveSettings(document)
+      // Documents written before trigger selection used proactive review.
+      this.cached ??= parseAutoApproveSettings({ trigger: 'proactive', ...document })
     } catch (error) {
       // Only a missing file opts into initial grants; unreadable settings may contain revocations.
-      this.cached = isRecord(error) && error.code === 'ENOENT' ? DEFAULT_AUTO_APPROVE_SETTINGS
-        : { ...DEFAULT_AUTO_APPROVE_SETTINGS, allowedDshTools: [] }
+      this.cached ??= isRecord(error) && error.code === 'ENOENT' ? DEFAULT_AUTO_APPROVE_SETTINGS
+        : { ...DEFAULT_AUTO_APPROVE_SETTINGS, trigger: 'proactive', allowedDshTools: [] }
     }
     return this.cached
   }
@@ -189,7 +202,9 @@ export class AutoApproveSettingsStore {
    * @returns the stored settings.
    */
   async save(value: unknown): Promise<AutoApproveSettings> {
-    const settings = parseAutoApproveSettings(value)
+    const settings = parseAutoApproveSettings(isRecord(value) && value.trigger === undefined
+      ? { ...value, trigger: (await this.read()).trigger }
+      : value)
     this.write = this.write.catch(() => {}).then(async () => {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 })
       const temporary = `${this.path}.${randomUUID()}.tmp`
@@ -283,6 +298,8 @@ export function parseAutoApproveVerdict(text: string): AutoApproveVerdict | unde
 export interface AutoApproveRequest {
   /** Only DSH tool execution and native approval requests may match registry ids. */
   readonly dshTool?: boolean
+  /** A mandatory host gate accepts only an exact listed id or a review decision. */
+  readonly requireExactToolGrant?: boolean
   readonly bridgeRead?: ReadRule
   readonly session: Session
   readonly toolName: string
@@ -355,10 +372,8 @@ export function reviewSubjectAction(session: Session, callId: string | undefined
     const event = events[index]
     if (event === undefined || event.type !== 'tool/call') continue
     if (String(event.data.callId) !== callId) continue
-    const args: unknown = event.data.arguments
-    const text = typeof args === 'string' ? args : JSON.stringify(args)
-    if (typeof text !== 'string' || text.length === 0) return undefined
-    return text.length > 2_000 ? `${text.slice(0, 2_000)}…` : text
+    const text = actionText(event.data.arguments, Infinity)
+    return text === '' ? undefined : text
   }
   return undefined
 }
@@ -435,8 +450,11 @@ interface ReviewMessage {
   readonly content: readonly { readonly type: 'text'; readonly text: string }[]
 }
 
+/** The reviewer's own deadline, distinct from a provider error or caller cancellation. */
+class AutoApproveTimeoutError extends Error {}
+
 /**
- * The plugin's approval answerer: deny list, allow list, then one model review,
+ * The plugin's approval answerer: deny list, allow list, then a bounded model review,
  * then the human chain. Every stage is recorded before it decides, so a client
  * can render "under review" without waiting for the verdict.
  */
@@ -539,28 +557,24 @@ export class AutoApproveReviewer {
    * the reviewer's own reason, so a denial can travel back to the model instead
    * of disappearing into an outcome with no explanation.
    * @param request - ask under review.
-   * @returns the decision, with the rationale when the reviewer produced one.
+   * @returns the decision and available rationale. A service failure that blocks
+   * the action advises one retry without requesting or granting approval itself.
    */
   async authorize(
     request: AutoApproveRequest,
   ): Promise<{ readonly decision: 'allow' | 'deny' | 'ask'; readonly reason?: string }> {
     const settings = await this.store.read()
     request.signal?.throwIfAborted()
-    if (!settings.enabled) return { decision: 'ask' }
     const permission = this.permission(request.session)
-    if (!permission.autoApprove) return { decision: 'ask' }
+    if (permission.approval === 'never') return { decision: 'deny', reason: 'This session cannot request approval.' }
     const action = request.action === undefined || request.action === ''
       ? reviewSubjectAction(request.session, request.callId)
       : request.action
-    const subject: ReviewSubject = {
-      ...(action === undefined ? {} : { action }),
+    const subject: Omit<ReviewSubject, 'evidence'> = {
+      ...(action === undefined ? {} : { action: actionText(action) }),
       ...(request.reason === undefined || request.reason === ''
         ? {}
         : { reason: request.reason }),
-      evidence: reviewEvidence(
-        request.session,
-        this.reviews.get(String(request.session.id)) ?? [],
-      ),
     }
     const id = randomUUID()
     const startedAt = this.now()
@@ -573,7 +587,7 @@ export class AutoApproveReviewer {
       ...(subject.action === undefined ? {} : { action: subject.action }),
       startedAt,
     } as const
-    const haystack = `${request.toolName} ${subject.action ?? ''} ${subject.reason ?? ''}`
+    const haystack = `${request.toolName} ${action ?? ''} ${subject.reason ?? ''}`
 
     const wire = request.bridgeRead === 'skill' ? 'dsh_skill_read' : request.bridgeRead
     const denied = matches(settings.denyList, wire === undefined ? haystack : `${haystack} mcp__dsh_federated__${wire}`)
@@ -583,29 +597,46 @@ export class AutoApproveReviewer {
     }
     const exactId = request.dshTool === true ? request.toolName : request.bridgeRead
     const allowed = exactId !== undefined && settings.allowedDshTools.includes(exactId)
-      ? `DSH tool: ${exactId}` : matches(settings.allowList, haystack)
+      ? `DSH tool: ${exactId}`
+      : request.requireExactToolGrant
+        ? undefined
+        : matches(settings.allowList, `${request.toolName} ${subject.action ?? ''} ${subject.reason ?? ''}`)
     if (allowed !== undefined) {
       this.record({ ...base, status: 'approved', source: 'list', rationale: `allow list matched "${allowed}"` })
       return { decision: 'allow', reason: `allow list matched "${allowed}"` }
     }
 
+    if (!settings.enabled || !permission.autoApprove) return { decision: 'ask' }
+
     this.record({ ...base, status: 'reviewing', source: 'model', model: settings.model })
     let verdict: AutoApproveVerdict
     try {
-      verdict = await this.review(settings, request, subject, base.id, permission.sandbox)
+      verdict = await this.review(settings, request, {
+        ...subject,
+        evidence: reviewEvidence(request.session, this.reviews.get(String(request.session.id)) ?? []),
+      }, base.id, permission.sandbox)
       request.signal?.throwIfAborted()
     } catch (error: unknown) {
       // Cancellation withdraws the action; an error policy never grants it.
       request.signal?.throwIfAborted()
-      const reason = `Auto-approval service error: ${error instanceof Error ? error.message : String(error)}`
+      const fallback = request.requireExactToolGrant && settings.onError === 'allow' ? 'ask' : settings.onError
+      const diagnostic = error instanceof AutoApproveTimeoutError
+        ? 'The automatic approval service timed out.'
+        : `Auto-approval service error: ${error instanceof Error ? error.message : String(error)}`
+      const guidance = fallback === 'deny'
+        ? 'Retry the same approval request once. If automatic approval fails again, stop and ask the user for explicit approval before proceeding.'
+        : fallback === 'ask'
+          ? 'The configured fallback requires user approval.'
+          : 'The configured fallback policy allowed this request.'
+      const reason = `${diagnostic}\n${guidance}`
       this.record({
         ...base,
-        status: settings.onError === 'ask' ? 'escalated' : settings.onError === 'deny' ? 'denied' : 'approved',
-        source: settings.onError === 'ask' ? 'human' : 'model',
+        status: fallback === 'ask' ? 'escalated' : fallback === 'deny' ? 'denied' : 'approved',
+        source: fallback === 'ask' ? 'human' : 'model',
         model: settings.model,
         rationale: reason,
       })
-      return { decision: settings.onError, reason }
+      return { decision: fallback, reason }
     }
     this.record({
       ...base,
@@ -673,13 +704,6 @@ export class AutoApproveReviewer {
     if (llm === undefined) {
       throw new Error('the llm service is unavailable')
     }
-    const controller = new AbortController()
-    const timer = setTimeout(
-      () => controller.abort(new Error('federated-harness: auto-approve review timed out')),
-      settings.timeoutMs,
-    )
-    const onAbort = (): void => { controller.abort(request.signal?.reason) }
-    request.signal?.addEventListener('abort', onAbort, { once: true })
     const question = [
       `Review id: ${reviewId}`,
       `Session sandbox: ${sandbox}`,
@@ -702,6 +726,29 @@ export class AutoApproveReviewer {
       role: 'user',
       content: [{ type: 'text', text: question }],
     }
+    for (let attempt = 1; ; attempt++) {
+      request.signal?.throwIfAborted()
+      try {
+        return await this.reviewAttempt(llm, settings, message, request.signal)
+      } catch (error: unknown) {
+        request.signal?.throwIfAborted()
+        if (attempt >= settings.maxAttempts) throw error
+      }
+    }
+  }
+
+  private async reviewAttempt(
+    llm: ReviewLlm,
+    settings: AutoApproveSettings,
+    message: ReviewMessage,
+    parentSignal: AbortSignal | undefined,
+  ): Promise<AutoApproveVerdict> {
+    const controller = new AbortController()
+    const signal = parentSignal === undefined ? controller.signal : AbortSignal.any([parentSignal, controller.signal])
+    const timer = setTimeout(
+      () => controller.abort(new AutoApproveTimeoutError('The automatic approval service timed out.')),
+      settings.timeoutMs,
+    )
     try {
       let text = ''
       for await (const chunk of llm.stream({
@@ -711,7 +758,7 @@ export class AutoApproveReviewer {
         system: settings.systemPrompt,
         temperature: 0,
         maxTokens: settings.maxTokens,
-        signal: controller.signal,
+        signal,
       })) {
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
         else if (chunk.type === 'finish') {
@@ -721,16 +768,15 @@ export class AutoApproveReviewer {
           }
         }
       }
-      controller.signal.throwIfAborted()
+      signal.throwIfAborted()
       const verdict = parseAutoApproveVerdict(text)
       if (verdict === undefined) throw new Error('the reviewer returned no usable decision')
       return verdict
     } catch (error: unknown) {
-      if (controller.signal.aborted) throw controller.signal.reason
+      signal.throwIfAborted()
       throw error
     } finally {
       clearTimeout(timer)
-      request.signal?.removeEventListener('abort', onAbort)
     }
   }
 }

@@ -1,5 +1,6 @@
 import { bridgeReadRule, type ReadRule } from '../readonly-approval.ts'
 import { mcpResultText } from '../mcp-result.ts'
+import { CodexRolloutReader, type CodexRolloutTurn } from './codex-rollout.ts'
 import { Buffer } from 'node:buffer'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -19,12 +20,15 @@ import {
   codexApprovalFor, codexSandboxPolicyFor, type HarnessPermission,
 } from '../permissions.ts'
 
+
 type JsonObject = Record<string, unknown>
 
 /** Configuration applied when a Codex thread is created or resumed. */
 export interface CodexProtocolConfig {
   /** Disable native multi-agent tools for a restricted configured member. */
   readonly allowSubagents?: boolean
+  /** Selected Codex executable’s version for the app-server handshake. */
+  readonly clientVersion: string
   readonly cwd: string
   readonly model?: string
   /** Reasoning effort override applied to every turn of this thread. */
@@ -36,8 +40,8 @@ export interface CodexProtocolConfig {
    * conversation context instead of replacing the base prompt.
    */
   readonly developerInstructions?: string
-  /** Version of the DSH integration reported in `initialize.clientInfo`. */
-  readonly clientVersion: string
+  readonly onDeveloperInstructions?: (text: string) => void
+  readonly onPromptAccepted?: () => void
   /** Permission snapshot this turn runs under; DSH owns the ceiling. */
   readonly permission: HarnessPermission
   readonly mode: HarnessMode
@@ -734,19 +738,21 @@ function contextWindowFromThread(value: unknown): number | undefined {
   return undefined
 }
 
-/** The integration identity reported to the app-server during initialization.
- * @param version - Version of the plugin providing this integration.
- * @returns The app-server `initialize` client identity.
- */
-export function codexIntegrationClientInfo(version: string): { readonly name: string; readonly version: string } {
-  return { name: 'dsh-together', version }
-}
-
-/** Capabilities the managed Codex client advertises during app-server initialization. */
-export const CODEX_CLIENT_CAPABILITIES = {
+const CODEX_CLIENT_CAPABILITIES = {
   experimentalApi: true,
   requestAttestation: false,
 } as const
+
+/** Build the legacy app-server handshake used by the federation plugin.
+ * @param clientVersion - Version of the selected Codex distribution.
+ * @returns The initialize arguments; the Codex process generates its own request headers.
+ */
+export function codexInitializeParams(clientVersion: string) {
+  return {
+    clientInfo: { name: 'codex-tui', version: clientVersion },
+    capabilities: CODEX_CLIENT_CAPABILITIES,
+  }
+}
 
 /** Stateful Codex app-server client for one resumed or newly created thread. */
 export class CodexAppServerProtocol {
@@ -754,7 +760,6 @@ export class CodexAppServerProtocol {
   private readonly completed = Promise.withResolvers<JsonObject>()
   private interruptTimer: NodeJS.Timeout | undefined
   private readonly accumulated = new Map<string, string>()
-  private readonly startedTools = new Set<string>()
   /** In-flight mcpToolCall item id per turn: MCP approval elicitations name no itemId of their own. */
   private readonly mcpItemsByTurn = new Map<string, string>()
   /**
@@ -788,6 +793,12 @@ export class CodexAppServerProtocol {
    * those facts DSH already has — including the ones a previous connection sent.
    */
   private readonly delivered = new Set<string>()
+  /** Serialize short projection work, without holding the queue for an approval decision. */
+  private projections = Promise.resolve()
+  private readonly rolloutReader = new CodexRolloutReader()
+  private streamLost = false
+  /** The last possible answer stays unpublished until late rollout evidence can be placed. */
+  private pendingAnswer: Extract<HarnessEvent, { type: 'assistant' }> | undefined
 
   constructor(
     input: Readable,
@@ -796,17 +807,18 @@ export class CodexAppServerProtocol {
   ) {
     for (const key of config.delivered ?? []) this.delivered.add(key)
     this.transport = new JsonRpcLineTransport(input, output)
-    this.transport.onNotification((method, params) => { this.onNotification(method, params) })
+    this.transport.onNotification((method, params) => {
+      this.nextCursor()
+      void this.queueProjection(() => this.onNotification(method, params))
+        .catch((error: unknown) => { this.completed.reject(error) })
+    })
     this.transport.onRequest((method, params) => this.onRequest(method, params))
   }
 
   /** Initialize app-server and attach the configured persistent thread. */
   async initialize(): Promise<void> {
     this.transport.start()
-    await this.transport.request('initialize', {
-      clientInfo: codexIntegrationClientInfo(this.config.clientVersion),
-      capabilities: CODEX_CLIENT_CAPABILITIES,
-    }, this.config.signal)
+    await this.transport.request('initialize', codexInitializeParams(this.config.clientVersion), this.config.signal)
     this.transport.notify('initialized')
     await this.transport.flush()
     const binding = this.config.binding
@@ -836,6 +848,7 @@ export class CodexAppServerProtocol {
         }, this.config.signal)
     const thread = object(object(response, 'thread response').thread, 'thread')
     this.threadId = string(thread.id, 'thread id')
+    if (this.config.developerInstructions !== undefined) this.config.onDeveloperInstructions?.(this.config.developerInstructions)
     this.model = optionalString(thread.model) ?? this.config.model ?? binding?.model
     this.transcriptPath = optionalString(thread.path) ?? binding?.transcriptPath
     this.config.onThread?.({
@@ -903,6 +916,7 @@ export class CodexAppServerProtocol {
     }, this.config.signal), 'turn/start response')
     const turn = object(response.turn, 'turn/start turn')
     const turnId = string(turn.id, 'turn id')
+    this.config.onPromptAccepted?.()
     this.commitTurnId(turnId)
     this.turnActive = true
     this.lastActivityAt = Date.now()
@@ -912,6 +926,7 @@ export class CodexAppServerProtocol {
       this.turnActive = false
       this.stopWatchdog()
     })
+    this.publishAnswer()
     const status = terminal.status
     if (status !== 'completed' && status !== 'interrupted') {
       // The turn's own failure carries what Codex last said, so a failed turn
@@ -1013,7 +1028,7 @@ export class CodexAppServerProtocol {
 
   /**
    * Detach listeners, reject outstanding requests, and settle an active turn as
-   * interrupted. A native terminal already received keeps its original result.
+   * interrupted. An already settled turn keeps its original result.
    */
   close(): void {
     if (this.closed) return
@@ -1077,15 +1092,111 @@ export class CodexAppServerProtocol {
    * transcript that missed events catches up on.
    * @param turn - Turn as the app-server's history reported it.
    */
-  publishRecordedItems(turn: CodexTurnSnapshot): void {
+  private publishRecordedItems(turn: CodexTurnSnapshot): void {
     for (const item of turn.items) {
-      for (const event of codexItemEvents(item, { cwd: this.config.cwd })) {
-        const key = deliveredKey(event)
-        if (key === undefined || this.delivered.has(key)) continue
-        this.delivered.add(key)
-        this.config.emit(event)
+      for (const event of codexItemEvents(item, { cwd: this.config.cwd })) this.publishItemEvent(event)
+    }
+  }
+
+  private publishItemEvent(event: HarnessEvent): void {
+    const key = deliveredKey(event)
+    if (key === undefined || this.delivered.has(key)) return
+    this.delivered.add(key)
+    this.config.emit(event)
+  }
+
+  private queueProjection(work: () => void | Promise<void>): Promise<void> {
+    const result = this.projections.then(() => { if (!this.closed && !this.streamLost) return work() })
+    // The caller observes this work's failure; subsequent notifications still have a queue.
+    this.projections = result.then(() => {}, (_error: unknown) => {})
+    return result
+  }
+
+  private readRollout(turnId: string | undefined): Promise<CodexRolloutTurn> | undefined {
+    if (turnId === undefined || this.threadId === undefined || this.transcriptPath === undefined) return
+    return this.rolloutReader.read(this.transcriptPath, this.threadId, turnId)
+  }
+
+  private recoverFailedCommands(
+    rollout: CodexRolloutTurn, before: string | undefined, preferNative?: ReadonlySet<string>,
+  ): void {
+    if (this.closed || rollout.failures.length === 0) return
+    const anchor = before === undefined ? undefined : rollout.anchors.get(before)
+    if (before !== undefined && anchor === undefined) return
+    let lastPublished = -1
+    if (anchor !== undefined) {
+      for (const [id, position] of rollout.anchors) {
+        if (this.delivered.has(`${id}:start`) || this.delivered.has(`${id}:done`)) lastPublished = Math.max(lastPublished, position)
       }
     }
+    for (const command of rollout.failures) {
+      if (this.delivered.has(`${command.id}:done`) || preferNative?.has(command.id)) continue
+      const started = this.delivered.has(`${command.id}:start`)
+      if (anchor !== undefined && (command.resultPosition >= anchor || (!started && lastPublished > command.callPosition))) continue
+      // No reliable position remains for a missing card at settlement. Keep its
+      // diagnostic separate from the command's original output and mark the card.
+      const unplaced = anchor === undefined && !started
+      const description = unplaced ? 'Recovered from Codex log (original position unavailable)' : `Run ${command.command}`
+      if (!started) this.publishItemEvent({
+        type: 'tool-started', id: command.id, name: 'bash', historyItem: false,
+        arguments: { command: command.command, description, workdir: command.cwd ?? this.config.cwd },
+      })
+      const output = stripAnsi(command.output)
+      this.publishItemEvent({
+        type: 'tool-completed', id: command.id, output: unplaced ? `${description}\n\n${output}` : output, isError: true,
+        meta: { federatedHarness: { harness: 'codex', exitCode: command.exitCode, cwd: command.cwd ?? null } },
+      })
+    }
+  }
+
+  private beforeItem(id: string, rollout?: CodexRolloutTurn, preferNative?: ReadonlySet<string>): void {
+    if (this.pendingAnswer !== undefined && this.pendingAnswer.phase !== 'final' && this.pendingAnswer.id !== id) {
+      if (rollout !== undefined) this.recoverFailedCommands(rollout, this.pendingAnswer.id, preferNative)
+      this.publishAnswer()
+    }
+    if (rollout !== undefined) this.recoverFailedCommands(rollout, id, preferNative)
+  }
+
+  private publishAnswer(): void {
+    if (this.pendingAnswer === undefined) return
+    const answer = this.pendingAnswer
+    this.pendingAnswer = undefined
+    this.publishItemEvent(answer)
+  }
+
+  private settleProjection(rollout?: CodexRolloutTurn): void {
+    if (this.closed) return
+    if (rollout !== undefined) {
+      if (this.pendingAnswer !== undefined) this.recoverFailedCommands(rollout, this.pendingAnswer.id)
+      this.recoverFailedCommands(rollout, undefined)
+    }
+    this.publishAnswer()
+  }
+
+  private projectItemEvent(event: HarnessEvent, item: JsonObject): void {
+    if (this.transcriptPath !== undefined && event.type === 'assistant' && item.type === 'agentMessage' && event.phase !== 'commentary') {
+      if (this.pendingAnswer !== undefined && this.pendingAnswer.id !== event.id) this.publishAnswer()
+      this.pendingAnswer ??= event
+      return
+    }
+    this.publishItemEvent(event)
+  }
+
+  private async projectActiveSnapshot(turn: CodexTurnSnapshot): Promise<void> {
+    const rollout = await this.readRollout(turn.id)
+    if (this.closed) return
+    const items = turn.items.map(item => ({ item, events: codexItemEvents(item, this.itemContext(optionalString(item.id) ?? '')) }))
+    const preferNative = new Set(items.flatMap(({ events }) => events.flatMap(event => event.type === 'tool-completed' ? [event.id] : [])))
+    for (const { item, events } of items) {
+      const id = optionalString(item.id)
+      if (id === undefined || !events.some(event => {
+        const key = deliveredKey(event)
+        return key !== undefined && !this.delivered.has(key)
+      })) continue
+      this.beforeItem(id, rollout, preferNative)
+      for (const event of events) this.projectItemEvent(event, item)
+    }
+    if (turn.status !== 'inProgress') this.settleProjection(rollout)
   }
 
   /**
@@ -1109,7 +1220,7 @@ export class CodexAppServerProtocol {
       const found = turnId === undefined ? turns[0] : turns.find(turn => turn.id === turnId)
       if (found !== undefined) {
         current = found
-        this.publishRecordedItems(found)
+        await this.queueProjection(() => this.projectActiveSnapshot(found))
         if (found.status !== 'inProgress') {
           return { status: codexFollowedStatus(found.status), turnId: found.id }
         }
@@ -1152,17 +1263,24 @@ export class CodexAppServerProtocol {
       this.lostAttempts = 0
       const current = this.currentRecordedTurn(turns)
       if (current === undefined) return
-      this.publishRecordedItems(current)
-      if (current.status !== 'inProgress') this.completed.resolve({ id: current.id, status: current.status })
+      await this.queueProjection(async () => {
+        if (!this.turnActive) return
+        await this.projectActiveSnapshot(current)
+        if (current.status !== 'inProgress') this.completed.resolve({ id: current.id, status: current.status })
+      })
     } catch (error: unknown) {
       this.lostAttempts += 1
       if (this.lostAttempts < this.config.streamAttempts) return
-      this.completed.reject(new CodexStreamLostError(
-        `federated-harness: the Codex app-server stopped answering mid-turn after `
-        + `${Math.round((Date.now() - this.lastActivityAt) / 1000)}s: `
-        + `${error instanceof Error ? error.message : String(error)}`,
-        error,
-      ))
+      await this.queueProjection(() => {
+        if (!this.turnActive) return
+        this.streamLost = true
+        this.completed.reject(new CodexStreamLostError(
+          `federated-harness: the Codex app-server stopped answering mid-turn after `
+          + `${Math.round((Date.now() - this.lastActivityAt) / 1000)}s: `
+          + `${error instanceof Error ? error.message : String(error)}`,
+          error,
+        ))
+      })
     } finally {
       this.recovering = false
     }
@@ -1205,14 +1323,6 @@ export class CodexAppServerProtocol {
     this.turnId = id
   }
 
-  private ensureApprovalTool(params: JsonObject, name: string, argumentsValue: unknown): void {
-    const itemId = string(params.itemId, 'approval item id')
-    if (this.startedTools.has(itemId)) return
-    this.startedTools.add(itemId)
-    this.delivered.add(`${itemId}:start`)
-    this.config.emit({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
-  }
-
   /** Codex's MCP approval metadata; ordinary server forms are not tool approvals. */
   private mcpApprovalMeta(params: JsonObject): JsonObject | undefined {
     const meta = params._meta
@@ -1241,12 +1351,20 @@ export class CodexAppServerProtocol {
     const turnId = optionalString(params.turnId)
     if (turnId === undefined) return undefined
     const itemId = this.mcpItemsByTurn.get(turnId)
-    return itemId !== undefined && this.startedTools.has(itemId) ? itemId : undefined
+    return itemId !== undefined && this.delivered.has(`${itemId}:start`) ? itemId : undefined
   }
 
   private async approval(params: JsonObject, name: string, argumentsValue: unknown, readFields: { bridgeRead?: ReadRule } = {}): Promise<boolean> {
     this.validateIds(params)
-    this.ensureApprovalTool(params, name, argumentsValue)
+    await this.queueProjection(async () => {
+      const itemId = string(params.itemId, 'approval item id')
+      if (this.delivered.has(`${itemId}:start`)) return
+      const rollout = await this.readRollout(optionalString(params.turnId) ?? this.activeTurnId())
+      if (this.closed) return
+      this.beforeItem(itemId, rollout)
+      this.publishItemEvent({ type: 'tool-started', id: itemId, name, arguments: argumentsValue })
+    })
+    if (this.closed || this.streamLost) return false
     const reason = optionalString(params.reason)
     return await this.config.interaction.approve({
       nativeCallId: string(params.itemId, 'approval item id'),
@@ -1260,6 +1378,8 @@ export class CodexAppServerProtocol {
 
   private async onRequest(method: string, params: JsonObject): Promise<unknown> {
     this.nextCursor()
+    await this.projections
+    if (this.closed || this.streamLost) throw new Error('federated-harness: Codex connection no longer active')
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         const allowed = await this.approval(
@@ -1334,11 +1454,7 @@ export class CodexAppServerProtocol {
         const name = params.namespace == null
           ? `codex.${String(params.tool)}`
           : `codex.${String(params.namespace)}.${String(params.tool)}`
-        if (!this.startedTools.has(callId)) {
-          this.startedTools.add(callId)
-          this.delivered.add(`${callId}:start`)
-          this.config.emit({ type: 'tool-started', id: callId, name, arguments: params.arguments })
-        }
+        this.publishItemEvent({ type: 'tool-started', id: callId, name, arguments: params.arguments })
         const output = 'This managed Codex adapter cannot execute host-supplied dynamic tools. Use an attached native host provider for desktop capabilities.'
         this.delivered.add(`${callId}:done`)
         this.config.emit({ type: 'tool-completed', id: callId, output, isError: true })
@@ -1385,36 +1501,42 @@ export class CodexAppServerProtocol {
     }
   }
 
-  private emitStarted(item: JsonObject): void {
-    const mapped = codexToolStarted(item)
-    if (mapped?.type !== 'tool-started') return
-    if (this.startedTools.has(mapped.id)) return
-    this.startedTools.add(mapped.id)
-    this.delivered.add(`${mapped.id}:start`)
-    this.config.emit(mapped)
-  }
-
-  private emitCompleted(item: JsonObject): void {
-    const id = typeof item.id === 'string' ? item.id : ''
-    const content = assistantContent(item, this.accumulated.get(id))
-    if (content !== undefined && id !== '') {
-      this.delivered.add(`${id}:done`)
-      this.config.emit({
-        type: 'assistant',
-        id,
-        phase: assistantPhase(item.phase),
-        content,
+  private async projectLiveItem(turnId: string | undefined, item: JsonObject, started: boolean): Promise<void> {
+    const id = optionalString(item.id)
+    if (id === undefined) return
+    let event: HarnessEvent | undefined
+    if (started) event = codexToolStarted(item)
+    else {
+      const content = assistantContent(item, this.accumulated.get(id))
+      this.accumulated.delete(id)
+      event = content === undefined ? codexToolCompleted(item, this.itemContext(id)) : {
+        type: 'assistant', id, phase: assistantPhase(item.phase), content,
         ...(this.model === undefined ? {} : { model: this.model }),
         ...(this.latestUsage === undefined ? {} : { usage: this.latestUsage }),
-      })
-      this.accumulated.delete(id)
-      return
+      }
     }
-    const mapped = codexToolCompleted(item, this.itemContext(id))
-    if (mapped?.type === 'tool-completed') {
-      this.delivered.add(`${mapped.id}:done`)
-      this.config.emit(mapped)
+    if (event === undefined) return
+    const key = deliveredKey(event)
+    if (key === undefined || this.delivered.has(key)) return
+    const rollout = await this.readRollout(turnId)
+    if (this.closed) return
+    this.beforeItem(id, rollout)
+    if (event.type === 'tool-completed' && item.type === 'commandExecution' && !this.delivered.has(`${id}:start`)) {
+      const start = codexToolStarted(item)
+      if (start !== undefined) this.publishItemEvent(start)
     }
+    this.projectItemEvent(event, item)
+  }
+
+  private async projectDelta(params: JsonObject, channel?: 'reasoning'): Promise<void> {
+    const id = optionalString(params.itemId)
+    if (id === undefined || typeof params.delta !== 'string' || this.pendingAnswer?.id === id || this.delivered.has(`${id}:done`)) return
+    if (!this.accumulated.has(id)) {
+      const rollout = await this.readRollout(optionalString(params.turnId) ?? this.activeTurnId())
+      if (this.closed) return
+      this.beforeItem(id, rollout)
+    }
+    this.appendDelta(id, params.delta, channel)
   }
 
   /** MCP servers whose startupStatus reached ready on this connection. */
@@ -1422,8 +1544,7 @@ export class CodexAppServerProtocol {
   /** Waiters for one MCP server's ready notification. */
   private readonly mcpReadyWaiters = new Map<string, (() => void)[]>()
 
-  private onNotification(method: string, params: JsonObject): void {
-    this.nextCursor()
+  private async onNotification(method: string, params: JsonObject): Promise<void> {
     if (params.threadId !== undefined && this.threadId !== undefined && params.threadId !== this.threadId) return
     switch (method) {
       case 'mcpServer/startupStatus/updated': {
@@ -1446,16 +1567,14 @@ export class CodexAppServerProtocol {
       }
       case 'item/agentMessage/delta':
       case 'item/plan/delta':
-        this.appendDelta(params.itemId, params.delta)
-        return
+        return this.projectDelta(params)
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
-        this.appendDelta(params.itemId, params.delta, 'reasoning')
-        return
+        return this.projectDelta(params, 'reasoning')
       case 'item/started': {
         const item = object(params.item, 'started item')
-        this.emitStarted(item)
         const turnId = optionalString(params.turnId)
+        await this.projectLiveItem(turnId ?? this.activeTurnId(), item, true)
         if (turnId !== undefined && item.type === 'mcpToolCall') {
           this.mcpItemsByTurn.set(turnId, string(item.id, 'mcp tool call item id'))
         }
@@ -1463,8 +1582,8 @@ export class CodexAppServerProtocol {
       }
       case 'item/completed': {
         const item = object(params.item, 'completed item')
-        this.emitCompleted(item)
         const turnId = optionalString(params.turnId)
+        await this.projectLiveItem(turnId ?? this.activeTurnId(), item, false)
         if (turnId !== undefined && item.type === 'mcpToolCall') this.mcpItemsByTurn.delete(turnId)
         return
       }
@@ -1479,6 +1598,7 @@ export class CodexAppServerProtocol {
         const id = string(turn.id, 'turn/completed id')
         if (this.turnId === undefined) this.pendingTurnId = id
         if (this.turnId !== undefined && id !== this.turnId) return
+        this.settleProjection(await this.readRollout(id))
         this.completed.resolve(turn)
         return
       }

@@ -7,19 +7,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import type { RemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { HarnessSelector, type HarnessSelectorProps } from '../src/client/HarnessSelector.tsx'
 import { HarnessSettingsPage } from '../src/client/HarnessSettingsPage.tsx'
 import type { HarnessRuntimeLoader } from '../src/client/HarnessManagePanel.tsx'
-import type { FederatedRuntimeStatus } from '../src/invocations.ts'
+import type { FederatedModelsResult, FederatedRuntimeStatus, ModelCatalogRefresh } from '../src/invocations.ts'
 import type { ExternalHarnessId } from '../src/contracts.ts'
 import type { DshModelCatalogLoader } from '../src/client/TeamMembersPanel.tsx'
+import { HARNESS_SETTINGS_CHANGED } from '../src/client/settingsState.ts'
+import { EXTERNAL_HARNESS_IDS } from '../src/harness-ids.ts'
+import { mergeModelAvailability } from '../src/selection-availability.ts'
 import { zh } from '../src/client/locales.ts'
 
 interface TabItem {
   readonly value: string
-  readonly label: string
+  readonly label: ReactNode
   readonly id: string
   readonly panelId: string
 }
+
+vi.mock('../src/client/icons/codex.svg', () => vi.importActual('../src/client/icons/codex.svg?raw'))
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { createElement } = await import('react')
@@ -42,8 +48,11 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
     IconPlayOutlineRegular: () => null,
     IconSendOutlineRegular: () => null,
     IconShareOutlineRegular: () => null,
+    IconRefreshOutlineRegular: () => createElement('svg'),
+    Tooltip: ({ children }: { children: ReactNode }) => children,
     IconSkillOutlineRegular: () => createElement('svg'),
-    IconSlidersTwoOutlineRegular: () => null,
+    IconSettingsOutlineRegular: () => createElement('svg'),
+    IconSlidersTwoOutlineRegular: () => createElement('svg'),
     IconUserOutlineRegular: () => null,
     IconUsersOutlineRegular: () => null,
     IconCloseOutlineRegular: () => null,
@@ -142,10 +151,7 @@ describe('Harness settings interactions', () => {
     failLoad = false
     failModels = false
     failDshModels = false
-    policyOverrides = {
-      copilot: { profileEnabled: false, enabledAtLoad: false, registered: false },
-      opencode: { profileEnabled: false, enabledAtLoad: false, registered: false },
-    }
+    policyOverrides = {}
     loadRuntime.mockClear()
     catalogReads = 0
     patches.length = 0
@@ -158,7 +164,9 @@ describe('Harness settings interactions', () => {
         if (patch.team && expectedTeamRevision !== teamRevision) return Response.json({}, { status: 409 })
         patches.push(patch)
         if (failSave) return Response.json({}, { status: 500 })
+        const modelAvailability = mergeModelAvailability(settings.modelAvailability, patch.modelAvailability)
         settings = { ...settings, ...patch,
+          ...(modelAvailability === undefined ? {} : { modelAvailability }),
           systemPromptAppend: { ...settings.systemPromptAppend, ...patch.systemPromptAppend },
           harnessSystemPrompts: { ...settings.harnessSystemPrompts, ...patch.harnessSystemPrompts },
         }
@@ -407,32 +415,218 @@ describe('Harness settings interactions', () => {
     await click(button)
   }
 
-  it('loads all three native catalogs and stores only the selected default model', async () => {
+  async function openHarness(name: string) {
+    const item = [...container.querySelectorAll<HTMLButtonElement>('[id$="-general-panel"] button[aria-expanded]')]
+      .find(button => button.getAttribute('aria-label') === name)
+    if (item === undefined) throw new Error(`missing Harness row: ${name}`)
+    await click(item)
+  }
+
+  it('loads model catalogs on expansion and stores only the selected default model', async () => {
     await render()
-    expect(loadModels.mock.calls).toEqual([['codex', false], ['claude', false], ['zcode', false]])
+    expect(loadModels).not.toHaveBeenCalled()
+    expect(container.querySelector('#federated-default-codex')).toBeNull()
+    await openHarness('Codex')
+    expect(loadModels.mock.calls).toEqual([['codex', false]])
     const select = find<HTMLSelectElement>('#federated-default-codex')
     expect([...select.options].map(option => option.value)).toEqual(['', 'codex-native-model', 'codex-no-reasoning'])
     await change(select, 'codex-native-model')
     expect(patches).toEqual([{ defaults: { codex: { model: 'codex-native-model' } } }])
     expect(select.value).toBe('codex-native-model')
+    await openHarness('Claude Code')
+    expect(container.querySelector('#federated-default-codex')).toBeNull()
+    expect(loadModels).toHaveBeenLastCalledWith('claude', false)
   })
 
-  it('shows the loaded policy without probing versions, and marks a saved toggle as pending reload', async () => {
+  it('shows the profile status, and broadcasts a successful toggle without asking for a reload', async () => {
     policyOverrides.claude = { profileEnabled: false, enabledAtLoad: false, registered: false }
     await render()
-    expect(loadRuntime.mock.calls).toEqual([['codex', false], ['claude', false], ['zcode', false], ['copilot', false], ['opencode', false]])
-    expect(loadModels.mock.calls).toEqual([['codex', false], ['zcode', false]])
+    expect(loadRuntime.mock.calls).toEqual(EXTERNAL_HARNESS_IDS.map(id => [id, false]))
     expect(container.textContent).toContain('由宿主配置禁用')
-    expect(find<HTMLInputElement>('[aria-label="Claude Code"]').disabled).toBe(true)
-    const codex = find<HTMLInputElement>('[aria-label="Codex"]')
+    expect(find<HTMLInputElement>('input[aria-label="Claude Code"]').disabled).toBe(true)
+    const changed = vi.fn()
+    window.addEventListener(HARNESS_SETTINGS_CHANGED, changed, { once: true })
+    const codex = find<HTMLInputElement>('input[aria-label="Codex"]')
     await click(codex)
     expect(patches).toEqual([{ disabled: { codex: true } }])
-    expect(container.textContent).toContain('开关已保存，插件重新加载后生效')
-    expect(container.textContent).toContain('驱动已注册')
+    expect(codex.checked).toBe(false)
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ disabled: { codex: true } }) }))
+    expect(container.textContent).toContain('当前未启用')
+  })
+
+  it('offers the model switches for both external and DSH catalogs and keeps the confirmed value on save failure', async () => {
+    await render()
+    await openHarness('Codex')
+    const row = find<HTMLInputElement>('[aria-label="Codex · codex native model · codex-native-model"]')
+    const card = find<HTMLElement>('[role="group"][aria-label="Codex"]')
+    const disclosure = find<HTMLButtonElement>('button[aria-label="Codex"][aria-expanded="true"]')
+    const detailsId = disclosure.getAttribute('aria-controls')!
+    const details = document.getElementById(detailsId)!
+    expect(card.contains(details)).toBe(true)
+    expect(details.contains(row)).toBe(true)
+    const modelRow = row.parentElement!
+    expect(modelRow.querySelector('svg')).not.toBeNull()
+    expect(modelRow.querySelector('[title]')).toBeNull()
+    expect(details.textContent).toContain('codex native model')
+    expect(details.textContent).not.toContain('codex-native-model')
+    expect(find('[role="group"][aria-label="Claude Code"]').querySelector('[aria-controls]')).toBeNull()
+    await click(row)
+    expect(patches).toContainEqual({ modelAvailability: { codex: { 'codex-native-model': false } } })
+    expect(row.checked).toBe(false)
+    expect(find<HTMLOptionElement>('#federated-default-codex option[value="codex-native-model"]').disabled).toBe(true)
+    failSave = true
+    await click(row)
+    expect(row.checked).toBe(false)
+    failSave = false
+    await openHarness('DSH')
+    await click(find<HTMLInputElement>('[aria-label="DSH · Flash · deepseek-v4.1-flash"]'))
+    expect(patches).toContainEqual({ modelAvailability: { dsh: { 'deepseek-v4.1-flash': false } } })
+    expect(settings.modelAvailability?.codex?.['codex-native-model']).toBe(false)
+  })
+
+  it('updates the open picker on confirmed preferences and keeps the bound Harness on the composer', async () => {
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    const props = {
+      locked: false, sessionId: 'session-1',
+      useProjection: () => ({ selected: { harness: 'codex', mode: 'default', model: 'codex-native-model' }, providers: [
+        { id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] },
+      ] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command: vi.fn(async () => true), loadModels, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    const trigger = find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`)
+    const callsBeforeOpen = loadModels.mock.calls.length
+    await click(trigger)
+    expect(document.body.querySelector('button[title="codex-native-model"]')).not.toBeNull()
+    await click(trigger)
+    await click(trigger)
+    expect(loadModels.mock.calls.length - callsBeforeOpen).toBe(1)
+    const refresh = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${zh['menu.refresh']}"]`)
+    expect(refresh).not.toBeNull()
+    expect(refresh?.textContent).toBe('')
+    await click(refresh!)
+    expect(loadModels).toHaveBeenLastCalledWith('codex', true)
+    const update = async (detail: Partial<RemoteBridgeSettings>) => {
+      await act(async () => { window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail })) })
+    }
+    await update({ modelAvailability: { codex: { 'codex-native-model': false } } })
+    expect(document.body.querySelector('button[title="codex-native-model"]')).toBeNull()
+    expect(document.body.querySelector('button[title="codex-no-reasoning"]')).not.toBeNull()
+    expect(trigger.textContent).toContain('codex native model')
+    await update({ disabled: { codex: true } })
+    expect(document.body.querySelector('button[title="codex-no-reasoning"]')).toBeNull()
+    expect(trigger.textContent).toContain('codex native model')
+    expect(props.command).not.toHaveBeenCalled()
+    await update({ disabled: { codex: false }, modelAvailability: { codex: { 'codex-native-model': true } } })
+    expect(document.body.querySelector('button[title="codex-native-model"]')).not.toBeNull()
+  })
+
+  it('previews the hovered effort without moving or committing the slider', async () => {
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    const command = vi.fn(async () => true)
+    const props = {
+      locked: false, sessionId: 'session-1',
+      useProjection: () => ({
+        selected: { harness: 'codex', mode: 'default', model: 'codex-native-model', effort: 'budget-1' },
+        providers: [{ id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] }],
+      }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command, loadModels, modelEfforts: {}, t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const slider = document.body.querySelector<HTMLInputElement>('input[type="range"]')!
+    const track = slider.parentElement!
+    const label = track.previousElementSibling!
+    const ticks = [...track.querySelectorAll('[data-preview]')]
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 0, 76, 22))
+
+    await act(async () => { Simulate.pointerMove(track, { pointerType: 'mouse', buttons: 0, clientX: 169.5 }) })
+    expect(label.textContent).toBe('大预算')
+    expect(ticks.map(tick => tick.getAttribute('data-preview'))).toEqual(['false', 'true'])
+    expect(ticks.map(tick => tick.getAttribute('data-on'))).toEqual(['true', 'false'])
+    expect(slider.value).toBe('0')
+    expect(slider.getAttribute('aria-valuetext')).toBe('小预算')
+    expect(command).not.toHaveBeenCalled()
+
+    await act(async () => { Simulate.pointerLeave(track) })
+    await act(async () => { Simulate.pointerMove(track, { pointerType: 'touch', buttons: 0, clientX: 169.5 }) })
+    expect(label.textContent).toBe('小预算')
+    expect(track.querySelector('[data-preview="true"]')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
+
+    await act(async () => { Simulate.pointerDown(slider) })
+    await change(slider, '1')
+    await act(async () => { Simulate.pointerUp(slider) })
+    expect(command).toHaveBeenCalledExactlyOnceWith('/harness codex codex-native-model budget-8')
+  })
+
+  it.each([true, false])('keeps the restored picker usable while background refresh is pending (success: %s)', async success => {
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    let finish!: (value: FederatedModelsResult) => void
+    const refresh = new Promise<FederatedModelsResult>(resolve => { finish = resolve })
+    const saved = [{ id: 'saved-model', name: 'Saved model' }]
+    const fresh = [{ id: 'fresh-model', name: 'Fresh model' }]
+    const loader = vi.fn(async (_harness: string, mode: ModelCatalogRefresh): Promise<FederatedModelsResult> => {
+      if (mode === 'if-stale') return refresh
+      return { ok: true, models: saved, needsRefresh: true }
+    })
+    const props = {
+      locked: false, sessionId: 'session-1',
+      useProjection: () => ({ selected: { harness: 'codex', mode: 'default' }, providers: [
+        { id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] },
+      ] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command: vi.fn(async () => true), loadModels: loader, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const row = (id: string) => document.body.querySelector<HTMLButtonElement>(`button[title="${id}"]`)
+    const refreshButton = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${zh['menu.refresh']}"]`)
+    expect(loader.mock.calls).toEqual([['codex', false], ['codex', 'if-stale']])
+    expect(row('saved-model')?.disabled).toBe(false)
+    expect(refreshButton?.disabled).toBe(false)
+    expect(document.body.textContent).not.toContain(zh['catalog.loading'])
+    await act(async () => finish(success ? { ok: true, models: fresh } : { ok: false, error: 'background failure' }))
+    expect(row('fresh-model') !== null).toBe(success)
+    expect(row('saved-model') !== null).toBe(!success)
+    expect(document.body.textContent).not.toContain('background failure')
+  })
+
+  it('selects an enabled Antigravity level when a legacy variant is hidden', async () => {
+    settings = { dshRemoteMode: 'native', disabled: { antigravity: false }, modelAvailability: {
+      antigravity: { 'fixture-a-high': false },
+    } }
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    const props = {
+      locked: false, sessionId: 'session-1',
+      useProjection: () => ({ selected: { harness: 'antigravity', mode: 'default', model: 'fixture-a' }, providers: [
+        { id: 'antigravity', name: 'Antigravity', transport: 'managed-cli', models: [] },
+      ] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command: vi.fn(async () => true),
+      loadModels: vi.fn(async () => ({ ok: true, models: [{
+        id: 'fixture-a', name: 'Fixture A',
+        reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+        reasoningModelAliases: [{ id: 'fixture-a-low', effort: 'low' }, { id: 'fixture-a-high', effort: 'high' }],
+      }] })),
+      modelEfforts: {}, t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const model = document.body.querySelector<HTMLButtonElement>('button[title="fixture-a"]')
+    expect(model).not.toBeNull()
+    await click(model!)
+    expect(props.command).toHaveBeenCalledWith('/harness antigravity fixture-a low')
   })
 
   it('shows Codex version only after a check and keeps usable models when refreshing them fails', async () => {
     await render()
+    expect(container.textContent).not.toContain('/host/bin/codex')
+    await openHarness('Codex')
     expect(container.textContent).toContain('/host/bin/codex')
     expect(container.textContent).not.toContain('0.123.4')
     const select = find<HTMLSelectElement>('#federated-default-codex')
@@ -446,15 +640,26 @@ describe('Harness settings interactions', () => {
     expect(container.textContent).toContain('模型目录暂不可用')
   })
 
-  it('enables an ACP product allowed by the profile and saves a model ID without a catalog', async () => {
-    policyOverrides.opencode = { profileEnabled: true, enabledAtLoad: false, registered: false }
+  it.each(['Antigravity', 'Cursor', 'Grok CLI', 'GitHub Copilot', 'OpenCode'])('offers %s as a settings opt-in', async name => {
+    await render()
+    const toggle = find<HTMLInputElement>(`input[aria-label="${name}"]`)
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(false)
+    await click(toggle)
+    expect(toggle.checked).toBe(true)
+  })
+
+  it('enables an ACP product and saves a model ID without a catalog', async () => {
+    policyOverrides.opencode = { profileEnabled: true, enabledAtLoad: true, registered: true }
+    failModels = true
     settings = { dshRemoteMode: 'native', disabled: { opencode: true } }
     await render()
-    expect(loadModels.mock.calls.some(([id]) => id === 'opencode')).toBe(false)
-    expect(container.textContent).toContain('不执行 DSH 沙箱')
-    await click(find<HTMLInputElement>('[aria-label="OpenCode"]'))
+    expect(loadModels).not.toHaveBeenCalled()
+    await openHarness('OpenCode')
+    expect(container.textContent).toContain('不受 DSH 文件和网络沙箱限制')
+    expect(container.textContent).toContain('原生审批请求由 DSH 处理')
+    await click(find<HTMLInputElement>('input[aria-label="OpenCode"]'))
     expect(patches).toContainEqual({ disabled: { opencode: false } })
-    expect(container.textContent).toContain('插件重新加载后生效')
     await fill(find<HTMLInputElement>('#federated-default-opencode'), ' fixture/selected ')
     expect(patches).toContainEqual({ defaults: { opencode: { model: 'fixture/selected' } } })
   })
@@ -463,6 +668,7 @@ describe('Harness settings interactions', () => {
     settings = { dshRemoteMode: 'native', defaults: { codex: { model: 'configured-custom' } } }
     failModels = true
     await render()
+    await openHarness('Codex')
     const select = find<HTMLSelectElement>('#federated-default-codex')
     expect([...select.options].map(option => option.value)).toEqual(['', 'configured-custom'])
     expect(select.value).toBe('configured-custom')
@@ -512,6 +718,8 @@ describe('Harness settings interactions', () => {
 
   it('supports keyboard tab navigation and keeps delivery automatic without remote-workspace controls', async () => {
     await render()
+    const topTabs = [...container.querySelectorAll('[role="tablist"]')][0]?.querySelectorAll('[role="tab"]')
+    expect([...topTabs ?? []].map(item => item.querySelectorAll('[aria-hidden="true"] svg').length)).toEqual([1, 1, 1, 1, 1])
     const first = find<HTMLButtonElement>('[role="tab"]')
     await act(async () => { Simulate.keyDown(first, { key: 'ArrowRight' }) })
     expect(document.activeElement?.textContent).toBe('提示词')
@@ -566,9 +774,13 @@ describe('Harness settings interactions', () => {
   it('selects and clears every tool the current search shows', async () => {
     await render()
     await tab('交接与工具')
-    await change(find<HTMLInputElement>('input[type="search"]'), 'Matching item')
+    const catalog = find<HTMLElement>(`section[aria-label="${zh['handoff.tools.catalogTitle']}"]`)
+    const search = find<HTMLInputElement>('input[type="search"]')
+    expect(catalog.contains(search)).toBe(true)
+    await change(search, 'Matching item')
+    expect(catalog.querySelector('input[aria-label="example"]')).not.toBeNull()
     const action = (text: string): HTMLButtonElement => {
-      const button = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      const button = [...catalog.querySelectorAll<HTMLButtonElement>('button')]
         .find(item => item.textContent?.startsWith(text) === true)
       if (button === undefined) throw new Error(`missing bulk action: ${text}`)
       return button

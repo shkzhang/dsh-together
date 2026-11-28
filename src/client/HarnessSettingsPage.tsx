@@ -1,6 +1,6 @@
 /** Tabbed Harness settings on one row anatomy and the host's own controls. */
 import { useEffect, useId, useRef, useState } from 'react'
-import { SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
@@ -8,6 +8,8 @@ import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { AutoApprovePanel } from './AutoApprovePanel.tsx'
 import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
+import { GLYPH_MEMBER, GLYPH_RELAY, GLYPH_SHIELD } from './glyphs.ts'
+import { Mark } from './Mark.tsx'
 import { SaveStatus } from './SaveStatus.tsx'
 import { useHarnessSettings } from './settingsState.ts'
 import css from './HarnessSettings.module.css'
@@ -64,9 +66,16 @@ export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels 
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
   const page = useStableScroller(active)
+  const marks = {
+    general: <IconSettingsOutlineRegular size={14} />,
+    prompts: <IconSlidersTwoOutlineRegular size={14} />,
+    tools: <Mark svg={GLYPH_RELAY} />,
+    team: <Mark svg={GLYPH_MEMBER} />,
+    approvals: <Mark svg={GLYPH_SHIELD} />,
+  }
   const tabOf = (value: Tab): SegmentedTab<Tab> => ({
     value,
-    label: t(`settings.tab.${value}`),
+    label: <span className={css.tabLabel}><span className={css.tabIcon} aria-hidden>{marks[value]}</span>{t(`settings.tab.${value}`)}</span>,
     id: `${id}-${value}-tab`,
     panelId: `${id}-${value}-panel`,
   })
@@ -79,7 +88,7 @@ export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels 
         <SaveStatus t={t} onRetry={model.retry}
           state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />
       </header>
-      <SegmentedTabs items={items} value={active} onChange={setActive} label={t('perm.nav')} />
+      <SegmentedTabs className={css.tabStrip} items={items} value={active} onChange={setActive} label={t('perm.nav')} />
       {model.error === 'team-conflict' && <div className={css.notice} role="alert">{t('team.conflict')}</div>}
       {model.error === 'load' ? (
         <div className={css.notice} role="alert" data-tone="error">
@@ -91,7 +100,7 @@ export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels 
         <div className={css.pages}>
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
             id={`${id}-general-panel`} aria-labelledby={`${id}-general-tab`}>
-            <HarnessManagePanel t={t} model={model} loadModels={loadModels} loadRuntime={loadRuntime} />
+            <HarnessManagePanel t={t} model={model} loadModels={loadModels} loadRuntime={loadRuntime} loadDshModels={loadDshModels} />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'prompts'}
             id={`${id}-prompts-panel`} aria-labelledby={`${id}-prompts-tab`}>

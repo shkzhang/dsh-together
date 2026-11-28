@@ -8,8 +8,8 @@ import { isExternalHarness } from './harness-ids.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { HarnessCatalog } from './catalog.ts'
-import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails } from './contracts.ts'
-import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus } from './invocations.ts'
+import type { ExternalHarnessId, HarnessRuntimeDetails } from './contracts.ts'
+import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh, type InstructionTrace } from './invocations.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
 
 export { MODEL_INVOCATIONS as INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult }
@@ -27,7 +27,8 @@ export const TYPERT_MANIFEST = {
       tags: [],
       members: [
         { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
-        { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: boolean): Promise<FederatedModelsResult>' },
+        { kind: 'method' as const, name: 'instructionTraces', signature: 'instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]>' },
+        { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult>' },
       ],
       types: [],
     }],
@@ -42,6 +43,11 @@ export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' 
 
 /** Expose the plugin's native model catalogs to the connected clients. */
 export class FederatedHarnessCatalogService extends TypertRemoteService {
+  /** @returns Local diagnostics for a single Session turn, independent of model history. */
+  instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]> {
+    return this.runtime.instructionTraces(sessionId, turn)
+  }
+
   private readonly runtimeProbes = new Map<ExternalHarnessId, Promise<HarnessRuntimeDetails>>()
   /**
    * @param ctx - owning Cordis Context.
@@ -89,10 +95,10 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
    * Resolve one Harness catalog, probing the product interface on a cold or
    * refreshed cache.
    * @param harness - External Harness configuration key.
-   * @param refresh - true forces a new probe and reports probe failures.
+   * @param refresh - Read cached rows, force a probe, or revalidate a restored snapshot.
    * @returns Model rows with their reasoning effort levels, or a failure message.
    */
-  async models(harness: string, refresh: boolean): Promise<FederatedModelsResult> {
+  async models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult> {
     if (!isExternalHarness(harness)) {
       return { ok: false, error: `federated-harness: unknown Harness ${JSON.stringify(harness)}` }
     }
@@ -111,9 +117,10 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
       )
       return {
         ok: true,
-        models: [...entry.models] as HarnessModelInfo[],
+        models: entry.models,
         source: entry.source,
         fetchedAt: entry.fetchedAt,
+        ...(entry.needsRefresh ? { needsRefresh: true } : {}),
       }
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }

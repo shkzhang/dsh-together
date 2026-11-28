@@ -16,21 +16,14 @@ interface CodexLaunchConfig {
 }
 
 /** Resolved executable prefix and environment overrides for a Codex process. */
-export interface CodexLaunch {
-  readonly source: 'explicit' | 'path' | 'bundled'
+export type CodexLaunch = {
   readonly executable: string
   readonly argv: readonly [string, ...string[]]
   readonly env: Readonly<Record<string, string>>
-}
+} & ({ readonly source: 'explicit' | 'path' } | { readonly source: 'bundled'; readonly version: string })
 
 const require = createRequire(import.meta.url)
-const shimManifest = z.object({ bin: z.object({ codex: z.string().min(1) }) })
-const pluginManifest = z.object({ version: z.string().min(1) })
-
-/** Return the version of the integration, not that of the spawned CLI. */
-export function codexIntegrationVersion(): string {
-  return pluginManifest.parse(require('dsh-federated-harness/package.json')).version
-}
+const shimManifest = z.object({ version: z.string().min(1), bin: z.object({ codex: z.string().min(1) }) })
 
 /** Find the configured PATH entry using the Host platform's environment key rules. */
 function pathEntry(env: NodeJS.ProcessEnv, windows: boolean): string | undefined {
@@ -73,6 +66,7 @@ export async function resolveCodexLaunch(
     return {
       executable,
       source: 'bundled',
+      version: manifest.version,
       argv: [host.execPath, executable],
       env: host.versions.electron === undefined ? env : { ...env, ELECTRON_RUN_AS_NODE: '1' },
     }

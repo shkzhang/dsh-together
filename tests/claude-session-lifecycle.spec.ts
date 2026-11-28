@@ -132,6 +132,20 @@ async function value<T>(pipe: Pipe<T>): Promise<T> {
 }
 
 describe('Claude native session lifecycle', () => {
+  it('fails with the SDK API rejection rather than a success subtype', async () => {
+    const f = fixture()
+    const running = f.provider.runTurn(f.turn())
+    const q = await value(f.calls)
+    await value(q.prompts)
+    const detail = "API Error: 400 Invalid discriminator value. Expected 'user' | 'assistant' at messages.1.role"
+    q.output.push({ type: 'assistant', uuid: 'api-error', session_id: 'native-session', parent_tool_use_id: null,
+      message: { model: '<synthetic>', content: [{ type: 'text', text: detail }] },
+    } as SDKMessage)
+    await expect(running).rejects.toThrow(detail)
+    await q.done
+    expect(q.close).toHaveBeenCalled()
+  })
+
   it('keeps an async child running after the parent result and records its later tool activity', async () => {
     const f = fixture()
     const records: SessionMessage[] = []

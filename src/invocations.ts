@@ -6,10 +6,42 @@
  */
 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
-import type { HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo } from './contracts.ts'
+import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo, InstructionDeliveryChannel } from './contracts.ts'
+import { isExternalHarness } from './harness-ids.ts'
+
+/** DSH-owned instruction bytes and their delivery channel. */
+export interface InstructionTrace {
+  readonly harness: ExternalHarnessId
+  readonly channel: InstructionDeliveryChannel
+  readonly text: string
+}
+
+/** Validate traces read from local storage or returned by the host. */
+export function parseInstructionTraces(value: unknown): readonly InstructionTrace[] {
+  if (!Array.isArray(value)) throw new TypeError('Expected a list of instruction traces')
+  return value.map((item: unknown) => {
+    if (typeof item !== 'object' || item === null || !('harness' in item) || !isExternalHarness(item.harness)
+      || !('channel' in item) || !('text' in item) || typeof item.text !== 'string') {
+      throw new TypeError('Invalid instruction trace')
+    }
+    const { harness, channel, text } = item
+    if (channel !== 'system' && channel !== 'retained' && channel !== 'rules' && channel !== 'prefix') {
+      throw new TypeError('Unknown instruction delivery channel')
+    }
+    return { harness, channel, text }
+  })
+}
+
+function parseTraceTurn(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new TypeError('Invalid instruction trace turn')
+  return value
+}
 
 /** Wire namespace shared by the Host service and the Client descriptors. */
 export const REMOTE_NAMESPACE = 'federatedHarnessModels'
+
+/** Read cached rows, force a probe, or refresh a snapshot restored from disk. */
+export type ModelCatalogRefresh = boolean | 'if-stale'
 
 /** One catalog answer: model rows plus their provenance, or a failure message. */
 export interface FederatedModelsResult {
@@ -17,6 +49,7 @@ export interface FederatedModelsResult {
   readonly models?: readonly HarnessModelInfo[]
   readonly source?: 'native' | 'profile'
   readonly fetchedAt?: string
+  readonly needsRefresh?: true
   readonly error?: string
 }
 
@@ -80,6 +113,7 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
   }
   const record = value as Record<string, unknown>
   if (typeof record.ok !== 'boolean') throw new TypeError("expected an { ok } result envelope")
+  if (record.needsRefresh !== undefined && record.needsRefresh !== true) throw new TypeError('expected needsRefresh to be true if present')
   if (record.models !== undefined && !Array.isArray(record.models)) {
     throw new TypeError('expected models to be an array')
   }
@@ -98,6 +132,9 @@ export const CONTROL_ROUTE_PREFIX = '/api/federated-harness'
 
 /** Settings route the auto-approve panel loads and saves through. */
 export const AUTO_APPROVE_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/auto-approve`
+
+/** Default and upper limit for reviewer calls per approval, including the initial call. */
+export const AUTO_APPROVE_ATTEMPTS = { default: 2, max: 5 } as const
 
 /** Individual DSH registry entries for exact approval rules. */
 export const APPROVAL_TOOL_CATALOG_ROUTE = `${AUTO_APPROVE_SETTINGS_ROUTE}/tools`
@@ -120,7 +157,7 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   invocation: { kind: 'direct' },
   parameters: [
     { name: 'harness', wire: 'harness', source: 'json', codec: codec('HarnessId', parseString) },
-    { name: 'refresh', wire: 'refresh', source: 'json', codec: codec('Boolean', parseBoolean) },
+    { name: 'refresh', wire: 'refresh', source: 'json', codec: codec('ModelCatalogRefresh', value => value === 'if-stale' ? value : parseBoolean(value)) },
   ],
   result: codec('ModelsResult', parseModelsResult),
 }, {
@@ -134,4 +171,15 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
     { name: 'probe', wire: 'probe', source: 'json', codec: codec('Boolean', parseBoolean) },
   ],
   result: codec('RuntimeStatus', parseRuntimeStatus),
+}, {
+  id: 'dsh-federated-harness#federatedHarnessModels/instructionTraces',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'instructionTraces',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'sessionId', wire: 'sessionId', source: 'json', codec: codec('SessionId', parseString) },
+    { name: 'turn', wire: 'turn', source: 'json', codec: codec('Turn', parseTraceTurn) },
+  ],
+  result: codec('InstructionTraces', parseInstructionTraces),
 }]

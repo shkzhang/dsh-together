@@ -1,0 +1,3 @@
+# Agent Note: ACP reasoning options can depend on the active model. Discovery does not switch models: a CLI can save the choice beyond the probe session. Antigravity's matching legacy IDs supply levels for non-current base models. The picker folds those variants into the base model; saved routes can still use the legacy IDs. Cursor advertises a parameterized catalog when the client requests it. Each reported `thought_level` belongs to its model. For a saved Cursor variant ID, retain the original variant mode instead of sending an independent effort.
+
+On an explicit reasoning override, select the model first and check the CLI’s returned options. An unsupported or rejected override stops the turn before `session/prompt`.

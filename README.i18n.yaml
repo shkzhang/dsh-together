@@ -1,2 +1,6 @@
-README.md: 769de6e65cb6ef34aa85255e2b20da0a005ca9ae
-README.zh.md: e5071af9d32e9f1286888e23990735d2ee77bca0
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write plugins/dsh-together/README.md
+README.md: 62480d68d0003feb6001c711a53ddc58021ad1da
+README.zh.md: 74287be287f95d7d1b5c53346f85a2795bd1e756

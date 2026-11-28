@@ -4,12 +4,12 @@ import {
 } from '../src/providers/claude-protocol.ts'
 
 describe('claudeApiFailure', () => {
-  const assistant = (text: string) => ({
+  const assistant = (text: string, model = 'claude-opus') => ({
     type: 'assistant',
     session_id: 'claude-session',
     uuid: 'entry-1',
     parent_tool_use_id: null,
-    message: { content: [{ type: 'text', text }] },
+    message: { model, content: [{ type: 'text', text }] },
   }) as never
 
   it('reads a gateway rejection out of the assistant text the CLI prints', () => {
@@ -21,6 +21,16 @@ describe('claudeApiFailure', () => {
   it('reads the connectivity failure the CLI reports the same way', () => {
     const message = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
     expect(claudeApiFailure(assistant(message))).toBe(message)
+  })
+
+  it('preserves a synthetic 400 without treating a real answer that quotes it as a rejection', () => {
+    const text = "API Error: 400 Invalid discriminator value. Expected 'user' | 'assistant' at messages.1.role"
+    expect(claudeApiFailure(assistant(text, '<synthetic>'))).toBe(text)
+    expect(claudeApiFailure(assistant(text))).toBeUndefined()
+  })
+
+  it('leaves synthetic rate limits to the native retry policy', () => {
+    expect(claudeApiFailure(assistant('API Error: 429 Rate limited', '<synthetic>'))).toBeUndefined()
   })
 
   it('leaves an ordinary answer and a terminal result alone', () => {
@@ -355,6 +365,19 @@ describe('ClaudeMessageMapper', () => {
       id: 'claude-block-1',
       text: 'hello',
     }])
+  })
+})
+
+describe('Claude Bash calls', () => {
+  it('retains whether the call requested execution without the sandbox', () => {
+    const mapper = new ClaudeMessageMapper()
+    const events = mapper.accept({
+      type: 'assistant', session_id: 'session', uuid: 'entry', parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id: 'call-1', name: 'Bash',
+        input: { command: 'pwd', description: 'Working directory', dangerouslyDisableSandbox: true } }] },
+    } as never)
+    const call = events.find(event => event.type === 'tool-started')
+    expect(call).toMatchObject({ name: 'bash', arguments: { command: 'pwd', dangerouslyDisableSandbox: true } })
   })
 })
 

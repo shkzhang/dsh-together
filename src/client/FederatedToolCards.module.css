@@ -197,6 +197,19 @@
   background: color-mix(in srgb, var(--dsw-alias-label-caption) 12%, transparent);
 }
 
+.outputImage {
+  display: block;
+  align-self: flex-start;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.imageUnavailable {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
 .pre[data-error] {
   color: var(--dsw-alias-state-error-primary);
 }

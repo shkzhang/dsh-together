@@ -15,18 +15,19 @@ import type {
   HarnessRuntimeDetails,
   RemoteMcpInjection,
 } from '../contracts.ts'
-import { codexIntegrationVersion, resolveCodexLaunch, type CodexLaunch, type CodexLaunchMode } from './codex-launch.ts'
+import { resolveCodexLaunch, type CodexLaunch, type CodexLaunchMode } from './codex-launch.ts'
 import { CodexIpcClient, codexIpcSocketPath } from './codex-ipc.ts'
 import { runOwnedTurn, steerOwnedTurn } from './codex-owned.ts'
 import {
-  CODEX_CLIENT_CAPABILITIES,
   CodexAppServerProtocol,
   CodexStreamLostError,
-  codexIntegrationClientInfo,
+  codexInitializeParams,
   codexTurnInput,
   isActiveWriterConflict,
 } from './codex-protocol.ts'
 import type { CodexProtocolResult } from './codex-protocol.ts'
+
+type CodexAppServerLaunch = CodexLaunch & { readonly clientVersion: string }
 
 /** Deployment-owned Codex process and thread settings. */
 export interface CodexProviderConfig {
@@ -282,7 +283,6 @@ interface LiveTurn {
 /** Persistent-thread Codex provider over one managed app-server process per turn. */
 export class CodexManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
-  private readonly integrationVersion = codexIntegrationVersion()
   /** Turns this provider drives, so DSH quitting stops every one of them. */
   private readonly live = new Set<LiveTurn>()
 
@@ -327,19 +327,21 @@ export class CodexManagedProvider implements HarnessProvider {
     return { source: launch.source, executable: launch.executable, version: await this.readVersion(launch) }
   }
 
-  private async readVersion(launch: CodexLaunch): Promise<string> {
+  private async readVersion(launch: CodexLaunch, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted()
     const timeout = AbortSignal.timeout(this.config.versionProbeTimeoutMs)
+    const probeSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
     const child = this.ctx.subprocess.spawn({
       argv: [...launch.argv, '--version'],
       cwd: process.cwd(),
       stdio: { stdin: 'ignore', stdout: { maxBytes: 1_024 }, stderr: { maxBytes: 1_024 } },
       graceMs: this.config.disposeGraceMs,
       env: launch.env,
-      signal: timeout,
+      signal: probeSignal,
     })
     try {
       const outcome = await child.done
-      timeout.throwIfAborted()
+      probeSignal.throwIfAborted()
       if (outcome.exitCode !== 0) {
         const detail = child.collected.stderr?.readFrom(0).text.trim()
         throw new Error(`Codex --version failed (${outcome.signal ?? outcome.exitCode})${detail ? `: ${detail}` : ''}`)
@@ -348,12 +350,19 @@ export class CodexManagedProvider implements HarnessProvider {
       if (version === undefined) throw new Error('Codex --version returned no recognized CLI version')
       return version
     } catch (error) {
+      signal?.throwIfAborted()
       if (timeout.aborted) throw new Error(`Codex --version did not finish within ${this.config.versionProbeTimeoutMs} ms`, { cause: error })
       throw error
     } finally {
       child.terminate()
       await child.waitForExit()
     }
+  }
+
+  private async resolveAppServerLaunch(signal?: AbortSignal): Promise<CodexAppServerLaunch> {
+    const launch = await resolveCodexLaunch(this.config)
+    const clientVersion = launch.source === 'bundled' ? launch.version : await this.readVersion(launch, signal)
+    return { ...launch, clientVersion }
   }
 
   /** Read the signed-in account's Codex model catalog from the app server. */
@@ -373,7 +382,7 @@ export class CodexManagedProvider implements HarnessProvider {
    * @throws when the app-server stops before answering `model/list`.
    */
   private async probeModels(facts: ModelProbeFacts): Promise<readonly HarnessModelInfo[]> {
-    const launch = await resolveCodexLaunch(this.config)
+    const launch = await this.resolveAppServerLaunch()
     const timeout = AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS)
     const child = this.ctx.subprocess.spawn({
       argv: [...launch.argv, 'app-server'],
@@ -392,10 +401,7 @@ export class CodexManagedProvider implements HarnessProvider {
     )
     try {
       transport.start()
-      await transport.request('initialize', {
-        clientInfo: codexIntegrationClientInfo(this.integrationVersion),
-        capabilities: CODEX_CLIENT_CAPABILITIES,
-      })
+      await transport.request('initialize', codexInitializeParams(launch.clientVersion))
       transport.notify('initialized')
       await transport.flush()
       return codexModelsFromList(await transport.request('model/list', {}))
@@ -415,7 +421,7 @@ export class CodexManagedProvider implements HarnessProvider {
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
     request.signal.throwIfAborted()
-    const launch = await resolveCodexLaunch(this.config)
+    const launch = await this.resolveAppServerLaunch(request.signal)
     request.signal.throwIfAborted()
     const mcpArgv = codexMcpArgv(request)
     ensureStaticMcpConfig(resolveCodexHome(this.config), sessionsRootOf(request))
@@ -432,6 +438,7 @@ export class CodexManagedProvider implements HarnessProvider {
       child.stdout as NonNullable<SubprocessHandle['stdout']>,
       child.stdin as NonNullable<SubprocessHandle['stdin']>,
       {
+        clientVersion: launch.clientVersion,
         cwd: request.cwd,
         mode: request.mode,
         ...(request.allowSubagents === undefined ? {} : { allowSubagents: request.allowSubagents }),
@@ -439,8 +446,13 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
-        clientVersion: this.integrationVersion,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
+        ...(request.onInstructions === undefined ? {} : {
+          onDeveloperInstructions: (text: string) => request.onInstructions?.('system', text),
+          onPromptAccepted: () => {
+            for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
+          },
+        }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         ...(request.binding === undefined ? {} : { binding: request.binding }),
@@ -536,14 +548,14 @@ export class CodexManagedProvider implements HarnessProvider {
    * @param request - The turn that lost its stream.
    * @param lost - The protocol whose stream died, source of what it delivered.
    * @param cause - Failure to raise when the record cannot be followed.
-   * @param launch - The executable and overrides resolved at turn start.
+   * @param launch - The executable, overrides, and client version resolved at turn start.
    * @returns The followed turn's outcome and the updated thread binding.
    */
   private async reconnect(
     request: HarnessTurnRequest,
     lost: CodexAppServerProtocol,
     cause: CodexStreamLostError,
-    launch: CodexLaunch,
+    launch: CodexAppServerLaunch,
   ): Promise<HarnessTurnResult> {
     const binding = request.binding
     if (binding === undefined) throw cause
@@ -574,6 +586,7 @@ export class CodexManagedProvider implements HarnessProvider {
       child.stdout as NonNullable<SubprocessHandle['stdout']>,
       child.stdin as NonNullable<SubprocessHandle['stdin']>,
       {
+        clientVersion: launch.clientVersion,
         cwd: request.cwd,
         mode: request.mode,
         ...(request.allowSubagents === undefined ? {} : { allowSubagents: request.allowSubagents }),
@@ -581,8 +594,13 @@ export class CodexManagedProvider implements HarnessProvider {
         interaction: request.interaction,
         signal: request.signal,
         emit: request.emit,
-        clientVersion: this.integrationVersion,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
+        ...(request.onInstructions === undefined ? {} : {
+          onDeveloperInstructions: (text: string) => request.onInstructions?.('system', text),
+          onPromptAccepted: () => {
+            for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
+          },
+        }),
         ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
         ...((request.effort ?? this.config.effort) === undefined ? {} : { effort: request.effort ?? this.config.effort }),
         binding,
@@ -678,6 +696,9 @@ export class CodexManagedProvider implements HarnessProvider {
           signal: request.signal,
           emit: request.emit,
           ipc,
+          onPromptAccepted: () => {
+            for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
+          },
           readTurns: (id, limit) => protocol.readTurns(id, limit),
         })
       } catch (error: unknown) {

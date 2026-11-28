@@ -16,7 +16,7 @@ it('distinguishes a product ask with no call id from a DSH tool of the same name
 
 it('browses, searches, adds once, reopens and removes without changing text rules', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  let settings = { enabled: true, network: false, provider: 'p', model: 'm', systemPrompt: 's', denyList: ['keep-deny'],
+  let settings: { maxAttempts?: number } & Record<string, unknown> = { enabled: true, trigger: 'native-request', network: false, provider: 'p', model: 'm', systemPrompt: 's', denyList: ['keep-deny'],
     allowList: ['keep-allow'], allowedDshTools: [], timeoutMs: 500, onError: 'ask', maxTokens: 512 }
   let writes = 0, unavailable = true
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -71,8 +71,45 @@ it('browses, searches, adds once, reopens and removes without changing text rule
     expect(host.querySelector('input[type=search]')).toBeNull()
     expect(editor.contains(button('移除 mcp__a__read'))).toBe(true)
     act(() => root.unmount()); root = await mount()
+    const trigger = host.querySelector<HTMLSelectElement>('#federated-approval-trigger')!
+    expect(trigger.value).toBe('native-request')
+    await act(async () => {
+      trigger.value = 'proactive'
+      trigger.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(settings).toMatchObject({ trigger: 'proactive', allowedDshTools: ['mcp__a__read'], allowList: ['keep-allow'] })
     await click('移除 mcp__a__read')
     expect(settings.allowedDshTools).toEqual([])
-    expect(writes).toBe(2)
+    expect(settings.trigger).toBe('proactive')
+    expect(writes).toBe(3)
+    const provider = host.querySelector<HTMLSelectElement>(`select[aria-label="${t('autoApprove.provider')}"]`)!
+    const model = host.querySelector<HTMLSelectElement>(`select[aria-label="${t('autoApprove.model')}"]`)!
+    expect(host.textContent).not.toContain('启用模型审核')
+    expect(provider.value).toBe('provider:p')
+    await act(async () => {
+      provider.value = 'manual'
+      provider.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(model.disabled).toBe(true)
+    expect(settings).toMatchObject({ enabled: false, provider: 'p', model: 'm', allowList: ['keep-allow'], denyList: ['keep-deny'] })
+    act(() => root.unmount()); root = await mount()
+    const restored = host.querySelector<HTMLSelectElement>(`select[aria-label="${t('autoApprove.provider')}"]`)!
+    expect(restored.value).toBe('manual')
+    await act(async () => {
+      restored.value = 'provider:p'
+      restored.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(settings).toMatchObject({ enabled: true, provider: 'p', model: 'm', allowList: ['keep-allow'], denyList: ['keep-deny'] })
+    expect(writes).toBe(5)
+    const attempts = host.querySelector<HTMLSelectElement>('#federated-review-attempts')!
+    expect(attempts.value).toBe('2')
+    await act(async () => {
+      attempts.value = '4'
+      attempts.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(settings.maxAttempts).toBe(4)
+    expect(writes).toBe(6)
+    act(() => root.unmount()); root = await mount()
+    expect(host.querySelector<HTMLSelectElement>('#federated-review-attempts')?.value).toBe('4')
   } finally { act(() => root.unmount()); host.remove() }
 })

@@ -9,6 +9,10 @@ kind: "package-bundle"
 
 [English](README.md) | 中文
 
+![DSH Together 图标](assets/together-color.svg)
+
+[彩色图标](assets/together-color.svg)用于识别插件。设置侧栏使用[单色图标](assets/together-mono.svg)，颜色随主题变化。
+
 ## 概述
 
 当一个 DeepSeek Harness Session 需要在 DSH、Codex、Claude Code 与 ZCode 之间切换，且不能把所有产品压平为第三方模型 API 时，安装 `dsh-federated-harness`。`/harness` 命令为下一轮选择 Harness，以及 `default` 或 `plan` 模式。Codex、Claude Code 与 ZCode 保留原生会话、设置、工具、MCP 集成、审批和提问能力，同时把 assistant 与工具活动转为标准 DSH Session 事件。连接到 DSH 的客户端因此共享同一条持久聊天时间线与交互 UI。
@@ -59,13 +63,13 @@ dsh --profile web
 
 模式可以省略：`default` 与 `plan` 是封闭词表，直接命名模型的命令（`codex gpt-5-codex high`）会保留会话当前模式而不是重置它。模型参数使用 `@native` 可清除外部模型覆盖，恢复提供方的原生默认值。
 
-Web 客户端会用联邦选择器替换 composer 中的模型座位：一个 chip 显示当前 Harness 的标识、模型与思考强度，打开的卡片顶部是每个 Harness 的品牌图标按钮，右侧是 Default/Plan 切换，下方是该 Harness 的模型。每一行模型都显示自己的品牌标识、展示名、滑块当前指向的强度名称，以及覆盖该模型公布的思考强度档位的内联滑块。点击 Harness 或模式只改变卡片里的本地预览，不会提交路由变化。点击模型行提交预览中的 Harness 与该模型——只有用户在本次交互中点过 Default/Plan 切换时模式才会随命令提交，未预览的选择保留会话当前模式，也不会把继承来的模式重新固化为新会话默认——释放或确认思考强度滑块会把预览中的 Harness、模式、模型和强度一起提交。关闭卡片或按 Escape 会丢弃尚未提交的预览。选择器提交同一条 `/harness` 命令，因此命令和 UI 的变化都会通过 Session projection 汇合。
+点击输入区模型选择器里的 Harness 图标只会预览，选定模型才会切换。模型较多时，列表在菜单内部滚动。模型提供可调思考档位时显示滑块；写在模型 ID 里的预设档位仅显示，不提供滑块。鼠标悬停在圆点上会高亮并显示对应档位，不会更改选择。可点击模型直接选择，也可确认滑块值，同时选择模型和档位。外部 Harness 的选择通过 `/harness` 提交并保留当前计划模式；计划模式由输入区原有控件切换。关闭菜单或按 Escape 会丢弃未提交的预览。
 
 切换到另一个外部 Harness 且未指定模型时，路由器会选择目标提供方的 `defaultModel`；没有默认值时选择其首个配置模型。`@native` 会清除当前外部模型覆盖。
 
 重开对话时优先使用该对话保存的路由。没有保存路由时，选择器重放显式 Harness 选择；没有选择记录时，按最近一条回复恢复 Harness。只有没有路由记录的对话才使用全局记忆值。
 
-外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 为个人 provider（如 `sub2api/glm-5.3`）和可桥接的已认证套餐（如 `bigmodel-coding-plan/GLM-5.4`）提供限定模型 id。选择器和 app-server 使用同一份内置注册表中对应账号套餐的模型名单，优先用当前安装版本的运行缓存而不是随包种子；旧版注册表没有该名单时，回退到旧套餐配置。拒绝静态密钥的网关套餐仅可在 ZCode 桌面应用内使用。ZCode 按内置注册表的规则顺序解析思考强度；只覆盖请求映射、不声明档位列表的规则保留继承的档位。模型行有档位时，`/harness <harness> <mode> <model> <effort>` 可显式设置。目录缓存五分钟，卡片中的刷新操作会重新探测。ZCode 会把选中的行作为协议的 `modelSelection` 随轮次发送，个人 provider 的行同样生效。
+外部模型行来自产品接口：Codex 通过 app server 的 `model/list` 读取，Claude 通过 Agent SDK 的 `supportedModels()` 读取，ZCode 为个人 provider（如 `sub2api/glm-5.3`）和可桥接的已认证套餐（如 `bigmodel-coding-plan/GLM-5.4`）提供限定模型 id。选择器和 app-server 使用同一份内置注册表中对应账号套餐的模型名单，优先用当前安装版本的运行缓存而不是随包种子；旧版注册表没有该名单时，回退到旧套餐配置。拒绝静态密钥的网关套餐仅可在 ZCode 桌面应用内使用。ZCode 按内置注册表的规则顺序解析思考强度；只覆盖请求映射、不声明档位列表的规则保留继承的档位。模型行有档位时，`/harness <harness> <mode> <model> <effort>` 可显式设置。ZCode 会把选中的行作为协议的 `modelSelection` 随轮次发送，个人 provider 的行同样生效。
 
 只有当路由发生变化、或该产品尚无原生会话，且 Session 里确实已有值得传递的对话时，Session 才会向产品交接：全新 Session 的第一条消息与其他消息一样直接转发。之后的每一轮都作为用户自己的消息直接转发，因此产品延续自己的对话，而不必每次都重新读取交接文档。composer 中附加的图片会随该轮一起传递：Codex 收到内联图片输入，Claude Code 收到 base64 图片块。
 
@@ -75,7 +79,7 @@ DSH 以 fork 方式派生出的 Session 会继承父会话的对话，但没有�
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。计划模式在所有 Harness 间是同一个状态：计划选择——无论 DSH 还是外部产品——都会驱动 DSH 自带的计划 UI（composer 占位符、计划 chip），每个外部产品按轮次收到各自的原生计划行为（ZCode 的续接会话通过 `session/setMode` 重述模式，因此退出计划不会继续以计划运行），而原生 `/plan` 或计划评审也会同样反向移动座位与路由。DSH 自身的计划轮次仍要求 Profile 提供 plan-mode 插件。
 
-在 **Harness 设置 → 权限与审批 → 名单** 中点击白名单标题右侧的「选择工具」。已选工具以标签显示在输入框内，可点 × 移除；手写规则在同一框内逐行编辑。选择时可按完整或部分 ID、显示名称和描述搜索 DSH 已注册工具。点击「加入」后，自动审批启用时会放行该完整 ID 的任意参数；点击「移除」可撤销这条规则。黑名单仍然优先。加入白名单不会把工具共享出去，也不会放行第三方 Harness 自己的同名工具。手填规则仍按文本包含关系匹配。Codex 审批没有结构化工具名时，只有桥接目录中的读取标记与标准审批请求指向同一工具，才匹配精确白名单。身份不明或要求敏感审查的请求仍走审批。 新配置和没有工具白名单字段的旧配置默认放行读取笔记、交接上下文和技能。已保存的列表（包括空列表）始终优先。适配器能确认工具和服务身份时，DSH 桥接层的对应读取也使用这些规则；只有工具短名的第三方请求不匹配。
+在 **智能体引擎 → 权限与审批 → 名单** 中点击白名单标题右侧的「选择工具」。已选工具以标签显示在输入框内，可点 × 移除；手写规则在同一框内逐行编辑。选择时可按完整或部分 ID、显示名称和描述搜索 DSH 已注册工具。点击「加入」后，两种触发模式都会按完整 ID 放行该工具的审批请求，即使关闭模型审核也有效；点击「移除」可撤销规则。白名单不能覆盖沙箱拒绝、工具访问限制或会话禁止审批的规则。黑名单仍然优先。加入白名单不会把工具共享出去，也不会放行第三方 Harness 自己的同名工具。手填规则仍按文本包含关系匹配。Codex 审批没有结构化工具名时，只有桥接目录中的读取标记与标准审批请求指向同一工具，才匹配精确白名单。身份不明或要求敏感审查的请求仍走审批。 新配置和没有工具白名单字段的旧配置默认放行读取笔记、交接上下文和技能。已保存的列表（包括空列表）始终优先。适配器能确认工具和服务身份时，DSH 桥接层的对应读取也使用这些规则；只有工具短名的第三方请求不匹配。
 
 审批和共享工具选择器会列出全局或可用智能体预设注册的工具，包括已启用的 `web_search` 和 `web_fetch`。外部 Harness 只能看到当前智能体可用的共享工具；共享不会免除审批。
 
@@ -99,8 +103,7 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
     handoff:
       mode: auto
       summaryBudgetTokens: 8192
-    modelProbeTtlMs: 300000
-    modelProbeWarmup: true
+    modelProbeWarmup: false
     codex:
       enabled: true
       launchMode: system
@@ -129,6 +132,8 @@ Bundle 会插入 `federated-harness` 行。后续 Profile patch 可替换该行�
 
 Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用或服务没有继承终端的 PATH，请把 `codex.binaryPath` 设为可执行文件的绝对路径。Windows 系统模式要求使用 `codex.exe`，不支持 npm 生成的 `.cmd` 或 `.bat` 包装器。若需使用固定版本的兼容分发，请显式设置 `codex.launchMode: bundled`；找不到系统 CLI 时不会自动切换。
 
+Codex App Server 漏报失败命令或其结果时，插件读取当前轮次的本地日志尾部。已有工具卡只补结果；整卡漏报时，用下一个能匹配的原生条目定位。若原位已无法确认或插入，卡片标为补录并放在最终回答前。日志不可用时保留已有记录；补录不重跑命令，也不重新请求审批。
+
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `newConversation.harness` | `dsh` | Session 初始路由：`dsh`、`codex`、`claude` 或 `zcode` |
@@ -137,8 +142,8 @@ Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用�
 | `defaultMode` | — | `newConversation.mode` 的兼容别名 |
 | `handoffRoot` | `.dsh/handoffs` | 交接文件和状态文件所属的绝对路径或工作区相对路径 |
 | `maxHistoryMessages` | `200` | 一个交接文件中最多复制的既有 DSH 模型历史消息数 |
-| `modelProbeTtlMs` | `300000` | 探测到的原生模型目录保持新鲜的毫秒数 |
-| `modelProbeWarmup` | `true` | 插件加载时对每个已启用的目录探测一次 |
+| `modelProbeTtlMs` | — | 保留此旧键以兼容宿主配置；模型目录不再按时间失效 |
+| `modelProbeWarmup` | `false` | 插件加载时探测已启用的非 ACP 目录；ACP 按需探测 |
 | `team.maxDepth` | `3` | 配置成员的最大委派深度；根代理深度为零 |
 | `team.catalogPageSize` | `16` | 每页最多返回的职务概要数 |
 | `team.outputPageChars` | `16000` | 每页成员输出的最大字符数 |
@@ -153,7 +158,7 @@ Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用�
 | `codex.enabled` | `true` | subprocess 服务可用时注册 Codex |
 | `codex.launchMode` | `system` | 使用 Host 已安装的 CLI；设为 `bundled` 则选用固定版本的兼容分发 |
 | `codex.binaryPath` | Host `PATH` | 系统模式使用的 CLI 绝对路径，优先于 PATH 查找 |
-| `codex.versionProbeTimeoutMs` | `5000` | 诊断命令 `codex --version` 的超时，单位为毫秒 |
+| `codex.versionProbeTimeoutMs` | `5000` | `codex --version` 的超时，单位为毫秒；用于运行时检查及系统模式的 app-server 启动 |
 | `codex.model` | 原生设置 | 可选的非空原生模型覆盖值 |
 | `codex.effort` | 原生设置 | 可选的原生思考强度覆盖值 |
 | `codex.models` | `[]` | Web Harness 选择器显示的模型 |
@@ -185,11 +190,17 @@ Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用�
 
 开启「记住最近一次选择」后，选定 Harness 和模型即更新新对话默认值，不需要发送消息。回到旧对话续聊不会改写该默认值。DSH 原生模型由宿主的模型选择器保存。
 
-设置 → Harness 配置以支持键盘操作的页签组织常规、团队成员、提示词、交接与工具、权限与审批。改动自动保存：开关与选择立即写入，文字在失焦或停止输入片刻后写入。页头显示正在保存、已保存或未同步，并在失败时提供重试。不完整的团队成员模板会保留为带标记的本地草稿，补齐后才写入。
+设置 → 智能体引擎以支持键盘操作的页签组织常规、团队成员、提示词、交接与工具、权限与审批。页签文字保持单行；宽度不足时可横向滚动。改动自动保存：开关与选择立即写入，文字在失焦或停止输入片刻后写入。页头显示正在保存、已保存或未同步，并在失败时提供重试。不完整的团队成员模板会保留为带标记的本地草稿，补齐后才写入。
+
+常规页为每个 Harness 提供独立的可展开卡片。展开后可查看可用的运行状态和模型设置。模型列表每行只显示一个名称和一个开关。
 
 常规页为每个外部 Harness 显示已保存的开关、插件载入时生效的启用状态，以及适配器是否已注册。启停改动需重载插件才能生效；设置页不能覆盖宿主 profile 的禁用配置。「检测并刷新」检查已注册的适配器，同时刷新对话选择器共用的模型目录。它会显示可检测到的运行来源和版本，不验证登录或能否完成对话轮次。可执行文件路径和启动模式仍由宿主 profile 配置。刷新模型目录失败时保留已选模型；默认模型用于新对话，不替换已有对话的选择。
 
-未保存偏好时，统一英文 DSH 环境提示词默认开启。它保留原生身份与指令，说明交接和两级笔记、等价工具优先与审批规则，并要求可点击文件链接，以及在独立文件交付时使用可用的 `present` 工具。已有的明确关闭状态、空文本和自定义指令保持不变。提示词页用页内页签切换统一与各 Harness 的编辑器，草稿在切换中保留，可独立配置 DSH、Codex、Claude Code、ZCode 的追加内容：统一文本在前，所选 Harness 文本在后，关闭任一项不影响另一项。修改从下一轮生效，不打断当前工作。DSH 通过系统提示词分区接收，Codex 和 Claude 使用既有指令追加通道，ZCode 因协议没有系统消息选项而接收回合上下文前缀。设置仍保存在 `$DSH_HOME/federated-harness/settings.json` 的 `systemPromptAppend` 与 `harnessSystemPrompts` 字段。
+未保存偏好时，统一英文 DSH 环境提示词默认开启。它保留原生身份与指令，说明交接和两级笔记、等价工具优先与审批规则，并要求可点击文件链接，以及在独立文件交付时使用可用的 `present` 工具。已有的明确关闭状态、空文本和自定义指令保持不变。提示词页用页内页签切换统一与各 Harness 的编辑器，草稿在切换中保留，可独立配置各 Harness 的追加内容：统一文本在前，所选 Harness 文本在后，关闭任一项不影响另一项。修改从下一轮生效，不打断当前工作。DSH 通过系统提示词分区接收；托管 Codex 和 Claude 使用原生追加通道。
+
+Copilot 通过 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` 加载不带 `applyTo` 筛选的 `*.instructions.md`；OpenCode 通过未占用的 `OPENCODE_CONFIG_CONTENT` 或 `OPENCODE_CONFIG` 追加 `instructions`；Cursor 通过 `--plugin-dir` 加载本轮规则插件；Antigravity 通过 `agy acp --add-dir` 注册含 `AGENTS.md` 的附加目录。DSH 在每轮启动进程前生成独立指令文件，恢复会话也一样；进程退出后清理。探测模型不生成指令文件。工作区和家目录现有规则保持原样，原生 Harness 决定如何合并。没有独立规则入口时，ACP 在对端声明支持的情况下使用会话级 `systemPrompt` 的 `append` 模式，否则走回合上下文。Grok 的 `--rules` 尚未验证能否用于 ACP 回合；ZCode app-server 未公开会话级追加字段。两种适配器都不会编辑项目或家目录规则。Codex IPC 交接不发送配置的追加指令。
+
+打开 **智能体引擎 → 提示词 → 调试：记录发送给 Harness 的指令**，即可查看 DSH 交付给外部 Harness 的指令文字。可展开的**上下文注入 / 指令**卡标明目标和交付方式：本次追加、沿用追加、规则文件或回合上下文。卡片不显示厂商最终合成的系统提示词、用户输入或工具输出。诊断文件可能包含私密指令，仅保存在本机，不进入会话日志或交接导出。开关默认关闭；关闭后不再产生新记录，已有记录仍可查看。
 
 轮次中途停止应答的 Codex app-server 会被恢复，而不是被无限等待：DSH 读取 app-server 仍然提供的线程记录，补发 Session 从未收到的事实，并在记录已结束时就地结算该轮；若连记录本身都读不到，就换一个全新的 app-server 恢复该线程并跟随记录直到结束。插件被释放时会中断并终止它仍在驱动的每一轮，因此退出 DSH 会停止已绑定的对话。恢复的线程会在下一轮开始前补齐 DSH 缺席期间发生的内容，让 Codex 记录与 DSH Session 始终是同一个故事。
 
@@ -213,7 +224,7 @@ Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用�
 
 ### Harness 之间的交接
 
-会话中途切换 Harness 时，插件向该会话的交接目录写入有界的 `dsh.handoff.v2` 信封（`dsh.handoff.v2.json`）与尾部封顶的 `transcript.md` 导出。四种策略以带图形的卡片呈现在设置页（Harness 配置 → 交接与工具），决定信封携带的内容，可实时切换，Profile 的 `handoff.mode` 字段是部署默认值：
+会话中途切换 Harness 时，插件向该会话的交接目录写入有界的 `dsh.handoff.v2` 信封（`dsh.handoff.v2.json`）与尾部封顶的 `transcript.md` 导出。四种策略以带图形的卡片呈现在设置页（智能体引擎 → 交接与工具），决定信封携带的内容，可实时切换，Profile 的 `handoff.mode` 字段是部署默认值：
 
 - `summary` —— 切换前，前一个 Harness 在它自己的原生会话上只收到一条简短的英文摘要提示词（绝不复制上下文），其回答成为交接摘要。目标为外部 Harness 时，摘要轮在 DSH 中投影为一张流式 `federated_handoff` 工具卡；目标为原生 DSH 时，摘要改由压缩检查点记录。
 - `notes` —— 信封携带各 Harness 通过 `dsh_notes_write` MCP 工具维护的跨 Harness 笔记（64 KiB 上限，维护紧凑检查点）；新鲜笔记可独自承载交接。
@@ -240,13 +251,15 @@ Codex 默认使用安装在 DSH Host 上的可执行文件。如果桌面应用�
 
 交接与工具页以自动提供标识列出固定工具，不使用可编辑开关。当前 agent 可使用 DSH 的 `present` 时，即使关闭可选共享，`dsh_tool_present` 也会自动提供。它使用 DSH 既有交付、权限与审批链；普通代码修改无需交付卡片。其他注册工具仍需主动开启共享。远程工作区工具不会自动加入，可选目录排除 `present`，避免出现含义冲突的第二个开关。
 
-设置 → Harness 配置 → 交接与工具将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_goal_update` 在发起调用的轮次中执行 DSH 的 `update_goal`，仍受原生目标权限约束；`pause` 暂停自动续跑，不把目标标记为完成。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一列表中标为自动提供——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。工具目录的搜索框下方提供「全选 / 取消全选」，按当前搜索结果批量开关（MCP 组按整组计算）。`dsh_notes_read` 按字节 `offset`/`limit` 分页（16 KiB 一页），并可用 `query` 过滤整个 `## ` 条目：笔记很大的 Harness 只读一页或一个主题，而不是整份文件；DSH 原生工具提供同样两个参数与同样的元数据行。
+设置 → 智能体引擎 → 交接与工具将 DSH 侧能力以 MCP 工具暴露给外部 Harness。`dsh_goal_update` 在发起调用的轮次中执行 DSH 的 `update_goal`，仍受原生目标权限约束；`pause` 暂停自动续跑，不把目标标记为完成。`dsh_open_file` 在 DSH 右侧栏打开工作区文件：工具调用回传 DSH web 宿主，会话客户端轮询取回并唤起侧栏预览。注入的交接工具（`dsh_context_read`、`dsh_notes_*`）在同一列表中标为自动提供——它们跟随所选交接模式，只能随模式切换自动启停，不能在此手动关闭。工具目录的搜索框下方提供「全选 / 取消全选」，按当前搜索结果批量开关（MCP 组按整组计算）。`dsh_notes_read` 按字节 `offset`/`limit` 分页（16 KiB 一页），并可用 `query` 过滤整个 `## ` 条目：笔记很大的 Harness 只读一页或一个主题，而不是整份文件；DSH 原生工具提供同样两个参数与同样的元数据行。
 
 技能读取与物化使用当前智能体范围、工作区及取消信号，与展示给该会话的 DSH 技能目录一致。不可用或不允许模型调用的技能不会被绕过；目录发现失败会明确报错，不会显示为空目录。
 
 ### DSH 客户端会收到什么
 
 对于外部轮次，路由器会把被接受的用户消息、合成的 DSH step 边界、提供方完成的 assistant 消息、工具调用和工具结果直接追加到根 DSH Session。每次追加都经过普通 Session 发布路径，因此现有 Web 与移动客户端会收到标准 Chat 和工具卡。受支持的审批与提问回调使用现有 DSH 交互服务。
+
+展开「电脑操作」（`mcp__cua_repl__js`）的工具调用，即可在文字输出旁查看截图。旧调用的结果保留完整图片时也能预览；无法预览时显示提示，不展示 Base64。
 
 当搜索引用没有可用的来源链接时，桌面聊天在正文中显示「来源链接不可用」，历史回复也适用。已有链接和会话记录保持原样。参见[引用显示决策](.agents/notes/implemented/bug-fix/2026-11-20-unresolved-search-citations.md)。
 
@@ -289,7 +302,13 @@ ZCode 的菜单图标与运行标记用同一套比例：外框内缩、笔画�
 -----
 
 
-会话自身的权限控制掌握所有路由的运行边界：路由器把它翻译成 Codex 的 `sandboxPolicy`/`approvalPolicy`（每个 `turn/start` 重申一次）与 Claude Code 的 permission mode（只读会话还会直接移除写入工具），审批请求始终回到 DSH。当会话预设指向自动审批时，这些请求由插件自带的审查器回答，可在「设置 → 自动审批」里配置模型、系统提示词、白名单、黑名单与审查预算。所有设置项编辑即生效，没有保存按钮；页头统一显示写入状态与失败后的重试。默认提示词给出凭据外发、过宽清理的拒绝示例，以及用户明确要求在沙箱外运行测试的允许示例；已保存的自定义提示词优先。审查器根据申请、门控交上来的参数、最近的对话以及本次会话此前的结论作答；它的结论直接画在被拦下的那张工具卡片里——先显示审查中，再在该次调用的输出之上显示结论、风险、模型与理由——而不是卡片旁单独一行。
+在 **智能体引擎 → 权限与审批** 中，「仅原生请求」处理 Harness 发出的权限请求，不对宿主已管控的日常 DSH 命令或编辑额外送审。配置档启用 `reviewNativeTools` 时，「主动审查」还会审查宿主已允许的有副作用原生工具。未分类的插件工具在两种模式下都须经过 DSH 审批，无论由 DSH 直接调用还是共享给外部 Harness。共享只让工具可供调用，不等于审批通过。工具前缀检查和禁网检查仍然生效。新安装默认使用原生模式；已有配置未指定触发范围时沿用主动审查。
+
+Claude Code 的原生 Bash 调用如果带有 `dangerouslyDisableSandbox`，审批记录会保留该字段。SDK 直接请求其配置的 Messages 端点；插件保留 SDK 报告的 API 错误，不改写角色，也不会换端点重试。
+
+当前 Harness 仍使用自己的沙箱，并决定何时请求权限。对需要审批的调用，DSH 先检查黑名单，再检查白名单。未分类的 DSH 工具只能凭精确勾选的工具名称免审，不能凭文本规则放行。两者都未命中时，选中自动审批预设的会话使用配置的审查模型。在审查模型的提供方下拉框选择「仅人工审批」，可跳过模型审核，不清除已保存的模型，也不改变黑白名单。其他预设把未命中名单的请求交给用户。设置编辑后自动保存；如果该次调用在对话中有工具卡片，审核结论显示在卡片内。
+
+在 **智能体引擎 → 权限与审批**中，可将**最多审查次数（含首次）**设为 1–5。默认 2 次，即首次请求加 1 次内部重试。每次尝试有独立超时。只有服务故障（包括返回无效决定或超时）才会重试；有效决定、取消或名单命中不会触发重试。次数耗尽后，DSH 执行已配置的失败策略。未分类的 DSH 工具不能因审核服务出错而执行：失败策略若设为放行，改为询问用户；没有审批答复时不执行。若失败策略拒绝请求，诊断会提示 Harness 将同一审批请求重试一次；如果仍失败，应向用户申请明确授权。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -315,7 +334,7 @@ DSH root Session
 
 ### 产品适配器
 
-Codex 会为每个被路由的轮次，以 `app-server --stdio` 启动解析到的宿主 CLI（显式设置 `bundled` 时使用锁定的 wrapper），然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。app-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
+Codex 会为每个被路由的轮次，以 stdio `app-server` 启动解析到的宿主 CLI（显式设置 `bundled` 时使用锁定的 wrapper），然后创建或恢复一个持久 thread。其 mapper 处理 assistant、reasoning、plan、command、file、MCP、dynamic tool、Web search、image 与 collaboration item。模型发现、运行轮次和重连沿用联邦插件旧版的 `initialize.clientInfo` 名称 `codex-tui`，版本取自所选 Codex：系统模式读取 `--version` 输出，bundled 模式读取包版本。系统模式的版本探测须成功才能启动。app-server 请求头由 Codex 生成；插件不设置 User-Agent，也不添加 originator 环境覆盖。App-server 握手会声明 experimental API，因为原生 plan 轮次会在 `turn/start` 中发送 `collaborationMode`。原生审批和结构化提问会使用 DSH 交互桥；不受支持的 Host 动态工具会以默认拒绝方式失败。后续用户消息会通过 `turn/steer` 进入活跃轮次；中断会在宽限期后本地结束该轮次，因此停止操作不会因为 app server 静默而一直等待。当其他 Codex 客户端已持有该会话时，提供方改为通过桌面 IPC router 请该客户端执行本轮，因为同一个 thread 只允许一个 app-server writer。
 
 Claude 的任务生命周期事件更新 DSH 中对应的 `claude` 任务。任务列表显示名称、最新进度和结束原因，停止任务会请求 CLI 停止对应任务。进度和状态事件不会开启回合或添加「上下文注入」消息。Claude 真正发给模型的任务结果和权限请求仍走原有通道。没有 job controller 的组合不列出这些任务。交接导出排除旧版 Claude 状态记录，不改写已保存的会话。
 
@@ -323,15 +342,31 @@ Claude 的任务生命周期事件更新 DSH 中对应的 `claude` 任务。任�
 
 Claude Code 使用官方 Agent SDK，并设置 `persistSession: true`、恢复保留的原生 session id，同时把 SDK 启动的每个 CLI 进程都交给 DSH subprocess 管理。每个 DSH 会话保留一个串行 SDK 连接，前台结果不会关闭提示流和控制通道。后台输出先缓冲，再通过 inbox 唤醒由新 DSH 回合接管投影、审批和取消信号；唤醒不会重复发送原生模型已收到的输入。`canUseTool` 和 MCP elicitation 获取当前接管回合，不保留旧回合的回调。`AskUserQuestion` 使用 DSH 提问并返回原生 `answers` 编码。普通提示词会等原生 idle 和上一轮 result 都到达后再进入保留的连接。切换路由、模型、权限或系统提示词，编辑、取消、释放会话及卸载插件会停止受影响连接并等待清理；未完成的工具不会被自动重放。参见 [Claude 连接生命周期决策](.agents/notes/implemented/bug-fix/2026-11-11-federated-claude-background-lifetime.md)。
 
+`ZCODE_APP_VERSION` 优先使用 profile 显式配置，其次使用所选应用包的版本，仅当应用包没有版本时才回退到继承值。请求头由 ZCode 核心生成。
+
 ZCode 驱动已安装桌面应用自身运行的 `app-server --stdio` 进程：一个长驻进程服务所有会话，每轮创建或恢复原生会话、订阅其事件、并随选定的 `modelSelection` 发送提示词。轮次从产品自己的通知实时投影——assistant 文本与推理在 DSH 循环同款的逐消息 live attempt 上边写边流式输出，工具参数随模型书写流式增长，工具生命周期事件发布与产品所示相同的 DSH 工具卡（Bash、文件编辑、读取与 web 工具经 DSH 原生卡片呈现）；事件流未送达的轮次改为重放持久化的会话时间线。子代理活动会被中继进父会话事件流两次——带完整生命周期的命名空间 id，以及永不结算的裸 id 重报——调用按原生 id 尾缀匹配，重报因此无法打开一个无人应答的调用；线上投递彻底丢失 result 的调用（长时 Agent 调用已观测到）在轮末按持久化时间线记录的状态补结算。模型目录来自应用缓存的端点注册表、个人 provider 配置与套餐桥接——每个已认证套餐经桥接成为可选 provider 行，端点与 key 每轮实时读取；网关套餐（体验套餐）因端点拒绝静态 key 仍仅限桌面端。ZCode 保留自己的 skills、plugins、hooks 和 MCP 配置以及共享的登录凭据。workspace-write Session 运行产品的 `edit` 模式，常规工作区操作不询问，剩余询问——产品仍标记的高风险操作——经 DSH 审批链往返；read-only Session 保持产品的询问模式使每次写入都是 DSH 的决定，只有显式完全信任的 Session 才进入产品最宽松的模式。未答复的询问会按退避定时器重发（1 秒起、倍增到 10 秒）；每次重发都折进同一个答案，因此一次询问只呈现一次、一次授权只记录一次。
 
-**试验性 ACP 适配器。** GitHub Copilot 使用 `copilot --acp --stdio`，OpenCode 使用 `opencode acp`。两者都启动已安装的 CLI，不捆绑二进制，也不启动 HTTP 服务。握手向本地 CLI 报告 `dsh-together` 和插件版本；CLI 自行决定向模型服务发送的 HTTP 客户端信息。每轮启动独立进程。只有产品声明支持 `session/load` 才续接；否则报错，不创建替代会话。
+**试验性 ACP 适配器。** GitHub Copilot 使用 `copilot --acp --stdio`，OpenCode 使用 `opencode acp`，[Antigravity](https://antigravity.google/docs/cli/acp/) 使用 `agy acp`，[Cursor](https://cursor.com/docs/cli/acp) 使用 `agent acp`，[Grok CLI](https://docs.x.ai/build/cli/headless-scripting) 使用 `grok --no-auto-update agent stdio`。请先安装厂商 CLI 并完成登录。插件通过 stdio 启动已安装的二进制，不捆绑，也不代为更新。ACP 握手向本地 CLI 报告 `dsh-together` 和插件版本；CLI 自行决定向模型服务发送的 HTTP 客户端信息。每轮启动独立进程。只有 CLI 声明支持 `session/load` 或 `session/resume` 才会续接原生会话；否则报错，不创建替代会话。
 
-在宿主 profile 中将 `copilot.enabled` 或 `opencode.enabled` 设为 `true` 后才能使用。两者各自支持 `binaryPath`（绝对路径，Windows 要求原生 `.exe`，未配置则查宿主 PATH）、`model`（可选原生模型 ID）、`models`（宿主模型目录，默认 `[]`）、`env`（DSH 凭据清洗后的显式覆盖）、`startupTimeoutMs`（默认 `15000`）和 `disposeGraceMs`（默认 `3000`）。设置页可查看注册和可执行文件状态、探测版本，无宿主模型目录时可直接填写默认模型 ID；不会查询产品模型目录。
+五个 ACP 适配器默认不出现在新选择中，可在 **智能体引擎 → 常规** 打开。宿主若显式设置某个适配器的 `enabled: false`，该开关仍会锁定。其他适配器可配置 `binaryPath`（绝对路径，Windows 要求原生 `.exe`；不填则使用宿主进程的 `PATH`）、`model`（可选的原生模型 ID）、`models`（模型目录，默认 `[]`）、`env`（子进程环境变量覆盖）、`startupTimeoutMs`（默认 `15000`）和 `disposeGraceMs`（默认 `3000`）。如果桌面端读不到终端 `PATH` 里的 CLI，请将 `binaryPath` 指向已安装的程序。Windows 宿主应使用原生 Windows CLI，不能直接用只在 WSL 中存在的路径。
 
-ACP 仅处理已允许完整访问、网络访问和交互审批的普通轮次。DSH 不对 CLI 执行沙箱，也不拦截所有工具调用；只处理产品主动发出的权限请求。不支持计划模式、推理档位、旧轮编辑和配置型团队成员。图片要求产品声明支持。
+在**常规**页展开 Harness，可以查看可执行文件、检查版本并管理默认模型和可选模型。ACP 模型目录按需探测，不必先开始对话。插件启动已安装的 CLI，在临时目录建立会话，不共享工具、不发送提示词，并缓存 CLI 声明的模型。**检测并刷新**会重新查询。CLI 可能只提供 **Auto** 或一个模型。若 CLI 未声明模型，菜单使用配置目录或手填的默认模型 ID；两者都未配置时可选**原生默认**。
 
-ACP 将统一规则、配置提示、交接材料和用户正文按顺序作为独立文本块发送，不是独立系统角色。发送交接前保存新分配的原生绑定，并在 `delivery/` 下写入未确认回执；收到有效 `session/prompt` 响应才确认。未确认不代表提示未送达；同一 DSH 尝试不会自动重发，用户发起的新轮次可以创建新尝试。其他适配器仍按原有方式投递。当前覆盖离线协议回放，未验收登录后的 CLI 或各平台宿主。
+Harness 和模型开关保存后即更新插件的模型菜单，无需重载宿主。开关不会中断正在运行的轮次，也不会替换会话已经选中的模型。DSH 本身始终可用，但也可在同一个菜单中隐藏 DSH 的指定模型。这些开关是选择偏好，不是模型服务的访问权限。
+
+OpenCode 问答表单交由 DSH 问答界面显示，包括首次选择网页搜索提供方；不显示不支持的表单或凭据请求。Copilot 通过本轮专用、带鉴权的 HTTP 连接访问与 stdio 客户端相同的 DSH MCP 服务，轮次结束时关闭连接。MCP 调用必须在已分享工具列表中，仍沿用原有 DSH 审批检查。
+
+模型提供思考选项时，ACP 会显示档位控件。Antigravity 也可通过匹配的旧版模型变体提供档位；显式调整档位时，发送提示词前会校验 CLI 当前支持的选项。如果 CLI 只提供带预设档位的模型 ID（如 Cursor 的模型变体），菜单会显示档位，但不能单独修改。
+
+ACP 支持可以答复权限请求的普通会话，包括默认工作区预设和 DSH 自动审批预设。不需要完整访问或开启 DSH 联网开关。CLI 的文件和网络访问由 Harness 自身的权限策略控制，DSH 不对 ACP 进程执行沙箱。DSH 设置的工具审批和联网策略仍适用于由 DSH 执行的共享工具。强制只读预设、关闭审批的预设、计划模式、旧轮编辑和配置型团队成员不受支持。图片要求产品声明支持。
+
+Antigravity 提供原生模式选项时，插件选择原生 Default；不会用 Antigravity Auto 代替 DSH 自动审批。其他 ACP 产品保留其原生权限设置。Harness 发给插件的权限请求由 DSH 决定，批准仅对当前调用有效；未发出请求的原生工具操作不会经 DSH 审批。
+
+每次成功获取的外部模型目录都保存在 DSH 数据目录，不会定时过期。没有缓存时，首次查询需要等待探测。重启 DSH 后，第一次打开某个 Harness 的模型面板时，先显示缓存，再在后台刷新这个 Harness 一次。面板的刷新图标和设置页的 **检测并刷新** 也会更新磁盘缓存；刷新失败时保留上一次成功的列表。
+
+Antigravity 将与思考档位对应的旧别名合并到基础模型滑块，已有选择仍可使用。Cursor 使用 ACP 公布的每模型推理选项，滑块只显示 Cursor 提供的档位。
+
+ACP 将交接上下文和用户正文按顺序作为独立提示块发送；共享指令使用上文所述的规则文件、会话追加或回合上下文。发送交接前保存新分配的原生绑定，并在 `delivery/` 下写入未确认回执；收到有效 `session/prompt` 响应才确认。未确认不代表提示未送达；同一 DSH 尝试不会自动重发，用户发起的新轮次可以创建新尝试。其他适配器仍按原有方式投递。离线协议回放不能替代登录后完整对话或各平台宿主的验收。
 
 ### 投影与进程生命周期
 

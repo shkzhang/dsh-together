@@ -140,6 +140,8 @@ export interface HarnessModelInfo {
   readonly contextWindow?: number
   /** Effort levels this model accepts; absent when the product exposes none. */
   readonly reasoningEfforts?: readonly HarnessReasoningEffort[]
+  /** Older model IDs representing individual efforts of this same model. */
+  readonly reasoningModelAliases?: readonly { readonly id: string; readonly effort: string }[]
   /** Effort selected when the user chooses no explicit level. */
   readonly defaultReasoningEffort?: string
 }
@@ -211,10 +213,15 @@ export interface HarnessToolArgsDeltaEvent {
   readonly delta: string
 }
 
+/** How the adapter supplied an instruction to the external Harness. */
+export type InstructionDeliveryChannel = 'system' | 'retained' | 'rules' | 'prefix'
+
 /** A native tool became visible before or as it started. */
 export interface HarnessToolStartedEvent {
   readonly type: 'tool-started'
   readonly id: string
+  /** False when the provider's history API cannot look up this call as a native item. */
+  readonly historyItem?: false
   readonly name: string
   readonly arguments: unknown
 }
@@ -452,6 +459,10 @@ export interface HarnessTurnRequest {
    * products without one prefix it onto the turn prompt.
    */
   readonly customSystemPrompt?: string
+  /** Observe actual adapter delivery of DSH instruction text; absent when debugging is disabled. */
+  readonly onInstructions?: (channel: InstructionDeliveryChannel, text: string) => void
+  /** DSH-owned instruction excerpts of the prompt, excluding user input and attachments. */
+  readonly promptInstructions?: readonly string[]
   /**
    * Bounded conversation context to import natively while the product creates
    * a fresh session for this turn. Products without an import seam ignore it

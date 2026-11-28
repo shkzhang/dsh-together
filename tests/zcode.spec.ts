@@ -1240,6 +1240,8 @@ describe('ZcodeManagedProvider.runTurn', () => {
     const inheritedBuiltin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
     const inheritedPersonal = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
     const inheritedDshHome = process.env.DSH_HOME
+    const inheritedAppVersion = process.env.ZCODE_APP_VERSION
+    process.env.ZCODE_APP_VERSION = '3.17.2'
     delete process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
     process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = join(home, 'v2', 'provider_config.json')
     process.env.DSH_HOME = dshHome
@@ -1255,6 +1257,7 @@ describe('ZcodeManagedProvider.runTurn', () => {
       ])
       await provider.runTurn(turnRequest({ model: 'bigmodel-coding-plan/GLM-5.3' }))
       expect(spec?.env?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(registryPath)
+      expect(spec?.env?.ZCODE_APP_VERSION).toBe('4.0.0')
       const managedPath = join(dshHome, 'federated-harness', 'zcode-provider-config.json')
       expect(spec?.env?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE).toBe(managedPath)
       const managed = JSON.parse(await readFile(managedPath, 'utf8'))
@@ -1265,6 +1268,8 @@ describe('ZcodeManagedProvider.runTurn', () => {
         } },
       ])
     } finally {
+      if (inheritedAppVersion === undefined) delete process.env.ZCODE_APP_VERSION
+      else process.env.ZCODE_APP_VERSION = inheritedAppVersion
       if (inheritedBuiltin === undefined) delete process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
       else process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = inheritedBuiltin
       if (inheritedPersonal === undefined) delete process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
@@ -1273,6 +1278,22 @@ describe('ZcodeManagedProvider.runTurn', () => {
       else process.env.DSH_HOME = inheritedDshHome
       await provider.dispose()
     }
+  })
+
+  it('separates compatibility instructions from the original ZCode user text', async () => {
+    const server = scriptedAppServer({})
+    const provider = providerWith(server.handle)
+    try {
+      await provider.runTurn(turnRequest({ unifiedPrompt: 'Host instructions', customSystemPrompt: 'Shared and Harness instructions' }))
+      await provider.runTurn(turnRequest({ binding: { nativeSessionId: 'sess_turn_1', cursor: 1, updatedAt: 'fixture' },
+        customSystemPrompt: 'Updated Harness instructions' }))
+      await provider.runTurn(turnRequest({ binding: { nativeSessionId: 'sess_turn_1', cursor: 2, updatedAt: 'fixture' } }))
+      expect(server.written().filter(frame => frame.method === 'session/send').map(frame => frame.params)).toMatchObject([
+        { content: 'Host instructions\n\n---\n\nShared and Harness instructions\n\n---\n\ndo it' },
+        { content: 'Updated Harness instructions\n\n---\n\ndo it' },
+        { content: 'do it' },
+      ])
+    } finally { await provider.dispose() }
   })
 
   it('sends the selected model and effort as the protocol modelSelection', async () => {

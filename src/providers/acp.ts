@@ -1,10 +1,22 @@
 /** Shared ACP turn driver; product launch details are supplied by the Host profile. */
 import { Buffer } from 'node:buffer'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
-import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessRuntimeDetails, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
+import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
+import type { AcpHarnessId } from '../harness-ids.ts'
 import { AcpConnection, acpObject } from './acp-connection.ts'
-import { codexIntegrationVersion, resolveHostExecutable } from './codex-launch.ts'
+import { askAcpForm } from './acp-elicitation.ts'
+import { prepareAcpRules } from './acp-instructions.ts'
+import { openAcpMcpHttp } from './acp-mcp-http.ts'
+import { resolveHostExecutable } from './codex-launch.ts'
+
+const require = createRequire(import.meta.url)
+const pluginManifest = z.object({ version: z.string().min(1) })
 
 /** Resolved deployment settings for a native ACP agent. */
 export interface AcpProviderConfig {
@@ -18,7 +30,7 @@ export interface AcpProviderConfig {
 
 /** Product information and its official stdio launcher. */
 export interface AcpProduct {
-  readonly id: 'copilot' | 'opencode'
+  readonly id: AcpHarnessId
   readonly name: string
   readonly command: string
   readonly argv: readonly string[]
@@ -30,14 +42,24 @@ export const COPILOT_ACP: AcpProduct = { id: 'copilot', name: 'GitHub Copilot', 
 /** OpenCode's local ACP launcher, not the shared HTTP service. */
 export const OPENCODE_ACP: AcpProduct = { id: 'opencode', name: 'OpenCode', command: 'opencode', argv: ['acp'] }
 
+/** Google Antigravity CLI's native ACP server. */
+export const ANTIGRAVITY_ACP: AcpProduct = { id: 'antigravity', name: 'Antigravity', command: 'agy', argv: ['acp'] }
+
+/** Cursor CLI's native ACP server. Use binaryPath for an alternate executable name. */
+export const CURSOR_ACP: AcpProduct = { id: 'cursor', name: 'Cursor', command: 'agent', argv: ['acp'] }
+
+/** Grok Build's native ACP server, without background update checks in the child. */
+export const GROK_ACP: AcpProduct = { id: 'grok', name: 'Grok CLI', command: 'grok', argv: ['--no-auto-update', 'agent', 'stdio'] }
+
 /** Metadata for the selector without starting the CLI. */
 export function acpProviderInfo(product: AcpProduct, config: AcpProviderConfig): HarnessProviderInfo {
   return {
-    id: product.id, name: product.name, transport: 'managed-cli', models: config.models,
+    id: product.id, name: product.name, transport: 'managed-cli', models: config.model === undefined || config.models.some(item => item.id === config.model)
+      ? config.models : [...config.models, { id: config.model, name: config.model }],
     ...(config.model === undefined ? {} : { defaultModel: config.model }),
     capabilities: [
-      { id: 'native-session', availability: 'conditional', detail: 'Resumes only when ACP session/load is advertised.' },
-      { id: 'permissions', availability: 'conditional', detail: 'Requires a full-access DSH Session with interactive approval. ACP does not enforce the DSH filesystem or network sandbox.' },
+      { id: 'native-session', availability: 'conditional', detail: 'Resumes only when ACP session/load or session/resume is advertised.' },
+      { id: 'permissions', availability: 'conditional', detail: 'Native tools use the Harness permission policy. DSH handles requests the Harness sends; it does not sandbox the ACP process.' },
       { id: 'plan', availability: 'unavailable', detail: 'DSH plan-mode enforcement is not provided by this adapter.' },
     ],
   }
@@ -55,14 +77,211 @@ function contentText(value: unknown): string {
   return content?.type === 'text' && typeof content.text === 'string' ? content.text : ''
 }
 
+async function initializeAcp(connection: AcpConnection, signal: AbortSignal, cursorParameters = false, formElicitation = false): Promise<Record<string, unknown>> {
+  const initialized = acpObject(await connection.request('initialize', {
+    protocolVersion: 1, clientCapabilities: {
+      ...(cursorParameters ? { _meta: { parameterizedModelPicker: true } } : {}),
+      ...(formElicitation ? { elicitation: { form: {} } } : {}),
+    },
+    clientInfo: { name: 'dsh-together', version: pluginManifest.parse(require('dsh-federated-harness/package.json')).version },
+  }, signal))
+  if (initialized?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version')
+  return initialized
+}
+
+function configOption(opened: Record<string, unknown> | undefined, category: string) {
+  if (!Array.isArray(opened?.configOptions)) return undefined
+  return opened.configOptions.map(acpObject).find(option => option?.category === category && typeof option.id === 'string')
+}
+
+function reasoningOption(product: AcpHarnessId, opened: Record<string, unknown> | undefined) {
+  if (product === 'cursor' && Array.isArray(opened?.configOptions)) {
+    const options = opened.configOptions.map(acpObject).filter(option =>
+      option?.category === 'thought_level' && typeof option.id === 'string')
+    const effort = options.find(option => thoughtLevels(option).some(level => level.id !== 'true' && level.id !== 'false'))
+    if (effort !== undefined) return effort
+  }
+  return configOption(opened, 'thought_level')
+}
+
+function optionValues(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item => {
+    const options = acpObject(item)?.options
+    return Array.isArray(options) ? options : [item]
+  })
+}
+
+async function selectAntigravityApprovalMode(
+  connection: AcpConnection,
+  sessionId: string,
+  opened: Record<string, unknown> | undefined,
+  configured: Record<string, unknown> | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  // Keep Auto in the DSH answerer, not in Antigravity: native Auto can approve actions before ACP sees them.
+  const mode = configOption(configured, 'mode') ?? configOption(opened, 'mode')
+  if (mode !== undefined) {
+    if (mode.currentValue === 'default') return
+    if (mode.type !== 'select' || !optionValues(mode.options).some(option => acpObject(option)?.value === 'default')) {
+      throw new Error('Antigravity did not offer its Default approval mode for this session.')
+    }
+    const response = acpObject(await connection.request('session/set_config_option', {
+      sessionId, configId: mode.id, value: 'default',
+    }, signal))
+    const applied = configOption(response, 'mode')?.currentValue
+    if (applied !== undefined && applied !== 'default') throw new Error('Antigravity did not enter its Default approval mode.')
+    return
+  }
+  const legacy = acpObject(configured?.modes) ?? acpObject(opened?.modes)
+  if (legacy === undefined || legacy.currentModeId === 'default') return
+  if (!Array.isArray(legacy.availableModes) || !legacy.availableModes.some(option => acpObject(option)?.id === 'default')) {
+    throw new Error('Antigravity did not offer its Default approval mode for this session.')
+  }
+  await connection.request('session/set_mode', { sessionId, modeId: 'default' }, signal)
+}
+
+function thoughtLevels(option: Record<string, unknown> | undefined): readonly HarnessReasoningEffort[] {
+  if (option?.type !== 'select') return []
+  const rows = new Map<string, HarnessReasoningEffort>()
+  for (const value of optionValues(option.options)) {
+    const entry = acpObject(value)
+    if (typeof entry?.value !== 'string' || !/^\S+$/u.test(entry.value) || rows.has(entry.value)) continue
+    rows.set(entry.value, { id: entry.value, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.value })
+  }
+  const levels = [...rows.values()]
+  return levels.every(level => effortOrder.includes(level.id))
+    ? levels.sort((left, right) => effortOrder.indexOf(left.id) - effortOrder.indexOf(right.id))
+    : levels
+}
+
+const effortOrder: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+
+function catalogFromSession(product: AcpHarnessId, opened: Record<string, unknown> | undefined): readonly HarnessModelInfo[] {
+  const models = new Map<string, HarnessModelInfo>()
+  const add = (values: unknown) => {
+    if (!Array.isArray(values)) return
+    for (const value of values) {
+      const entry = acpObject(value)
+      if (entry === undefined) continue
+      const id = typeof entry.value === 'string' ? entry.value : entry.modelId
+      if (typeof id !== 'string' || id.trim() === '') continue
+      models.set(id, { id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : id,
+        ...(typeof entry.description === 'string' ? { description: entry.description } : {}) })
+    }
+  }
+  const legacy = acpObject(opened?.models)
+  add(legacy?.availableModels)
+  const legacyIds = new Set(models.keys())
+  // Read both fields; older ACP agents expose only availableModels.
+  if (Array.isArray(opened?.configOptions)) for (const value of opened.configOptions) {
+    const option = acpObject(value)
+    if (option?.category === 'model') add(optionValues(option.options))
+  }
+  const modelOption = configOption(opened, 'model')
+  const modernIds = new Set(optionValues(modelOption?.options).map(value => acpObject(value)?.value))
+  const redundant = new Set<string>()
+  const current = modelOption?.currentValue ?? legacy?.currentModelId
+  const thought = reasoningOption(product, opened)
+  const levels = thoughtLevels(thought)
+  for (const [id, model] of models) {
+    const variants = product === 'antigravity' && modernIds.has(id)
+      ? effortOrder.filter(level => legacyIds.has(`${id}-${level}`) && !modernIds.has(`${id}-${level}`)) : []
+    const modelLevels = id === current && levels.length > 0 ? levels
+      : variants.length > 1 ? variants.map(level => ({ id: level, name: level })) : []
+    if (modelLevels.length > 0) {
+      const currentLevel = thought?.currentValue
+      const aliases = modelLevels.flatMap(level => {
+        if (!variants.includes(level.id)) return []
+        const alias = `${id}-${level.id}`
+        redundant.add(alias)
+        return [{ id: alias, effort: level.id }]
+      })
+      models.set(id, { ...model, reasoningEfforts: modelLevels,
+        ...(aliases.length === 0 ? {} : { reasoningModelAliases: aliases }),
+        ...(id === current && typeof currentLevel === 'string' && modelLevels.some(level => level.id === currentLevel)
+          ? { defaultReasoningEffort: currentLevel } : {}) })
+    } else if (product === 'cursor') {
+      const parameters = /\[([^\[\]]*)\]$/u.exec(id)?.[1]?.split(',') ?? []
+      const effort = parameters.map(parameter => /^(?:reasoning_effort|effort|reasoning)=([a-z]+)$/u.exec(parameter)?.[1])
+        .find(level => level !== undefined)
+      if (effort !== undefined) models.set(id, { ...model, defaultReasoningEffort: effort })
+    }
+  }
+  return [...models.values()].filter(model => !redundant.has(model.id))
+}
+
+function cursorCatalog(payload: unknown): readonly HarnessModelInfo[] {
+  const rows = acpObject(payload)?.models
+  if (!Array.isArray(rows)) throw new Error('Cursor ACP did not return its model catalog')
+  return rows.flatMap(value => {
+    const row = acpObject(value)
+    if (typeof row?.value !== 'string' || !/^\S+$/u.test(row.value)) return []
+    return catalogFromSession('cursor', { configOptions: [
+      { id: 'model', category: 'model', currentValue: row.value, options: [row] },
+      ...(Array.isArray(row.configOptions) ? row.configOptions : []),
+    ] })
+  })
+}
+
 /** Managed ACP adapter for ordinary DSH turns. */
 export class AcpManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
   private readonly active = new Map<string, { child: SubprocessHandle; connection?: AcpConnection }>()
   private disposed = false
+  private readonly catalogLifetime = new AbortController()
+  private catalogProbe: Promise<readonly HarnessModelInfo[]> | undefined
 
   constructor(private readonly ctx: Context, private readonly product: AcpProduct, private readonly config: AcpProviderConfig) {
     this.info = acpProviderInfo(product, config)
+  }
+
+  /** @returns Models advertised by the CLI before any prompt is sent. */
+  async listModels(): Promise<readonly HarnessModelInfo[]> {
+    this.catalogLifetime.signal.throwIfAborted()
+    if (this.catalogProbe !== undefined) return this.catalogProbe
+    const pending = this.probeModels()
+    this.catalogProbe = pending
+    try { return await pending }
+    finally { this.catalogProbe = undefined }
+  }
+
+  private async probeModels(): Promise<readonly HarnessModelInfo[]> {
+    const signal = AbortSignal.any([this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
+    const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
+    signal.throwIfAborted()
+    const cwd = await mkdtemp(join(tmpdir(), 'dsh-acp-models-'))
+    let child: SubprocessHandle | undefined
+    let connection: AcpConnection | undefined
+    try {
+      signal.throwIfAborted()
+      child = this.ctx.subprocess.spawn({
+        argv: [launch.executable, ...this.product.argv], cwd, env: this.config.env,
+        stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 4096 } }, graceMs: this.config.disposeGraceMs,
+      })
+      if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
+      connection = new AcpConnection(child.stdin, child.stdout, async (method, _params, isRequest) => {
+        if (!isRequest) return undefined
+        if (method === 'session/request_permission') return cancelled
+        throw new Error('ACP model discovery does not provide host capabilities')
+      })
+      void child.done.then(() => connection?.close(new Error('ACP process exited')), () => connection?.close(new Error('ACP process failed')))
+      await initializeAcp(connection, signal, this.product.id === 'cursor')
+      if (this.product.id === 'cursor') {
+        try {
+          return cursorCatalog(await connection.request('cursor/list_available_models', {}, signal))
+        } catch (error: unknown) {
+          if (!(error instanceof Error) || error.message !== 'ACP request failed (-32601)') throw error
+        }
+      }
+      const opened = acpObject(await connection.request('session/new', { cwd, mcpServers: [] }, signal))
+      if (typeof opened?.sessionId !== 'string' || opened.sessionId.length === 0) throw new Error('ACP did not return a session ID')
+      return catalogFromSession(this.product.id, opened)
+    } finally {
+      connection?.close()
+      if (child !== undefined) { child.terminate(); await child.waitForExit() }
+      await rm(cwd, { recursive: true, force: true })
+    }
   }
 
   /** Describe the resolved executable without creating or authenticating a native session. */
@@ -93,30 +312,46 @@ export class AcpManagedProvider implements HarnessProvider {
 
   /** Execute one prompt on a new ACP connection; load the existing native session when bound. */
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
-    if (request.permission.sandbox !== 'danger-full-access' || request.permission.approval !== 'ask'
-      || request.permission.autoApprove || !request.permission.network) {
-      throw new Error(`${this.product.name} ACP requires DSH full access, network access, and interactive approval; it cannot enforce the DSH sandbox.`)
+    if (request.permission.sandbox === 'read-only') {
+      throw new Error(`${this.product.name} uses native tool permissions and cannot enforce DSH read-only mode. Use a Harness that supports DSH read-only restrictions.`)
     }
-    if (request.mode !== 'default' || request.effort !== undefined || request.replacesRange !== undefined
+    if (request.permission.approval !== 'ask') {
+      throw new Error(`${this.product.name} requires a DSH preset that can answer native permission requests. Choose interactive or automatic approval.`)
+    }
+    if (request.mode !== 'default' || request.replacesRange !== undefined
       || request.replacesTurnId !== undefined || request.replacesPromptUuid !== undefined || request.rewindToUuid !== undefined) {
-      throw new Error(`${this.product.name} ACP does not support DSH plan mode, reasoning overrides, or editing prior native turns.`)
+      throw new Error(`${this.product.name} ACP does not support DSH plan mode or editing prior native turns.`)
     }
     const key = String(request.dshSessionId)
     if (this.disposed || this.active.has(key)) throw new Error('ACP session is unavailable or already running')
     request.signal.throwIfAborted()
     const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
     request.signal.throwIfAborted()
-    if (this.disposed || this.active.has(key)) throw new Error('ACP session is unavailable or already running')
-    const child = this.ctx.subprocess.spawn({
-      argv: [launch.executable, ...this.product.argv], cwd: request.cwd, env: this.config.env,
-      stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 4096 } }, graceMs: this.config.disposeGraceMs,
-    })
+    const systemParts = [request.unifiedPrompt, request.customSystemPrompt]
+      .filter((text): text is string => text !== undefined && text.trim() !== '')
+    const nativeRules = await prepareAcpRules(this.product.id, systemParts, this.config.env)
+    let child: SubprocessHandle
+    try {
+      request.signal.throwIfAborted()
+      if (this.disposed || this.active.has(key)) throw new Error('ACP session is unavailable or already running')
+      child = this.ctx.subprocess.spawn({
+        argv: nativeRules?.afterCommand === true
+          ? [launch.executable, ...this.product.argv, ...nativeRules.flags]
+          : [launch.executable, ...(nativeRules?.flags ?? []), ...this.product.argv],
+        cwd: request.cwd, env: nativeRules?.env ?? this.config.env,
+        stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 4096 } }, graceMs: this.config.disposeGraceMs,
+      })
+    } catch (error) {
+      await nativeRules?.close()
+      throw error
+    }
     const active: { child: SubprocessHandle; connection?: AcpConnection } = { child }
     this.active.set(key, active)
     void child.done.then(() => active.connection?.close(new Error('ACP process exited')), () => active.connection?.close(new Error('ACP process failed')))
     let sessionId: string | undefined
     let prompting = false
     const approvalLifetime = new AbortController()
+    const httpBridges: Awaited<ReturnType<typeof openAcpMcpHttp>>[] = []
     const approvalSignal = AbortSignal.any([request.signal, approvalLifetime.signal])
     const cancel = () => {
       if (prompting && sessionId !== undefined) {
@@ -129,6 +364,7 @@ export class AcpManagedProvider implements HarnessProvider {
       if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
       const tools = new Set<string>()
       let ordinal = 0
+      let formOrdinal = 0
       let text = ''
       let thought = ''
       const prefix = `acp:${(request.binding?.cursor ?? 0) + 1}`
@@ -154,6 +390,15 @@ export class AcpManagedProvider implements HarnessProvider {
           })
           const chosen = approved ? allow : reject
           return approvalSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }
+        }
+        if (isRequest && method === 'elicitation/create' && this.product.id === 'opencode') {
+          if (!prompting || frame === undefined || frame.sessionId !== sessionId || frame.requestId != null || approvalSignal.aborted) return { action: 'cancel' }
+          try { return await askAcpForm(frame, `${prefix}:form:${++formOrdinal}`, request.interaction.ask, approvalSignal) }
+          catch (error) {
+            if (approvalSignal.aborted) return { action: 'cancel' }
+            this.ctx.logger?.warn('federated-harness: ACP form could not be shown: %s', error instanceof Error ? error.name : 'unknown')
+            return { action: 'decline' }
+          }
         }
         if (isRequest) throw new Error('Unsupported ACP client method')
         if (method !== 'session/update' || !prompting || frame?.sessionId !== sessionId) return
@@ -182,51 +427,114 @@ export class AcpManagedProvider implements HarnessProvider {
       })
       active.connection = connection
       const startup = AbortSignal.any([request.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
-      const initialized = acpObject(await connection.request('initialize', {
-        protocolVersion: 1, clientCapabilities: {},
-        clientInfo: { name: 'dsh-together', version: codexIntegrationVersion() },
-      }, startup))
-      if (initialized?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version')
+      const model = request.model ?? this.config.model
+      // Existing variant IDs still require Cursor's original variant mode.
+      const cursorParameters = this.product.id === 'cursor' && !/\[[^\[\]]*\]$/u.test(model ?? '')
+      const initialized = await initializeAcp(connection, startup, cursorParameters, this.product.id === 'opencode')
       const capabilities = acpObject(initialized.agentCapabilities)
       if (request.images.length > 0 && acpObject(capabilities?.promptCapabilities)?.image !== true) {
         throw new Error(`${this.product.name} did not advertise ACP image support`)
       }
-      const mcpServers = [
-        ...(request.federatedMcp === undefined ? [] : [mcpEntry('dsh-federated', request.federatedMcp)]),
-        ...(request.remoteMcp === undefined ? [] : [mcpEntry('dsh-remote', request.remoteMcp)]),
-      ]
+      const mcpServers = []
+      for (const [name, launch] of [['dsh-federated', request.federatedMcp], ['dsh-remote', request.remoteMcp]] as const) {
+        if (launch === undefined) continue
+        if (this.product.id !== 'copilot') {
+          mcpServers.push(mcpEntry(name, launch))
+          continue
+        }
+        if (acpObject(capabilities?.mcpCapabilities)?.http !== true) {
+          throw new Error('GitHub Copilot did not advertise ACP HTTP MCP support for DSH tools.')
+        }
+        const bridge = await openAcpMcpHttp(this.ctx, name, launch, request.cwd, approvalSignal, this.config.disposeGraceMs)
+        httpBridges.push(bridge)
+        mcpServers.push(bridge.entry)
+      }
+      const sessionCapabilities = acpObject(capabilities?.sessionCapabilities)
+      const systemBlocks = nativeRules === undefined ? systemParts.map(text => ({ type: 'text', text })) : []
+      const nativeSystemPrompt = acpObject(sessionCapabilities?.systemPrompt) !== undefined && systemBlocks.length > 0
+      const sessionParams = { cwd: request.cwd, mcpServers,
+        ...(nativeSystemPrompt ? { systemPrompt: { mode: 'append', content: systemBlocks } } : {}),
+      }
       let opened: Record<string, unknown> | undefined
       if (request.binding === undefined) {
-        opened = acpObject(await connection.request('session/new', { cwd: request.cwd, mcpServers }, startup))
+        opened = acpObject(await connection.request('session/new', sessionParams, startup))
         if (typeof opened?.sessionId !== 'string' || opened.sessionId.length === 0) throw new Error('ACP did not return a session ID')
         sessionId = opened.sessionId
       } else {
-        if (capabilities?.loadSession !== true) throw new Error(`${this.product.name} did not advertise ACP session/load; the existing thread was not replaced`)
+        const method = capabilities?.loadSession === true ? 'session/load'
+          : acpObject(sessionCapabilities?.resume) !== undefined ? 'session/resume' : undefined
+        if (method === undefined) throw new Error(`${this.product.name} did not advertise ACP session/load or session/resume; the existing thread was not replaced`)
         sessionId = request.binding.nativeSessionId
-        opened = acpObject(await connection.request('session/load', { sessionId, cwd: request.cwd, mcpServers }, startup))
+        opened = acpObject(await connection.request(method, { sessionId, ...sessionParams }, startup))
       }
-      const model = request.model ?? this.config.model
+      if (nativeRules !== undefined) request.onInstructions?.('rules', nativeRules.text)
+      if (nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('system', text)
       const binding = { nativeSessionId: sessionId, cursor: request.binding?.cursor ?? 0, updatedAt: new Date().toISOString(), ...(model === undefined ? {} : { model }) }
       if (request.binding === undefined) {
         if (request.persistBinding !== undefined) await request.persistBinding(binding)
         else request.onBinding?.(binding)
       }
-      if (model !== undefined) {
-        const options: unknown[] = Array.isArray(opened?.configOptions) ? opened.configOptions : []
-        const option = options.map(acpObject).find(item => item?.category === 'model' && typeof item.id === 'string')
-        if (option !== undefined) await connection.request('session/set_config_option', { sessionId, configId: option.id, value: model }, startup)
-        else await connection.request('session/set_model', { sessionId, modelId: model }, startup)
+      const sessionOptions = opened
+      const modelOption = configOption(opened, 'model')
+      let nativeModel = model
+      let effort = request.effort
+      if (this.product.id === 'antigravity' && model !== undefined && modelOption !== undefined) {
+        const variants = optionValues(modelOption.options).map(acpObject)
+        const legacy = acpObject(opened?.models)?.availableModels
+        if (!variants.some(option => option?.value === model) && Array.isArray(legacy)
+          && legacy.some(option => acpObject(option)?.modelId === model)) {
+          const alias = variants.find(option => typeof option?.value === 'string'
+            && effortOrder.some(level => `${option.value}-${level}` === model))?.value
+          if (typeof alias === 'string') {
+            nativeModel = alias
+            effort ??= model.slice(alias.length + 1)
+          }
+        }
       }
-      const textBlocks = [request.unifiedPrompt, request.customSystemPrompt,
-        request.structuredHandoff?.context, request.structuredHandoff?.userText ?? request.prompt,
-      ].filter((text): text is string => text !== undefined && text !== '').map(text => ({ type: 'text', text }))
+      if (nativeModel !== undefined && nativeModel !== modelOption?.currentValue) {
+        if (modelOption !== undefined) {
+          opened = acpObject(await connection.request('session/set_config_option', { sessionId, configId: modelOption.id, value: nativeModel }, startup))
+        } else {
+          opened = acpObject(await connection.request('session/set_model', { sessionId, modelId: nativeModel }, startup))
+        }
+      }
+      if (this.product.id === 'cursor' && !cursorParameters) effort = undefined
+      if (effort !== undefined) {
+        const option = reasoningOption(this.product.id, opened)
+        if (option === undefined || !thoughtLevels(option).some(level => level.id === effort)) {
+          throw new Error(`${this.product.name} did not advertise reasoning effort ${effort} for the selected model.`)
+        }
+        if (this.product.id === 'cursor' && Array.isArray(opened?.configOptions)) {
+          const thinking = opened.configOptions.map(acpObject).find(candidate => candidate?.category === 'thought_level'
+            && candidate.id === 'thinking' && candidate !== option && thoughtLevels(candidate).some(level => level.id === 'true'))
+          if (thinking?.currentValue === 'false') {
+            await connection.request('session/set_config_option', { sessionId, configId: thinking.id, value: 'true' }, startup)
+          }
+        }
+        if (option.currentValue !== effort) {
+          opened = acpObject(await connection.request('session/set_config_option', { sessionId, configId: option.id, value: effort }, startup)) ?? opened
+        }
+      }
+      if (this.product.id === 'antigravity') {
+        await selectAntigravityApprovalMode(connection, sessionId, sessionOptions, opened, startup)
+      }
+      const turnBlocks = [request.structuredHandoff?.context, request.structuredHandoff?.userText ?? request.prompt]
+        .filter((text): text is string => text !== undefined && text !== '').map(text => ({ type: 'text', text }))
       request.signal.throwIfAborted()
       const receipt = await request.structuredHandoff?.recordAttempt(sessionId)
       prompting = true
       const response = acpObject(await connection.request('session/prompt', { sessionId, prompt: [
-        ...textBlocks,
+        ...(nativeSystemPrompt ? [] : systemBlocks),
+        ...turnBlocks,
         ...request.images.map(image => ({ type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType })),
-      ] }, request.signal))
+      ] }, request.signal, request.onInstructions === undefined ? undefined : () => {
+        if (!nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('prefix', text)
+        if (request.structuredHandoff !== undefined) {
+          if (request.structuredHandoff.context) request.onInstructions?.('prefix', request.structuredHandoff.context)
+        } else {
+          for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
+        }
+      }))
       prompting = false
       if (typeof response?.stopReason !== 'string' || !stopReasons.has(response.stopReason)) throw new Error('ACP returned an unknown turn stop reason')
       await receipt?.acknowledge(response.stopReason)
@@ -237,16 +545,24 @@ export class AcpManagedProvider implements HarnessProvider {
       approvalLifetime.abort()
       active.connection?.close()
       child.terminate()
-      try { await child.waitForExit() }
-      finally { if (this.active.get(key) === active) this.active.delete(key) }
+      try {
+        await Promise.all([
+          child.waitForExit().then(async exited => { if (exited) await nativeRules?.close() }),
+          ...httpBridges.map(bridge => bridge.close()),
+        ])
+      } finally { if (this.active.get(key) === active) this.active.delete(key) }
     }
   }
 
   /** Close all ACP connections and wait for their managed process ranges. */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.catalogLifetime.abort(new Error('ACP provider disposed'))
     const active = [...this.active.values()]
     for (const { child, connection } of active) { connection?.close(); child.terminate() }
-    await Promise.all(active.map(({ child }) => child.waitForExit()))
+    await Promise.all([
+      ...active.map(({ child }) => child.waitForExit()),
+      this.catalogProbe?.catch(() => { /* The catalog caller receives the failure. */ }),
+    ])
   }
 }

@@ -82,6 +82,17 @@ describe('Harness settings routes', () => {
     return { status, body: JSON.parse(text) }
   }
 
+  it('persists partial per-Harness model changes, and rejects invalid patches without discarding confirmed choices', async () => {
+    const save = (patch: unknown) => call(BRIDGE_SETTINGS_ROUTE, 'POST', patch)
+    const read = () => call(BRIDGE_SETTINGS_ROUTE, 'GET')
+    expect((await save({ modelAvailability: { cursor: { common: false, second: false }, grok: { common: false } } })).status).toBe(200)
+    expect((await save({ modelAvailability: { cursor: { common: true }, dsh: { common: false } } })).status).toBe(200)
+    expect((await save({ modelAvailability: { grok: { common: 'true' } } })).status).toBe(400)
+    expect((await read()).body.settings.modelAvailability).toEqual({
+      cursor: { common: true, second: false }, grok: { common: false }, dsh: { common: false },
+    })
+  })
+
   it('lists individual approval ids including unshared and automatically shared tools without changing settings', async () => {
     catalog.available = ['present', 'mcp__a__read', 'mcp__b__read']
     const before = (await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings
@@ -144,6 +155,17 @@ describe('Harness settings routes', () => {
     expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { ...team, members: [...team.members, ...team.members] } })).status).toBe(400)
     expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { ...team, allowSubagents: 'yes' } })).status).toBe(400)
     expect(readRemoteBridgeSettings().team).toEqual(team)
+  })
+
+  it('defaults tracing to off and accepts only an explicit boolean toggle', async () => {
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body).not.toHaveProperty('debugOutgoingInstructions')
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { debugOutgoingInstructions: true })).status).toBe(200)
+    expect(readRemoteBridgeSettings().debugOutgoingInstructions).toBe(true)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { debugOutgoingInstructions: 'yes' })).status).toBe(400)
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { rememberSelection: false })
+    expect(readRemoteBridgeSettings().debugOutgoingInstructions).toBe(true)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { debugOutgoingInstructions: false })).status).toBe(200)
+    expect(readRemoteBridgeSettings().debugOutgoingInstructions).toBeUndefined()
   })
 
   it('merges individual prompt fields and preserves other Harnesses and unrelated stored data', async () => {

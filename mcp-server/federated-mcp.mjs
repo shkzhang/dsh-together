@@ -560,6 +560,10 @@ function jsonRpcError(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
+function visibleSharedTools() {
+  return sharedManifest().filter((tool) => typeof tool.name === "string" && tool.name.startsWith("dsh_tool_") && tool.name !== `dsh_tool_${SESSION_QUERY_TOOL}`);
+}
+
 async function handleRequest(message) {
   const { id, method, params } = message;
   switch (method) {
@@ -580,7 +584,7 @@ async function handleRequest(message) {
             inputSchema: tool.inputSchema,
             ...(tool.title === undefined ? {} : { title: tool.title }),
           })),
-          ...sharedManifest().filter((tool) => typeof tool.name === "string" && tool.name.startsWith("dsh_tool_") && tool.name !== `dsh_tool_${SESSION_QUERY_TOOL}`).map((tool) => ({
+          ...visibleSharedTools().map((tool) => ({
             name: tool.name,
             ...(typeof tool.title === "string" ? { title: tool.title } : {}),
             description: typeof tool.description === "string" && tool.description.startsWith(READ_PREFIX)
@@ -591,19 +595,18 @@ async function handleRequest(message) {
       });
     case "tools/call": {
       const name = params?.name;
-      if (String(name).startsWith("dsh_tool_") || OWNED_BRIDGE_TOOLS.has(String(name))) {
-        const tool = OWNED_BRIDGE_TOOLS.has(String(name)) ? String(name) : String(name).slice("dsh_tool_".length);
-        if (tool === SESSION_QUERY_TOOL && (name !== SESSION_QUERY_TOOL || !enabledTools.includes(SESSION_QUERY_TOOL))) {
-          return jsonRpcResult(id, {
-            content: [{ type: "text", text: "Session query requires a managed session-bound MCP connection." }],
-            isError: true,
-          });
-        }
+      const builtin = typeof name === "string" && enabledTools.includes(name) && TOOLS.some((tool) => tool.id === name);
+      const shared = typeof name === "string" && name.startsWith("dsh_tool_") && visibleSharedTools().some((tool) => tool.name === name);
+      if (!builtin && !shared) {
+        return jsonRpcResult(id, { content: [{ type: "text", text: "This tool is not shared with the current MCP connection." }], isError: true });
+      }
+      if (shared || OWNED_BRIDGE_TOOLS.has(name)) {
+        const tool = shared ? name.slice("dsh_tool_".length) : name;
         const outcome = await callDshTool(tool, params?.arguments ?? {});
         return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }
-      const handler = toolHandlers[name];
-      if (handler === undefined) return jsonRpcError(id, -32602, `unknown tool: ${String(name)}`);
+      const handler = Object.hasOwn(toolHandlers, name) ? toolHandlers[name] : undefined;
+      if (handler === undefined) return jsonRpcError(id, -32602, "MCP tool handler unavailable");
       try {
         const { text, isError } = await handler({}, params?.arguments ?? {});
         return jsonRpcResult(id, { content: [{ type: "text", text }], isError: isError === true });

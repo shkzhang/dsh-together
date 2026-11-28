@@ -1,8 +1,11 @@
+import { createRequire } from 'node:module'
 import { Readable, Writable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { describe, expect, it, vi } from 'vitest'
 import { CodexManagedProvider, type CodexProviderConfig } from '../src/providers/codex.ts'
+
+const bundledVersion: string = createRequire(import.meta.url)('@openai/codex/package.json').version
 
 /** One `model/list` result in the app-server's own frame shape. */
 const MODEL_LIST_PAYLOAD = {
@@ -105,6 +108,15 @@ function hangingChild(controller: AbortController, stderrText: string): Subproce
   return handle(stdout, stderr, stdin, { exitCode: null, signal: 'SIGTERM' })
 }
 
+function versionChild(stdout = 'codex-cli 0.123.4\n'): SubprocessHandle {
+  return {
+    stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+    collected: { stdout: { readFrom: () => ({ text: stdout, nextOffset: stdout.length, lossy: false }) } },
+    done: Promise.resolve({ exitCode: 0, signal: null }),
+    terminate: vi.fn(), waitForExit: vi.fn(async () => true),
+  }
+}
+
 /** Minimal host face the provider reads: the subprocess seam and a logger. */
 function host(children: readonly SubprocessHandle[], specs: SubprocessSpawnSpec[]): Context {
   const queue = [...children]
@@ -171,13 +183,12 @@ describe('Codex model probe', () => {
       expect(specs[0]?.argv.slice(2)).toEqual(['app-server'])
       expect(specs[0]?.argv[1]?.endsWith('codex.js')).toBe(true)
       expect(specs[0]?.env?.CODEX_HOME).toBe('/tmp/isolated-codex-home')
+      expect(specs[0]?.env).not.toHaveProperty('CODEX_INTERNAL_ORIGINATOR_OVERRIDE')
       // Outside Electron the shim already runs as Node; the flag would be noise.
       expect(specs[0]?.env?.ELECTRON_RUN_AS_NODE).toBe(undefined)
-      const clientInfo = (requests.find(request => request.method === 'initialize')?.params as {
-        clientInfo?: { name?: string; version?: string }
-      }).clientInfo
-      expect(clientInfo?.name).toBe('dsh-together')
-      expect(clientInfo?.version).toMatch(/^\d+\.\d+\.\d+/)
+      expect(requests.find(request => request.method === 'initialize')?.params).toMatchObject({
+        clientInfo: { name: 'codex-tui', version: bundledVersion },
+      })
     })
   })
 
@@ -192,13 +203,7 @@ describe('Codex model probe', () => {
 
   it('reports the selected executable and CLI version separately from the integration', async () => {
     const specs: SubprocessSpawnSpec[] = []
-    const stdout = 'codex-cli 0.123.4\n'
-    const child: SubprocessHandle = {
-      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
-      collected: { stdout: { readFrom: () => ({ text: stdout, nextOffset: stdout.length, lossy: false }) } },
-      done: Promise.resolve({ exitCode: 0, signal: null }),
-      terminate: vi.fn(), waitForExit: vi.fn(async () => true),
-    }
+    const child = versionChild()
     await withElectron(async () => {
       const provider = new CodexManagedProvider(host([child], specs), config({ launchMode: 'system', binaryPath: process.execPath }))
       await expect(provider.probeVersion()).resolves.toEqual({ source: 'explicit', executable: process.execPath, version: '0.123.4' })
@@ -206,6 +211,26 @@ describe('Codex model probe', () => {
       expect(specs[0]?.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
       expect(child.waitForExit).toHaveBeenCalledOnce()
     })
+  })
+
+  it('initializes discovery with the version reported by the selected system executable', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const requests: WrittenRequest[] = []
+    const provider = new CodexManagedProvider(host([versionChild(), answeringChild(requests)], specs),
+      config({ launchMode: 'system', binaryPath: process.execPath }))
+    await provider.listModels()
+    expect(specs.map(spec => spec.argv)).toEqual([[process.execPath, '--version'], [process.execPath, 'app-server']])
+    expect(requests.find(request => request.method === 'initialize')?.params).toMatchObject({
+      clientInfo: { name: 'codex-tui', version: '0.123.4' },
+    })
+  })
+
+  it('does not start model discovery when the system CLI version is unrecognized', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const provider = new CodexManagedProvider(host([versionChild('unexpected output')], specs),
+      config({ launchMode: 'system', binaryPath: process.execPath }))
+    await expect(provider.listModels()).rejects.toThrow('Codex --version returned no recognized CLI version')
+    expect(specs.map(spec => spec.argv)).toEqual([[process.execPath, '--version']])
   })
 
   it('names a version timeout and waits for the managed range', async () => {

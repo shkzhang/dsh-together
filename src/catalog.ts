@@ -5,6 +5,11 @@
  * @module dsh-federated-harness/catalog
  */
 
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { ModelCatalogRefresh } from './invocations.ts'
+import { atomicWriteJson } from './state.ts'
 import type { ExternalHarnessId, HarnessModelInfo, HarnessReasoningEffort } from './contracts.ts'
 
 /** One resolved native catalog, either freshly probed or profile-configured. */
@@ -13,6 +18,8 @@ export interface HarnessCatalogEntry {
   /** `native` marks rows read from the product interface; `profile` marks configured rows. */
   readonly source: 'native' | 'profile'
   readonly fetchedAt: string
+  /** A disk entry eligible for this Host’s one background probe. */
+  readonly needsRefresh?: true
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -101,74 +108,135 @@ export function claudeModelsFromSupported(payload: unknown): readonly HarnessMod
   return models
 }
 
-/** TTL cache that collapses concurrent probes for the same Harness. */
+const effortSchema = z.object({ id: z.string().min(1), name: z.string(), description: z.string().optional() })
+  .transform(({ id, name, description }): HarnessReasoningEffort => ({ id, name, ...(description === undefined ? {} : { description }) }))
+const modelSchema = z.object({
+  id: z.string().min(1), name: z.string(), description: z.string().optional(), resolvedModel: z.string().optional(),
+  providerId: z.string().optional(), contextWindow: z.number().positive().optional(),
+  reasoningEfforts: z.array(effortSchema).optional(),
+  reasoningModelAliases: z.array(z.object({ id: z.string().min(1), effort: z.string().min(1) })).optional(),
+  defaultReasoningEffort: z.string().optional(),
+}).transform((row): HarnessModelInfo => ({
+  id: row.id,
+  name: row.name,
+  ...(row.description === undefined ? {} : { description: row.description }),
+  ...(row.resolvedModel === undefined ? {} : { resolvedModel: row.resolvedModel }),
+  ...(row.providerId === undefined ? {} : { providerId: row.providerId }),
+  ...(row.contextWindow === undefined ? {} : { contextWindow: row.contextWindow }),
+  ...(row.reasoningEfforts === undefined ? {} : { reasoningEfforts: row.reasoningEfforts }),
+  ...(row.reasoningModelAliases === undefined ? {} : { reasoningModelAliases: row.reasoningModelAliases }),
+  ...(row.defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort: row.defaultReasoningEffort }),
+}))
+const diskCatalog = z.object({ version: z.literal(1), fetchedAt: z.iso.datetime(), models: z.array(modelSchema).min(1) })
+
+/** Keep the last successful native catalog per Harness and share concurrent probes. */
 export class HarnessCatalog {
   private readonly entries = new Map<ExternalHarnessId, HarnessCatalogEntry>()
+  private readonly restoring = new Map<ExternalHarnessId, Promise<void>>()
+  private readonly restored = new Set<ExternalHarnessId>()
   private readonly inflight = new Map<ExternalHarnessId, Promise<HarnessCatalogEntry>>()
 
-  constructor(private readonly ttlMs: number) {}
+  /**
+   * @param cacheDirectory - Plugin-owned directory for native catalog snapshots; omitted for memory-only caching.
+   * @param onCacheError - Reports a disk I/O failure without failing model discovery.
+   */
+  constructor(
+    private readonly cacheDirectory?: string,
+    private readonly onCacheError?: (error: unknown) => void,
+  ) {}
 
-  /** Return the cached entry without starting a probe. */
+  /** Return the in-memory entry without starting a probe or reading disk. */
   peek(harness: ExternalHarnessId): HarnessCatalogEntry | undefined {
     return this.entries.get(harness)
   }
 
   /**
-   * Resolve one Harness catalog, probing the product when the cache is cold,
-   * stale, or explicitly refreshed.
    * @param harness - External Harness whose models are requested.
-   * @param probe - Native probe; its rejection falls back to profile rows.
-   * @param fallback - Profile-configured rows used when the probe fails.
-   * @param options - `refresh` forces a new probe and reports probe failures.
-   * @returns The resolved catalog entry.
+   * @param probe - Read the native model directory.
+   * @param fallback - Profile rows used when an initial probe fails.
+   * @param options - Read cached rows, refresh if restored from disk, or force a refresh.
+   * @returns Available rows; only an explicit refresh surfaces probe failures over a cached list.
    */
   async models(
     harness: ExternalHarnessId,
     probe: () => Promise<readonly HarnessModelInfo[]>,
     fallback: readonly HarnessModelInfo[],
-    options: { readonly refresh?: boolean } = {},
+    options: { readonly refresh?: ModelCatalogRefresh } = {},
   ): Promise<HarnessCatalogEntry> {
+    const file = this.cacheDirectory === undefined ? undefined : join(this.cacheDirectory, `${harness}.json`)
+    if (file !== undefined) {
+      let restoration = this.restoring.get(harness)
+      if (restoration === undefined) {
+        restoration = this.restore(harness, file)
+        this.restoring.set(harness, restoration)
+      }
+      await restoration
+    }
     const cached = this.entries.get(harness)
-    if (options.refresh !== true && cached !== undefined) {
-      const age = Date.now() - Date.parse(cached.fetchedAt)
-      if (Number.isFinite(age) && age >= 0 && age < this.ttlMs) return cached
+    const stale = this.restored.has(harness)
+    const mode = options.refresh ?? false
+    if (cached !== undefined) {
+      if (mode === false) return stale ? { ...cached, needsRefresh: true } : cached
+      if (mode === 'if-stale' && !stale) return cached
     }
     const running = this.inflight.get(harness)
-    if (running !== undefined) return running
-    const pending = this.probe(harness, probe, fallback, options.refresh === true)
-    this.inflight.set(harness, pending)
+    const pending = running ?? this.probe(harness, file, probe, fallback, mode === true || cached !== undefined)
+    if (running === undefined) this.inflight.set(harness, pending)
     try {
       return await pending
+    } catch (error: unknown) {
+      if (mode === 'if-stale' && cached !== undefined) return cached
+      throw error
     } finally {
-      if (this.inflight.get(harness) === pending) this.inflight.delete(harness)
+      if (this.inflight.get(harness) === pending) {
+        this.inflight.delete(harness)
+        this.restored.delete(harness)
+      }
+    }
+  }
+
+  private async restore(harness: ExternalHarnessId, file: string): Promise<void> {
+    try {
+      const data: unknown = JSON.parse(await readFile(file, 'utf8'))
+      const parsed = diskCatalog.safeParse(data)
+      if (!parsed.success) return
+      const { models, fetchedAt } = parsed.data
+      this.entries.set(harness, { models, fetchedAt, source: 'native' })
+      this.restored.add(harness)
+    } catch (error: unknown) {
+      // Missing and malformed snapshots are cache misses, not probe failures.
+      if (!(error instanceof SyntaxError) && record(error)?.code !== 'ENOENT') this.onCacheError?.(error)
     }
   }
 
   private async probe(
     harness: ExternalHarnessId,
+    file: string | undefined,
     probe: () => Promise<readonly HarnessModelInfo[]>,
     fallback: readonly HarnessModelInfo[],
     strict: boolean,
   ): Promise<HarnessCatalogEntry> {
+    let models: readonly HarnessModelInfo[]
     try {
-      const models = await probe()
+      models = await probe()
       if (models.length === 0) throw new Error('native catalog is empty')
-      const entry: HarnessCatalogEntry = {
-        models,
-        source: 'native',
-        fetchedAt: new Date().toISOString(),
-      }
-      this.entries.set(harness, entry)
-      return entry
     } catch (error: unknown) {
       if (strict) throw error
-      const entry: HarnessCatalogEntry = {
-        models: fallback,
-        source: 'profile',
-        fetchedAt: new Date().toISOString(),
-      }
+      const entry: HarnessCatalogEntry = { models: fallback, source: 'profile', fetchedAt: new Date().toISOString() }
       this.entries.set(harness, entry)
       return entry
     }
+    const fetchedAt = new Date().toISOString()
+    const entry: HarnessCatalogEntry = { models, source: 'native', fetchedAt }
+    if (file !== undefined) {
+      try {
+        const snapshot = diskCatalog.parse({ version: 1, fetchedAt, models })
+        await atomicWriteJson(file, snapshot)
+      } catch (error: unknown) {
+        this.onCacheError?.(error)
+      }
+    }
+    this.entries.set(harness, entry)
+    return entry
   }
 }

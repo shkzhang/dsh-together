@@ -18,7 +18,7 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
 import { registeredToolIds } from './toolDisplay.ts'
-import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
+import { FederatedHandoffCard, FederatedToolCard, InstructionTraceCards } from './FederatedToolCards.tsx'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
@@ -31,6 +31,8 @@ import {
   REMOTE_NAMESPACE,
   type FederatedModelsResult,
   type FederatedRuntimeStatus,
+  type ModelCatalogRefresh,
+  type InstructionTrace,
 } from '../invocations.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -51,7 +53,8 @@ type RemoteAnswer<T> =
   | { readonly ok: false; readonly error: { readonly message: string } }
 
 interface RemoteModelsHandle {
-  models(harness: string, refresh: boolean): Promise<RemoteAnswer<FederatedModelsResult>>
+  instructionTraces(sessionId: string, turn: number): Promise<RemoteAnswer<readonly InstructionTrace[]>>
+  models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
   runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
 }
 
@@ -93,11 +96,31 @@ export function apply(ctx: ClientContext): void {
     })()
     return mounting
   }
-  const loadModels = async (harness: string, refresh: boolean): Promise<FederatedModelsResult> => {
-    const handle = await mountModels()
-    const result = await handle.models(harness, refresh)
-    if (!result.ok) throw new Error(result.error.message)
-    return result.value
+  const modelCache = new Map<string, FederatedModelsResult>()
+  const modelRequests = new Map<string, Promise<FederatedModelsResult>>()
+  ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear() })
+  const loadModels = async (harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult> => {
+    const cached = modelCache.get(harness)
+    if (refresh === false && cached !== undefined) return cached
+    const requestKey = `${harness}/${refresh}`
+    const running = modelRequests.get(requestKey)
+    if (running !== undefined) return running
+    const pending: Promise<FederatedModelsResult> = mountModels().then(async handle => {
+      const result = await handle.models(harness, refresh)
+      if (!result.ok) throw new Error(result.error.message)
+      if (modelRequests.get(requestKey) !== pending) return result.value
+      const current = modelCache.get(harness)
+      if (current !== undefined && (refresh === false
+        || refresh === 'if-stale' && current !== cached && current.needsRefresh !== true)) return current
+      if (result.value.ok) modelCache.set(harness, result.value)
+      return result.value
+    })
+    modelRequests.set(requestKey, pending)
+    try {
+      return await pending
+    } finally {
+      if (modelRequests.get(requestKey) === pending) modelRequests.delete(requestKey)
+    }
   }
   const loadRuntime = async (harness: string, probe: boolean): Promise<FederatedRuntimeStatus> => {
     const result = await (await mountModels()).runtimeStatus(harness, probe)
@@ -128,6 +151,12 @@ export function apply(ctx: ClientContext): void {
             return true
           },
           loadModels,
+          peekModels: (harness: string) => modelCache.get(harness),
+          refreshDshModels: async () => {
+            const result = await scope.remote.session.modelCatalog()
+            if (!result.ok) throw new Error(result.error.message)
+            return result.value.groups
+          },
           // Per-model effort memory: read from the remote-bridge settings
           // API (the runtime records it; the client must not import the
           // Node-side settings reader, which pulls node:fs into the bundle).
@@ -209,6 +238,17 @@ export function apply(ctx: ClientContext): void {
         FederatedToolCard,
       ))
     }
+  })
+  const loadInstructionTraces = async (sessionId: string, turn: number) => {
+    const result = await (await mountModels()).instructionTraces(sessionId, turn)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
+  ctx.inject(['slots', 'locale'], scope => {
+    scope.slots.inject('conversation.chat.turnTail', () => scope.slots.register({
+      name: 'conversation.chat.turnTail', id: 'federated-instruction-trace', locale: NS,
+      inject: (sessionId: SessionId) => ({ sessionId, load: loadInstructionTraces }),
+    }, InstructionTraceCards))
   })
   // ---- Sidebar notes panel (session + project scopes) ----
   // Two-stage registration: the tab type goes into sidebarRightTabs first

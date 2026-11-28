@@ -67,6 +67,24 @@ function expectAdjacentCallResults(shape: ReturnType<typeof messageShape>): void
 }
 
 describe('DshTurnProjector', () => {
+  it('keeps the App Server history cursor when recording a raw Codex failure', () => {
+    const session = testSession('/tmp', 'codex-failure-cursor')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'native')
+    projector.begin([user('run a command')])
+    projector.accept({ type: 'assistant', id: 'last-native-item', phase: 'final', content: [{ type: 'text', text: 'The command failed.' }] })
+    const id = 'raw-failure'
+    projector.accept({ type: 'tool-started', id, name: 'bash', arguments: { command: 'touch example.tmp' }, historyItem: false })
+    projector.accept({ type: 'tool-completed', id, output: 'Operation not permitted', isError: true })
+    expect(projector.progress()).toEqual({ lastNativeItemId: 'last-native-item', openCalls: 0 })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    expect(reopen(session).snapshotEvents().filter(event => event.type === 'tool/call' || event.type === 'tool/result')).toMatchObject([
+      { type: 'tool/call', data: { callId: 'codex:raw-failure', name: 'bash' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'codex:raw-failure', isError: true } } },
+    ])
+  })
+
   const renderName = 'mcp__dsh_federated__dsh_tool_render_ui'
   const receipt = '[genui-render]\nstatus=rendered\ntitle="Roles"\nrendered=1'
   const content = [{ type: 'text', text: receipt }]

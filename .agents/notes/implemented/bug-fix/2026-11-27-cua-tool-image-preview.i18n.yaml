@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority.
+2026-11-27-cua-tool-image-preview.md: b9be1de1b8f274ccdeb293ca7f73d7c8e4df927a
+2026-11-27-cua-tool-image-preview.zh.md: c71aa474fbd3efe69e4695fcc5aaef7707965e0c

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>DSH Together</title>
+  <g stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7.4 12.7H4.7a2.1 2.1 0 0 1-2.1-2.1V5.8a2.1 2.1 0 0 1 2.1-2.1h4.2A2.1 2.1 0 0 1 11 5.8v4.9"/>
+    <path d="M16.6 12.7h2.7a2.1 2.1 0 0 0 2.1-2.1V5.8a2.1 2.1 0 0 0-2.1-2.1h-4.2A2.1 2.1 0 0 0 13 5.8v4.9"/>
+    <path d="m7.2 6.3-1.6 1.6 1.6 1.6m8-3.2 1.6 1.6-1.6 1.6m3.2 0h1" stroke-width="1.2"/>
+    <rect x="7.4" y="10.7" width="9.2" height="9.2" rx="2.1"/>
+    <path d="M12 13.3v4"/>
+    <path d="M10 15.3h4"/>
+  </g>
+</svg>

@@ -20,15 +20,14 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* A section label: small, spaced, and separated from the section above it. */
+/* Section titles share one scale across the settings panels. */
 .group {
   padding: 20px 0 2px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1.5;
-  letter-spacing: 0.04em;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
 }
 
 .rows > .group:first-child {
@@ -87,7 +86,7 @@
 
 .rowDesc {
   margin: 0;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
@@ -283,6 +282,27 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.catalogCard {
+  min-inline-size: 0;
+  margin-block-start: 8px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+}
+
+.catalogTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.catalogCard .group {
+  font-size: 13px;
+  padding-block-start: 12px;
+}
+
 /* A long catalog scrolls inside its own section without moving the page. */
 .catalog {
   display: flex;
@@ -312,12 +332,11 @@
  * navigation, not as a second segmented control. */
 .scopeTabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 2px 4px;
   margin: 2px 0 6px;
-  overflow-x: auto;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-  scrollbar-width: none;
 }
 
 .scopeTab {
@@ -325,8 +344,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: -0.5px;
-  padding: 8px 12px 9px;
+  padding: 5px 8px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: none;
@@ -454,7 +472,8 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
 
 /* ── Member cards ───────────────────────────────────────────────────────── */
@@ -749,4 +768,126 @@
 .memberPermissionDescription {
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
+}
+
+.manageList {
+  gap: 8px;
+  text-shadow: none;
+}
+
+.manageHarness {
+  min-width: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.manageHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 12px;
+  min-width: 0;
+}
+
+.manageDisclosure {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.manageDisclosure:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.manageChevron, .manageChevron svg { display: block; width: 14px; height: 14px; flex: none; }
+.manageChevron { color: var(--dsw-alias-label-secondary); }
+.manageDisclosure[aria-expanded='true'] .manageChevron { transform: rotate(90deg); }
+
+.manageDetails {
+  min-width: 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-end-start-radius: 11px;
+  border-end-end-radius: 11px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.manageDetails > .row:first-child { border-top: 0; }
+.manageHarness .rowDesc { color: var(--dsw-alias-label-secondary); }
+.manageDetails .rowControl { flex-shrink: 1; }
+.manageDetails .plate { max-width: 100%; }
+
+.manageModelList { padding: 6px 0; }
+.manageDetails > .row + .manageModelList { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+
+.manageModelHeading {
+  padding: 4px 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.manageModelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  min-height: 34px;
+}
+
+.manageModelRow + .manageModelRow { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+
+.manageModelSwitch { flex: none; }
+
+.manageModelIdentity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.manageModelName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.reviewerRow {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+}
+.reviewerTitle { white-space: nowrap; }
+.reviewerControls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: min(100%, 456px);
+  justify-self: end;
+}
+.reviewerControls .select {
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

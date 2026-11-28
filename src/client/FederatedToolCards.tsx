@@ -1,15 +1,18 @@
 /** Localized tool rows derived from the durable call and result, including replay. */
 
-import { Fragment, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
   IconInspectOutlineRegular, IconLinkOutlineRegular, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { toolDisplay, viaBridge } from './toolDisplay.ts'
 import css from './FederatedToolCards.module.css'
+import type { InstructionTrace } from '../invocations.ts'
 import { historicalMcpResultText } from '../mcp-result.ts'
+import { startsWithToolImage, toolOutputParts } from './tool-output-images.ts'
 
 /** One SGR parameter-to-class mapping for the ANSI renderer. */
 const ANSI_SGR_CLASSES: Readonly<Record<number, string>> = {
@@ -122,7 +125,7 @@ function resultText(block: FederatedBlock): string | null {
   return parts.join('\n') || null
 }
 
-function callModel(block: FederatedBlock, mcp = false): CallModel {
+function callModel(block: FederatedBlock, mcp = false, imageOutput = false): CallModel {
   const settled = 'kind' in block
   const argsRaw = settled
     ? (block.call?.argsRaw ?? '')
@@ -138,7 +141,7 @@ function callModel(block: FederatedBlock, mcp = false): CallModel {
     argsRaw,
     output,
     state,
-    errorSummary: state === 'error' && output !== null ? firstLine(output) : null,
+    errorSummary: state === 'error' && output !== null && !(imageOutput && startsWithToolImage(output)) ? firstLine(output) : null,
   }
 }
 
@@ -150,6 +153,32 @@ function PreSection(
     <section className={css.section} aria-label={caption}>
       <div className={css.sectionHeader}>{caption}</div>
       <pre className={css.pre} data-error={error === true || undefined}><AnsiText text={text} /></pre>
+    </section>
+  )
+}
+
+function RasterPreview({ src, t }: { readonly src: string; readonly t: PropsLocale<'federatedHarness'>['t'] }) {
+  const [failed, setFailed] = useState(false)
+  return failed
+    ? <span className={css.imageUnavailable}>{t('card.image.unavailable')}</span>
+    : <img className={css.outputImage} src={src} alt={t('card.image.alt')} onError={() => setFailed(true)} />
+}
+
+function ImageOutputSection({ output, error, t }: {
+  readonly output: string
+  readonly error: boolean
+  readonly t: PropsLocale<'federatedHarness'>['t']
+}) {
+  const caption = t('card.handoff.result')
+  const parts = toolOutputParts(historicalMcpResultText(output))
+  return (
+    <section className={css.section} aria-label={caption}>
+      <div className={css.sectionHeader}>{caption}</div>
+      {parts.map((part, index) => part.type === 'text'
+        ? <pre key={index} className={css.pre} data-error={error || undefined}><AnsiText text={part.text} /></pre>
+        : part.type === 'image'
+          ? <RasterPreview key={index} src={part.src} t={t} />
+          : <span key={index} className={css.imageUnavailable}>{t('card.image.unavailable')}</span>)}
     </section>
   )
 }
@@ -288,8 +317,8 @@ export function FederatedToolCard(
   { block, inspect, t, toolName, callId }: ToolCallViewProps & PropsLocale<'federatedHarness'>,
 ) {
   const bridged = viaBridge(toolName, callId)
-  const model = callModel(block, bridged)
   const spec = toolDisplay(toolName)
+  const model = callModel(block, bridged, spec?.imageOutput)
   const args = parseArgs(model.argsRaw) ?? {}
   const summarySource = spec?.keys
     .map(key => (typeof args[key] === 'string' || typeof args[key] === 'number' ? String(args[key]) : undefined))
@@ -314,7 +343,9 @@ export function FederatedToolCard(
         <div className={css.bodyWrap}>
           {model.argsRaw === '' ? null : <PreSection caption={t('card.generic.args')} text={model.argsRaw} />}
           {model.output !== null
-            ? <PreSection caption={t('card.handoff.result')} text={model.output} error={model.state === 'error'} />
+            ? spec.imageOutput
+              ? <ImageOutputSection output={model.output} error={model.state === 'error'} t={t} />
+              : <PreSection caption={t('card.handoff.result')} text={model.output} error={model.state === 'error'} />
             : null}
           {inspect !== undefined ? (
             <button type="button" className={css.inspectButton} onClick={inspect}>
@@ -326,4 +357,37 @@ export function FederatedToolCard(
       ) : null}
     </div>
   )
+}
+
+function InstructionTraceCard({ trace, t }: PropsLocale<'federatedHarness'> & { readonly trace: InstructionTrace }) {
+  const { open, disclosureProps } = useDisclosure(true)
+  return <div className={css.card} data-tool="federated-instructions" data-state="ok">
+    <div className={css.row} data-expandable {...disclosureProps}>
+      <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, 'ok', open, true)}</span>
+      <span className={css.title}>{t('card.instructions.title')}</span>
+      <span className={css.summary}>{t(`harness.${trace.harness}`)} · {t(`card.instructions.${trace.channel}`)}</span>
+    </div>
+    {open && <div className={css.bodyWrap}>
+      <PreSection caption={t('card.instructions.body')} text={trace.text} />
+    </div>}
+  </div>
+}
+
+/** Show saved diagnostics before the completed turn’s action row. */
+export function InstructionTraceCards({ sessionId, turn: { turn }, seq, load, t }: PropsLocale<'federatedHarness'> & {
+  readonly sessionId: string
+  readonly turn: Pick<TurnLocation, 'turn'>
+  readonly seq: number
+  readonly load: (sessionId: string, turn: number) => Promise<readonly InstructionTrace[]>
+}) {
+  const [saved, setSaved] = useState<{ sessionId: string; turn: number; traces: readonly InstructionTrace[] }>()
+  useEffect(() => {
+    let active = true
+    void load(sessionId, turn).then(traces => {
+      if (active) setSaved({ sessionId, turn, traces })
+    }, () => { if (active) setSaved(undefined) })
+    return () => { active = false }
+  }, [load, sessionId, turn, seq])
+  if (saved?.sessionId !== sessionId || saved.turn !== turn) return null
+  return <>{saved.traces.map((trace, index) => <InstructionTraceCard key={index} trace={trace} t={t} />)}</>
 }

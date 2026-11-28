@@ -28,7 +28,7 @@ export class AcpConnection {
   }
 
   /** Send one request. Aborting stops the local wait; the caller owns protocol cancellation. */
-  request(method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
+  request(method: string, params: unknown, signal: AbortSignal, onSubmitted?: () => void): Promise<unknown> {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted()
       if (this.failure !== undefined) throw this.failure
@@ -42,7 +42,10 @@ export class AcpConnection {
       }
       this.pending.set(id, settle)
       signal.addEventListener('abort', abort, { once: true })
-      try { this.write({ jsonrpc: '2.0', id, method, params }) }
+      try {
+        this.write({ jsonrpc: '2.0', id, method, params })
+        onSubmitted?.()
+      }
       catch (error) { settle({ error: error instanceof Error ? error : new Error('ACP request could not be written') }) }
     })
   }

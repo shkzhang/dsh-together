@@ -27,6 +27,7 @@ import {
 import type { FederatedHarnessKey } from './locales.ts'
 
 const PREFIX = 'mcp__dsh_federated__'
+const CUA_TOOL = 'mcp__cua_repl__js'
 const tools = {
   dsh_session_query: [IconContextInjectionOutlineRegular, ['action', 'query', 'sessionId', 'role']],
   dsh_context_read: [IconContextInjectionOutlineRegular, ['offset', 'limit']],
@@ -61,19 +62,20 @@ const tools = {
 type ToolId = keyof typeof tools
 const nativeTeamIds = new Set(['list_team_members', 'spawn_team_member', 'get_team_member_output', 'interrupt_team_member', 'get_team_member_template', 'manage_team_member_template'])
 
-/** Only plugin-owned native ids get a keyed view; the host keeps its specialized cards. */
-export const registeredToolIds = Object.keys(tools).flatMap(wire => {
+/** Exact keyed views owned by the plugin; host-specialized cards stay registered by their owners. */
+export const registeredToolIds = [CUA_TOOL, ...Object.keys(tools).flatMap(wire => {
   const native = wire.slice('dsh_tool_'.length)
   return [wire, PREFIX + wire, ...(wire.startsWith('dsh_tool_') && nativeTeamIds.has(native) ? [native] : [])]
-})
+})]
 
-/** Resolve only this server's exact names, never a suffix from another MCP server. */
+/** Resolve exact tool names, never a suffix from another MCP server. */
 export function toolDisplay(name: string) {
+  if (name === CUA_TOOL) return { Icon: IconPanelLeftOutlineRegular, keys: ['title', 'code'], title: 'tool.cua' as const, imageOutput: true }
   const wire = name.startsWith(PREFIX) ? name.slice(PREFIX.length) : nativeTeamIds.has(name) ? `dsh_tool_${name}` : name
   if (!Object.hasOwn(tools, wire)) return undefined
   const id = wire as ToolId
   const [Icon, keys] = tools[id]
-  return { Icon, keys, title: `tool.${id}` as const satisfies FederatedHarnessKey }
+  return { Icon, keys, title: `tool.${id}` as const satisfies FederatedHarnessKey, imageOutput: false }
 }
 
 /** External projectors prefix durable call ids even when their provider omits the MCP namespace. */

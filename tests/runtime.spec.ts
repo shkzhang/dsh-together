@@ -36,7 +36,7 @@ async function workspace(): Promise<string> {
   return root
 }
 
-async function mount(catalog?: HarnessCatalog, lightweightSessionReferences = true): Promise<Context> {
+async function mount(catalog?: HarnessCatalog, lightweightSessionReferences = true, isolatedHandoff = false): Promise<Context> {
   const root = await workspace()
   lastMountRoot = root
   const ctx = new Context()
@@ -45,7 +45,7 @@ async function mount(catalog?: HarnessCatalog, lightweightSessionReferences = tr
   await ctx.plugin(TokenMeter)
   await ctx.plugin((pluginCtx) => {
     new FederatedHarnessRuntime(pluginCtx, {
-      handoffRoot: '.federated',
+      handoffRoot: isolatedHandoff ? join(root, 'sessions') : '.federated',
       newConversationDefaults: { harness: 'dsh', mode: 'default' },
       maxHistoryMessages: 20,
       lightweightSessionReferences,
@@ -94,6 +94,46 @@ class TestPlanMode extends Service {
 }
 
 describe('FederatedHarnessRuntime', () => {
+  it('records outgoing instructions only while debugging, outside durable model messages and handoff data', async () => {
+    const ctx = await mount(undefined, true, true)
+    const session = testSession(await workspace(), 'runtime-instruction-trace')
+    session.append('user/message', input('Earlier DSH message'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    const traceText = '  exact instruction\n'
+    const settingsPath = join(lastMountRoot, 'settings.json')
+    const debugHooks: boolean[] = []
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        debugHooks.push(request.onInstructions !== undefined)
+        expect(request.prompt).toContain('Verbatim user input')
+        expect(request.promptInstructions?.join(' ') ?? '').not.toContain('Verbatim user input')
+        request.onInstructions?.('system', traceText)
+        request.emit({ type: 'assistant', id: `trace-${debugHooks.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+        return { status: 'completed', binding: { nativeSessionId: 'trace-native', updatedAt: 'fixture' } }
+      },
+    })
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    for (const [turn, debug] of [[1, undefined], [2, true], [3, false]] as const) {
+      if (debug !== undefined) await atomicWriteJson(settingsPath, { dshRemoteMode: 'native', debugOutgoingInstructions: debug })
+      const messages = [input('Verbatim user input')]
+      session.append('turn/start', { turn })
+      await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages, turn, step: 1, signal: new AbortController().signal },
+        async () => ({ kind: 'enter', messages }))
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    expect(debugHooks).toEqual([false, true, false])
+    expect(await ctx.federatedHarness.instructionTraces(String(session.id), 1)).toEqual([])
+    expect(await ctx.federatedHarness.instructionTraces(String(session.id), 2)).toEqual([{ harness: 'codex', channel: 'system', text: traceText }])
+    expect(await ctx.federatedHarness.instructionTraces(String(session.id), 3)).toEqual([])
+    expect(JSON.stringify(session.deriveMessages())).not.toContain('exact instruction')
+    expect(JSON.stringify(session.snapshotEvents())).not.toContain('exact instruction')
+    const directory = resolveHandoffDirectory(session.header.cwd!, join(lastMountRoot, 'sessions'), session.id)
+    const transcript = await readFile(join(directory, 'transcript.md'), 'utf8')
+    expect(transcript).toContain('Earlier DSH message')
+    expect(transcript).not.toContain('exact instruction')
+  })
+
   it('dispatches a bridged goal pause in its own driver after another session starts the poller', async () => {
     const ctx = await mount()
     const cwd = await workspace()
@@ -259,7 +299,7 @@ describe('FederatedHarnessRuntime', () => {
   })
 
   it('validates a reasoning effort against the native catalog and stores the accepted pair', async () => {
-    const catalog = new HarnessCatalog(60_000)
+    const catalog = new HarnessCatalog()
     await catalog.models('codex', async () => [{
       id: 'gpt-6-astra',
       name: 'GPT-6-Astra',

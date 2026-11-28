@@ -1,9 +1,6 @@
 /**
- * Brand marks for the Harness buttons and model rows. The SVGs come from the
- * MIT-licensed lobe-icons set and are inlined as markup so the plugin ships no
- * separate asset requests. Every mark except OpenAI and Kimi carries its own
- * brand fills; those two inherit `currentColor` so they stay visible in both
- * themes.
+ * Brand marks for the Harness buttons and model rows. Inline SVG preserves
+ * theme-aware monochrome marks and brand fills without separate asset requests.
  * @module dsh-federated-harness/client/icons
  */
 
@@ -25,6 +22,8 @@ import zcode from './icons/zcode.svg'
 import copilot from './icons/copilot.svg'
 import opencode from './icons/opencode.svg'
 import settingsMark from './icons/settings-mark.svg'
+import antigravity from './icons/antigravity.svg'
+import cursor from './icons/cursor.svg'
 import type { HarnessId } from '../contracts.ts'
 
 /**
@@ -33,7 +32,7 @@ import type { HarnessId } from '../contracts.ts'
  * glyph (not the ChatGPT blossom), and ZCode its Z-in-square mark (not the
  * GLM/Zhipu one).
  */
-const BY_HARNESS: Record<HarnessId, string> = { dsh, codex, claude, zcode, copilot, opencode }
+const BY_HARNESS: Record<HarnessId, string> = { dsh, codex, claude, zcode, copilot, opencode, antigravity, cursor, grok }
 
 /**
  * Model-id fragments mapped to the mark of the family they belong to. Order

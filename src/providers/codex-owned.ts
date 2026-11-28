@@ -26,6 +26,7 @@ export interface CodexOwnedTurnOptions {
   readonly effort?: string
   readonly signal: AbortSignal
   readonly emit: (event: HarnessEvent) => void
+  readonly onPromptAccepted?: () => void
   readonly ipc: Pick<CodexIpcClient, 'startTurn' | 'steerTurn' | 'interruptTurn'>
   /** Read-only turn history; the app-server serves it while another client owns the writer. */
   readonly readTurns: (threadId: string, limit: number) => Promise<readonly CodexTurnSnapshot[]>
@@ -78,6 +79,7 @@ export async function runOwnedTurn(
     ...(options.effort === undefined ? {} : { effort: options.effort }),
   })
 
+  options.onPromptAccepted?.()
   const emitted = new Set<string>()
   const deadline = Date.now() + START_TIMEOUT_MS
   let current: CodexTurnSnapshot | undefined

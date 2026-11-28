@@ -1,0 +1,49 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>DSH Together</title>
+
+  <!-- Background -->
+  <rect width="512" height="512" rx="72" fill="#0B1020"/>
+
+  <!-- Top left tile -->
+  <rect x="74" y="86" width="174" height="174" rx="38" fill="url(#paint0_linear)"/>
+
+  <!-- Top right tile -->
+  <rect x="264" y="86" width="174" height="174" rx="38" fill="url(#paint1_linear)"/>
+
+  <!-- Bottom center tile -->
+  <rect x="170" y="234" width="172" height="172" rx="34" fill="#E8ECF5" stroke="#1A2233" stroke-width="10"/>
+
+  <!-- Left icon </> -->
+  <path d="M134 173L165 142" stroke="white" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M134 173L165 204" stroke="white" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M189 214L214 132" stroke="white" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- Right icon >_ -->
+  <path d="M315 146L347 173L315 200" stroke="white" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M373 204H414" stroke="white" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- Plus icon -->
+  <path d="M256 278V362" stroke="#111827" stroke-width="18" stroke-linecap="round"/>
+  <path d="M214 320H298" stroke="#111827" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- Subtle shadow under bottom tile -->
+  <rect x="170" y="234" width="172" height="172" rx="34" fill="url(#paint2_radial)" opacity="0.12"/>
+
+  <defs>
+    <linearGradient id="paint0_linear" x1="74" y1="86" x2="248" y2="260" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6FA0FF"/>
+      <stop offset="1" stop-color="#5A87F5"/>
+    </linearGradient>
+
+    <linearGradient id="paint1_linear" x1="264" y1="86" x2="438" y2="260" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B8A5FF"/>
+      <stop offset="1" stop-color="#9D88F0"/>
+    </linearGradient>
+
+    <radialGradient id="paint2_radial" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(256 320) rotate(90) scale(100)">
+      <stop stop-color="#000000"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+</svg>

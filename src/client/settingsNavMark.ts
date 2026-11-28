@@ -1,5 +1,5 @@
 /** Draw the plugin's own mark on its settings navigation row. */
-import markSvg from './icons/settings-mark.svg'
+import markSvg from '../../assets/together-mono.svg'
 import { en, zh } from './locales.ts'
 
 /** Labels the section registers, in every shipped dictionary. */

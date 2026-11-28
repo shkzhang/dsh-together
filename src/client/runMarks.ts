@@ -1,21 +1,12 @@
 /**
- * The 14px working mark of each routed Harness, drawn in the shipped running
- * indicator's own visual language: a 16-unit viewBox, stroke-only shapes, and
- * `currentColor`-free brand colour where the product owns one.
- *
- * These are redraws of each product's mark for the size the indicator gives
- * them, not the marks the selector and the answer badge use. Those are identity
- * marks at menu size; at 14px a filled glyph collapses into a smudge, so the
- * running row draws the same shapes as strokes. Claude's mark owns its brand
- * orange; Codex and ZCode ship monochrome marks that take the row's colour,
- * exactly as their own icons do. Parts carry `data-run-part` so the module CSS
- * can animate one piece without touching the rest.
+ * Working marks for routed Harnesses. Claude, Codex and ZCode have stroke
+ * variants with `data-run-part` hooks for the running indicator. Other
+ * external Harnesses use their selector brand mark.
  * @module dsh-federated-harness/client/runMarks
  */
 
+import { harnessIcon } from './icons.ts'
 import type { HarnessId } from '../contracts.ts'
-import copilot from './icons/copilot.svg'
-import opencode from './icons/opencode.svg'
 
 /**
  * Claude: the starburst its product mark draws, as twelve 1.1-unit rays. The
@@ -57,12 +48,12 @@ const ZCODE = `<svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/200
  * `dsh` has none: the shipped indicator already draws DSH's own whale, so
  * replacing it would only lose the product's own animation.
  */
-const BY_HARNESS: Record<HarnessId, string> = { dsh: '', claude: CLAUDE, codex: CODEX, zcode: ZCODE, copilot, opencode }
+const WORKING_MARKS: Partial<Record<HarnessId, string>> = { dsh: '', claude: CLAUDE, codex: CODEX, zcode: ZCODE }
 
 /**
  * @param harness - Harness the running turn is routed through.
  * @returns inline SVG markup for that product's working mark, or '' for DSH.
  */
 export function runMarkSvg(harness: HarnessId): string {
-  return BY_HARNESS[harness]
+  return WORKING_MARKS[harness] ?? harnessIcon(harness)
 }

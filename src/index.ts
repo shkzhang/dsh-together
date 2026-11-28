@@ -5,6 +5,7 @@ import { HARNESS_IDS } from './harness-ids.ts'
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -21,7 +22,8 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { isDshToolApproval, productReadFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
-import { AcpManagedProvider, COPILOT_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
+import type { AcpHarnessId } from './harness-ids.ts'
+import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
 import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessProvider, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import type { CodexLaunchMode } from './providers/codex-launch.ts'
@@ -42,7 +44,7 @@ import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
-import { DEFAULT_GATED_TOOL_PREFIXES, actionText, bashIsReadonly, gatedTool, isEffectfulTool, requestReview } from './tool-gate.ts'
+import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, isEffectfulTool, requestReview, requiresHostToolReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import { registerWorkflowSkills } from './managed-skills.ts'
 import {
@@ -95,7 +97,6 @@ const NETWORK_TOOLS: readonly string[] = ['web_fetch', 'web_search']
 
 const DEFAULT_MAX_HISTORY_MESSAGES = 200
 const DEFAULT_DISPOSE_GRACE_MS = 3_000
-const DEFAULT_MODEL_PROBE_TTL_MS = 300_000
 /**
  * How long a Codex app-server may stay silent mid-turn before DSH reads the
  * turn record. A quiet app-server is normal while a native tool runs, so the
@@ -215,9 +216,9 @@ export interface Config {
   readonly handoffRoot?: string
   /** Maximum prior DSH messages copied into one handoff document. */
   readonly maxHistoryMessages?: number
-  /** Milliseconds a probed native model catalog stays fresh. */
+  /** Legacy setting; model catalogs now refresh on demand. */
   readonly modelProbeTtlMs?: number
-  /** Probe every enabled catalog once during plugin load. */
+  /** Probe enabled non-ACP catalogs during plugin load; ACP probes on demand. */
   readonly modelProbeWarmup?: boolean
   /**
    * Permission presets whose approvals the plugin's own reviewer answers.
@@ -231,12 +232,9 @@ export interface Config {
    */
   readonly gatedToolPrefixes?: string[]
   /**
-   * Whether the auto-approval gate also reviews native DSH effectful tools
-   * (bash, write, edit, subagent). A bash command whose effects the local
-   * sandbox cannot see — an SSH command whose `rm -rf` runs on a remote
-   * machine — passes the sandbox silently, so only the reviewer can judge
-   * it. Pure-read tools (read, glob, grep) are never gated. Defaults to
-   * true; `false` restores the MCP-and-network-only gate.
+   * Whether proactive review also covers otherwise allowed native DSH tools
+   * with side effects, such as bash and write. Defaults to true. Disabling
+   * it does not waive approval for unclassified tools.
    */
   readonly reviewNativeTools?: boolean
   /**
@@ -269,6 +267,9 @@ export interface Config {
   readonly zcode?: ZcodeConfig
   readonly copilot?: AcpConfig
   readonly opencode?: AcpConfig
+  readonly antigravity?: AcpConfig
+  readonly cursor?: AcpConfig
+  readonly grok?: AcpConfig
 }
 
 const DEFAULT_CODEX_VERSION_PROBE_TIMEOUT_MS = 5_000
@@ -312,11 +313,11 @@ interface AcpConfig {
   readonly disposeGraceMs?: number
 }
 
-const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP] as const
+const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP, ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP] as const
 const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 15_000
 
-function resolveAcpConfig(config: AcpConfig | undefined): { readonly enabled: boolean; readonly provider: AcpProviderConfig } {
-  return { enabled: config?.enabled ?? false, provider: {
+function resolveAcpConfig(config: AcpConfig | undefined, profileDefault = false): { readonly enabled: boolean; readonly provider: AcpProviderConfig } {
+  return { enabled: config?.enabled ?? profileDefault, provider: {
     models: config?.models ?? [], env: config?.env ?? {},
     startupTimeoutMs: config?.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS,
     disposeGraceMs: config?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
@@ -325,8 +326,8 @@ function resolveAcpConfig(config: AcpConfig | undefined): { readonly enabled: bo
   } }
 }
 
-const acpSchema: z<AcpConfig> = z.object({
-  enabled: z.boolean().default(false),
+const acpSchema = (profileDefault: boolean): z<AcpConfig> => z.object({
+  enabled: z.boolean().default(profileDefault),
   binaryPath: z.string().min(1),
   model: z.string().min(1),
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
@@ -362,9 +363,8 @@ export const Config: z<Config> = z.object({
   handoffRoot: z.string().min(1).default(DEFAULT_HANDOFF_ROOT),
   maxHistoryMessages: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER)
     .default(DEFAULT_MAX_HISTORY_MESSAGES),
-  modelProbeTtlMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
-    .default(DEFAULT_MODEL_PROBE_TTL_MS),
-  modelProbeWarmup: z.boolean().default(true),
+  modelProbeTtlMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS),
+  modelProbeWarmup: z.boolean().default(false),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   reviewNativeTools: z.boolean().default(true),
@@ -382,8 +382,11 @@ export const Config: z<Config> = z.object({
   codex: codexSchema,
   claude: claudeSchema,
   zcode: zcodeSchema,
-  copilot: acpSchema,
-  opencode: acpSchema,
+  copilot: acpSchema(true),
+  opencode: acpSchema(true),
+  antigravity: acpSchema(true),
+  cursor: acpSchema(true),
+  grok: acpSchema(true),
 })
 
 interface ResolvedConfig {
@@ -391,7 +394,6 @@ interface ResolvedConfig {
   readonly newConversationDefaults: NewConversationDefaults
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
-  readonly modelProbeTtlMs: number
   readonly modelProbeWarmup: boolean
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
@@ -406,7 +408,7 @@ interface ResolvedConfig {
   readonly codex: { readonly enabled: boolean; readonly provider: CodexProviderConfig }
   readonly claude: { readonly enabled: boolean; readonly provider: ClaudeProviderConfig }
   readonly zcode: { readonly enabled: boolean; readonly provider: ZcodeProviderConfig }
-  readonly acp: Readonly<Record<'copilot' | 'opencode', { readonly enabled: boolean; readonly provider: AcpProviderConfig }>>
+  readonly acp: Readonly<Record<AcpHarnessId, { readonly enabled: boolean; readonly provider: AcpProviderConfig }>>
 }
 
 function resolveConfig(config: Config): ResolvedConfig {
@@ -422,8 +424,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     newConversationDefaults,
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
-    modelProbeTtlMs: config.modelProbeTtlMs ?? DEFAULT_MODEL_PROBE_TTL_MS,
-    modelProbeWarmup: config.modelProbeWarmup ?? true,
+    modelProbeWarmup: config.modelProbeWarmup ?? false,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     reviewNativeTools: config.reviewNativeTools ?? true,
@@ -472,7 +473,10 @@ function resolveConfig(config: Config): ResolvedConfig {
         ...(claude?.effort === undefined ? {} : { effort: claude.effort }),
       },
     },
-    acp: { copilot: resolveAcpConfig(config.copilot), opencode: resolveAcpConfig(config.opencode) },
+    acp: {
+      copilot: resolveAcpConfig(config.copilot, true), opencode: resolveAcpConfig(config.opencode, true),
+      antigravity: resolveAcpConfig(config.antigravity, true), cursor: resolveAcpConfig(config.cursor, true), grok: resolveAcpConfig(config.grok, true),
+    },
     zcode: {
       enabled: zcode?.enabled ?? true,
       provider: {
@@ -513,16 +517,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (resolved.newConversationDefaults.harness === 'zcode' && !resolved.zcode.enabled) {
     throw new Error('federated-harness: defaultHarness zcode requires zcode.enabled')
   }
-  // The panel's harness management writes into the settings document; the host
-  // applies it on load. A settings-disabled adapter unregisters like a
-  // config-disabled one, and a new-conversation default pointing at a disabled
-  // adapter falls back to DSH instead of failing every Session.
-  const bridge = readRemoteBridgeSettings()
-  const disabled = bridge.disabled ?? {}
-  const codexEnabled = resolved.codex.enabled && disabled.codex !== true
-  const claudeEnabled = resolved.claude.enabled && disabled.claude !== true
-  const zcodeEnabled = resolved.zcode.enabled && disabled.zcode !== true
-  const enabledAcp = ACP_PRODUCTS.filter(({ id }) => resolved.acp[id].enabled && disabled[id] !== true)
+  // The profile owns registration. User menu preferences apply live without
+  // tearing down a provider used by an existing Session.
+  const codexEnabled = resolved.codex.enabled
+  const claudeEnabled = resolved.claude.enabled
+  const zcodeEnabled = resolved.zcode.enabled
+  const enabledAcp = ACP_PRODUCTS.filter(({ id }) => resolved.acp[id].enabled)
   const newConversationDefaults: NewConversationDefaults = {
     harness: resolved.newConversationDefaults.harness === 'codex' && !codexEnabled
       || resolved.newConversationDefaults.harness === 'claude' && !claudeEnabled
@@ -532,7 +532,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       : resolved.newConversationDefaults.harness,
     mode: resolved.newConversationDefaults.mode,
   }
-  const catalog = new HarnessCatalog(resolved.modelProbeTtlMs)
+  const catalog = new HarnessCatalog(join(federatedRoot(), 'model-catalogs'), (error) => {
+    ctx.logger.warn('federated-harness: model catalog cache: %s', String(error))
+  })
   const autoApproveStore = new AutoApproveSettingsStore()
   void autoApproveStore.read().catch((error: unknown) => {
     ctx.logger.warn('federated-harness: auto-approve settings preload failed: %s', String(error))
@@ -680,16 +682,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     return next()
   }, { prepend: true })
-  // DSH-native tool families match Codex's own review surface: a managed MCP
-  // tool call has no product-side approval, so the gate turns the downstream
-  // allow into an ask that the DSH approval chain answers — the reviewer under
-  // the auto-approval preset, the user otherwise. The comprehensive gate also
-  // covers native effectful tools (bash, write, edit): a bash command whose
-  // effects the local sandbox cannot see — an SSH command whose `rm -rf`
-  // runs on a remote machine — passes the sandbox silently, so only the
-  // reviewer can judge it. Pure-read tools stay outside the gate; the
-  // denyList/allowList fast paths inside `authorize` keep known-safe
-  // commands from paying the LLM round trip.
   if (resolved.lightweightSessionReferences) installLightweightSessionReferences(ctx, agent => configuredMembers?.isTaskOnly(agent) === true)
   ctx.inject(['tools'], (toolCtx) => {
     toolCtx.effect(() => toolCtx.tools.register(sessionQueryDefinition(toolCtx)), 'federated-harness: session query tool')
@@ -704,73 +696,84 @@ export function apply(ctx: Context, config: Config = {}): void {
       ),
       'federated-harness: native notes tools',
     )
+    const mandatoryReview = (name: string, agent?: Agent) => {
+      const global = toolCtx.tools.get(name)
+      const unclassified = requiresHostToolReview(name, global !== undefined && toolCtx.tools.get(name, agent) === global)
+      return { unclassified, required: unclassified || gatedTool(name, resolved.gatedToolPrefixes) }
+    }
+    const approvedExecutions = new WeakSet<object>()
+    // A short-circuiting policy listener cannot grant a mandatory tool call.
+    toolCtx.effect(() => toolCtx.tools.guard(exec => {
+      if (mandatoryReview(exec.name, exec.agent).required && !approvedExecutions.has(exec)) {
+        return `${exec.name} requires a DSH approval before it runs`
+      }
+    }), 'federated-harness: mandatory tool approval guard')
     toolCtx.on('tools/pre-execute', async (exec, next) => {
       const decision = await next()
-      // Template writes request approval for the validated mutation and recheck its revision after the decision.
-      if (exec.name === 'manage_team_member_template') return decision
+      if (decision.kind === 'deny' || decision.kind === 'cancel') return decision
       const agent = exec.agent
+      const { unclassified, required } = mandatoryReview(exec.name, agent)
+      // The template tool asks after validating its proposed mutation.
+      if (exec.name === 'manage_team_member_template' && !required) return decision
       const memberMode = agent === undefined ? undefined : configuredMembers?.permissionModeOf(agent)
       const memberWithoutApproval = agent !== undefined && memberMode !== undefined && memberMode !== 'auto-approve'
         && readPermission(agent.session).approval === 'never'
       const escalation = (exec.arguments as { sandbox_permissions?: unknown } | undefined)?.sandbox_permissions
-      if (memberWithoutApproval && (decision.kind === 'ask' || escalation !== undefined)) {
+      if (memberWithoutApproval && (required || decision.kind === 'ask' || escalation !== undefined)) {
         return { kind: 'deny', reason: 'This member cannot request approval.' }
       }
-      // A bash command whose every sub-command is a known-safe reader
-      // (`ls`, `grep`, `git diff`, `cat …`) changes nothing the reviewer
-      // would care about; sending it to the LLM taxes every turn for zero
-      // gain. This is the deterministic fast path Codex CLI and Claude
-      // Code also apply before any classifier.
-      if (decision.kind === 'allow' && exec.name === 'bash') {
-        const command = typeof (exec.arguments as { command?: unknown } | undefined)?.command === 'string'
-          ? (exec.arguments as { command: string }).command
-          : ''
-        if (command !== '' && bashIsReadonly(command)) return decision
-      }
-      const gated = (resolved.reviewNativeTools && isEffectfulTool(exec.name))
-        || gatedTool(exec.name, resolved.gatedToolPrefixes)
-        // Network is an authorization question on every route, so a route
-        // without a sandbox gates its own network tools here.
-        || (!(autoApproveStore.snapshot()?.network ?? resolved.network) && NETWORK_TOOLS.includes(exec.name))
-      if (memberWithoutApproval && decision.kind === 'allow' && gated) {
+      if (decision.kind === 'ask' && !required) return decision
+      const effectful = resolved.reviewNativeTools && isEffectfulTool(exec.name)
+      const networkTool = NETWORK_TOOLS.includes(exec.name)
+      if (!required && !effectful && !networkTool) return decision
+      const settings = await autoApproveStore.read()
+      const requiredGate = required || (networkTool && !settings.network)
+      if (memberWithoutApproval && (requiredGate || effectful)) {
         // The official file tools enforce the selected sandbox at the provider.
         const fileWrite = exec.name === 'write' || exec.name === 'edit' || exec.name === 'apply_patch'
-        const shell = memberMode === 'danger-full-access' && exec.name === 'bash'
+        const shell = memberMode === 'danger-full-access' && (exec.name === 'bash' || exec.name === 'pwsh')
         if ((!fileWrite && !shell) || memberMode === 'read-only') return { kind: 'deny', reason: 'This member cannot request approval.' }
         return decision
       }
-      if (decision.kind !== 'allow' || !gated) return decision
-      if (agent === undefined) return requestReview(exec.name, exec.arguments)
+      if (!requiredGate && !(effectful && settings.trigger === 'proactive')) return decision
+      if (agent === undefined) return { kind: 'deny', reason: `${exec.name} requires approval, but the call has no owning agent` }
+      const allowExecution = () => {
+        if (required) approvedExecutions.add(exec)
+        return { kind: 'allow' as const }
+      }
       // Codex's reviewer answers the call itself and hands its reason back to
       // the model, so a denial is explained instead of silently refused.
       const verdict = await autoApprove.authorize({
         session: agent.session,
         toolName: exec.name,
         dshTool: true,
+        ...(unclassified ? { requireExactToolGrant: true } : {}),
         callId: String(exec.callId),
-        action: actionText(exec.arguments),
-        reason: `a gated ${exec.name} call is about to run`,
+        action: actionText(exec.arguments, Infinity),
+        reason: (decision.kind === 'ask' ? decision.reason : undefined) ?? `a gated ${exec.name} call is about to run`,
+        signal: exec.signal,
       })
       if (verdict.decision === 'deny') {
         return { kind: 'deny', reason: verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
       }
-      if (verdict.decision === 'allow') return { kind: 'allow' }
+      if (verdict.decision === 'allow') return allowExecution()
       const approval = toolCtx.get('approval')
-      if (approval === undefined) return requestReview(exec.name, exec.arguments)
+      if (approval === undefined) return { kind: 'deny', reason: `${exec.name} requires approval, but no approval service is available` }
       const request = {
         agent, toolName: exec.name, callId: exec.callId,
         reason: verdict.reason ?? requestReview(exec.name, exec.arguments).reason,
+        signal: exec.signal,
       }
       reviewedRequests.add(request)
       try {
         const outcome = await approval.request(request)
-        return outcome === 'allowed-once' ? { kind: 'allow' } : {
+        return outcome === 'allowed-once' ? allowExecution() : {
           kind: 'deny', reason: verdict.reason ?? `${exec.name} approval ${outcome}`,
         }
       } finally {
         reviewedRequests.delete(request)
       }
-    })
+    }, { prepend: true })
   })
   // The routes wait for the web server: a profile composes it after this
   // plugin, so registering at apply time would find no registrar and leave the
@@ -781,7 +784,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       for (const dispose of disposers) dispose()
     }, 'federated-harness: auto-approve control routes')
   })
-  const acpPolicy = (id: 'copilot' | 'opencode') => {
+  const acpPolicy = (id: AcpHarnessId) => {
     const { enabled, provider } = resolved.acp[id]
     return { profileEnabled: enabled, enabledAtLoad: enabledAcp.some(product => product.id === id),
       ...(provider.model === undefined ? {} : { profileModel: provider.model }) }
@@ -801,6 +804,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       zcode: { profileEnabled: resolved.zcode.enabled, enabledAtLoad: zcodeEnabled },
       copilot: acpPolicy('copilot'),
       opencode: acpPolicy('opencode'),
+      antigravity: acpPolicy('antigravity'),
+      cursor: acpPolicy('cursor'),
+      grok: acpPolicy('grok'),
     })
     remoteCtx.effect(
       () => remoteCtx.typert.register(TYPERT_MANIFEST),
@@ -864,7 +870,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     for (const product of enabledAcp) {
       const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider)
       providerCtx.federatedHarness.register(provider)
-      providers.push(provider)
     }
     if (resolved.modelProbeWarmup) {
       for (const provider of providers) {
@@ -873,6 +878,7 @@ export function apply(ctx: Context, config: Config = {}): void {
             provider.info.id,
             async () => await provider.listModels?.() ?? provider.info.models,
             provider.info.models,
+            { refresh: 'if-stale' },
           )
           .catch((error: unknown) => {
             // A silent warm-up failure leaves the client showing nothing but the

@@ -46,8 +46,8 @@ async function scriptedTurn(options: {
   })
   server.start()
   const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+    clientVersion: '0.123.4',
     cwd: '/workspace',
-    clientVersion: 'test-cli',
     permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
     mode: 'default',
     interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },

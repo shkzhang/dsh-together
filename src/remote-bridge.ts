@@ -1,3 +1,4 @@
+import { harnessAvailable, modelAvailable, parseModelAvailability, type ModelAvailability } from './selection-availability.ts'
 import { isHarness } from './harness-ids.ts'
 import type { HarnessId } from './contracts.ts'
 /**
@@ -41,9 +42,11 @@ export interface RemoteBridgeSettings extends SystemPromptSettings {
   readonly team?: TeamSettings
   /** How DSH's own sessions operate remote workspaces. */
   dshRemoteMode: 'native' | 'mcp'
-  /** Product adapters the runtime should leave unregistered (host reload applies). */
+  /** User overrides for which Harnesses appear in the picker; the Host profile owns registration. */
   readonly disabled?: Readonly<Record<string, boolean>>
-  /** Per-harness starting model/effort (host reload applies). */
+  /** Per-model choices shown in the picker, independent of the catalog source. */
+  readonly modelAvailability?: ModelAvailability
+  /** Per-Harness starting model and effort for new Sessions. */
   readonly defaults?: Readonly<Record<string, HarnessDefaults>>
   /** Whether new conversations preselect the last explicit Harness choice. */
   readonly rememberSelection?: boolean
@@ -140,11 +143,13 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     ...(typeof (parsed as { defaults?: unknown }).defaults === 'object' && (parsed as { defaults: object }).defaults !== null
       ? { defaults: (parsed as { defaults: Record<string, HarnessDefaults> }).defaults }
       : {}),
+    ...modelAvailabilityField(parsed),
     ...(lastSelection === undefined ? {} : { lastSelection }),
     ...(handoff === undefined ? {} : { handoff }),
     ...(sharedTools === undefined ? {} : { sharedTools }),
     ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
     systemPromptAppend: { ...DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend, ...systemPromptAppend },
+    ...((parsed as { debugOutgoingInstructions?: unknown }).debugOutgoingInstructions === true ? { debugOutgoingInstructions: true } : {}),
     ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
     ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
       ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
@@ -269,22 +274,31 @@ export function seedSelectionFrom(
   settings: RemoteBridgeSettings,
   defaults: SeededSelection,
 ): SeededSelection {
-  const last = settings.rememberSelection === false ? undefined : settings.lastSelection
+  const previous = settings.rememberSelection === false ? undefined : settings.lastSelection
+  const last = previous !== undefined && harnessAvailable(settings, previous.harness)
+    && (previous.model === undefined || modelAvailable(settings, previous.harness, previous.model)) ? previous : undefined
   const base: SeededSelection = last === undefined
-    ? defaults
+    ? (harnessAvailable(settings, defaults.harness) ? defaults : { harness: 'dsh', mode: defaults.mode })
     : {
         harness: last.harness,
         mode: last.mode,
         ...(last.model === undefined ? {} : { model: last.model }),
         ...(last.effort === undefined ? {} : { effort: last.effort }),
       }
-  if (base.model !== undefined) return base
+  if (base.model !== undefined) return modelAvailable(settings, base.harness, base.model)
+    ? base : { harness: 'dsh', mode: base.mode }
   const panel = settings.defaults?.[base.harness]
+  if (panel?.model !== undefined && !modelAvailable(settings, base.harness, panel.model)) return base
   return {
     ...base,
     ...(panel?.model === undefined ? {} : { model: panel.model }),
     ...(base.effort === undefined && panel?.effort !== undefined ? { effort: panel.effort } : {}),
   }
+}
+
+function modelAvailabilityField(parsed: object): { modelAvailability?: ModelAvailability } {
+  const value = parseModelAvailability('modelAvailability' in parsed ? parsed.modelAvailability : undefined)
+  return value === undefined ? {} : { modelAvailability: value }
 }
 
 /** Persist the settings (creating the directory on demand). */
