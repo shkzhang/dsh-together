@@ -1,17 +1,17 @@
+/* The title sits on its own line; the graphic choices follow it from the start edge. */
 .optionGroup {
-  justify-content: space-between;
+  display: grid;
+  gap: 10px;
 }
-.optionGroup > :first-child { flex: 1 1 140px; }
 .options {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   min-width: 0;
 }
 .option {
-  flex: 0 1 112px;
-  min-width: 88px;
+  flex: 0 0 112px;
   display: grid;
   justify-items: center;
   align-content: start;
