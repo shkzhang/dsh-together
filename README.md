@@ -186,6 +186,16 @@ DSH Together 是一个独立的开源 Harness 集成插件，通过第三方 Har
 
 ---
 
+## 支持与反馈
+
+<div align="center">
+  <a href="https://github.com/shkzhang/dsh-together">
+    <img src="assets/star-cta.gif" alt="喜欢 DSH Together？点个 Star 支持一下！" width="86%" />
+  </a>
+</div>
+
+---
+
 ## 更多资源
 
 - 📖 **[完整使用与技术参考](docs/README.zh.md)** — 交接策略、共享笔记、跨引擎团队角色、AI 自动审批与架构说明

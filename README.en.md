@@ -186,6 +186,16 @@ DSH Together is an independent community project and is not affiliated with, end
 
 ---
 
+## Support This Project
+
+<div align="center">
+  <a href="https://github.com/shkzhang/dsh-together">
+    <img src="assets/star-cta.gif" alt="If DSH Together helps your workflow, give us a Star on GitHub!" width="86%" />
+  </a>
+</div>
+
+---
+
 ## Resources
 
 - 📖 **[Full Usage & Technical Reference](docs/README.md)** — Handoff modes, shared notes, cross-harness team members, AI auto approval, and architecture details
