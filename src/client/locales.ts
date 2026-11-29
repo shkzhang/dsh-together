@@ -3,11 +3,14 @@ import { zhToolTitles } from '../tool-titles.ts'
 /** `federatedHarness` namespace dictionaries. */
 export const zh = {
   'notes.title': '共享笔记',
+  'card.handoff.promptChars': '{count} 字符提示词',
   'notes.sessionTab': '对话笔记',
   'notes.projectTab': '项目笔记',
   'notes.loading': '正在加载…',
   'notes.empty': '暂无笔记',
   'notes.noMatch': '没有匹配的条目',
+  'notes.conflict': '笔记已被其他写入更新，已重新加载；请检查后再保存',
+  'notes.noWorkspace': '尚未识别本对话的工作区，发送一轮消息后即可使用项目笔记',
   'notes.search': '搜索笔记',
   'notes.count': '{count} 条',
   'notes.updated': '更新于 {time}',
@@ -338,11 +341,14 @@ export type FederatedHarnessKey = keyof typeof zh
 
 export const en = {
   'notes.title': 'Shared Notes',
+  'card.handoff.promptChars': '{count}-character prompt',
   'notes.sessionTab': 'Conversation',
   'notes.projectTab': 'Project',
   'notes.loading': 'Loading…',
   'notes.empty': 'No notes yet',
   'notes.noMatch': 'No matching entries',
+  'notes.conflict': 'The notes changed elsewhere and were reloaded; review them and save again',
+  'notes.noWorkspace': 'This conversation’s workspace is not known yet; send a message to use project notes',
   'notes.search': 'Search notes',
   'notes.count': '{count} entries',
   'notes.updated': 'Updated {time}',

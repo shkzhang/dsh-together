@@ -1,5 +1,5 @@
-import { NativeQuotaCache, codexQuota } from '../native-quota.ts'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { NativeQuotaCache, codexQuota, type NativeQuotaSlot } from '../native-quota.ts'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -190,8 +190,10 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
   let text = ''
   try {
     text = readFileSync(configPath, 'utf8')
-  } catch {
-    // No config yet: the block below creates it.
+  } catch (error) {
+    // A missing config is created below. Any other read failure leaves the
+    // user's file alone: writing the block alone would replace their settings.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
   }
   // Inside Electron the MCP command is the Electron binary: codex spawns it
   // without our child env, so the server needs the Node-mode marker spelled
@@ -220,9 +222,23 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
   } else {
     next = text.trim() === '' ? block : `${text.trimEnd()}\n\n${block}\n`
   }
-  if (next !== text) {
+  if (next === text) return
+  try {
     mkdirSync(home, { recursive: true })
-    writeFileSync(configPath, next.endsWith('\n') ? next : `${next}\n`, 'utf8')
+    // Replace the link target, not a symlinked config itself, and never leave a half-written file.
+    const target = existsSync(configPath) ? realpathSync(configPath) : configPath
+    const temp = `${target}.${String(process.pid)}.${String(Date.now())}.tmp`
+    try {
+      writeFileSync(temp, next.endsWith('\n') ? next : `${next}\n`, 'utf8')
+      renameSync(temp, target)
+    } catch (error) {
+      rmSync(temp, { force: true })
+      throw error
+    }
+  } catch (error) {
+    // A read-only config (for example one managed by another tool) keeps its
+    // content; managed turns pass the same server with `-c` overrides.
+    void error
   }
 }
 
@@ -370,6 +386,11 @@ export class CodexManagedProvider implements HarnessProvider {
 
   /** @returns Limits collected by the latest model probe, without another native request. */
   readQuota() { return this.quota.read() }
+
+  /** @param slot - Durable storage for this Harness's last quota result. */
+  persistQuota(slot: NativeQuotaSlot): void {
+    this.quota.persist(slot)
+  }
 
   /** Read the signed-in account's Codex model catalog from the app server. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {

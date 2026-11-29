@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { NativeQuotaStore } from '../src/native-quota-store.ts'
 import { NativeQuotaCache, antigravityQuota, claudeQuota, codexQuota, copilotQuota, grokQuota, openCodeQuota, parseNativeQuota } from '../src/native-quota.ts'
 
 const resetSeconds = 1_796_000_000
@@ -117,4 +121,84 @@ describe('native quota cache', () => {
     controller.abort()
     await expect(pending).resolves.toEqual({ status: 'unavailable' })
   })
+})
+
+describe('persisted native quota', () => {
+  const withDir = async (run: (file: string) => Promise<void>) => {
+    const dir = await mkdtemp(join(tmpdir(), 'together-quota-'))
+    try { await run(join(dir, 'nested', 'native-quota.json')) } finally { await rm(dir, { recursive: true, force: true }) }
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+  it('answers from the last result while a probe runs, then from disk after a restart', async () => withDir(async file => {
+    const signal = new AbortController().signal
+    const cache = new NativeQuotaCache()
+    cache.persist(new NativeQuotaStore(file, error => { throw error }).slot('codex'))
+    await cache.collect(async () => ({ windows: [{ usedPercent: 40 }] }), signal)
+    let finish: (() => void) | undefined
+    void cache.collect(() => new Promise(resolve => { finish = () => resolve({ windows: [{ usedPercent: 50 }] }) }), signal)
+    await expect(cache.read()).resolves.toMatchObject({ status: 'ready', refreshing: true, windows: [{ usedPercent: 40 }] })
+    expect(parseNativeQuota(JSON.parse(JSON.stringify(await cache.read())))).toMatchObject({ refreshing: true })
+    finish?.()
+    await settle()
+    await expect(cache.read()).resolves.not.toHaveProperty('refreshing')
+    await expect(cache.read()).resolves.toMatchObject({ windows: [{ usedPercent: 50 }] })
+    await settle()
+
+    const restarted = new NativeQuotaCache()
+    restarted.persist(new NativeQuotaStore(file, error => { throw error }).slot('codex'))
+    await expect(restarted.read()).resolves.toMatchObject({ status: 'ready', windows: [{ usedPercent: 50 }] })
+    void restarted.collect(() => new Promise(() => {}), signal)
+    await expect(restarted.read()).resolves.toMatchObject({ windows: [{ usedPercent: 50 }] })
+    expect(await new NativeQuotaStore(file, () => {}).slot('claude').load()).toBeUndefined()
+  }))
+
+  it('reports a failed probe but keeps the stored value; a reasoned state removes it', async () => withDir(async file => {
+    const signal = new AbortController().signal
+    const store = new NativeQuotaStore(file, error => { throw error })
+    const cache = new NativeQuotaCache()
+    cache.persist(store.slot('opencode'))
+    await cache.collect(async () => ({ windows: [{ usedPercent: 10 }] }), signal)
+    await cache.collect(async () => { throw new Error('offline') }, signal)
+    await expect(cache.read()).resolves.toEqual({ status: 'unavailable' })
+    await settle()
+    expect(await new NativeQuotaStore(file, () => {}).slot('opencode').load()).toMatchObject({ windows: [{ usedPercent: 10 }] })
+    await cache.collect(async () => openCodeQuota({ data: null }), signal)
+    await settle()
+    expect(await new NativeQuotaStore(file, () => {}).slot('opencode').load()).toBeUndefined()
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, quotas: {} })
+  }))
+
+  it('ignores damaged files and entries', async () => withDir(async file => {
+    const errors = vi.fn()
+    await new NativeQuotaStore(file, errors).slot('codex').load()
+    expect(errors).not.toHaveBeenCalled()
+    await rm(file, { force: true })
+    const dir = join(file, '..')
+    await import('node:fs/promises').then(fs => fs.mkdir(dir, { recursive: true }))
+    await writeFile(file, '{')
+    await expect(new NativeQuotaStore(file, errors).slot('codex').load()).resolves.toBeUndefined()
+    expect(errors).toHaveBeenCalledOnce()
+    await writeFile(file, JSON.stringify({ version: 1, quotas: { codex: { status: 'ready' }, grok: { status: 'ready', observedAt: 1, windows: [] } } }))
+    await expect(new NativeQuotaStore(file, errors).slot('codex').load()).resolves.toBeUndefined()
+    await expect(new NativeQuotaStore(file, errors).slot('grok').load()).resolves.toEqual({ status: 'ready', observedAt: 1, windows: [] })
+  }))
+
+  it('keeps other entries when a read fails for a reason other than a missing file', async () => withDir(async file => {
+    const fs = await import('node:fs/promises')
+    await fs.mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, JSON.stringify({ version: 1, quotas: { grok: { status: 'ready', observedAt: 1, windows: [] } } }))
+    await fs.chmod(file, 0o000)
+    const errors = vi.fn()
+    const store = new NativeQuotaStore(file, errors)
+    try {
+      await expect(store.slot('grok').load()).resolves.toBeUndefined()
+      store.slot('codex').save({ status: 'ready', observedAt: 2, windows: [] })
+      await settle()
+    } finally {
+      await fs.chmod(file, 0o600)
+    }
+    expect(errors).toHaveBeenCalled()
+    await expect(store.slot('grok').load()).resolves.toEqual({ status: 'ready', observedAt: 1, windows: [] })
+  }))
 })

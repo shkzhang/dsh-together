@@ -247,4 +247,32 @@ describe('notes route', () => {
     expect(await readFile(join(federated(), 'projects', encodeURIComponent(cwd), 'notes.md'), 'utf8'))
       .toBe('## fresh\n\nnew fact\n')
   })
+
+  it('refuses a write based on an older version of the notes', async () => {
+    const route = routeFor(contextWith())
+    const url = '/federated-harness/api/notes?sessionId=session-abc&scope=session'
+    const read = async () => {
+      const answer = response()
+      await route.handler(request('GET', url), answer)
+      return JSON.parse(answer.body) as { content: string; updatedAt: string | null }
+    }
+    const put = async (body: unknown) => {
+      const answer = response()
+      await route.handler(request('PUT', url, body), answer)
+      return answer
+    }
+    expect((await put({ content: '## first\n', expectedUpdatedAt: null })).status).toBe(200)
+    const seen = await read()
+    expect(seen.updatedAt).not.toBeNull()
+    expect((await put({ content: '## mismatch\n', expectedUpdatedAt: null })).status).toBe(409)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    await writeFile(join(federated(), 'sessions', 'session-abc', 'notes.md'), '## first\n\n## appended by a tool\n')
+    const stale = await put({ content: '## panel edit\n', expectedUpdatedAt: seen.updatedAt })
+    expect(stale.status).toBe(409)
+    expect(JSON.parse(stale.body)).toMatchObject({ code: 'notes-conflict' })
+    expect((await read()).content).toContain('appended by a tool')
+    const fresh = await read()
+    expect((await put({ content: '## panel edit\n', expectedUpdatedAt: fresh.updatedAt })).status).toBe(200)
+    expect((await read()).content).toBe('## panel edit\n')
+  })
 })

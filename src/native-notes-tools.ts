@@ -8,7 +8,7 @@
  * @module dsh-federated-harness/native-notes-tools
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { notesEntries, notesStamp, serializeNotes, type NotesEntry } from './notes-entries.ts'
@@ -111,12 +111,17 @@ async function recordActiveSession(identity: NotesFileIdentity, root: string): P
   if (identity.sessionId === '' || identity.cwd === undefined) return
   try {
     const sessionsRoot = join(root, 'sessions')
+    const file = join(sessionsRoot, 'active-session.json')
     await mkdir(sessionsRoot, { recursive: true, mode: 0o700 })
-    await writeFile(
-      join(sessionsRoot, 'active-session.json'),
-      `${JSON.stringify({ sessionId: identity.sessionId, cwd: identity.cwd }, null, 2)}\n`,
-      'utf8',
-    )
+    // The static MCP server resolves its handoff directory from this record:
+    // keep the one the runtime wrote for this session, else name the session's own.
+    const existing = await readFile(file, 'utf8').then(text => JSON.parse(text) as { sessionId?: unknown; handoffDir?: unknown },
+      () => undefined)
+    const handoffDir = existing?.sessionId === identity.sessionId && typeof existing.handoffDir === 'string'
+      ? existing.handoffDir : dirname(sessionNotesFile(root, identity.sessionId))
+    const temp = `${file}.${randomUUID()}.tmp`
+    await writeFile(temp, `${JSON.stringify({ sessionId: identity.sessionId, handoffDir, cwd: identity.cwd }, null, 2)}\n`, 'utf8')
+    await rename(temp, file)
   } catch {
     // The API falls back to envelope sources; a failed record is not fatal.
   }

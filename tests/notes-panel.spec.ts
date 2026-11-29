@@ -44,19 +44,24 @@ describe('NotesPanel', () => {
   let container: HTMLDivElement
   let root: Root
   let files: Record<string, string>
+  let versions: Record<string, string>
   const puts: string[] = []
 
   beforeEach(() => {
     files = { session: '', project: PROJECT }
+    versions = { session: '2026-11-29T14:31:00.000Z', project: '2026-11-29T14:31:00.000Z' }
     puts.length = 0
     vi.stubGlobal('fetch', vi.fn(async (url: URL, init?: RequestInit) => {
       const scope = url.searchParams.get('scope')!
       if (init?.method === 'PUT') {
-        files[scope] = (JSON.parse(String(init.body)) as { content: string }).content
+        const body = JSON.parse(String(init.body)) as { content: string; expectedUpdatedAt?: string | null }
+        if (body.expectedUpdatedAt !== versions[scope]) return Response.json({ code: 'notes-conflict' }, { status: 409 })
+        files[scope] = body.content
+        versions[scope] = new Date(Date.parse(versions[scope]!) + 1000).toISOString()
         puts.push(files[scope]!)
         return Response.json({ ok: true })
       }
-      return Response.json({ content: files[scope], updatedAt: '2026-11-29T14:31:00.000Z' })
+      return Response.json({ content: files[scope], updatedAt: versions[scope] })
     }))
     container = document.createElement('div')
     document.body.append(container)
@@ -118,6 +123,26 @@ describe('NotesPanel', () => {
     await act(async () => { Simulate.change(body, { target: { value: '新正文' } as HTMLTextAreaElement }) })
     await click(button(zh['notes.save']))
     expect(puts).toEqual([PROJECT.replace('2026-11-18 15:32 · 2026-11-18 · Intelligent UI 要点\n\nGenUI 正文', '2026-11-18 15:32 · 新标题\n\n新正文')])
+  })
+
+  it('refuses to overwrite notes written elsewhere, reloads them and keeps the draft', async () => {
+    await render()
+    await click(tab(1))
+    await click(rows()[2]!)
+    await click(button(zh['notes.edit']))
+    const body = container.querySelector<HTMLTextAreaElement>('textarea')!
+    await act(async () => { Simulate.change(body, { target: { value: '我的修改' } as HTMLTextAreaElement }) })
+    // A notes tool call prepends nothing but appends a new entry while the editor is open.
+    files.project = `${PROJECT}\n## 2026-11-29 14:50 · 模型追加\n\n新进展\n`
+    versions.project = '2026-11-29T14:50:00.000Z'
+    await click(button(zh['notes.save']))
+    expect(puts).toEqual([])
+    expect(container.textContent).toContain(zh['notes.conflict'])
+    expect(titles()).toContain('模型追加')
+    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我的修改')
+    await click(button(zh['notes.save']))
+    expect(notesEntries(puts[0]!).map(entry => entry.heading)).toContain('2026-11-29 14:50 · 模型追加')
+    expect(puts[0]).toContain('我的修改')
   })
 
   it('deletes only after a confirming second click', async () => {

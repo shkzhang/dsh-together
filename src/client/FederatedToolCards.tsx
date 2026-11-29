@@ -252,7 +252,7 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
   const summary = model.errorSummary
     ?? (phase === 'deliver'
       ? `${harnessLabel(from, t)} → ${to === '' ? '' : harnessLabel(to, t)}${strategy === '' ? '' : ` · ${strategy}`}`
-      : `${harnessLabel(from, t)}${strategy === '' ? '' : ` · ${strategy}`} · ${String(prompt.length)} 字符提示词`)
+      : `${harnessLabel(from, t)}${strategy === '' ? '' : ` · ${strategy}`} · ${t('card.handoff.promptChars').replace('{count}', String(prompt.length))}`)
   return (
     <div className={css.card} data-tool="federated_handoff" data-state={model.state}>
       <div className={css.row} data-expandable={model.output !== null || undefined} {...disclosureProps}>

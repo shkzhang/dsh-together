@@ -33,6 +33,13 @@ import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { modelInsightFitsBeside, useModelInsightPreview } from './ModelInsightCard.tsx'
 import css from './HarnessSelector.module.css'
 
+/** Keys that move a range input's value. */
+const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
+
+/** Interval and bound for re-reading quota while the Host reports a running probe. */
+const QUOTA_RETRY_MS = 1_500
+const QUOTA_RETRY_LIMIT = 40
+
 /** Services and Remote callbacks injected by the plugin's client half. */
 /** The alpha.2 selection contract returns failures in a result envelope;
  * surface them through the same error strip thrown failures use. */
@@ -188,7 +195,8 @@ function EffortSlider(
           onPointerCancel={() => setDragging(false)}
           onBlur={() => setDragging(false)}
           onKeyUp={event => {
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            // Every key a range input steps with applies the level it lands on.
+            if (!SLIDER_KEYS.has(event.key)) return
             commit()
           }}
         />
@@ -398,12 +406,25 @@ export function HarnessSelector(
   useEffect(() => {
     if (!open || !preferencesReady || !showQuota || activeHarness === 'dsh' || loadQuota === undefined) return
     let current = true
-    void loadQuota(activeHarness).then(value => {
-      if (current) setQuota({ harness: activeHarness, value })
-    }, () => {
-      if (current) setQuota({ harness: activeHarness, value: { status: 'unavailable' } })
-    })
-    return () => { current = false }
+    let timer: number | undefined
+    let attempts = 0
+    // The Host answers with the previous result while a probe runs; ask again until it settles.
+    const read = (): void => {
+      void loadQuota(activeHarness).then(value => {
+        if (!current) return
+        setQuota({ harness: activeHarness, value })
+        if ('refreshing' in value && value.refreshing === true && ++attempts < QUOTA_RETRY_LIMIT) {
+          timer = window.setTimeout(read, QUOTA_RETRY_MS)
+        }
+      }, () => {
+        if (current) setQuota({ harness: activeHarness, value: { status: 'unavailable' } })
+      })
+    }
+    read()
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
   }, [open, preferencesReady, showQuota, activeHarness, catalog, loadQuota])
 
   useEffect(() => {

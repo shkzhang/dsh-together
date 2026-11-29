@@ -491,6 +491,10 @@ export class FederatedHarnessRuntime extends Service {
     // projector's steps corrupted the stored log (session-bb8b8cb2,
     // 2026-11-08, repaired by renumbering).
     this.rearmPreStepListener()
+    ctx.effect(() => () => {
+      if (this.toolRequestPoller !== undefined) clearInterval(this.toolRequestPoller)
+      this.toolRequestPoller = undefined
+    }, 'federated-harness: shared tool request poller')
     ctx.effect(() => ctx.on('agent/created', async ({ agent, signal }) => {
       try {
         if ((await this.state.read(agent.session)).selected.harness === 'dsh') {
@@ -829,15 +833,17 @@ export class FederatedHarnessRuntime extends Service {
 
   /** Resolve the native route before the official loop snapshots its model selection. */
   private async initializeNativeEffort(agent: Agent, signal?: AbortSignal): Promise<void> {
-    // The official desktop exposes Agent.model; earlier host builds do not.
+    // The official desktop exposes Agent.model; earlier host builds and some
+    // delegated agents do not, or expose only part of it.
     type Selection = Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>
     const controller = (agent as Agent & { readonly model?: {
-      current(): Selection | undefined
-      select(selection: Selection): void
+      current?(): Selection | undefined
+      select?(selection: Selection): void
     } }).model
     const llm = this.ctx.get('llm')
-    const selected = controller?.current()
-    if (controller === undefined || llm === undefined || selected === undefined) return
+    if (typeof controller?.current !== 'function' || typeof controller.select !== 'function' || llm === undefined) return
+    const selected = controller.current()
+    if (selected === undefined) return
 
     let reasoning
     try {
@@ -1990,6 +1996,9 @@ export class FederatedHarnessRuntime extends Service {
       if (outcome.ok && outcome.meta !== undefined) this.sharedResultMeta.record(sessionKey, request.tool, outcome.text, outcome.meta)
       await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: outcome.text }, null, 2)}\n`, 'utf8')
     } catch (error: unknown) {
+      // An overlapping drain already answered and removed this request; its
+      // response must not be replaced by a failure.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && (error as NodeJS.ErrnoException).path === requestPath) return
       // The registry wraps a drained batch in `ToolBatchExecutionError`, whose
       // own message names only the wrapper; the tool's real failure rides on
       // `cause`. Reporting just `error.message` told the harness "Tool batch

@@ -648,11 +648,21 @@ export function registerNotesRoute(
         return
       }
       if (method === 'PUT') {
-        const body = await readBody(request) as { content?: unknown }
+        const body = await readBody(request) as { content?: unknown; expectedUpdatedAt?: unknown }
         const content = typeof body?.content === 'string' ? body.content : ''
         if (Buffer.byteLength(content, 'utf8') > NOTES_CAP_BYTES) {
           json(response, 413, { error: `notes are capped at ${String(NOTES_CAP_BYTES)} bytes` })
           return
+        }
+        // A writer that read the file names the version it edited; a notes tool
+        // call in between makes that version stale, and the write is refused
+        // rather than erasing the newer entries.
+        if (body?.expectedUpdatedAt !== undefined) {
+          const current = await stat(filePath).then(stats => stats.mtime.toISOString(), () => null)
+          if (current !== body.expectedUpdatedAt) {
+            json(response, 409, { error: 'the notes changed since they were read', code: 'notes-conflict' })
+            return
+          }
         }
         try {
           await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })

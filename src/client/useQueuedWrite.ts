@@ -14,7 +14,7 @@ export const TEXT_SAVE_DELAY_MS = 400
 export interface QueuedWrite<Value> {
   /** Whether a request is in flight or waiting. */
   readonly busy: boolean
-  /** Whether the last write failed and kept its value for a retry. */
+  /** Whether a write failed and its value, folded with later failures, waits for a retry. */
   readonly failed: boolean
   /**
    * @param value - newest value; it replaces any value not yet sent.
@@ -69,11 +69,12 @@ export function useQueuedWrite<Value>(
           const confirmed = await send(value)
           if (!alive.current) return
           written.current(confirmed)
-          setFailed(false)
+          // An earlier failed value stays reported until it is retried.
+          if (lost.current === undefined) setFailed(false)
         } catch {
           // Closing the page aborts its request; only a live page reports it.
           if (!alive.current) return
-          lost.current = value
+          lost.current = lost.current === undefined ? value : fold.current(lost.current, value)
           setFailed(true)
         }
       }
@@ -109,7 +110,8 @@ export function useQueuedWrite<Value>(
 
   const retry = useCallback((): void => {
     if (lost.current === undefined) return
-    pending.current = pending.current === undefined ? lost.current : fold.current(pending.current, lost.current)
+    // Values queued after the failure are newer and win over it.
+    pending.current = pending.current === undefined ? lost.current : fold.current(lost.current, pending.current)
     lost.current = undefined
     setFailed(false)
     void run()

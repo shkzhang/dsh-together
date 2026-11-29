@@ -1,4 +1,4 @@
-import { NativeQuotaCache, type NativeQuota } from '../native-quota.ts'
+import { NativeQuotaCache, type NativeQuota, type NativeQuotaSlot } from '../native-quota.ts'
 import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, readZcodeActivePlanQuota, readZcodeCodingPlanQuota, readZcodePersonalQuota, type ZcodeQuotaConfig } from './zcode-quota.ts'
 import { bridgeReadRule } from '../readonly-approval.ts'
 import { existsSync } from 'node:fs'
@@ -674,6 +674,11 @@ export class ZcodeManagedProvider implements HarnessProvider {
   /** @returns The latest quota attempt, without issuing a new query. */
   readQuota(): Promise<NativeQuota> {
     return this.config.codingPlanQuota === false ? Promise.resolve({ status: 'unsupported' }) : this.quota.read()
+  }
+
+  /** @param slot - Durable storage for this Harness's last quota result. */
+  persistQuota(slot: NativeQuotaSlot): void {
+    this.quota.persist(slot)
   }
 
   private startQuotaProbe(): void {

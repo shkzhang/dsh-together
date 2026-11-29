@@ -1,4 +1,4 @@
-import { NativeQuotaCache, claudeQuota } from '../native-quota.ts'
+import { NativeQuotaCache, claudeQuota, type NativeQuotaSlot } from '../native-quota.ts'
 import { readFile } from 'node:fs/promises'
 import { bridgeReadRule } from '../readonly-approval.ts'
 import { Buffer } from 'node:buffer'
@@ -396,6 +396,11 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
 
   /** @returns Limits collected by the latest model probe, without another native request. */
   readQuota() { return this.quota.read() }
+
+  /** @param slot - Durable storage for this Harness's last quota result. */
+  persistQuota(slot: NativeQuotaSlot): void {
+    this.quota.persist(slot)
+  }
 
   /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {

@@ -120,6 +120,33 @@ describe('HarnessCatalog', () => {
     expect(refreshed.models[0]?.id).toBe('native-2')
   })
 
+  it('retries after a failed first probe instead of pinning the profile rows', async () => {
+    const catalog = new HarnessCatalog()
+    let signedIn = false
+    const probe = async (): Promise<readonly HarnessModelInfo[]> => {
+      if (!signedIn) throw new Error('not signed in')
+      return [{ id: 'native', name: 'Native' }]
+    }
+    expect(await catalog.models('codex', probe, profileRows)).toMatchObject({ source: 'profile', models: profileRows })
+    expect(await catalog.models('codex', probe, profileRows)).toMatchObject({ source: 'profile', needsRefresh: true })
+    signedIn = true
+    expect(await catalog.models('codex', probe, profileRows, { refresh: 'if-stale' })).toMatchObject({ source: 'native' })
+    expect(await catalog.models('codex', probe, profileRows)).not.toHaveProperty('needsRefresh')
+  })
+
+  it('reports an explicit refresh failure even when a lenient probe is running', async () => {
+    const catalog = new HarnessCatalog()
+    let release: (() => void) | undefined
+    const probe = () => new Promise<readonly HarnessModelInfo[]>((_resolve, reject) => {
+      release = () => reject(new Error('offline'))
+    })
+    const lenient = catalog.models('codex', probe, profileRows)
+    const explicit = catalog.models('codex', async () => { throw new Error('still offline') }, profileRows, { refresh: true })
+    release?.()
+    await expect(lenient).resolves.toMatchObject({ source: 'profile' })
+    await expect(explicit).rejects.toThrow('still offline')
+  })
+
   it('collapses concurrent probes for one Harness', async () => {
     const catalog = new HarnessCatalog()
     let probes = 0

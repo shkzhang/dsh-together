@@ -29,6 +29,7 @@ import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } 
 import type { CodexLaunchMode } from './providers/codex-launch.ts'
 import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
 import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, type ZcodeQuotaConfig } from './providers/zcode-quota.ts'
+import { NativeQuotaStore } from './native-quota-store.ts'
 import { ZcodeManagedProvider, probeZcodeLaunch, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
@@ -596,6 +597,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   const catalog = new HarnessCatalog(join(federatedRoot(), 'model-catalogs'), (error) => {
     ctx.logger.warn('federated-harness: model catalog cache: %s', String(error))
   })
+  const quotaStore = new NativeQuotaStore(join(federatedRoot(), 'native-quota.json'), (error) => {
+    ctx.logger.warn('federated-harness: native quota cache: %s', String(error))
+  })
   const autoApproveStore = new AutoApproveSettingsStore()
   void autoApproveStore.read().catch((error: unknown) => {
     ctx.logger.warn('federated-harness: auto-approve settings preload failed: %s', String(error))
@@ -921,6 +925,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         providerCtx,
         resolved.codex.provider,
       )
+      provider.persistQuota(quotaStore.slot(provider.info.id))
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }
@@ -929,6 +934,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         providerCtx,
         resolved.claude.provider,
       )
+      provider.persistQuota(quotaStore.slot(provider.info.id))
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }
@@ -939,6 +945,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const launch = probeZcodeLaunch(resolved.zcode.provider)
         if (launch === undefined) return
         const provider = new ZcodeManagedProvider(providerCtx, resolved.zcode.provider, launch)
+        provider.persistQuota(quotaStore.slot(provider.info.id))
         providerCtx.federatedHarness.register(provider)
         return provider
       }
@@ -956,6 +963,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     for (const product of enabledAcp) {
       const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider)
+      provider.persistQuota(quotaStore.slot(provider.info.id))
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)
     }

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write plugins/dsh-together/docs/README.md
-README.md: 69338510afe9c598471179b350d786f4c20356e3
-README.zh.md: 62e2fcc00ed37a2f4ce406a17ed32b7e60fc3ecb
+README.md: 20d80770f451324a9d515bfcb2520df033576be7
+README.zh.md: 374b28c62adfbbed8950a60c6a19b9e70246920c

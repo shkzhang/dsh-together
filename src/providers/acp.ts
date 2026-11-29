@@ -9,7 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessSteerMessage, HarnessTurnImage, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
 import type { AcpHarnessId } from '../harness-ids.ts'
-import { NativeQuotaCache, grokQuota, type NativeQuota, type QuotaValues } from '../native-quota.ts'
+import { NativeQuotaCache, grokQuota, type NativeQuota, type QuotaValues, type NativeQuotaSlot } from '../native-quota.ts'
 import { AcpConnection, AcpRequestError, acpObject } from './acp-connection.ts'
 import { askAcpForm } from './acp-elicitation.ts'
 import { prepareAcpRules } from './acp-instructions.ts'
@@ -275,6 +275,11 @@ export class AcpManagedProvider implements HarnessProvider {
     const id = this.product.id
     return id === 'cursor' || id === 'grok' || id === 'copilot' || id === 'antigravity' || id === 'opencode'
       ? this.quota.read() : Promise.resolve({ status: 'unsupported' })
+  }
+
+  /** @param slot - Durable storage for this Harness's last quota result. */
+  persistQuota(slot: NativeQuotaSlot): void {
+    this.quota.persist(slot)
   }
 
   private startQuota(work: () => Promise<QuotaValues>, signal: AbortSignal, release?: () => Promise<void>): boolean {

@@ -566,6 +566,19 @@ describe('Harness settings interactions', () => {
     expect(settings.team?.members[0]?.effort).toBeUndefined()
   })
 
+  it('keeps saving complete members while a new member is still incomplete', async () => {
+    settings.team = { allowSubagents: false, members: [{ id: 'review', name: '专家', harness: 'codex', model: 'codex-native-model', description: '复杂任务', instructions: '' }] }
+    await render()
+    await tab('团队成员')
+    const panel = find<HTMLElement>('[id$="-team-panel"]')
+    await click([...panel.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes(zh['team.add']))!)
+    expect(panel.textContent).toContain(zh['team.incompleteHint'])
+    expect(settings.team?.members.map(member => member.id)).toEqual(['review'])
+    await openMember()
+    await change(panel.querySelector<HTMLSelectElement>('[id$="-effort"]')!, 'budget-8')
+    expect(settings.team?.members).toEqual([expect.objectContaining({ id: 'review', effort: 'budget-8' })])
+  })
+
   it('loads DSH providers and efforts from the official catalog and resets both model and effort on provider changes', async () => {
     settings.team = { allowSubagents: false, members: [{ id: 'batch', name: '批量', harness: 'dsh', provider: 'deepseek', model: 'deepseek-v4.1-flash', effort: 'disabled', description: '批量', instructions: '' }] }
     await render()
@@ -1042,6 +1055,43 @@ describe('Harness settings interactions', () => {
     expect(loadQuota).toHaveBeenLastCalledWith(harness)
     expect(refresh?.getAttribute('aria-description')).toBe(zh[`quota.${reason}`])
     expect(document.body.querySelector('[data-quota-style]')).toBeNull()
+  })
+
+  it('shows the previous quota while a probe runs and re-reads until it settles', async () => {
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    const observedAt = Date.UTC(2026, 10, 28, 8)
+    let probing = true
+    const loadQuota = vi.fn(async (): Promise<NativeQuota> => probing
+      ? { status: 'ready', observedAt, refreshing: true, windows: [{ minutes: 300, usedPercent: 40 }] }
+      : { status: 'ready', observedAt: observedAt + 1, windows: [{ minutes: 300, usedPercent: 95 }] })
+    const props = {
+      locked: false, sessionId: 'session-1',
+      useProjection: () => ({ selected: { harness: 'codex', mode: 'default', model: 'codex-native-model' }, providers: [
+        { id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] },
+      ] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command: vi.fn(async () => true), loadModels, loadQuota, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    vi.useFakeTimers()
+    try {
+      await act(async () => { root.render(createElement(HarnessSelector, props)) })
+      await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const tone = () => document.body.querySelector<HTMLElement>('[role=dialog] [data-quota-tone]')?.dataset.quotaTone
+      expect(tone()).toBe('normal')
+      const reads = loadQuota.mock.calls.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      expect(loadQuota.mock.calls.length).toBeGreaterThan(reads)
+      probing = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      expect(tone()).toBe('critical')
+      const settled = loadQuota.mock.calls.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(loadQuota).toHaveBeenCalledTimes(settled)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the model list interactive while native plan quota is pending', async () => {

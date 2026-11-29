@@ -5,7 +5,7 @@
  * @module dsh-federated-harness/client/AutoApprovePanel
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReviewModel } from '../review-model.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -83,10 +83,21 @@ function draftOf(settings: AutoApproveSettings): Draft {
  * @param draft - form values.
  * @returns the document, or undefined while a numeric field is not a number yet.
  */
-function bodyOf(draft: Draft): AutoApproveSettings | undefined {
-  const timeoutMs = Number.parseInt(draft.timeoutMs, 10)
-  const maxTokens = Number.parseInt(draft.maxTokens, 10)
-  if (!Number.isFinite(timeoutMs) || !Number.isFinite(maxTokens)) return undefined
+/** Numbers last written; a field being retyped keeps its value so other edits still save. */
+interface WrittenNumbers {
+  readonly timeoutMs: number
+  readonly maxTokens: number
+}
+
+function numberOr(text: string, previous: number | undefined): number | undefined {
+  const value = Number.parseInt(text, 10)
+  return Number.isFinite(value) ? value : previous
+}
+
+function bodyOf(draft: Draft, written?: WrittenNumbers): AutoApproveSettings | undefined {
+  const timeoutMs = numberOr(draft.timeoutMs, written?.timeoutMs)
+  const maxTokens = numberOr(draft.maxTokens, written?.maxTokens)
+  if (timeoutMs === undefined || maxTokens === undefined) return undefined
   return {
     enabled: draft.enabled,
     trigger: draft.trigger,
@@ -137,6 +148,7 @@ export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
  */
 export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
+  const written = useRef<WrittenNumbers | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
   const [automaticModel, setAutomaticModel] = useState<ReviewModel | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
@@ -169,6 +181,7 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           automaticModel?: ReviewModel
         }
         if (!live) return
+        written.current = { timeoutMs: body.settings.timeoutMs, maxTokens: body.settings.maxTokens }
         setDraft(draftOf(body.settings))
         setDefaults(body.defaults)
         setProviders(body.providers ?? [])
@@ -195,8 +208,9 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   }
   const commit = (next: Draft, typed = false): void => {
     setDraft(next)
-    const body = bodyOf(next)
+    const body = bodyOf(next, written.current)
     if (body === undefined) return
+    written.current = { timeoutMs: body.timeoutMs, maxTokens: body.maxTokens }
     if (typed) queue.push(body, TEXT_SAVE_DELAY_MS)
     else queue.push(body)
   }

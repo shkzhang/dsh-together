@@ -123,9 +123,9 @@ export function NotesPanel(props: NotesPanelProps) {
   const [states, setStates] = useState<Record<Scope, NotesState>>({ session: EMPTY, project: EMPTY })
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  const [editing, setEditing] = useState<{ index: number; title: string; body: string } | null>(null)
+  const [editing, setEditing] = useState<{ key: string; title: string; body: string } | null>(null)
   const [adding, setAdding] = useState<{ title: string; body: string } | null>(null)
-  const [confirming, setConfirming] = useState<number | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const current = states[scope]
@@ -191,10 +191,15 @@ export function NotesPanel(props: NotesPanelProps) {
       const response = await fetch(new URL(notesRoute(sessionId, target, cwd), origin()), {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content: serializeNotes(entries) }),
+        body: JSON.stringify({ content: serializeNotes(entries), expectedUpdatedAt: states[target].updatedAt }),
       })
       if (!response.ok) {
-        const body = await response.json().catch(() => ({ error: `HTTP ${String(response.status)}` })) as { error?: unknown }
+        const body = await response.json().catch(() => ({ error: `HTTP ${String(response.status)}` })) as { error?: unknown; code?: unknown }
+        if (body.code === 'notes-conflict') {
+          // Show the newer notes; open editors keep the person's text for another save.
+          await load(target)
+          throw new Error(t('notes.conflict'))
+        }
         throw new Error(String(body.error ?? response.statusText))
       }
       await load(target)
@@ -253,8 +258,11 @@ export function NotesPanel(props: NotesPanelProps) {
 
   const commitEdit = async (): Promise<void> => {
     if (editing === null) return
-    const row = rows[editing.index]
-    if (row === undefined) return
+    const row = rows.find(candidate => candidate.key === editing.key)
+    if (row === undefined) {
+      update(scope, { error: t('notes.conflict') })
+      return
+    }
     const title = editing.title.trim()
     // An unnamed preamble shows a placeholder title; keeping it unchanged writes no `# ` line.
     const intro = row.preamble && title !== '' && !(preambleParts(row.entry.body).title === undefined
@@ -263,18 +271,20 @@ export function NotesPanel(props: NotesPanelProps) {
       ? { heading: '', body: [intro, editing.body.trim()].filter(part => part !== '').join('\n\n') }
       // A section needs a heading, or it would merge into the preamble on the next read.
       : { heading: joinHeading(row.parts, title) || row.entry.heading, body: editing.body.trim() }
-    if (await save(current.entries.map((item, index) => index === editing.index ? entry : item))) setEditing(null)
+    if (await save(current.entries.map((item, index) => index === row.index ? entry : item))) setEditing(null)
   }
 
-  const remove = async (index: number): Promise<void> => {
-    if (confirming !== index) {
-      setConfirming(index)
+  const remove = async (key: string): Promise<void> => {
+    const row = rows.find(candidate => candidate.key === key)
+    if (row === undefined) return
+    if (confirming !== key) {
+      setConfirming(key)
       window.clearTimeout(confirmTimer.current)
       confirmTimer.current = window.setTimeout(() => { setConfirming(null) }, CONFIRM_MS)
       return
     }
     setConfirming(null)
-    await save(current.entries.filter((_, i) => i !== index))
+    await save(current.entries.filter((_, i) => i !== row.index))
   }
 
   const commitAdd = async (): Promise<void> => {
@@ -348,7 +358,7 @@ export function NotesPanel(props: NotesPanelProps) {
         {!current.loaded
           ? <div className={css.empty}>{t('notes.loading')}</div>
           : visible.length === 0 && adding === null
-            ? <div className={css.empty}>{needle === '' ? current.note ?? t('notes.empty') : t('notes.noMatch')}</div>
+            ? <div className={css.empty}>{needle === '' ? current.note !== null ? t('notes.noWorkspace') : t('notes.empty') : t('notes.noMatch')}</div>
             : visible.map(row => {
               const open = expanded.has(row.key) || needle !== '' && visible.length <= 3
               const title = row.parts.title || firstLine(row.body) || t('notes.untitled')
@@ -360,19 +370,19 @@ export function NotesPanel(props: NotesPanelProps) {
                     {'when' in row.parts && row.parts.when !== undefined
                       && <time className={css.when} title={`${row.parts.stamp!} UTC`}>{row.parts.when}</time>}
                   </button>
-                  {open && (editing?.index === row.index
+                  {open && (editing?.key === row.key
                     ? editor(editing, value => { setEditing({ ...editing, ...value }) }, () => { void commitEdit() },
                       () => { setEditing(null) })
                     : <div className={css.entryBody}>
                       <div className={css.text}>{richText(row.body)}</div>
                       <div className={css.entryActions}>
                         <button type="button" className={css.ghost} disabled={saving}
-                          onClick={() => { setEditing({ index: row.index, title: row.parts.title, body: row.body }); setAdding(null) }}>
+                          onClick={() => { setEditing({ key: row.key, title: row.parts.title, body: row.body }); setAdding(null) }}>
                           <IconEditOutlineRegular size={13} />{t('notes.edit')}
                         </button>
-                        <button type="button" className={css.ghost} data-danger data-confirming={confirming === row.index || undefined}
-                          disabled={saving} onClick={() => { void remove(row.index) }}>
-                          <IconTrashOutlineRegular size={13} />{t(confirming === row.index ? 'notes.deleteConfirm' : 'notes.delete')}
+                        <button type="button" className={css.ghost} data-danger data-confirming={confirming === row.key || undefined}
+                          disabled={saving} onClick={() => { void remove(row.key) }}>
+                          <IconTrashOutlineRegular size={13} />{t(confirming === row.key ? 'notes.deleteConfirm' : 'notes.delete')}
                         </button>
                       </div>
                     </div>)}

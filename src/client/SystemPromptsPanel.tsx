@@ -1,5 +1,5 @@
 /** Shared instructions and independent per-Harness additions, written as they are typed. */
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -32,10 +32,26 @@ function PromptEditor({ t, model, scope, value }: EditorProps) {
   const shared = scope === 'shared'
   const text = value.text ?? (shared ? DEFAULT_SYSTEM_PROMPT : '')
   const [draft, setDraft] = useState(text)
+  // Texts this editor produced since its last confirmed one. Confirming one of
+  // them while newer typing is queued must not roll the draft back.
+  const typed = useRef(new Set<string>())
+  const draftRef = useRef(draft)
+  draftRef.current = draft
   const disabled = model.loading || model.error === 'load'
-  // The confirmed text replaces the local one whenever this editor is not the
-  // one that produced it, so a write from another window still shows up.
-  useEffect(() => { setDraft(text) }, [text])
+  // Text this editor did not produce (for example a write from another window)
+  // replaces the draft.
+  useEffect(() => {
+    if (typed.current.has(text)) {
+      if (text === draftRef.current) typed.current.clear()
+      return
+    }
+    typed.current.clear()
+    setDraft(text)
+  }, [text])
+  const edit = (next: string): void => {
+    typed.current.add(next)
+    setDraft(next)
+  }
   const title = shared ? t('manage.systemPrompt.title') : t(`harness.${scope}`)
   const persist = (patch: PromptAppend, soon: boolean): void => {
     const body = shared ? { systemPromptAppend: patch } : { harnessSystemPrompts: { [scope]: patch } }
@@ -58,14 +74,14 @@ function PromptEditor({ t, model, scope, value }: EditorProps) {
         placeholder={shared ? t('manage.systemPrompt.placeholder') : t('prompts.harnessPlaceholder')}
         onChange={event => {
           const next = event.target.value
-          setDraft(next)
+          edit(next)
           persist({ text: next }, true)
         }}
         onBlur={() => { model.flush() }} />
     </div>
     <div className={css.actions}>
       <button type="button" className={css.textButton} disabled={disabled || draft === resetTo}
-        onClick={() => { setDraft(resetTo); persist({ text: resetTo }, false) }}>
+        onClick={() => { edit(resetTo); persist({ text: resetTo }, false) }}>
         {shared ? t('prompts.restoreDefault') : t('prompts.clear')}
       </button>
     </div>

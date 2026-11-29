@@ -137,7 +137,9 @@ export class HarnessCatalog {
   private readonly entries = new Map<ExternalHarnessId, HarnessCatalogEntry>()
   private readonly restoring = new Map<ExternalHarnessId, Promise<void>>()
   private readonly restored = new Set<ExternalHarnessId>()
-  private readonly inflight = new Map<ExternalHarnessId, Promise<HarnessCatalogEntry>>()
+  private readonly inflight = new Map<ExternalHarnessId, { readonly pending: Promise<HarnessCatalogEntry>; readonly strict: boolean }>()
+  /** Harnesses whose last probe failed and now serve the profile rows; the next read retries. */
+  private readonly failed = new Set<ExternalHarnessId>()
 
   /**
    * @param cacheDirectory - Plugin-owned directory for native catalog snapshots; omitted for memory-only caching.
@@ -176,22 +178,28 @@ export class HarnessCatalog {
       await restoration
     }
     const cached = this.entries.get(harness)
-    const stale = this.restored.has(harness)
+    const stale = this.restored.has(harness) || this.failed.has(harness)
     const mode = options.refresh ?? false
     if (cached !== undefined) {
       if (mode === false) return stale ? { ...cached, needsRefresh: true } : cached
       if (mode === 'if-stale' && !stale) return cached
     }
-    const running = this.inflight.get(harness)
-    const pending = running ?? this.probe(harness, file, probe, fallback, mode === true || cached !== undefined)
-    if (running === undefined) this.inflight.set(harness, pending)
+    const strict = mode === true || cached !== undefined
+    let running = this.inflight.get(harness)
+    // An explicit refresh reports its own failure instead of a lenient probe's silent fallback.
+    if (running !== undefined && strict && !running.strict) {
+      await running.pending.catch(() => undefined)
+      running = this.inflight.get(harness)
+    }
+    const pending = running?.pending ?? this.probe(harness, file, probe, fallback, strict)
+    if (running === undefined) this.inflight.set(harness, { pending, strict })
     try {
       return await pending
     } catch (error: unknown) {
       if (mode === 'if-stale' && cached !== undefined) return cached
       throw error
     } finally {
-      if (this.inflight.get(harness) === pending) {
+      if (this.inflight.get(harness)?.pending === pending) {
         this.inflight.delete(harness)
         this.restored.delete(harness)
       }
@@ -228,8 +236,10 @@ export class HarnessCatalog {
       if (strict) throw error
       const entry: HarnessCatalogEntry = { models: fallback, source: 'profile', fetchedAt: new Date().toISOString() }
       this.entries.set(harness, entry)
+      this.failed.add(harness)
       return entry
     }
+    this.failed.delete(harness)
     const fetchedAt = new Date().toISOString()
     const entry: HarnessCatalogEntry = models.length === 0
       ? { models: fallback, source: 'profile', fetchedAt }

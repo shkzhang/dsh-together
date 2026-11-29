@@ -299,11 +299,19 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
   }, [harnesses, load])
   const commit = (next: TeamSettings): void => {
     setValue(next)
-    const refused = incompleteIds(next).length > 0
-    localOnly.current = refused
-    if (refused) return
-    sent.current = JSON.stringify(next)
-    model.save({ team: next })
+    const missing = new Set(incompleteIds(next))
+    localOnly.current = missing.size > 0
+    // Incomplete members wait locally: a saved one keeps its confirmed version
+    // and a new one is left out, while every other edit is still written.
+    const savable = missing.size === 0 ? next : { ...next, members: next.members.flatMap(member => {
+      if (!missing.has(member.id)) return [member]
+      const saved = confirmed.members.find(item => item.id === member.id)
+      return saved === undefined ? [] : [saved]
+    }) }
+    const text = JSON.stringify(savable)
+    if (missing.size > 0 && text === JSON.stringify(confirmed)) return
+    sent.current = text
+    model.save({ team: savable })
   }
   const updateMember = (id: string, change: (member: TeamMemberConfig) => TeamMemberConfig): void => {
     commit({ ...value, members: value.members.map(member => member.id === id ? change(member) : member) })

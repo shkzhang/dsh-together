@@ -19,10 +19,12 @@ export type QuotaUnavailableReason = 'opencode-console-required' | 'zcode-plan-n
 /** Account subscription quota, not DSH session token or cost accounting. */
 export type NativeQuota =
   | { readonly status: 'unsupported' | 'not-loaded' }
-  | { readonly status: 'unavailable'; readonly reason?: QuotaUnavailableReason }
+  | { readonly status: 'unavailable'; readonly reason?: QuotaUnavailableReason; readonly refreshing?: true }
   | { readonly status: 'ready'; readonly observedAt: number; readonly windows: readonly NativeQuotaWindow[];
       readonly credits?: { readonly unlimited: boolean; readonly balance?: number };
-      readonly prepaidUsd?: number }
+      readonly prepaidUsd?: number
+      /** A newer probe is running; ask again for its result. */
+      readonly refreshing?: true }
 
 /** Display fields returned by a native quota reader before observation time is added. */
 export type QuotaValues = Pick<Extract<NativeQuota, { status: 'ready' }>, 'windows' | 'credits' | 'prepaidUsd'>
@@ -252,10 +254,11 @@ export function parseNativeQuota(value: unknown): NativeQuota {
   const body = record(value)
   const status = body?.status
   if (status === 'unsupported' || status === 'not-loaded') return { status }
+  const refreshing = body?.refreshing === true ? { refreshing: true as const } : {}
   if (status === 'unavailable') {
     const reason = body?.reason
     return reason === 'opencode-console-required' || reason === 'zcode-plan-not-configured' || reason === 'zcode-plan-key-missing'
-      ? { status, reason } : { status }
+      ? { status, reason, ...refreshing } : { status, ...refreshing }
   }
   const observedAt = instant(body?.observedAt)
   if (status !== 'ready' || observedAt === undefined || !Array.isArray(body?.windows)) throw new TypeError('Invalid native quota')
@@ -275,21 +278,50 @@ export function parseNativeQuota(value: unknown): NativeQuota {
   const credits = record(body.credits)
   const balance = finite(credits?.balance)
   const prepaidUsd = finite(body.prepaidUsd)
-  return { status, observedAt, windows, ...(prepaidUsd === undefined ? {} : { prepaidUsd }), ...(credits?.unlimited === true ? { credits: { unlimited: true } }
+  return { status, observedAt, windows, ...refreshing, ...(prepaidUsd === undefined ? {} : { prepaidUsd }), ...(credits?.unlimited === true ? { credits: { unlimited: true } }
     : balance === undefined ? {} : { credits: { unlimited: false, balance } }) }
+}
+
+/** Durable last result of one Harness's quota probe. */
+export interface NativeQuotaSlot {
+  /** @returns The last stored result, if any. */
+  load(): Promise<NativeQuota | undefined>
+  /** @param quota - A settled probe result; ready values are stored, a reasoned unavailable state removes the entry. */
+  save(quota: NativeQuota): void
 }
 
 /** Retain only this provider instance's most recent native quota attempt. Reads never start a process. */
 export class NativeQuotaCache {
   private pending: Promise<NativeQuota> = Promise.resolve({ status: 'not-loaded' })
+  private settled: NativeQuota | undefined
+  private running = 0
+  private slot: NativeQuotaSlot | undefined
 
-  /** @returns The newest probe's quota or availability, without querying the product. */
+  /** @param slot - Durable storage for this Harness; results are saved there once they settle. */
+  persist(slot: NativeQuotaSlot): void {
+    this.slot = slot
+  }
+
+  /**
+   * @returns The newest settled probe's quota or availability, without querying the product. While a
+   * probe runs, the previous result (or the stored one after a restart) is returned at once; only
+   * the very first probe is awaited.
+   */
   async read(): Promise<NativeQuota> {
+    if (this.running > 0) {
+      const known = this.settled ?? await this.stored()
+      if (known?.status === 'ready' || known?.status === 'unavailable') return { ...known, refreshing: true }
+    }
     for (;;) {
       const pending = this.pending
       const result = await pending
-      if (pending === this.pending) return result
+      if (pending !== this.pending) continue
+      return result.status === 'not-loaded' ? await this.stored() ?? result : result
     }
+  }
+
+  private async stored(): Promise<NativeQuota | undefined> {
+    return this.slot?.load()
   }
 
   /** Run a quota read with the supplied deadline without owning the client connection. */
@@ -312,6 +344,15 @@ export class NativeQuotaCache {
       ? reason === undefined ? { status: 'unavailable' } : { status: 'unavailable', reason }
       : { status: 'ready', observedAt: Date.now(), ...values })
       .catch((): NativeQuota => ({ status: 'unavailable' }))
+      .then(result => {
+        if (this.pending === pending) {
+          this.settled = result
+          this.slot?.save(result)
+        }
+        return result
+      })
+      .finally(() => { this.running -= 1 })
+    this.running += 1
     this.pending = pending
     return pending
   }

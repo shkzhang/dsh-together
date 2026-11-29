@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerNativeNotesTools } from '../src/native-notes-tools.ts'
@@ -92,6 +92,24 @@ describe('dsh_notes_read (native)', () => {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
     await rm(home, { recursive: true, force: true })
+  })
+
+  it('records the active session with a handoff directory the static MCP server can use', async () => {
+    const sessions = join(home, 'federated-harness', 'sessions')
+    const record = join(sessions, 'active-session.json')
+    const settled = async (expected: string) => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const text = await readFile(record, 'utf8').catch(() => '')
+        if (text.includes(expected)) return JSON.parse(text) as Record<string, unknown>
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      throw new Error('active-session record was not written')
+    }
+    await read(EXEC)
+    expect(await settled(CWD)).toEqual({ sessionId: SESSION_ID, cwd: CWD, handoffDir: join(sessions, encodeURIComponent(SESSION_ID)) })
+    await writeFile(record, JSON.stringify({ sessionId: SESSION_ID, handoffDir: '/custom/handoff' }))
+    await read(EXEC)
+    expect(await settled(CWD)).toEqual({ sessionId: SESSION_ID, cwd: CWD, handoffDir: '/custom/handoff' })
   })
 
   it('filters entries by a case-insensitive query', async () => {
