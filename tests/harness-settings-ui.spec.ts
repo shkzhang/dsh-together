@@ -242,7 +242,7 @@ describe('Harness settings interactions', () => {
     await click(option('appearance.spin'))
     expect(settings.appearance).toEqual({ showQuota: false, quotaStyle: 'bar', pickerLayout: 'sidebar', runAnimation: 'spin' })
     expect(option('appearance.spin').getAttribute('aria-pressed')).toBe('true')
-    expect(option('insight.layout.scale').getAttribute('aria-pressed')).toBe('true')
+    expect(option('insight.layout.columns').getAttribute('aria-pressed')).toBe('true')
     expect(panel.querySelectorAll(`[aria-label="${zh['appearance.modelInsightLayout']}"] button svg`)).toHaveLength(3)
     await click(option('insight.layout.table'))
     expect(settings.appearance?.modelInsightLayout).toBe('table')
@@ -825,10 +825,13 @@ describe('Harness settings interactions', () => {
     expect(command).toHaveBeenCalledExactlyOnceWith('/harness codex codex-native-model budget-8')
   })
 
-  it('dwells on a model, anchors its localized preview above the picker, and never consumes the selection', async () => {
-    const id = 'deepseek-v4.1-flash'
-    const modelState = { groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id, name: 'DeepSeek V4.1 Flash' }] }],
-      status: 'ready', failures: [], current: { provider: 'deepseek', model: id } }
+  it('previews a model on hover beside the picker, switches leaderboards and never consumes the selection', async () => {
+    const flash = 'deepseek-v4.1-flash'
+    const plus = 'qwen3.6-plus'
+    const max = 'qwen3.7-max'
+    const modelState = { groups: [{ id: 'deepseek', name: 'DeepSeek', models: [
+      { id: flash, name: 'DeepSeek V4.1 Flash' }, { id: plus, name: 'Qwen3.6 Plus' }, { id: max, name: 'Qwen3.7 Max' },
+    ] }], status: 'ready', failures: [], current: { provider: 'deepseek', model: flash } }
     const select = vi.fn(async () => ({ ok: true as const, value: undefined }))
     const props = {
       locked: false, sessionId: 'model-insight',
@@ -837,39 +840,99 @@ describe('Harness settings interactions', () => {
       command: vi.fn(async () => true), loadModels, modelEfforts: {},
       t: (key: string) => zh[key as keyof typeof zh] ?? key,
     } as HarnessSelectorProps
+    window.localStorage.removeItem('dsh-together.model-insight-metric')
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
     const menu = document.body.querySelector<HTMLElement>('[data-picker-layout]')!
     const menuBounds = vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(184, 312, 310, 245))
-    const model = menu.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!
-    const row = model.parentElement!
-    expect(model.title).toBe('')
+    const button = (id: string) => menu.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!
+    const row = (id: string) => button(id).parentElement!
+    expect(button(flash).title).toBe('')
     const card = () => document.querySelector<HTMLElement>('[data-model-insight]')
-    const enter = async (pointerType = 'mouse') =>
-      act(async () => { Simulate.pointerEnter(row, { pointerType, buttons: 0 }) })
+    const enter = async (id: string, pointerType = 'mouse') =>
+      act(async () => { Simulate.pointerEnter(row(id), { pointerType, buttons: 0 }) })
     const tick = async (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+    const move = async (x: number, y: number) =>
+      act(async () => { document.dispatchEvent(new MouseEvent('pointermove', { clientX: x, clientY: y })) })
+    const metricTab = (metric: string) => card()!.querySelector<HTMLButtonElement>(`[data-metric="${metric}"]`)!
+    const viewport = window.innerWidth
     vi.useFakeTimers()
     try {
-      await enter('touch')
-      await tick(600)
+      await enter(flash, 'touch')
       expect(card()).toBeNull()
-      await enter()
-      await tick(549)
-      expect(card()).toBeNull()
-      await tick(1)
+      await enter(flash)
       expect(card()?.parentElement).toBe(document.body)
-      expect(card()?.style.left).toBe('184px')
-      expect(card()?.style.bottom).toBe(`${window.innerHeight - 312 + 6}px`)
-      expect(card()?.style.width).toBe('310px')
+      expect(card()?.dataset.placement).toBe('right')
+      expect(card()?.style.left).toBe('502px')
+      expect(card()?.style.width).toBe('514px')
+      expect(card()?.style.bottom).toBe(`${window.innerHeight - 557}px`)
       expect(card()?.textContent).toContain('深度求索')
-      expect(card()?.textContent).toContain(zh['insight.epoch-eci'])
+      expect(card()?.textContent).toContain('适合高效对话')
+      expect(card()?.textContent).not.toMatch(/Models\.dev|Epoch AI|Arena/u)
+      expect(metricTab('epoch-eci').getAttribute('aria-selected')).toBe('true')
+      expect(metricTab('arena-web').disabled).toBe(true)
+      const scoreRows = [...card()!.querySelectorAll('[data-measure="score"] [data-rank]')]
+      expect(scoreRows[0]?.getAttribute('data-rank')).toBe('1')
+      expect(scoreRows.find(entry => entry.getAttribute('data-current') === 'true')?.getAttribute('data-rank')).not.toBe('1')
       expect(card()?.textContent).toContain(zh['insight.noPrice'])
-      expect(model.getAttribute('aria-describedby')).toBe(card()?.id)
+      expect(button(flash).getAttribute('aria-describedby')).toBe(card()?.id)
+
+      // Overall is missing, so coding leads; the chosen text leaderboard then persists.
+      await enter(plus)
+      expect(card()?.dataset.modelInsight).toBe(plus)
+      expect(metricTab('arena-web').getAttribute('aria-selected')).toBe('true')
+      expect(card()?.querySelector('[data-measure="cost"] [data-baseline="true"][data-current="true"]')).not.toBeNull()
+      expect(card()?.textContent).toContain('基准 Qwen3.6 Plus = 1×')
+      await act(async () => { Simulate.pointerLeave(row(plus)) })
+      await tick(150)
+      await act(async () => { Simulate.pointerEnter(card()!) })
+      await tick(400)
+      await act(async () => { metricTab('arena-text').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+      await click(metricTab('arena-text'))
+      expect(document.body.querySelector('[data-picker-layout]')).not.toBeNull()
+      expect(metricTab('arena-text').getAttribute('aria-selected')).toBe('true')
+      expect(window.localStorage.getItem('dsh-together.model-insight-metric')).toBe('arena-text')
+      await act(async () => { Simulate.keyDown(button(plus), { key: 'ArrowRight' }) })
+      expect(metricTab('arena-web').getAttribute('aria-selected')).toBe('true')
+      await act(async () => { Simulate.keyDown(button(plus), { key: 'ArrowLeft' }) })
+      expect(metricTab('arena-text').getAttribute('aria-selected')).toBe('true')
+      await act(async () => { Simulate.pointerLeave(card()!) })
+      await tick(199)
+      expect(card()).not.toBeNull()
+      await tick(1)
+      expect(card()).toBeNull()
+      await enter(plus)
+      expect(metricTab('arena-text').getAttribute('aria-selected')).toBe('true')
+      await act(async () => { Simulate.keyDown(button(plus), { key: 'ArrowRight' }) })
+      expect(metricTab('arena-web').getAttribute('aria-selected')).toBe('true')
+
+      // Rows crossed on the way to the card wait; rows entered while moving away replace it at once.
+      vi.spyOn(card()!, 'getBoundingClientRect').mockReturnValue(new DOMRect(502, 200, 460, 357))
+      await move(300, 400)
+      await move(420, 398)
+      await enter(max)
+      expect(card()?.dataset.modelInsight).toBe(plus)
+      await tick(140)
+      expect(card()?.dataset.modelInsight).toBe(max)
+      await move(300, 400)
+      await move(200, 402)
+      await enter(flash)
+      expect(card()?.dataset.modelInsight).toBe(flash)
+
+      // Without room beside the picker the card sits above it and condenses to fit.
+      window.innerWidth = 700
+      await act(async () => window.dispatchEvent(new Event('resize')))
       const preview = card()!
+      expect(preview.dataset.placement).toBe('above')
+      expect(preview.style.left).toBe('59px')
+      expect(preview.style.width).toBe('560px')
+      expect(preview.style.bottom).toBe(`${window.innerHeight - 312 + 8}px`)
       Object.defineProperties(preview, {
         scrollHeight: { get: () => preview.dataset.density === 'small' ? 94 : 200 },
         clientHeight: { get: () => Number.parseFloat(preview.style.maxHeight) },
       })
+      menuBounds.mockReturnValue(new DOMRect(184, 312, 310, 245))
+      await act(async () => window.dispatchEvent(new Event('resize')))
       expect(preview.dataset.density).toBe('full')
       menuBounds.mockReturnValue(new DOMRect(184, 155, 280, 245))
       await act(async () => window.dispatchEvent(new Event('resize')))
@@ -877,26 +940,22 @@ describe('Harness settings interactions', () => {
       menuBounds.mockReturnValue(new DOMRect(184, 312, 310, 245))
       await act(async () => window.dispatchEvent(new Event('resize')))
       expect(preview.dataset.density).toBe('full')
-      await act(async () => { Simulate.pointerLeave(row) })
+
+      await act(async () => { Simulate.scroll(row(flash).parentElement!) })
       expect(card()).toBeNull()
-      await enter()
-      await tick(200)
-      await act(async () => { Simulate.scroll(row.parentElement!) })
-      await tick(550)
-      expect(card()).toBeNull()
-      await enter()
-      await tick(550)
+      await enter(flash)
       expect(card()).not.toBeNull()
-      await click(model)
-      expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'deepseek', model: id })
+      await click(button(flash))
+      expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'deepseek', model: flash })
       expect(card()).toBeNull()
-      await enter()
-      await tick(550)
+      await enter(flash)
       expect(card()).not.toBeNull()
       await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
       expect(card()).toBeNull()
       expect(document.body.querySelector('[data-picker-layout]')).toBeNull()
     } finally {
+      window.innerWidth = viewport
+      window.localStorage.removeItem('dsh-together.model-insight-metric')
       vi.useRealTimers()
     }
   })

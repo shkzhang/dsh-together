@@ -17,6 +17,10 @@ export const DEFAULT_MODEL_INSIGHTS_REFRESH_HOURS = 168
 
 type Cache = z.infer<typeof schema>
 
+function hasCatalogDescriptions(snapshot: ModelInsights): boolean {
+  return snapshot.models.some(model => model.description !== undefined)
+}
+
 /** Configuration for the plugin-owned public database. */
 export interface ModelInsightStoreOptions {
   readonly root: string
@@ -79,7 +83,8 @@ export function createModelInsightStore(options: ModelInsightStoreOptions) {
       if ((await stat(file)).size > MODEL_INSIGHTS_MAX_BYTES + 128) return
       const value = schema.parse(JSON.parse(await readFile(file, 'utf8')))
       const checkedAt = value.lastAttempt <= now() ? value.lastAttempt : 0
-      cache = { lastAttempt: checkedAt, snapshot: value.snapshot.generatedAt >= baseline.generatedAt ? value.snapshot : baseline }
+      const usable = value.snapshot.generatedAt >= baseline.generatedAt && hasCatalogDescriptions(value.snapshot)
+      cache = { lastAttempt: checkedAt, snapshot: usable ? value.snapshot : baseline }
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) options.onError?.(error)
     }
@@ -96,7 +101,8 @@ export function createModelInsightStore(options: ModelInsightStoreOptions) {
           // Persist the attempt before networking so restarts don't repeatedly hit the release.
           await writeCache(file, attempt)
           const snapshot = await readPublicSnapshot(options.fetch ?? fetch)
-          if (snapshot.generatedAt <= attempt.snapshot.generatedAt || Date.parse(snapshot.generatedAt) > now()) return
+          if (snapshot.generatedAt <= attempt.snapshot.generatedAt || Date.parse(snapshot.generatedAt) > now()
+            || !hasCatalogDescriptions(snapshot)) return
           const next = { ...attempt, snapshot }
           await writeCache(file, next)
           cache = next

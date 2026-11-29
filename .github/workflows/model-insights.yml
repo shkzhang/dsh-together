@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/model-insights.yml'
       - 'scripts/generate-model-insights.py'
+      - 'scripts/model-insight-descriptions.zh.json'
   schedule:
     - cron: '43 4 * * 2'
   workflow_dispatch:

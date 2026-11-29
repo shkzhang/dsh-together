@@ -1,10 +1,11 @@
-/** Compact, read-only model preview anchored above the picker. */
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+/** Model preview card shown beside, or above, the picker while a model row is hovered or focused. */
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { MODEL_INSIGHT_LAYOUTS } from '../appearance.ts'
 import {
-  compareModelInsights, indexModelInsights, matchModelInsight, MODEL_INSIGHTS_ROUTE, modelInsightsSchema,
-  type ModelInsight, type ModelInsightComparison, type ModelInsights,
+  compareModelCosts, indexModelInsights, matchModelInsight, MODEL_INSIGHT_METRICS, modelInsightMetrics,
+  MODEL_INSIGHTS_ROUTE, modelInsightsSchema, rankModelScores,
+  type ModelInsight, type ModelInsightMetric, type ModelInsightRank, type ModelInsights,
 } from '../model-insights.ts'
 import type { FederatedHarnessKey } from './locales.ts'
 import { Mark } from './Mark.tsx'
@@ -13,128 +14,181 @@ import css from './ModelInsightCard.module.css'
 type Translate = (key: FederatedHarnessKey) => string
 type Layout = typeof MODEL_INSIGHT_LAYOUTS[number]
 type Measure = 'score' | 'cost'
-const HOVER_MS = 550
-const GAP = 6
+type Placement = 'right' | 'left' | 'above'
+const GAP = 8
 const EDGE = 8
+/** Narrowest side placement; below this the card falls back above the picker. */
+const SIDE_MIN = 360
+const SIDE_MAX = 520
+/** Leaving a row keeps the card this long so the pointer can reach it. */
+const LEAVE_MS = 200
+/** A row entered on the way to the card waits this long before replacing it. */
+const AIM_MS = 140
+const METRIC_STORAGE = 'dsh-together.model-insight-metric'
 
-/** Value already resolved by the picker's catalog, before starting the dwell timer. */
-interface PreviewRow {
+interface ModelIdentity {
   readonly id: string
-  readonly name: string
   readonly resolvedModel?: string | undefined
-  readonly effort?: string | undefined
+}
+
+/** Value already resolved by the picker's catalog. */
+interface PreviewRow extends ModelIdentity {
+  readonly name: string
   readonly icon: string
 }
 
-function labelFor(model: ModelInsight): string {
-  return model.name.replace(/^(Claude|DeepSeek|Gemini)\s+(?=\S)/u, (prefix) => prefix.startsWith('Gemini') ? prefix : '')
+/**
+ * @param menu Picker bounds.
+ * @param viewport Window width.
+ * @returns Whether the card fits beside the picker; otherwise it is placed above.
+ */
+export function modelInsightFitsBeside(menu: { readonly left: number; readonly right: number }, viewport: number): boolean {
+  return Math.max(viewport - menu.right, menu.left) - GAP - EDGE >= SIDE_MIN
 }
 
-function number(row: ModelInsightComparison, measure: Measure): number | undefined {
-  return measure === 'score' ? row.score?.value : row.cost
+function fill(template: string, values: Readonly<Record<string, ReactNode>>): ReactNode[] {
+  return template.split(/(\{\w+\})/u).map((part, index) => {
+    const name = /^\{(\w+)\}$/u.exec(part)?.[1]
+    return name === undefined || !(name in values) ? part : <Fragment key={index}>{values[name]}</Fragment>
+  })
 }
 
-function valueLabel(value: number | undefined, measure: Measure): string {
-  if (value === undefined) return '—'
-  if (measure === 'score') return String(Number(value.toFixed(1)))
-  if (value > 0 && value < 0.01) return '<0.01×'
-  return `${value.toFixed(2)}×`
+/** Column labels wrap at spaces only, so "GPT-6.1 Sol" never splits inside "GPT-6.1". */
+function unbroken(name: string): string {
+  return name.replaceAll('-', '\u2011')
 }
 
-function maxFor(rows: readonly ModelInsightComparison[], measure: Measure): number {
-  return Math.max(measure === 'cost' ? 1 : 0, ...rows.map(row => number(row, measure) ?? 0))
+function storedMetric(): ModelInsightMetric | undefined {
+  try {
+    const value = window.localStorage.getItem(METRIC_STORAGE)
+    return MODEL_INSIGHT_METRICS.find(metric => metric === value)
+  } catch (error) {
+    // Storage can be unavailable in hardened renderers; the priority order still applies.
+    return undefined
+  }
 }
 
-function Columns({ rows, measure }: { readonly rows: readonly ModelInsightComparison[]; readonly measure: Measure }) {
-  const max = maxFor(rows, measure)
-  return <div className={css.columns}>
-    {rows.map((row, index) => {
-      const value = number(row, measure)
-      return <div key={row.model.id} className={css.column} data-current={index === 0}>
-        <span>{valueLabel(value, measure)}</span>
-        <span className={css.columnSlot} aria-hidden>
-          {value !== undefined && <i style={{ height: `${max === 0 ? 0 : value / max * 100}%` }} />}
-        </span>
-        <span className={css.ordinal}>{index + 1}</span>
-      </div>
-    })}
-  </div>
+function storeMetric(metric: ModelInsightMetric): void {
+  try {
+    window.localStorage.setItem(METRIC_STORAGE, metric)
+  } catch (error) {
+    // Storage can be unavailable in hardened renderers; the choice lasts for this picker only.
+  }
 }
 
-function Scale({ rows }: { readonly rows: readonly ModelInsightComparison[] }) {
-  const ranked = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.score !== undefined)
-  const min = Math.min(...ranked.map(({ row }) => row.score?.value ?? 0))
-  const max = maxFor(rows, 'score')
-  return <>
-    <div className={css.axis} aria-hidden>
-      {ranked.map(({ row, index }) => <i key={row.model.id} data-current={index === 0}
-        style={{ left: `${max === min ? 50 : 4 + 92 * ((row.score?.value ?? min) - min) / (max - min)}%` }} />)}
-    </div>
-    <div className={css.axisLegend}>
-      {ranked.map(({ row, index }) => <span key={row.model.id} data-current={index === 0}>
-        <span className={css.label}>{labelFor(row.model)}</span> <span>{valueLabel(row.score?.value, 'score')}</span>
-      </span>)}
-    </div>
-  </>
+/** Narrowest column that keeps a two-line model name legible. */
+const COLUMN_MIN = 52
+
+/**
+ * Keep the hovered row, the first row, and pinned rows, then fill with rows nearest the hovered one.
+ * Rows dropped between two kept rows turn into a gap marker; ranks are unchanged.
+ */
+function fitRows(rows: readonly ModelInsightRank[], limit: number, pinned: (row: ModelInsightRank, index: number) => boolean) {
+  if (rows.length <= limit) return rows
+  const at = rows.findIndex(row => row.current)
+  const order = rows.map((row, index) => ({ index, pin: index === at || index === 0 || pinned(row, index) }))
+    .sort((a, b) => Number(b.pin) - Number(a.pin) || Math.abs(a.index - at) - Math.abs(b.index - at) || a.index - b.index)
+  const keep = new Set(order.slice(0, Math.max(limit, 1)).map(entry => entry.index))
+  let dropped = false
+  return rows.flatMap((row, index) => {
+    if (!keep.has(index)) {
+      dropped = true
+      return []
+    }
+    const next = { ...row, gapBefore: row.gapBefore || (dropped && index > 0) }
+    dropped = false
+    return [next]
+  })
 }
 
-function Meter({ value, max, measure }: { readonly value: number | undefined; readonly max: number; readonly measure: Measure }) {
-  return <span className={css.meter}>
-    <span className={css.track} aria-hidden><i style={{ width: `${value === undefined || max === 0 ? 0 : value / max * 100}%` }} /></span>
-    <span>{valueLabel(value, measure)}</span>
-  </span>
+/** Bar extent in percent: scores share a floor below the lowest value; costs use a log scale. */
+function extents(rows: readonly ModelInsightRank[], measure: Measure): number[] {
+  const values = rows.map(row => measure === 'cost' ? Math.log(Math.max(row.value, 1e-6)) : row.value)
+  const max = Math.max(...values)
+  const min = Math.min(...values)
+  if (max === min) return values.map(() => 64)
+  const floor = measure === 'cost' ? min : min - (max - min) * 0.4
+  return values.map(value => 10 + 90 * (value - floor) / (max - floor))
 }
 
-function Comparison({ rows, layout, t }: {
-  readonly rows: readonly ModelInsightComparison[]; readonly layout: Layout; readonly t: Translate
+function useFormatters(lang: string) {
+  return useMemo(() => {
+    // Arena ratings are four-digit; one decimal only helps the smaller ECI scale.
+    const wide = new Intl.NumberFormat(lang, { maximumFractionDigits: 0 })
+    const narrow = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 })
+    const integer = new Intl.NumberFormat(lang)
+    const cost = (value: number): string => {
+      if (value > 0 && value < 0.01) return '<0.01×'
+      const digits = value >= 10 ? 0 : value >= 1 ? 1 : 2
+      return `${new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value)}×`
+    }
+    return { value: (value: number, measure: Measure) => measure === 'cost' ? cost(value)
+      : (value >= 1000 ? wide : narrow).format(value), integer }
+  }, [lang])
+}
+
+function Chart({ rows: all, measure, layout, baseline, width, format, t }: {
+  readonly rows: readonly ModelInsightRank[]; readonly measure: Measure; readonly layout: Layout
+  readonly baseline?: string | undefined; readonly width: number
+  readonly format: ReturnType<typeof useFormatters>; readonly t: Translate
 }) {
-  const score = rows[0]?.score
-  const cost = rows[0]?.cost
-  const scoreTitle = score === undefined ? t('insight.score') : t(`insight.${score.metric}`)
-  const noScore = score === undefined ? <span className={css.missing}>{t('insight.noScore')}</span> : null
-  const noPrice = cost === undefined ? <span className={css.missing}>{t('insight.noPrice')}</span> : null
-  const scoreMax = maxFor(rows, 'score')
-  const costMax = maxFor(rows, 'cost')
-  if (layout === 'table') return <table className={css.comparisonTable}>
-    <thead><tr><th scope="col">{t('insight.model')}</th><th scope="col">{scoreTitle}</th><th scope="col">{t('insight.cost')}</th></tr></thead>
-    <tbody>{rows.map((row, index) => <tr key={row.model.id} data-current={index === 0}>
-      <th scope="row"><span className={css.label}>{labelFor(row.model)}</span></th>
-      <td>{index === 0 && noScore !== null ? noScore : <Meter value={row.score?.value} max={scoreMax} measure="score" />}</td>
-      <td>{index === 0 && noPrice !== null ? noPrice : <Meter value={row.cost} max={costMax} measure="cost" />}</td>
-    </tr>)}</tbody>
-  </table>
-  return <div className={css.comparison} data-layout={layout}>
-    <section><h4>{scoreTitle}</h4>{noScore ?? (layout === 'columns'
-      ? <Columns rows={rows} measure="score" /> : <Scale rows={rows} />)}</section>
-    <section><h4>{t('insight.cost')}</h4>{noPrice ?? (layout === 'columns'
-      ? <Columns rows={rows} measure="cost" /> : <div className={css.costRows}>{rows.map((row, index) =>
-        <div key={row.model.id} data-current={index === 0}>
-          <span className={css.label}>{labelFor(row.model)}</span>
-          <Meter value={row.cost} max={costMax} measure="cost" />
-        </div>)}</div>)}</section>
-    {layout === 'columns' && (noScore === null || noPrice === null) && <ol className={css.columnLegend}>
-      {rows.map((row, index) => <li key={row.model.id} data-current={index === 0}>
-        <span className={css.ordinal} aria-hidden>{index + 1}</span>
-        <span>{labelFor(row.model)}</span>
-      </li>)}
-    </ol>}
+  const rows = layout !== 'columns' ? all : fitRows(all, Math.floor(width / COLUMN_MIN),
+    (row, index) => measure === 'cost' && (row.model.id === baseline || index === all.length - 1))
+  const sizes = extents(rows, measure)
+  const item = (row: ModelInsightRank, index: number, body: ReactNode) => <Fragment key={row.model.id}>
+    {row.gapBefore && <span className={css.gap} aria-hidden>⋯</span>}
+    <div className={css.item} data-current={row.current} data-baseline={row.model.id === baseline} data-rank={row.rank}
+      style={{ '--extent': `${sizes[index]}%` } as CSSProperties}>{body}</div>
+  </Fragment>
+  const tag = (row: ModelInsightRank) => row.model.id === baseline && <span className={css.badge}>{t('insight.baseline')}</span>
+  if (layout === 'columns') return <div className={css.columns}>
+    {rows.map((row, index) => item(row, index, <>
+      <span className={css.value}>{format.value(row.value, measure)}</span>
+      <span className={css.track}><i /></span>
+      <span className={css.name} title={row.model.name}>{unbroken(row.model.name)}</span>
+      <span className={css.rank}>#{format.integer.format(row.rank)}{tag(row)}</span>
+    </>))}
+  </div>
+  return <div className={css.rows} data-layout={layout}>
+    {rows.map((row, index) => item(row, index, <>
+      <span className={css.rank}>#{format.integer.format(row.rank)}</span>
+      <span className={css.name} title={row.model.name}><span className={css.label}>{row.model.name}</span>{tag(row)}</span>
+      {layout === 'scale' && <span className={css.track}><i /></span>}
+      <span className={css.value}>{format.value(row.value, measure)}</span>
+    </>))}
   </div>
 }
 
-function PreviewCard({ row, insight, snapshot, layout, t, anchor, id }: {
+function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMetric, layout, t, anchor, id, hold, leave }: {
   readonly row: PreviewRow; readonly insight: ModelInsight | undefined; readonly snapshot: ModelInsights | undefined
+  readonly harness: readonly ModelInsight[]; readonly supported: readonly ModelInsight[]
+  readonly metric: ModelInsightMetric | undefined; readonly onMetric: (metric: ModelInsightMetric) => void
   readonly layout: Layout; readonly t: Translate; readonly anchor: RefObject<HTMLDivElement | null>; readonly id: string
+  readonly hold: () => void; readonly leave: () => void
 }) {
-  const [position, setPosition] = useState<{ left: number; bottom: number; width: number; room: number }>()
+  const [position, setPosition] = useState<{ placement: Placement; left: number; bottom: number; width: number; room: number }>()
   const cardRef = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const menu = anchor.current
     if (menu === null) return
     const reposition = () => {
-      const { top, left, width } = menu.getBoundingClientRect()
+      const rect = menu.getBoundingClientRect()
       const clearance = window.getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')
       const safeTop = Math.max(EDGE, Number.parseFloat(clearance) || 0)
-      setPosition({ left, width, bottom: window.innerHeight - top + GAP, room: top - safeTop - GAP })
+      const viewport = window.innerWidth
+      if (modelInsightFitsBeside(rect, viewport)) {
+        const right = viewport - rect.right - GAP - EDGE
+        const placement = right >= SIDE_MIN || right >= rect.left - GAP - EDGE ? 'right' : 'left'
+        const width = Math.min(SIDE_MAX, placement === 'right' ? right : rect.left - GAP - EDGE)
+        setPosition({
+          placement, width, bottom: window.innerHeight - rect.bottom, room: rect.bottom - safeTop,
+          left: placement === 'right' ? rect.right + GAP : rect.left - GAP - width,
+        })
+        return
+      }
+      const width = Math.min(Math.max(rect.width, 560), viewport - EDGE * 2)
+      const left = Math.min(Math.max(rect.left + (rect.width - width) / 2, EDGE), viewport - width - EDGE)
+      setPosition({ placement: 'above', left, width, bottom: window.innerHeight - rect.top + GAP, room: rect.top - safeTop - GAP })
     }
     reposition()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(reposition)
@@ -149,68 +203,115 @@ function PreviewCard({ row, insight, snapshot, layout, t, anchor, id }: {
       window.removeEventListener('resize', reposition)
     }
   }, [anchor])
-  const comparison = useMemo(() => insight !== undefined && snapshot !== undefined
-    ? compareModelInsights(snapshot, insight, row.effort) : [], [insight, snapshot, row.effort])
+  const metrics = useMemo(() => insight === undefined ? [] : modelInsightMetrics(insight), [insight])
+  const shownMetric = metric !== undefined && metrics.includes(metric) ? metric : metrics[0]
+  const harnessIds = useMemo(() => new Set(harness.map(model => model.id)), [harness])
+  const score = useMemo(() => insight === undefined || snapshot === undefined || shownMetric === undefined ? undefined
+    : rankModelScores(snapshot, insight, harnessIds, shownMetric), [insight, snapshot, harnessIds, shownMetric])
+  const cost = useMemo(() => insight === undefined ? undefined : compareModelCosts(insight, harness, supported),
+    [insight, harness, supported])
+  const lang = t('insight.language') === 'zh' ? 'zh' : 'en'
+  const format = useFormatters(lang)
   useLayoutEffect(() => {
     const card = cardRef.current
     if (card === null) return
     // Translations and chart labels wrap differently at the same height.
-    for (const density of ['full', 'medium', 'small', 'identity']) {
+    for (const density of ['full', 'medium', 'small', 'compact', 'identity']) {
       card.dataset.density = density
       if (card.scrollHeight <= card.clientHeight + 1) return
     }
     card.dataset.density = 'hidden'
-  }, [position, row, insight, layout, t])
+  }, [position, row, insight, score, cost, layout, t])
   if (position === undefined || position.room < 44 || position.width <= 0) return null
-  const { room, ...style } = position
-  const lang = t('insight.language') === 'zh' ? 'zh' : 'en'
-  const formatTokens = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 })
-  const target = comparison[0]
-  const benchmark = target?.score
-  return createPortal(<aside ref={cardRef} id={id} role="tooltip" className={css.card} data-model-insight={row.id}
-    style={{ ...style, maxHeight: room }}>
+  const { room, placement, ...style } = position
+  // Card and section paddings from the stylesheet; above the picker the two sections share a row.
+  const chartWidth = placement === 'above' ? (style.width - 24 - 8) / 2 - 24 : style.width - 28 - 24
+  const tokens = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 })
+  const description = insight?.description?.[lang] ?? insight?.description?.en
+  const specs = [
+    { label: t('insight.context'), count: insight?.context },
+    { label: t('insight.output'), count: insight?.output },
+  ]
+  const strong = (text: string) => <strong>{text}</strong>
+  return createPortal(<aside ref={cardRef} id={id} className={css.card} data-model-insight={row.id} data-placement={placement}
+    aria-label={row.name} style={{ ...style, maxHeight: room }} onPointerEnter={hold} onPointerLeave={leave}>
     <header className={css.header}>
       <Mark svg={row.icon} className={css.mark} />
       <div className={css.identity}>
-        <strong className={css.label}>{row.name}</strong>
-        {insight !== undefined && <span className={css.label}>{insight.publisher[lang]}</span>}
+        <strong className={css.title}>{row.name}</strong>
+        {insight !== undefined && <span className={css.publisher}>{insight.publisher[lang]}</span>}
       </div>
-      {insight?.context !== undefined && <span className={css.context}>
-        {t('insight.context')} {formatTokens.format(insight.context)}
-      </span>}
+      <dl className={css.specs}>{specs.map(({ label, count }) => count === undefined ? null :
+        <div key={label}><dt>{label}</dt><dd>{tokens.format(count)}</dd></div>)}</dl>
     </header>
-    {insight === undefined ? <p className={css.summary}>{t('insight.unlisted')}</p> : <>
-      <p className={css.summary}>{insight.summary[lang]}</p>
-      {insight.tags.length > 0 && <div className={css.tags}>{insight.tags.map(tag => <span key={tag}>{t(`insight.${tag}`)}</span>)}</div>}
-      <div className={css.compact}>
-        <span>{benchmark === undefined ? t('insight.noScore')
-          : `${t(`insight.${benchmark.metric}`)} · ${valueLabel(benchmark.value, 'score')}`}</span>
-        <span>{target?.cost === undefined ? t('insight.noPrice') : `Sonnet 4.6 · ${valueLabel(target.cost, 'cost')}`}</span>
-      </div>
-      <div className={css.chart}><Comparison rows={comparison} layout={layout} t={t} /></div>
-      <footer className={css.footer}>
-        <span className={css.label}>
-          Models.dev{benchmark === undefined ? '' : benchmark.metric === 'epoch-eci' ? ' · Epoch AI' : ' · Arena'}
-          {benchmark?.effort === undefined ? '' : ` · ${benchmark.effort}`}
-        </span>
-        <span className={css.costNote}>{t('insight.costBasis')}</span>
-      </footer>
-    </>}
+    {insight === undefined
+      ? <p className={css.summary}>{t('insight.unlisted')}</p>
+      : <>
+        {description !== undefined && <p className={css.summary}>{description}</p>}
+        {insight.tags.length > 0 && <div className={css.tags}>{insight.tags.map(tag => <span key={tag}>{t(`insight.${tag}`)}</span>)}</div>}
+        <div className={css.sections}>
+          <section className={css.section} data-measure="score">
+            <div className={css.sectionHead}>
+              <div className={css.heading}>
+                <h4>{t('insight.score')}</h4>
+                <p>{score === undefined ? t('insight.noScore')
+                  : fill(t('insight.scoreRank'), { rank: strong(format.integer.format(score.current.rank)), total: format.integer.format(score.total) })}</p>
+              </div>
+              {metrics.length > 0 && <div className={css.segmented} role="tablist" aria-label={t('insight.metrics')}>
+                {MODEL_INSIGHT_METRICS.map(candidate => <button key={candidate} type="button" role="tab"
+                  aria-selected={candidate === shownMetric} disabled={!metrics.includes(candidate)} data-metric={candidate}
+                  onClick={() => onMetric(candidate)}>{t(`insight.${candidate}`)}</button>)}
+              </div>}
+            </div>
+            {score !== undefined && <Chart rows={score.rows} measure="score" layout={layout} width={chartWidth} format={format} t={t} />}
+          </section>
+          <section className={css.section} data-measure="cost">
+            <div className={css.sectionHead}>
+              <div className={css.heading}>
+                <h4>{t('insight.cost')}</h4>
+                <p>{cost === undefined ? t('insight.noPrice') : <>
+                  {strong(format.value(cost.current.value, 'cost'))}
+                  <span className={css.dot}>·</span>
+                  {fill(t('insight.costRank'), { rank: format.integer.format(cost.current.rank), total: format.integer.format(cost.total) })}
+                </>}</p>
+              </div>
+              {cost !== undefined && <span className={css.basis}>{fill(t('insight.costBasis'), { name: cost.baseline.name })}</span>}
+            </div>
+            {cost !== undefined && <Chart rows={cost.rows} measure="cost" layout={layout} baseline={cost.baseline.id} width={chartWidth}
+              format={format} t={t} />}
+          </section>
+        </div>
+      </>}
   </aside>, document.body)
 }
 
+function insideTriangle(p: readonly [number, number], a: readonly [number, number], b: readonly [number, number],
+  c: readonly [number, number]): boolean {
+  const side = (u: readonly [number, number], v: readonly [number, number], w: readonly [number, number]) =>
+    (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+  const d1 = side(a, b, p)
+  const d2 = side(b, c, p)
+  const d3 = side(c, a, p)
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))
+}
+
 /**
- * @param props Current picker identity and position, layout, and locale.
- * @returns Dwell controls, described model row, and a click-through preview.
+ * @param props Current picker identity, layout and locale; `models` lists the active Harness and
+ * `supported` every Harness the picker offers.
+ * @returns Row hover controls, the described row key, metric cycling, and the preview card.
  */
-export function useModelInsightPreview({ scope, enabled, layout, anchor, t }: {
+export function useModelInsightPreview({ scope, enabled, layout, anchor, t, models, supported }: {
   readonly scope: string; readonly enabled: boolean; readonly layout: Layout
   readonly anchor: RefObject<HTMLDivElement | null>; readonly t: Translate
+  readonly models: readonly ModelIdentity[]; readonly supported: readonly ModelIdentity[]
 }) {
   const id = useId()
-  const timer = useRef<number>()
+  const leaveTimer = useRef<number>()
+  const aimTimer = useRef<number>()
+  const trail = useRef<[number, number][]>([])
   const [candidate, setCandidate] = useState<{ scope: string; row: PreviewRow; key: string }>()
   const [snapshot, setSnapshot] = useState<ModelInsights>()
+  const [metric, setMetric] = useState<ModelInsightMetric | undefined>(storedMetric)
   const index = useMemo(() => snapshot === undefined ? undefined : indexModelInsights(snapshot), [snapshot])
   useEffect(() => {
     if (!enabled) return
@@ -228,25 +329,75 @@ export function useModelInsightPreview({ scope, enabled, layout, anchor, t }: {
     return () => { controller.abort() }
     // Refresh the local snapshot each time the picker is shown, never per row.
   }, [enabled])
+  const stop = () => {
+    window.clearTimeout(leaveTimer.current)
+    window.clearTimeout(aimTimer.current)
+  }
   useEffect(() => {
     setCandidate(undefined)
-    return () => window.clearTimeout(timer.current)
+    return stop
   }, [enabled, scope])
+  const shown = enabled && candidate?.scope === scope ? candidate : undefined
+  useEffect(() => {
+    if (shown === undefined) return
+    const track = (event: PointerEvent) => {
+      trail.current = [...trail.current.slice(-3), [event.clientX, event.clientY]]
+    }
+    document.addEventListener('pointermove', track, { passive: true })
+    return () => { document.removeEventListener('pointermove', track) }
+  }, [shown !== undefined])
   const clear = () => {
-    window.clearTimeout(timer.current)
+    stop()
     setCandidate(undefined)
+  }
+  /** True when the latest pointer movement points into the card's near edge. */
+  const aiming = (): boolean => {
+    const card = document.getElementById(id)
+    const from = trail.current[0]
+    const to = trail.current.at(-1)
+    if (card === null || from === undefined || to === undefined || from === to) return false
+    const box = card.getBoundingClientRect()
+    const placement = card.dataset.placement
+    const edge: [[number, number], [number, number]] = placement === 'right' ? [[box.left, box.top], [box.left, box.bottom]]
+      : placement === 'left' ? [[box.right, box.top], [box.right, box.bottom]]
+      : [[box.left, box.bottom], [box.right, box.bottom]]
+    return insideTriangle(to, from, ...edge)
   }
   const preview = (key: string, row: PreviewRow) => {
     if (!enabled) return
-    clear()
-    timer.current = window.setTimeout(() => { setCandidate({ scope, row, key }) }, HOVER_MS)
+    stop()
+    const next = () => { setCandidate({ scope, row, key }) }
+    if (shown !== undefined && shown.key !== key && aiming()) aimTimer.current = window.setTimeout(next, AIM_MS)
+    else next()
   }
-  const shown = enabled && candidate?.scope === scope ? candidate : undefined
+  const leave = () => {
+    window.clearTimeout(leaveTimer.current)
+    leaveTimer.current = window.setTimeout(clear, LEAVE_MS)
+  }
   const info = shown === undefined || index === undefined ? undefined : matchModelInsight(index, shown.row)
+  const resolve = (rows: readonly ModelIdentity[]) => index === undefined ? []
+    : [...new Map(rows.flatMap(model => {
+      const match = matchModelInsight(index, model)
+      return match === undefined ? [] : [[match.id, match] as const]
+    })).values()]
+  const harness = useMemo(() => resolve(models), [index, models])
+  const everywhere = useMemo(() => resolve(supported), [index, supported])
+  const metrics = info === undefined ? [] : modelInsightMetrics(info)
+  const chooseMetric = (next: ModelInsightMetric) => {
+    setMetric(next)
+    storeMetric(next)
+  }
   return {
-    preview, clear,
+    preview, leave, clear,
     describedKey: shown?.key, id,
-    card: shown === undefined ? null : <PreviewCard row={shown.row} insight={info}
-      snapshot={snapshot} layout={layout} t={t} anchor={anchor} id={id} />,
+    /** @param step +1 or -1 through the hovered model's available leaderboards. */
+    cycleMetric: (step: 1 | -1) => {
+      if (metrics.length < 2) return
+      const at = Math.max(0, metrics.indexOf(metric !== undefined && metrics.includes(metric) ? metric : metrics[0]!))
+      chooseMetric(metrics[(at + step + metrics.length) % metrics.length]!)
+    },
+    card: shown === undefined ? null : <PreviewCard row={shown.row} insight={info} snapshot={snapshot}
+      harness={harness} supported={everywhere} metric={metric} onMetric={chooseMetric}
+      layout={layout} t={t} anchor={anchor} id={id} hold={stop} leave={leave} />,
   }
 }

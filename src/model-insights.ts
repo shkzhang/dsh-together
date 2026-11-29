@@ -3,8 +3,6 @@ import { z } from 'zod'
 
 /** Same-origin route serving the host's current public snapshot. */
 export const MODEL_INSIGHTS_ROUTE = '/api/federated-harness/model-insights'
-/** The publisher-priced model used for relative token cost. */
-export const SONNET_REFERENCE = 'anthropic/claude-sonnet-4-6'
 /** Maximum byte length accepted from the distributor or local cache. */
 export const MODEL_INSIGHTS_MAX_BYTES = 2 * 1024 * 1024
 
@@ -23,6 +21,7 @@ const model = z.object({
   aliases: z.array(z.string().min(1).max(200)).max(64),
   publisher: localized,
   summary: localized,
+  description: z.object({ en: localized.shape.en, zh: localized.shape.zh.optional() }).optional(),
   tags: z.array(z.enum(['reasoning', 'tools', 'vision', 'audio', 'video', 'openWeights'])).max(6),
   context: tokenCount.optional(),
   output: tokenCount.optional(),
@@ -73,50 +72,130 @@ export function matchModelInsight(index: ReadonlyMap<string, ModelInsight>, sele
   return index.get(key(selected.resolvedModel ?? selected.id))
 }
 
-/** One comparison row. Score and price are independent and may be unavailable. */
-export interface ModelInsightComparison {
+/** A displayed model retains its position on the full comparable list. */
+export interface ModelInsightRank {
   readonly model: ModelInsight
-  readonly score?: ModelInsightScore | undefined
-  readonly cost?: number | undefined
+  readonly rank: number
+  readonly value: number
+  readonly current: boolean
+  readonly gapBefore: boolean
 }
 
-function blended(price: ModelInsight['price']): number | undefined {
+/** The visible excerpt and the position of the hovered model in it. */
+export interface ModelInsightRanking {
+  readonly total: number
+  readonly current: ModelInsightRank
+  readonly rows: readonly ModelInsightRank[]
+}
+
+/** The cost excerpt, relative to the cheapest priced model of the active Harness. */
+export interface ModelCostComparison extends ModelInsightRanking {
+  readonly baseline: ModelInsight
+}
+
+/** A score scale shown by the card. */
+export type ModelInsightMetric = ModelInsightScore['metric']
+
+/** Score scales in default-selection order: overall, coding, agent, then text. */
+export const MODEL_INSIGHT_METRICS = ['epoch-eci', 'arena-web', 'arena-agent', 'arena-text'] as const satisfies
+  readonly ModelInsightMetric[]
+
+/** @param price Publisher base price per million tokens. @returns 80% input and 20% output blend. */
+export function blendedPrice(price: ModelInsight['price']): number | undefined {
   return price === undefined ? undefined : price.input * 0.8 + price.output * 0.2
 }
 
-const REFERENCE_IDS = ['anthropic/claude-opus-4-7', SONNET_REFERENCE, 'openai/gpt-5.6-luna', 'zhipuai/glm-5.3', 'google/gemini-3.5-flash']
+type Valued = { readonly model: ModelInsight; readonly value: number }
+
+function sortValued(models: Iterable<ModelInsight>, valueFor: (model: ModelInsight) => number | undefined,
+  direction: 'asc' | 'desc'): Valued[] {
+  return [...models].flatMap(model => {
+    const value = valueFor(model)
+    return value === undefined ? [] : [{ model, value }]
+  }).sort((a, b) => (direction === 'asc' ? a.value - b.value : b.value - a.value)
+    || a.model.id.localeCompare(b.model.id, 'en'))
+}
+
+function excerpt(ranked: readonly Valued[], at: number, include: ReadonlySet<number>): ModelInsightRanking {
+  let rank = 0
+  let previous = -1
+  const rows = ranked.flatMap((row, index) => {
+    if (row.value !== ranked[index - 1]?.value) rank = index + 1
+    if (!include.has(index)) return []
+    const gapBefore = index > previous + 1
+    previous = index
+    return [{ ...row, rank, current: index === at, gapBefore }]
+  })
+  return { total: ranked.length, current: rows.find(row => row.current)!, rows }
+}
+
+function neighbors(include: Set<number>, at: number, length: number, radius: number): void {
+  for (let i = Math.max(0, at - radius); i <= Math.min(length - 1, at + radius); i++) include.add(i)
+}
 
 /**
- * @param snapshot Validated model snapshot.
  * @param selected Model under the user's pointer or focus.
- * @param effort Currently displayed effort, if one is specified.
- * @returns The selected model plus up to three stable references. Comparisons
- * use a single metric, a single Arena snapshot and the same evaluation effort.
+ * @returns Score scales the model has results on, in {@link MODEL_INSIGHT_METRICS} order.
  */
-export function compareModelInsights(snapshot: ModelInsights, selected: ModelInsight, effort: string | undefined): readonly ModelInsightComparison[] {
-  const metricOrder: readonly ModelInsightScore['metric'][] = ['arena-text', 'arena-web', 'arena-agent', 'epoch-eci']
-  const normalizeEffort = effort === undefined ? undefined : key(effort)
-  const metricScore = (metric: ModelInsightScore['metric'], wanted: string | undefined) =>
-    selected.scores.find(score => score.metric === metric && score.effort === wanted)
-  const exact = normalizeEffort === undefined ? undefined : metricOrder.map(metric => metricScore(metric, normalizeEffort)).find(Boolean)
-  const target = exact ?? metricOrder.map(metric => metricScore(metric, undefined)).find(Boolean)
-  const scoreFor = (row: ModelInsight) => target === undefined ? undefined : row.scores.find(score =>
-    score.metric === target.metric && score.effort === target.effort && (score.metric === 'epoch-eci' || score.date === target.date))
-  const base = blended(snapshot.models.find(row => row.id === SONNET_REFERENCE)?.price)
-  const costFor = (row: ModelInsight) => {
-    const cost = blended(row.price)
-    return cost !== undefined && base !== undefined && base > 0 ? cost / base : undefined
-  }
-  const references = REFERENCE_IDS.flatMap(id => {
-    const match = snapshot.models.find(row => row.id === id)
-    return match === undefined || match === selected ? [] : [match]
-  })
-  // For sparse cohorts keep a real peer, even if it is outside the fixed references.
-  const peers = snapshot.models.filter(row => row !== selected && scoreFor(row) !== undefined)
-  const referenceRows = [...new Set([
-    ...references.filter(row => scoreFor(row) !== undefined || row.id === SONNET_REFERENCE),
-    ...peers,
-    ...references,
-  ])].slice(0, 3)
-  return [selected, ...referenceRows].map(row => ({ model: row, score: scoreFor(row), cost: costFor(row) }))
+export function modelInsightMetrics(selected: ModelInsight): ModelInsightMetric[] {
+  return MODEL_INSIGHT_METRICS.filter(metric => selected.scores.some(score => score.metric === metric))
+}
+
+/**
+ * @param snapshot Validated model snapshot; every listed model with a comparable result is ranked.
+ * @param selected Model under the user's pointer or focus.
+ * @param harness Canonical IDs available in the picker’s current Harness.
+ * @param metric Score scale to rank on.
+ * @returns The leader, the selected model with two neighbors per side and up to three nearby
+ * models of the active Harness, keeping full-list ranks; undefined if the model has no result.
+ * Arena uses each model's highest result on the selected model's latest leaderboard date;
+ * ECI uses the published overall result. Neither represents the picker's effort.
+ */
+export function rankModelScores(snapshot: ModelInsights, selected: ModelInsight, harness: ReadonlySet<string>,
+  metric: ModelInsightMetric): ModelInsightRanking | undefined {
+  const dated = selected.scores.filter(score => score.metric === metric).map(score => score.date).sort().at(-1)
+  if (dated === undefined) return undefined
+  const ranked = sortValued(snapshot.models, row => {
+    const values = row.scores.filter(score => score.metric === metric
+      && (metric === 'epoch-eci' || score.date === dated)).map(score => score.value)
+    return values.length === 0 ? undefined : Math.max(...values)
+  }, 'desc')
+  const at = ranked.findIndex(row => row.model.id === selected.id)
+  if (at < 0) return undefined
+  const include = new Set([0, at])
+  neighbors(include, at, ranked.length, 2)
+  ranked.map((row, index) => ({ row, index }))
+    .filter(({ row, index }) => !include.has(index) && harness.has(row.model.id))
+    .sort((a, b) => Math.abs(a.index - at) - Math.abs(b.index - at) || a.index - b.index)
+    .slice(0, 3)
+    .forEach(({ index }) => include.add(index))
+  return excerpt(ranked, at, include)
+}
+
+/**
+ * @param selected Model under the user's pointer or focus; it belongs to `harness`.
+ * @param harness Models of the picker’s current Harness.
+ * @param supported Models of every Harness the picker offers.
+ * @returns Cost ratios against the cheapest positively priced model of the active Harness, ranked
+ * cheapest first across all supported models. The excerpt keeps the cheapest and most expensive
+ * supported models, the baseline, and the selected model with two neighbors per side; undefined
+ * when the selected model has no publisher price or the Harness has no positive price.
+ */
+export function compareModelCosts(selected: ModelInsight, harness: Iterable<ModelInsight>,
+  supported: Iterable<ModelInsight>): ModelCostComparison | undefined {
+  const unique = new Map<string, ModelInsight>()
+  for (const model of [selected, ...harness, ...supported]) unique.set(model.id, model)
+  const baseline = sortValued([selected, ...harness], model => {
+    const cost = blendedPrice(model.price)
+    return cost !== undefined && cost > 0 ? cost : undefined
+  }, 'asc')[0]
+  if (baseline === undefined || selected.price === undefined) return undefined
+  const ranked = sortValued(unique.values(), model => {
+    const cost = blendedPrice(model.price)
+    return cost === undefined ? undefined : Number((cost / baseline.value).toPrecision(12))
+  }, 'asc')
+  const at = ranked.findIndex(row => row.model.id === selected.id)
+  const include = new Set([0, ranked.length - 1, at, ranked.findIndex(row => row.model.id === baseline.model.id)])
+  neighbors(include, at, ranked.length, 2)
+  return { ...excerpt(ranked, at, include), baseline: baseline.model }
 }

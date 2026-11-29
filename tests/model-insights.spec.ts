@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import bundled from '../src/data/model-insights-v1.json'
 import {
-  compareModelInsights, indexModelInsights, matchModelInsight, modelInsightsSchema,
-  SONNET_REFERENCE, MODEL_INSIGHTS_MAX_BYTES,
+  compareModelCosts, indexModelInsights, matchModelInsight, modelInsightMetrics, modelInsightsSchema, rankModelScores,
+  type ModelInsight, MODEL_INSIGHTS_MAX_BYTES,
 } from '../src/model-insights.ts'
 import { createModelInsightStore } from '../src/model-insight-store.ts'
 
@@ -31,17 +31,78 @@ describe('model insight identity and comparisons', () => {
     expect(modelInsightsSchema.safeParse({ ...baseline, version: 2 }).success).toBe(false)
   })
 
-  it('never substitutes a different reasoning effort or blends benchmark scales', () => {
-    const exact = compareModelInsights(baseline, luna, 'xhigh')
-    expect(exact[0]?.score).toMatchObject({ metric: 'arena-text', effort: 'xhigh' })
-    expect(exact.every(row => row.score === undefined
-      || (row.score.metric === 'arena-text' && row.score.effort === 'xhigh'))).toBe(true)
-    const fallback = compareModelInsights(baseline, luna, 'low')
-    expect(fallback[0]?.score).toMatchObject({ metric: 'epoch-eci' })
-    expect(fallback[0]?.score?.effort).toBeUndefined()
-    expect(fallback[0]?.cost).toBeCloseTo(0.4 / 5.4)
-    expect(fallback.find(row => row.model.id === SONNET_REFERENCE)?.cost).toBe(1)
-    expect(compareModelInsights(baseline, flash, undefined)[0]?.cost).toBeUndefined()
+  it('ships distinct Chinese and English catalog descriptions for the bundled models', () => {
+    const astra = index.get('gpt-6.2-astra')?.description
+    const sol = index.get('gpt-6.2-sol')?.description
+    expect(astra?.en).toContain('spreadsheets')
+    expect(astra?.zh).toContain('电子表格')
+    expect(sol?.en).toContain('multistep')
+    expect(sol?.zh).toContain('多步')
+    expect(luna.description?.zh).toContain('大批量')
+    expect(baseline.models.every(row => row.description?.en && row.description.zh)).toBe(true)
+  })
+
+  it('orders leaderboards overall, coding, agent, then text', () => {
+    const scored = { ...luna, scores: [
+      { metric: 'arena-text', value: 1, date: '2026-11-20' }, { metric: 'arena-agent', value: 1, date: '2026-11-20' },
+      { metric: 'epoch-eci', value: 1, date: '2026-11-20' }, { metric: 'arena-web', value: 1, date: '2026-11-20' },
+    ] } satisfies ModelInsight
+    expect(modelInsightMetrics(scored)).toEqual(['epoch-eci', 'arena-web', 'arena-agent', 'arena-text'])
+    expect(modelInsightMetrics({ ...scored, scores: scored.scores.filter(score => score.metric !== 'epoch-eci') }))
+      .toEqual(['arena-web', 'arena-agent', 'arena-text'])
+    expect(modelInsightMetrics({ ...scored, scores: [] })).toEqual([])
+  })
+
+  it('ranks the entire same-date cohort, shows neighbors and limits extra Harness models', () => {
+    const models: ModelInsight[] = Array.from({ length: 14 }, (_, i) => ({
+      ...luna, id: `model-${i + 1}`,
+      scores: [{ metric: 'arena-text', effort: i % 2 === 0 ? 'high' : 'xhigh', value: 1500 - i, date: '2026-11-20' }],
+    }))
+    models.push({ ...luna, id: 'other-date', scores: [
+      { metric: 'arena-text', value: 3000, date: '2026-11-19' }, { metric: 'arena-agent', value: 3000, date: '2026-11-20' },
+    ] })
+    const harness = new Set([2, 3, 4, 10, 11, 12, 13].map(rank => `model-${rank}`))
+    const ranking = rankModelScores({ ...baseline, models }, models[6]!, harness, 'arena-text')
+    expect(ranking?.total).toBe(14)
+    expect(ranking?.current).toMatchObject({ rank: 7, current: true, value: 1494 })
+    expect(ranking?.rows.map(row => row.rank)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(ranking?.rows.filter(row => row.gapBefore).map(row => row.rank)).toEqual([3])
+    expect(rankModelScores({ ...baseline, models }, models[6]!, harness, 'arena-agent')).toBeUndefined()
+    expect(rankModelScores({ ...baseline, models }, models[14]!, harness, 'arena-agent')?.total).toBe(1)
+  })
+
+  it('uses each model’s best comparable score and preserves ties', () => {
+    const tied = { ...luna, id: 'tied', scores: [
+      { metric: 'arena-text', value: 1100, date: '2026-11-20', effort: 'high' },
+      { metric: 'arena-text', value: 1300, date: '2026-11-20', effort: 'xhigh' },
+    ] } satisfies ModelInsight
+    const models = [
+      { ...tied, id: 'best', scores: [{ ...tied.scores[1]!, value: 1400 }] },
+      { ...tied, id: 'tie-peer', scores: [tied.scores[1]!] }, tied,
+      { ...tied, id: 'after', scores: [tied.scores[0]!] },
+    ]
+    const rank = rankModelScores({ ...baseline, models }, tied, new Set(), 'arena-text')
+    expect(rank?.rows.map(row => row.rank)).toEqual([1, 2, 2, 4])
+    expect(rank?.current.value).toBe(1300)
+  })
+
+  it('prices against the cheapest model of the active Harness and samples extremes and neighbors', () => {
+    const priced = (id: string, cost: number | undefined): ModelInsight =>
+      ({ ...luna, id, name: id, price: cost === undefined ? undefined : { input: cost, output: cost } })
+    const supported = Array.from({ length: 12 }, (_, i) => priced(`m${i + 1}`, i + 1))
+    const harness = [priced('m4', 4), priced('m7', 7), priced('free', 0), priced('unpriced', undefined)]
+    const cost = compareModelCosts(supported[6]!, harness, supported)!
+    expect(cost.baseline.id).toBe('m4')
+    expect(cost.total).toBe(13)
+    expect(cost.current).toMatchObject({ rank: 8, value: 1.75, current: true })
+    expect(cost.rows.map(row => row.model.id)).toEqual(['free', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm12'])
+    expect(cost.rows.find(row => row.model.id === 'm4')?.value).toBe(1)
+    expect(cost.rows.filter(row => row.gapBefore).map(row => row.model.id)).toEqual(['m4', 'm12'])
+    expect(compareModelCosts(priced('alone', 2), [], []))
+      .toMatchObject({ total: 1, baseline: { id: 'alone' }, current: { value: 1 } })
+    expect(compareModelCosts(priced('unpriced', undefined), harness, supported)).toBeUndefined()
+    expect(compareModelCosts(priced('free', 0), [priced('free', 0)], supported)).toBeUndefined()
+    expect(compareModelCosts(flash, [], [])).toBeUndefined()
   })
 })
 
@@ -89,6 +150,19 @@ describe('public model insight cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(error).toHaveBeenCalledTimes(2)
     expect(JSON.parse(await readFile(file, 'utf8')).snapshot.generatedAt).toBe(newer.generatedAt)
+  })
+
+  it('prefers bundled descriptions to newer snapshots with only legacy summaries', async () => {
+    const legacy = { ...newer, models: newer.models.map(row => ({ ...row, description: undefined })) }
+    const file = join(root, 'model-insights-v1.cache.json')
+    await writeFile(file, JSON.stringify({ lastAttempt: 0, snapshot: legacy }))
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(legacy))
+    const store = createModelInsightStore({ root, refreshHours, fetch: fetcher, now: () => time })
+    expect((await store.get()).generatedAt).toBe(baseline.generatedAt)
+    await store.settled()
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(indexModelInsights(await store.get()).get(luna.id)?.description).toEqual(luna.description)
+    expect(JSON.parse(await readFile(file, 'utf8')).snapshot.generatedAt).toBe(baseline.generatedAt)
   })
 
   it('honors offline mode even if the cached document is damaged', async () => {

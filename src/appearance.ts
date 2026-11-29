@@ -23,7 +23,7 @@ export type AppearanceSettings = z.infer<typeof appearanceSchema>
 /** Default appearance applied when a field has not been set. */
 export const DEFAULT_APPEARANCE = {
   showQuota: true, quotaStyle: 'sector', pickerLayout: 'stacked', runAnimation: 'breathe',
-  showModelInsights: true, modelInsightLayout: 'scale',
+  showModelInsights: true, modelInsightLayout: 'columns',
 } as const satisfies Required<Omit<AppearanceSettings, 'harnessOrder' | 'modelOrder'>>
 
 /** @param settings - Saved overrides, if any. @returns All choices with defaults applied. */

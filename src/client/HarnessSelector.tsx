@@ -30,7 +30,7 @@ import { HarnessModelMark } from './HarnessModelMark.tsx'
 import type { NativeQuota } from '../native-quota.ts'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
-import { useModelInsightPreview } from './ModelInsightCard.tsx'
+import { modelInsightFitsBeside, useModelInsightPreview } from './ModelInsightCard.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -68,6 +68,12 @@ type ExternalHarness = Exclude<HarnessId, 'dsh'>
 
 interface PickerModel extends HarnessModelInfo {
   readonly provider?: { readonly id: string; readonly name: string }
+}
+
+function insightIdentity(model: PickerModel, harness: HarnessId) {
+  // ZCode exposes a provider-qualified picker ID and the raw request ID as its label.
+  return { id: model.id, resolvedModel: model.resolvedModel
+    ?? (harness === 'zcode' && model.providerId !== undefined ? model.name : undefined) }
 }
 
 function matchesPickerModel(model: PickerModel, id: string | undefined, provider: string | undefined): boolean {
@@ -251,11 +257,6 @@ export function HarnessSelector(
     ...(previewHarness === undefined ? {} : { harness: previewHarness }),
   })
   const activeHarness = open && !harnesses.includes(shown.harness) ? 'dsh' : shown.harness
-  const insight = useModelInsightPreview({
-    scope: JSON.stringify([sessionId, activeHarness]), enabled: open && preferencesReady && showModelInsights,
-    layout: modelInsightLayout, anchor: menuRef, t,
-  })
-
   const external = activeHarness === 'dsh'
     ? undefined
     : providers.find(provider => provider.id === activeHarness)
@@ -297,6 +298,19 @@ export function HarnessSelector(
   const visibleModels = offered.filter(item => modelAvailable(availability, activeHarness, item.id)
     && (!item.reasoningEfforts?.length || item.reasoningEfforts.some(level => levelAvailable(availability, activeHarness, item, level.id))))
   const models = resolveModelOrder(visibleModels, availability.appearance?.modelOrder?.[activeHarness])
+  const insightModels = useMemo(() => models.map(model => insightIdentity(model, activeHarness)), [models, activeHarness])
+  // Cost comparisons span every offered Harness, using whichever catalog the picker already holds.
+  const supportedModels = useMemo(() => harnesses.flatMap(id => {
+    if (id === 'dsh') return dshModels.map(model => insightIdentity(model, id))
+    const cached = peekModels?.(id)
+    const list = catalogs[id]?.models ?? (cached?.ok === true ? cached.models : undefined)
+      ?? providers.find(provider => provider.id === id)?.models ?? []
+    return list.map(model => insightIdentity(model, id))
+  }), [harnesses, dshModels, catalogs, providers, peekModels])
+  const insight = useModelInsightPreview({
+    scope: JSON.stringify([sessionId, activeHarness]), enabled: open && preferencesReady && showModelInsights,
+    layout: modelInsightLayout, anchor: menuRef, t, models: insightModels, supported: supportedModels,
+  })
   // Aliases that resolve to one wire model repeat a display name; those rows
   // carry their selectable id so the duplicated names stay distinguishable.
   const repeatedNames = useMemo(() => {
@@ -434,19 +448,21 @@ export function HarnessSelector(
         const columns = Math.ceil(harnesses.length / Math.ceil(harnesses.length / capacity))
         menu.style.setProperty('--harness-row-width', `${columns * 40 - 4}px`)
       }
-      // Reserve room without moving the picker once a user starts hovering.
+      const centered = rect.left + (rect.width - width) / 2
+      const left = Math.min(Math.max(8, centered), Math.max(8, window.innerWidth - width - 8))
+      // Reserve room without moving the picker once a user starts hovering,
+      // unless the information card fits beside the picker.
       const clearance = window.getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')
       const safeTop = Math.max(8, Number.parseFloat(clearance) || 0)
       const availableAbove = rect.top - safeTop - 8
-      if (showModelInsights && availableAbove >= 246) {
+      const beside = modelInsightFitsBeside({ left, right: left + width }, window.innerWidth)
+      if (showModelInsights && !beside && availableAbove >= 246) {
         const reserved = Math.min(182, availableAbove - 174)
         menu.style.setProperty('--picker-height-cap', `${availableAbove - reserved}px`)
       } else {
         menu.style.removeProperty('--picker-height-cap')
       }
       const height = menu.offsetHeight
-      const centered = rect.left + (rect.width - width) / 2
-      const left = Math.min(Math.max(8, centered), Math.max(8, window.innerWidth - width - 8))
       const above = rect.top - height - 8
       const top = above >= safeTop
         ? above
@@ -470,7 +486,7 @@ export function HarnessSelector(
     const onMouseDown = (event: MouseEvent): void => {
       const target = event.target as Node
       if (triggerRef.current?.contains(target) === true || menuRef.current?.contains(target) === true
-        || (target instanceof Element && target.closest('[data-together-quota-details]') !== null)) return
+        || (target instanceof Element && target.closest('[data-together-quota-details], [data-model-insight]') !== null)) return
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -675,17 +691,14 @@ export function HarnessSelector(
                       ? candidate
                       : undefined
                     const key = model.provider === undefined ? model.id : JSON.stringify([model.provider.id, model.id])
-                    const effort = active ? previewEffort : modelEfforts[`${activeHarness}/${model.id}`] ?? model.defaultReasoningEffort
                     const icon = modelIconFor(model, activeHarness)
                     const preview = () => insight.preview(key, {
-                      id: model.id, name: model.name, icon, effort,
-                      // ZCode exposes a provider-qualified picker ID and the raw request ID as its label.
-                      resolvedModel: model.resolvedModel ?? (activeHarness === 'zcode' && model.providerId !== undefined ? model.name : undefined),
+                      ...insightIdentity(model, activeHarness), name: model.name, icon,
                     })
                     return (
                       <div key={key} className={css.modelRow} data-active={active}
                         onPointerEnter={event => { if (event.pointerType === 'mouse' && event.buttons === 0 && !busy) preview() }}
-                        onPointerLeave={insight.clear} onPointerDown={insight.clear}>
+                        onPointerLeave={insight.leave} onPointerDown={insight.clear}>
                         <button
                           type="button"
                           className={css.modelButton}
@@ -695,6 +708,11 @@ export function HarnessSelector(
                           disabled={busy}
                           onFocus={event => { if (event.currentTarget.matches(':focus-visible')) preview() }}
                           onBlur={insight.clear}
+                          onKeyDown={event => {
+                            if (insight.describedKey !== key || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+                            event.preventDefault()
+                            insight.cycleMetric(event.key === 'ArrowRight' ? 1 : -1)
+                          }}
                           onClick={() => chooseModel(model)}
                         >
                           <Mark svg={icon} className={css.modelMark} />

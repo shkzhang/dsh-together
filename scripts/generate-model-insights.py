@@ -36,8 +36,10 @@ NAMESPACES = {
     "zhipuai": "zai", "z-ai": "zai", "mistralai": "mistral", "qwen": "alibaba",
     "stepfun-ai": "stepfun",
 }
-BASIS = "anthropic/claude-sonnet-4-6"
+# A long-listed priced model whose absence signals a truncated upstream catalog.
+PRICED_SENTINEL = "anthropic/claude-sonnet-4-6"
 EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
+DESCRIPTIONS_ZH = Path(__file__).with_name("model-insight-descriptions.zh.json")
 ARENA_METRICS = {
     "text_style_control": ("arena-text", "rating"),
     "webdev": ("arena-web", "rating"),
@@ -62,7 +64,7 @@ def numeric(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def model_rows(source):
+def model_rows(source, translations):
     records = {}
     aliases = {}
 
@@ -88,13 +90,15 @@ def model_rows(source):
         en, zh = OWNERS[owner]
         record = {"id": canonical, "name": label, "publisher": {"en": en, "zh": zh},
                   "tags": tags, "scores": []}
-        if modalities.get("output") == ["text"] and media:
-            description = ("Accepts text and media and generates text.", "支持文本及多媒体输入，输出文本。")
-        elif "text" in modalities.get("output", []):
-            description = ("Text generation model.", "文本生成模型。")
+        raw = model.get("description")
+        description = " ".join(raw.split()) if isinstance(raw, str) else ""
+        if 0 < len(description) <= 200:
+            translated = translations.get(description)
+            record["description"] = {"en": description, **({"zh": translated} if translated else {})}
+            record["summary"] = {"en": description, "zh": translated or description}
         else:
-            description = ("Model listing from Models.dev.", "模型信息来自 Models.dev。")
-        record["summary"] = dict(zip(("en", "zh"), description))
+            # Older v1 clients require this field; new clients show no invented description.
+            record["summary"] = {"en": "No catalog description", "zh": "目录暂无简介"}
         for field in ("context", "output"):
             value = (model.get("limit") or {}).get(field)
             if type(value) is int and value > 0:
@@ -178,10 +182,17 @@ def main():
         })
         arena[config] = json.loads(source(f"{config}.json", f"{ARENA}?{query}", 1024 * 1024))
     epoch = source("epoch.csv", EPOCH, 1024 * 1024)
-    records, aliases = model_rows(models)
+    translations = json.loads(DESCRIPTIONS_ZH.read_text(encoding="utf-8"))
+    if not isinstance(translations, dict) or any(
+        not isinstance(value, str) or not 0 < len(value) <= 200 for value in translations.values()
+    ):
+        raise ValueError("Invalid Chinese model descriptions")
+    records, aliases = model_rows(models, translations)
     join_scores(records, aliases, arena, epoch)
-    if len(records) < 100 or BASIS not in records or "price" not in records[BASIS]:
-        raise ValueError("Catalog unexpectedly small or missing reference pricing")
+    if len(records) < 100 or PRICED_SENTINEL not in records or "price" not in records[PRICED_SENTINEL]:
+        raise ValueError("Catalog unexpectedly small or missing sentinel pricing")
+    if not any("description" in record for record in records.values()):
+        raise ValueError("Catalog has no usable model descriptions")
     output = {"version": 1, "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "models": [records[mid] for mid in sorted(records)]}
     serialized = json.dumps(output, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
