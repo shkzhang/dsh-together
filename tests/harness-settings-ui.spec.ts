@@ -9,6 +9,7 @@ import { AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALO
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import type { RemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { HarnessSelector, type HarnessSelectorProps } from '../src/client/HarnessSelector.tsx'
+import type { HarnessQuotaLoader } from '../src/client/HarnessQuota.tsx'
 import { HarnessSettingsPage } from '../src/client/HarnessSettingsPage.tsx'
 import type { HarnessModelLoader, HarnessRuntimeLoader } from '../src/client/HarnessManagePanel.tsx'
 import type { FederatedModelsResult, FederatedRuntimeStatus, ModelCatalogRefresh } from '../src/invocations.ts'
@@ -31,7 +32,9 @@ vi.mock('../src/client/icons/codex.svg', () => vi.importActual('../src/client/ic
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { createElement } = await import('react')
+  const { HoverCard } = await import('../../../packages/client/ui-primitives/src/HoverCard.tsx')
   return {
+    HoverCard,
     IconChevronDownOutlineRegular: () => null,
     IconAgentPresetOutlineRegular: () => null,
     IconBrowseOutlineRegular: () => null,
@@ -128,6 +131,7 @@ describe('Harness settings interactions', () => {
     : { ok: true, models: [{ id: `${harness}-native-model`, name: `${harness} native model`,
       reasoningEfforts: [{ id: 'budget-1', name: '小预算' }, { id: 'budget-8', name: '大预算' }], defaultReasoningEffort: 'budget-1' },
     { id: `${harness}-no-reasoning`, name: '无可选推理档位' }] })
+  const readQuota = vi.fn<HarnessQuotaLoader>(async () => ({ status: 'unsupported' }))
   const loadRuntime = vi.fn<HarnessRuntimeLoader>(async (id, probe) => policyOverrides[id] ?? {
     profileEnabled: true, enabledAtLoad: true, registered: true,
     ...(id === 'codex' ? { profileModel: 'gpt-5.6-luna', runtimePathEditable: true, runtime: {
@@ -158,6 +162,7 @@ describe('Harness settings interactions', () => {
     catalogReads = 0
     patches.length = 0
     loadModels.mockClear()
+    readQuota.mockReset().mockResolvedValue({ status: 'unsupported' })
     loadDshModels.mockClear()
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === BRIDGE_SETTINGS_ROUTE) {
@@ -214,7 +219,7 @@ describe('Harness settings interactions', () => {
 
   async function render() {
     await act(async () => { root.render(createElement(HarnessSettingsPage, {
-      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadRuntime, loadDshModels,
+      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadQuota: readQuota, loadRuntime, loadDshModels,
     })) })
   }
 
@@ -241,6 +246,72 @@ describe('Harness settings interactions', () => {
     const general = find<HTMLElement>('[id$="-general-panel"]')
     expect(general.firstElementChild?.querySelector('h3')?.textContent).toBe(zh['manage.heading'])
     expect(general.children[1]?.getAttribute('aria-label')).toBe(zh['appearance.title'])
+  })
+
+  it('shows available native quotas on collapsed engine rows without waiting for other adapters', async () => {
+    settings.appearance = { quotaStyle: 'bar' }
+    const now = Date.UTC(2026, 10, 29, 8)
+    const windows = [{ minutes: 300, usedPercent: 28, resetsAt: now + 60_000 }]
+    let finishCodex!: (value: NativeQuota) => void
+    const waiting = new Promise<NativeQuota>(resolve => { finishCodex = resolve })
+    let zcodeReads = 0
+    policyOverrides.cursor = { profileEnabled: true, enabledAtLoad: true, registered: false }
+    policyOverrides.opencode = { profileEnabled: true, enabledAtLoad: true, registered: true, runtime: { status: 'unavailable' } }
+    readQuota.mockImplementation(async id => {
+      if (id === 'codex') return waiting
+      if (id === 'claude') return { status: 'ready', observedAt: now, windows: [], prepaidUsd: 8.5 }
+      if (id === 'zcode') return ++zcodeReads === 1 ? { status: 'not-loaded' } : { status: 'ready', observedAt: now, windows }
+      if (id === 'antigravity') throw new Error('offline quota transport')
+      return { status: 'unavailable' }
+    })
+    await render()
+    const card = (id: typeof HARNESS_IDS[number]) =>
+      find<HTMLElement>(`[role="group"][aria-label="${zh[`harness.${id}`]}"]`)
+    const quota = (id: typeof HARNESS_IDS[number]) => card(id).querySelector<HTMLElement>('[data-quota-style]')
+    expect(quota('zcode')?.dataset.quotaStyle).toBe('bar')
+    expect(quota('zcode')?.querySelectorAll('[data-quota-graphic="bar"]')).toHaveLength(1)
+    expect(quota('claude')?.textContent).toMatch(/8\.50/u)
+    expect(quota('codex')).toBeNull()
+    expect(loadModels.mock.calls).toEqual([['zcode', 'if-stale']])
+    expect(readQuota).not.toHaveBeenCalledWith('dsh')
+    expect(readQuota).not.toHaveBeenCalledWith('cursor')
+    expect(readQuota).not.toHaveBeenCalledWith('opencode')
+    await act(async () => finishCodex({ status: 'ready', observedAt: now, windows }))
+    expect(quota('codex')?.textContent).toBe('5h')
+    expect(quota('antigravity')).toBeNull()
+    expect(quota('copilot')).toBeNull()
+    expect(card('codex').querySelector('[aria-expanded]')?.getAttribute('aria-expanded')).toBe('false')
+    const appearance = find<HTMLElement>(`[aria-label="${zh['appearance.title']}"]`)
+    await click(appearance.querySelector<HTMLButtonElement>(`button[aria-label="${zh['appearance.sector']}"]`)!)
+    expect(quota('codex')?.dataset.quotaStyle).toBe('sector')
+    const reads = readQuota.mock.calls.length
+    await click(appearance.querySelector<HTMLInputElement>('input[type=checkbox]')!)
+    expect(container.querySelector('[data-quota-style]')).toBeNull()
+    expect(readQuota).toHaveBeenCalledTimes(reads)
+  })
+
+  it('updates an engine quota when the runtime check refreshes its catalog', async () => {
+    const quota = (usedPercent: number): NativeQuota => ({
+      status: 'ready', observedAt: Date.UTC(2026, 10, 29, 8), windows: [{ minutes: 300, usedPercent }],
+    })
+    readQuota.mockImplementation(async id => id === 'codex' ? quota(15) : { status: 'unsupported' })
+    await render()
+    const name = zh['harness.codex']
+    const card = find<HTMLElement>(`[role="group"][aria-label="${name}"]`)
+    const tone = () => card.querySelector('[data-quota-tone]')?.getAttribute('data-quota-tone')
+    expect(tone()).toBe('normal')
+    await click(card.querySelector<HTMLButtonElement>('button[aria-expanded]')!)
+    readQuota.mockImplementation(async id => id === 'codex' ? quota(90) : { status: 'unsupported' })
+    await click(card.querySelector<HTMLButtonElement>(`button[aria-label="${name} ${zh['manage.check']}"]`)!)
+    expect(loadModels).toHaveBeenLastCalledWith('codex', true)
+    expect(tone()).toBe('critical')
+  })
+
+  it('does not query quotas when their global display is turned off', async () => {
+    settings.appearance = { showQuota: false }
+    await render()
+    expect(readQuota).not.toHaveBeenCalled()
+    expect(loadModels).not.toHaveBeenCalled()
   })
 
   it('saves card drag and keyboard order for both model picker layouts', async () => {
@@ -680,6 +751,29 @@ describe('Harness settings interactions', () => {
     expect(document.body.querySelector('button[title="codex-native-model"]')).not.toBeNull()
   })
 
+  it('keeps provider names and routes separate when two DSH providers share a model id', async () => {
+    const duplicate = { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' }
+    const modelState = { groups: [
+      { id: 'deepseek', name: 'DeepSeek', models: [duplicate] },
+      { id: 'sub2api', name: 'sub2api', models: [duplicate] },
+    ], status: 'ready', failures: [], current: { provider: 'deepseek', model: duplicate.id } }
+    const select = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const props = {
+      locked: false, sessionId: 'provider-labels',
+      useProjection: () => ({ selected: { harness: 'dsh', mode: 'default' }, providers: [] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState, select },
+      command: vi.fn(async () => true), loadModels, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const rows = [...document.body.querySelectorAll<HTMLButtonElement>(`button[title="${duplicate.id}"]`)]
+    expect(rows.map(row => row.lastElementChild?.textContent)).toEqual([duplicate.name + 'DeepSeek', duplicate.name + 'sub2api'])
+    expect(rows.map(row => row.parentElement?.dataset.active)).toEqual(['true', 'false'])
+    await click(rows[1]!)
+    expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'sub2api', model: duplicate.id })
+  })
+
   it.each(['stacked', 'sidebar'] as const)('previews the hovered effort without committing in the %s layout', async pickerLayout => {
     settings.appearance = { pickerLayout }
     const modelState = { groups: [], status: 'ready', failures: [] }
@@ -776,52 +870,6 @@ describe('Harness settings interactions', () => {
     }
   })
 
-  it('hides each picker scrollbar after its own idle interval and cleans up on close', async () => {
-    settings.appearance = { pickerLayout: 'sidebar' }
-    const modelState = { groups: [], status: 'ready', failures: [] }
-    const props = {
-      locked: false, sessionId: 'scroll-picker',
-      useProjection: () => ({ selected: { harness: 'codex', mode: 'default' }, providers: [
-        { id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] },
-      ] }),
-      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
-      command: vi.fn(async () => true), loadModels, modelEfforts: {},
-      t: (key: string) => zh[key as keyof typeof zh] ?? key,
-    } as HarnessSelectorProps
-    await act(async () => { root.render(createElement(HarnessSelector, props)) })
-    const trigger = find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`)
-    await click(trigger)
-    const dialog = document.body.querySelector('[data-picker-layout="sidebar"]')!
-    const harnesses = dialog.querySelector('[role=tablist]')!.parentElement!
-    const models = dialog.querySelector('button[title="codex-native-model"]')!.closest('[class*="list"]')!
-    vi.useFakeTimers()
-    try {
-      const scroll = (node: Element) => node.dispatchEvent(new Event('scroll'))
-      const shown = (node: Element) => node.hasAttribute('data-scrolling')
-      for (const pane of [harnesses, models]) {
-        pane.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
-        expect(shown(pane)).toBe(false)
-      }
-      scroll(harnesses)
-      expect(shown(harnesses)).toBe(true)
-      expect(shown(models)).toBe(false)
-      vi.advanceTimersByTime(300)
-      scroll(models)
-      vi.advanceTimersByTime(300)
-      scroll(models)
-      vi.advanceTimersByTime(100)
-      expect(shown(harnesses)).toBe(false)
-      expect(shown(models)).toBe(true)
-      vi.advanceTimersByTime(600)
-      expect(shown(models)).toBe(false)
-      scroll(harnesses)
-      await click(trigger)
-      expect(shown(harnesses)).toBe(false)
-      scroll(harnesses)
-      expect(shown(harnesses)).toBe(false)
-    } finally { vi.useRealTimers() }
-  })
-
   it.each([
     ['opencode', 'opencode-console-required'],
     ['zcode', 'zcode-plan-not-configured'],
@@ -867,8 +915,10 @@ describe('Harness settings interactions', () => {
     expect(loadQuota).toHaveBeenLastCalledWith('codex')
     const now = Date.UTC(2026, 10, 28, 8)
     await act(async () => resolveQuota({ status: 'ready', observedAt: now, windows: [
-      { minutes: 300, usedPercent: 100, resetsAt: now + 60_000 }, { label: 'Spark', minutes: 10_080, usedPercent: 12.5 },
-      { pool: 'cursorAuto', usedPercent: 55 }, { label: 'Gemini pool', usedPercent: 82 },
+      { label: 'Gemini Models', minutes: 300, usedPercent: 100, resetsAt: now + 60_000 },
+      { label: 'Gemini Models', minutes: 10_080, usedPercent: 12.5 },
+      { label: 'Claude and GPT models', minutes: 300, usedPercent: 55 },
+      { label: 'Claude and GPT models', minutes: 10_080, usedPercent: 82 },
       { minutes: 60, usedPercent: 0 },
     ] }))
     const quota = document.body.querySelector<HTMLElement>('[role=dialog] [data-quota-style]')!
@@ -883,10 +933,33 @@ describe('Harness settings interactions', () => {
     expect(sectors[2]?.querySelector('path')?.getAttribute('d')).toMatch(/A 7 7 0 0 1/u)
     expect(sectors[4]?.querySelectorAll('circle')).toHaveLength(3)
     expect(sectors[4]?.querySelector('path')).toBeNull()
-    expect(quota.textContent).toBe('5hSparkAutoGemini1h')
+    expect(quota.textContent).toBe('5h7dClaude 5hClaude 7d1h')
     expect([...quota.querySelectorAll<HTMLElement>('[data-quota-tone]')].map(node => node.dataset.quotaTone)).toEqual(['empty', 'normal', 'low', 'critical', 'normal'])
-    expect(quota.nextElementSibling?.getAttribute('aria-label')).toBe(zh['menu.refresh'])
-    expect(quota.getAttribute('aria-label')).toMatch(/剩余 0%.*重置\nSpark · 7 天 · 剩余 87.5%\nAuto.*\nGemini pool.*\n1 小时 · 剩余 100%\n查询于/u)
+    const footer = quota.closest('[class*="footer"]')
+    expect(footer?.lastElementChild?.getAttribute('aria-label')).toBe(zh['menu.refresh'])
+    expect(quota.getAttribute('aria-label')).toMatch(/剩余 0%.*重置\nGemini Models · 7 天 · 剩余 87.5%\nClaude and GPT models.*\nClaude and GPT models.*\n1 小时 · 剩余 100%\n查询于/u)
+    vi.useFakeTimers()
+    try {
+      await act(async () => quota.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })))
+      expect(document.querySelector('[data-together-quota-details]')).toBeNull()
+      await act(async () => { vi.advanceTimersByTime(150) })
+      expect(document.querySelector('[data-together-quota-details]')).not.toBeNull()
+      await act(async () => {
+        quota.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+        vi.advanceTimersByTime(200)
+      })
+      expect(document.querySelector('[data-together-quota-details]')).toBeNull()
+    } finally { vi.useRealTimers() }
+    vi.spyOn(quota, 'matches').mockImplementation(selector => selector === ':focus-visible')
+    await act(async () => quota.focus())
+    const details = document.querySelector('[data-together-quota-details]')!
+    expect(details.textContent).toContain('Claude 7d18%')
+    expect(details.textContent).not.toMatch(/剩余|查询于|重置|Claude and GPT/u)
+    expect(details.querySelectorAll('[data-quota-graphic="bar"]')).toHaveLength(5)
+    await act(async () => details.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    expect(document.body.querySelector('[role=dialog]')).not.toBeNull()
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(document.querySelector('[data-together-quota-details]')).toBeNull()
     await act(async () => window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: {
       appearance: { quotaStyle: 'bar', pickerLayout: 'sidebar' },
     } })))
@@ -900,6 +973,37 @@ describe('Harness settings interactions', () => {
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
     expect(loadQuota).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('marks the refresh button busy only while the foreground request is pending (success: %s)', async success => {
+    const modelState = { groups: [], status: 'ready', failures: [] }
+    let finish!: (value: FederatedModelsResult) => void
+    const waiting = new Promise<FederatedModelsResult>(resolve => { finish = resolve })
+    const ready = { ok: true, models: [{ id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna' }] }
+    const loader = vi.fn(async (_harness: string, mode: ModelCatalogRefresh): Promise<FederatedModelsResult> =>
+      mode === true ? waiting : ready)
+    const props = {
+      locked: false, sessionId: 'refresh-picker',
+      useProjection: () => ({ selected: { harness: 'codex', mode: 'default' }, providers: [
+        { id: 'codex', name: 'Codex', transport: 'managed-cli', models: [] },
+      ] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState },
+      command: vi.fn(async () => true), loadModels: loader, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const button = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${zh['menu.refresh']}"]`)!
+    expect(button.getAttribute('aria-busy')).toBe('false')
+    await click(button)
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    await click(button)
+    expect(loader.mock.calls).toEqual([['codex', false], ['codex', true]])
+    await act(async () => finish(success ? ready : { ok: false, error: 'refresh failed' }))
+    expect(button.getAttribute('aria-busy')).toBe('false')
+    expect(button.disabled).toBe(false)
+    expect(document.body.textContent?.includes('refresh failed')).toBe(!success)
   })
 
   it.each([true, false])('keeps the restored picker usable while background refresh is pending (success: %s)', async success => {
@@ -928,6 +1032,7 @@ describe('Harness settings interactions', () => {
     expect(loader.mock.calls).toEqual([['codex', false], ['codex', 'if-stale']])
     expect(row('saved-model')?.disabled).toBe(false)
     expect(refreshButton?.disabled).toBe(false)
+    expect(refreshButton?.getAttribute('aria-busy')).toBe('false')
     expect(document.body.textContent).not.toContain(zh['catalog.loading'])
     await act(async () => finish(success ? { ok: true, models: fresh } : { ok: false, error: 'background failure' }))
     expect(row('fresh-model') !== null).toBe(success)

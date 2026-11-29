@@ -49,11 +49,13 @@ it('reads Grok prepaid money separately and does not infer use from a billing pe
 it('preserves Antigravity model pools and ignores the epoch-zero reset and non-allowance rows', () => {
   expect(antigravityQuota([
     'Gemini Models\tWeekly Limit Remaining\t90%\t2026-12-05T04:56:18Z',
-    'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z',
     'Claude and GPT models\tWeekly Limit Remaining\t0%\t1970-01-01T00:00:00Z',
+    'Gemini Models\tFive Hour Limit Remaining\t95%\t2026-12-05T04:56:18Z',
+    'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z',
     'Unrelated model\tWeekly Limit Remaining\t120%\t2026-12-05T04:56:18Z',
     'Token usage\t42%',
   ].join('\n'))).toEqual({ windows: [
+    { label: 'Gemini Models', minutes: 300, usedPercent: 5, resetsAt: Date.parse('2026-12-05T04:56:18Z') },
     { label: 'Gemini Models', minutes: 10_080, usedPercent: 10, resetsAt: Date.parse('2026-12-05T04:56:18Z') },
     { label: 'Claude and GPT models', minutes: 300, usedPercent: 0 },
     { label: 'Claude and GPT models', minutes: 10_080, usedPercent: 100 },

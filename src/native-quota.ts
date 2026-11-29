@@ -191,17 +191,22 @@ const antigravityPeriods: Readonly<Record<string, number>> = { 'Five Hour': 300,
 /** @param text Tab-delimited report from the official `agy --print /usage` command.
  * @returns Only recognized allowance rows. Epoch-zero reset timestamps are omitted. */
 export function antigravityQuota(text: string): QuotaValues {
-  const windows: NativeQuotaWindow[] = []
+  const pools = new Map<string, (NativeQuotaWindow & { readonly minutes: number })[]>()
   for (const line of text.split(/\r?\n/u)) {
     const match = /^([^\t]+)\t(Five Hour|Weekly) Limit Remaining\t(\d+(?:\.\d+)?)%\t([^\t]*)$/u.exec(line)
     if (match === null) continue
     const name = label(match[1])
     const remaining = Number(match[3])
     if (name === undefined || remaining > 100) continue
-    const window = windowOf(100 - remaining, isoInstant(match[4]), antigravityPeriods[match[2]!])
-    if (window !== undefined) windows.push({ ...window, label: name })
+    const minutes = antigravityPeriods[match[2]!]
+    if (minutes === undefined) continue
+    const window = windowOf(100 - remaining, isoInstant(match[4]), minutes)
+    if (window === undefined) continue
+    const pool = pools.get(name) ?? []
+    pool.push({ ...window, label: name, minutes })
+    pools.set(name, pool)
   }
-  return { windows }
+  return { windows: [...pools.values()].flatMap(pool => pool.sort((a, b) => a.minutes - b.minutes)) }
 }
 
 /** @param value Result of the Copilot CLI SDK's `account.getQuota` RPC.

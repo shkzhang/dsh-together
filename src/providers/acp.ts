@@ -179,25 +179,27 @@ const effortOrder: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhi
 
 function catalogFromSession(product: AcpHarnessId, opened: Record<string, unknown> | undefined): readonly HarnessModelInfo[] {
   const models = new Map<string, HarnessModelInfo>()
-  const add = (values: unknown) => {
+  const add = (values: unknown, to: Map<string, HarnessModelInfo>) => {
     if (!Array.isArray(values)) return
     for (const value of values) {
       const entry = acpObject(value)
       if (entry === undefined) continue
       const id = typeof entry.value === 'string' ? entry.value : entry.modelId
       if (typeof id !== 'string' || id.trim() === '') continue
-      models.set(id, { id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : id,
+      to.set(id, { id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : id,
         ...(typeof entry.description === 'string' ? { description: entry.description } : {}) })
     }
   }
   const legacy = acpObject(opened?.models)
-  add(legacy?.availableModels)
-  const legacyIds = new Set(models.keys())
-  // Read both fields; older ACP agents expose only availableModels.
+  const legacyRows = new Map<string, HarnessModelInfo>()
+  add(legacy?.availableModels, legacyRows)
+  // The model picker options carry native display order. Legacy rows supplement
+  // them without shifting modern rows that also have a legacy ID.
   if (Array.isArray(opened?.configOptions)) for (const value of opened.configOptions) {
     const option = acpObject(value)
-    if (option?.category === 'model') add(optionValues(option.options))
+    if (option?.category === 'model') add(optionValues(option.options), models)
   }
+  for (const [id, row] of legacyRows) if (!models.has(id)) models.set(id, row)
   const modelOption = configOption(opened, 'model')
   const modernIds = new Set(optionValues(modelOption?.options).map(value => acpObject(value)?.value))
   const redundant = new Set<string>()
@@ -206,7 +208,7 @@ function catalogFromSession(product: AcpHarnessId, opened: Record<string, unknow
   const levels = thoughtLevels(thought)
   for (const [id, model] of models) {
     const variants = product === 'antigravity' && modernIds.has(id)
-      ? effortOrder.filter(level => legacyIds.has(`${id}-${level}`) && !modernIds.has(`${id}-${level}`)) : []
+      ? effortOrder.filter(level => legacyRows.has(`${id}-${level}`) && !modernIds.has(`${id}-${level}`)) : []
     const modelLevels = id === current && levels.length > 0 ? levels
       : variants.length > 1 ? variants.map(level => ({ id: level, name: level })) : []
     if (modelLevels.length > 0) {

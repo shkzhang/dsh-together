@@ -1,12 +1,15 @@
 /** Compact plan windows and read-only details for the active Harness. */
 import type { CSSProperties } from 'react'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { HoverCard } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ExternalHarnessId } from '../contracts.ts'
 import type { NativeQuota, NativeQuotaWindow } from '../native-quota.ts'
 import type { AppearanceSettings } from '../appearance.ts'
 import type { FederatedHarnessKey } from './locales.ts'
 import css from './HarnessQuota.module.css'
 
 type Translate = (key: FederatedHarnessKey) => string
+/** Read the latest quota from an external adapter. */
+export type HarnessQuotaLoader = (harness: ExternalHarnessId) => Promise<NativeQuota>
 export type QuotaStyle = NonNullable<AppearanceSettings['quotaStyle']>
 
 function duration(minutes: number, t: Translate): string {
@@ -33,6 +36,7 @@ function compactPool(window: NativeQuotaWindow, t: Translate): string | undefine
   if (window.label !== undefined) {
     if (window.label === 'OpenCode Go') return undefined
     if (/^Gemini(?: models?| pool)?$/iu.test(window.label)) return 'Gemini'
+    if (claudeGptPool.test(window.label)) return 'Claude'
     if (window.label === 'premium interactions') return t('quota.shortPremium')
     if (window.label === 'completions') return t('quota.shortCompletions')
     if (window.label === 'chat') return t('quota.shortChat')
@@ -42,7 +46,10 @@ function compactPool(window: NativeQuotaWindow, t: Translate): string | undefine
   return window.pool === undefined || window.pool === 'all' ? undefined : t(`quota.${window.pool}`)
 }
 
+const claudeGptPool = /^Claude\s+(?:and|&)\s+GPT(?:\s+models?)?$/iu
 const resetFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const resetTimeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const localDayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const resetDayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const usdFormat = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', currencyDisplay: 'code' })
@@ -66,32 +73,57 @@ export function QuotaGraphic({ style, percent }: { readonly style: QuotaStyle; r
 export function HarnessQuota({ quota, style, t }: { readonly quota: NativeQuota; readonly style: QuotaStyle; readonly t: Translate }) {
   if (quota.status !== 'ready') return null
   const pools = quota.windows.map(window => compactPool(window, t))
+  const hasClaudeGptPool = quota.windows.some(window => window.label !== undefined && claudeGptPool.test(window.label))
+  const today = new Date().toDateString()
   const windows = quota.windows.map((window, index) => {
     const title = rowTitle(window, t)
     const percent = window.unlimited || window.usedPercent === undefined ? undefined : Math.min(100, Math.max(0, 100 - window.usedPercent))
     const value = window.unlimited ? t('quota.unlimitedWindow') : percent === undefined ? undefined : `${numberFormat.format(percent)}%`
     const reset = window.resetsAt !== undefined ? resetFormat.format(window.resetsAt)
       : window.resetsOn === undefined ? undefined : resetDayFormat.format(Date.UTC(2000, window.resetsOn.month - 1, window.resetsOn.day))
+    const shortReset = window.resetsAt === undefined ? reset
+      : new Date(window.resetsAt).toDateString() === today ? resetTimeFormat.format(window.resetsAt) : localDayFormat.format(window.resetsAt)
     const remaining = percent === undefined ? value : t('quota.remaining').replace('{percent}', numberFormat.format(percent))
     const detail = [title, remaining, reset === undefined ? undefined : t('quota.resets').replace('{time}', reset)].filter(Boolean).join(' · ')
     const pool = pools[index]
     const period = compactPeriod(window, t)
-    const label = pool === undefined ? (period ?? title)
-      : period !== undefined && pools.indexOf(pool) !== pools.lastIndexOf(pool) ? `${pool} ${period}` : pool
-    return { label, percent, detail, unlimited: window.unlimited }
+    const shortTitle = [pool, period].filter(Boolean).join(' ') || title
+    const label = pool === undefined || (hasClaudeGptPool && pool === 'Gemini') ? (period ?? shortTitle)
+      : period !== undefined && (hasClaudeGptPool || pools.indexOf(pool) !== pools.lastIndexOf(pool)) ? shortTitle : pool
+    return { label, shortTitle, percent, value, reset, shortReset, detail, unlimited: window.unlimited }
   })
   const credits = quota.credits?.unlimited ? t('quota.unlimited') : quota.credits?.balance === undefined ? undefined
     : t('quota.credits').replace('{balance}', numberFormat.format(quota.credits.balance))
   const prepaid = quota.prepaidUsd === undefined ? undefined : t('quota.prepaid').replace('{balance}', usdFormat.format(quota.prepaidUsd))
   const details = [t('quota.title'), ...windows.map(window => window.detail), credits, prepaid,
     t('quota.observed').replace('{time}', resetFormat.format(quota.observedAt))].filter(Boolean).join('\n')
-  return <Tooltip label={details} side="top" portal maxWidth={360}>
-    <div className={css.quota} data-quota-style={style} tabIndex={0} aria-label={details}>
-      {windows.map(({ label, percent, unlimited }, index) => <span className={css.window} key={index}>
-        <span className={css.title}>{label}</span>
-        {percent !== undefined ? <QuotaGraphic style={style} percent={percent} /> : unlimited ? <span aria-hidden="true">∞</span> : null}
-      </span>)}
-      {windows.length === 0 ? <span className={css.title}>{t('quota.shortBalance')}</span> : null}
-    </div>
-  </Tooltip>
+  return <div className={css.host}>
+    <HoverCard inline openDelayMs={150} anchor={
+      <span className={css.quota} data-quota-style={style} tabIndex={0} role="group" aria-label={details}>
+        {windows.map(({ label, percent, unlimited }, index) => <span className={css.window} key={index}>
+          <span className={css.title}>{label}</span>
+          {percent !== undefined ? <QuotaGraphic style={style} percent={percent} /> : unlimited ? <span aria-hidden="true">∞</span> : null}
+        </span>)}
+        {windows.length === 0 ? <span>{prepaid ?? credits ?? t('quota.shortBalance')}</span> : null}
+      </span>
+    } content={
+      <div className={css.details} data-together-quota-details role="group" aria-label={t('quota.title')}>
+        {windows.map(({ shortTitle, percent, value, reset, shortReset, detail }, index) => (
+          <div className={css.detailItem} key={index} role="group" aria-label={detail}>
+            <div className={css.detailTitle}>{shortTitle}</div>
+            {value === undefined && shortReset === undefined ? null : <div className={css.detailValue}>
+              {value}
+              {shortReset === undefined ? null : <span className={css.reset}
+                title={t('quota.resets').replace('{time}', reset ?? shortReset)}>
+                {value === undefined ? shortReset : ` · ${shortReset}`}
+              </span>}
+            </div>}
+            {percent === undefined ? null : <QuotaGraphic style="bar" percent={percent} />}
+          </div>
+        ))}
+        {credits === undefined ? null : <span className={css.balance}>{credits}</span>}
+        {prepaid === undefined ? null : <span className={css.balance}>{prepaid}</span>}
+      </div>
+    } />
+  </div>
 }

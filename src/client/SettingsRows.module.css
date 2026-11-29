@@ -779,6 +779,7 @@
 }
 
 .manageList {
+  container-type: inline-size;
   gap: 8px;
   text-shadow: none;
 }
@@ -797,6 +798,31 @@
   gap: 12px;
   padding: 5px 12px;
   min-width: 0;
+}
+
+.manageHeader:has(> .manageQuota) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, min(42%, 230px)) auto;
+}
+.manageQuota {
+  display: flex;
+  min-width: 0;
+}
+.manageQuota [data-quota-style] {
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+
+@container (max-width: 420px) {
+  .manageHeader:has(> .manageQuota) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+    row-gap: 0;
+  }
+  .manageQuota {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
 }
 
 .manageHarness[data-reorder-drop]::after,

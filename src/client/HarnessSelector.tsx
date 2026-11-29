@@ -29,7 +29,7 @@ import { Mark } from './Mark.tsx'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import type { NativeQuota } from '../native-quota.ts'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
-import { HarnessQuota } from './HarnessQuota.tsx'
+import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -46,7 +46,7 @@ export interface HarnessSelectorInjected {
     load(): Promise<ModelDirectoryState>
     select(selection: ModelSelection): Promise<RemoteResult<void>>
   }
-  readonly loadQuota?: (harness: string) => Promise<NativeQuota>
+  readonly loadQuota?: HarnessQuotaLoader
   readonly peekModels?: (harness: string) => FederatedModelsResult | undefined
   readonly refreshDshModels?: () => Promise<ModelDirectoryState['groups']>
   readonly command: (line: string) => Promise<boolean>
@@ -65,6 +65,14 @@ type PickerPreferences = SelectionAvailability & Pick<RemoteBridgeSettings, 'def
 
 type ExternalHarness = Exclude<HarnessId, 'dsh'>
 
+interface PickerModel extends HarnessModelInfo {
+  readonly provider?: { readonly id: string; readonly name: string }
+}
+
+function matchesPickerModel(model: PickerModel, id: string | undefined, provider: string | undefined): boolean {
+  return matchesModel(model, id) && model.provider?.id === provider
+}
+
 interface CatalogState {
   readonly status: 'loading' | 'ready' | 'error'
   readonly models: readonly HarnessModelInfo[]
@@ -72,7 +80,6 @@ interface CatalogState {
 }
 
 const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
-const SCROLLBAR_IDLE_MS = 700
 const EFFORT_THUMB_SIZE = 13
 const EFFORT_TRACK_STYLE = { '--effort-thumb-size': `${EFFORT_THUMB_SIZE}px` } as CSSProperties
 
@@ -229,8 +236,6 @@ export function HarnessSelector(
   const [error, setError] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
-  const harnessPaneRef = useRef<HTMLDivElement | null>(null)
-  const modelListRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => directory.store.subscribe(() => setDirectoryState(directory.store.getSnapshot())), [directory])
 
@@ -251,13 +256,11 @@ export function HarnessSelector(
     : providers.find(provider => provider.id === activeHarness)
   const catalog = activeHarness === 'dsh' ? undefined : catalogs[activeHarness]
   const dshGroups = dshRefresh !== undefined && dshRefresh.base === directoryState.groups ? dshRefresh.groups : directoryState.groups
-  const dshModels = useMemo<readonly HarnessModelInfo[]>(
+  const dshModels = useMemo<readonly PickerModel[]>(
     () => dshGroups.flatMap(group => group.models.map(model => ({
       id: model.id,
       name: model.name,
-      // The provider name only tells the rows apart while several providers
-      // contribute models; alone it would repeat on every row.
-      ...(dshGroups.length > 1 ? { description: group.name } : {}),
+      provider: { id: group.id, name: group.name || group.id },
       ...(model.reasoning === undefined ? {} : {
         reasoningEfforts: model.reasoning.efforts.map(effort => ({ id: effort.id, name: effort.name })),
         ...(model.reasoning.defaultEffort === undefined
@@ -271,17 +274,18 @@ export function HarnessSelector(
     ? undefined
     : providers.find(provider => provider.id === selected.harness)
   const committedCatalog = selected.harness === 'dsh' ? undefined : catalogs[selected.harness]
-  const committedModels = selected.harness === 'dsh'
+  const committedModels: readonly PickerModel[] = selected.harness === 'dsh'
     ? dshModels
     : committedCatalog?.models ?? committedExternal?.models ?? []
   const committedModel = selected.harness === 'dsh'
     ? directoryState.current?.model
     : selected.model ?? committedExternal?.defaultModel ?? committedModels[0]?.id
-  const committedModelInfo = committedModels.find(model => matchesModel(model, committedModel))
+  const committedProvider = selected.harness === 'dsh' ? directoryState.current?.provider : undefined
+  const committedModelInfo = committedModels.find(model => matchesPickerModel(model, committedModel, committedProvider))
   const committedEffort = (selected.harness === 'dsh'
     ? directoryState.current?.reasoningEffort
     : selected.effort) ?? aliasEffort(committedModelInfo, committedModel) ?? committedModelInfo?.defaultReasoningEffort
-  const catalogModels = activeHarness === 'dsh' ? dshModels : catalog?.models ?? external?.models ?? []
+  const catalogModels: readonly PickerModel[] = activeHarness === 'dsh' ? dshModels : catalog?.models ?? external?.models ?? []
   const configuredModel = activeHarness === 'dsh' ? undefined : availability.defaults?.[activeHarness]?.model ?? external?.defaultModel
   const offered = configuredModel !== undefined && !catalogModels.some(item => matchesModel(item, configuredModel))
     ? [...catalogModels, { id: configuredModel, name: configuredModel }] : catalogModels
@@ -300,7 +304,8 @@ export function HarnessSelector(
     : selected.harness === activeHarness
       ? selected.model ?? external?.defaultModel ?? visibleModels[0]?.id
       : visibleModels.some(item => matchesModel(item, configuredModel)) ? configuredModel : visibleModels[0]?.id
-  const previewModelInfo = models.find(model => matchesModel(model, previewModel))
+  const previewProvider = activeHarness === 'dsh' ? directoryState.current?.provider : undefined
+  const previewModelInfo = models.find(model => matchesPickerModel(model, previewModel, previewProvider))
   // A selection omits the effort when the user never chose one; the knob then
   // shows the level the model itself would default to, which is what the Host
   // applies on the next request.
@@ -409,26 +414,6 @@ export function HarnessSelector(
     }
   }, [open])
 
-  useEffect(() => {
-    if (!open) return
-    const detach = [harnessPaneRef.current, modelListRef.current].map(scroller => {
-      if (scroller === null) return undefined
-      let idle: number | undefined
-      const onScroll = () => {
-        scroller.setAttribute('data-scrolling', '')
-        window.clearTimeout(idle)
-        idle = window.setTimeout(() => scroller.removeAttribute('data-scrolling'), SCROLLBAR_IDLE_MS)
-      }
-      scroller.addEventListener('scroll', onScroll, { passive: true })
-      return () => {
-        scroller.removeEventListener('scroll', onScroll)
-        window.clearTimeout(idle)
-        scroller.removeAttribute('data-scrolling')
-      }
-    })
-    return () => { for (const dispose of detach) dispose?.() }
-  }, [open])
-
   useLayoutEffect(() => {
     if (!open) return
     const trigger = triggerRef.current
@@ -469,7 +454,8 @@ export function HarnessSelector(
     if (!open) return
     const onMouseDown = (event: MouseEvent): void => {
       const target = event.target as Node
-      if (triggerRef.current?.contains(target) === true || menuRef.current?.contains(target) === true) return
+      if (triggerRef.current?.contains(target) === true || menuRef.current?.contains(target) === true
+        || (target instanceof Element && target.closest('[data-together-quota-details]') !== null)) return
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -505,14 +491,14 @@ export function HarnessSelector(
     setPreviewHarness(harness)
   }
 
-  const chooseModel = (model: HarnessModelInfo): void => {
+  const chooseModel = (model: PickerModel): void => {
     // The row the user clicks is the row they see: the active row's displayed
     // level is the level to commit, not the model's default — otherwise
     // re-selecting a highlighted low row would silently become medium. For a
     // non-active row the last-used effort for this model wins over the
     // model's own default, so a remembered "max" follows the user back.
     const remembered = modelEfforts[`${activeHarness}/${model.id}`]
-    const preferred = (matchesModel(model, previewModel) ? previewEffort : undefined)
+    const preferred = (matchesPickerModel(model, previewModel, previewProvider) ? previewEffort : undefined)
       ?? remembered
       ?? model.defaultReasoningEffort
       ?? (isAcpHarness(activeHarness) ? undefined : model.reasoningEfforts?.[0]?.id)
@@ -522,15 +508,14 @@ export function HarnessSelector(
       ? hasHiddenLevel ? allowed?.[0]?.id : undefined
       : levelAvailable(availability, activeHarness, model, preferred) ? preferred : allowed?.[0]?.id
     if (activeHarness === 'dsh') {
-      const group = dshGroups.find(candidate =>
-        candidate.models.some(item => item.id === model.id))
+      const provider = model.provider?.id
       void (async () => {
         setBusy(true)
         setError(null)
         try {
-          if (group !== undefined) {
+          if (provider !== undefined) {
             assertSelectionOk(await directory.select({
-              provider: group.id,
+              provider,
               model: model.id,
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
             }))
@@ -553,16 +538,15 @@ export function HarnessSelector(
     })()
   }
 
-  const chooseEffort = (model: HarnessModelInfo, effort: string): void => {
+  const chooseEffort = (model: PickerModel, effort: string): void => {
     if (activeHarness === 'dsh') {
-      const group = dshGroups.find(candidate =>
-        candidate.models.some(item => item.id === model.id))
+      const provider = model.provider?.id
       void (async () => {
         setBusy(true)
         setError(null)
         try {
-          if (group !== undefined) {
-            assertSelectionOk(await directory.select({ provider: group.id, model: model.id, reasoningEffort: effort }))
+          if (provider !== undefined) {
+            assertSelectionOk(await directory.select({ provider, model: model.id, reasoningEffort: effort }))
           }
           await command('/harness dsh')
         } catch (reason: unknown) {
@@ -582,6 +566,7 @@ export function HarnessSelector(
   const quotaHint = activeQuota?.status === 'unavailable' && activeQuota.reason !== undefined
     ? t(`quota.${activeQuota.reason}`)
     : activeQuota === undefined || activeQuota.status === 'ready' ? undefined : t(`quota.${activeQuota.status}`)
+  const refreshing = status === 'loading'
   const refreshLabel = t('menu.refresh')
 
   return (
@@ -627,7 +612,7 @@ export function HarnessSelector(
           aria-label={t('menu.title')}
         >
           <div className={css.pickerBody}>
-            <div ref={harnessPaneRef} className={css.harnessPane}>
+            <div className={css.harnessPane}>
               <div className={css.harnessRow} role="tablist" aria-label={t('menu.harness')} aria-orientation={pickerLayout === 'sidebar' ? 'vertical' : 'horizontal'}>
                 {(preferencesReady ? harnesses : []).map(id => (
                   <button
@@ -653,7 +638,7 @@ export function HarnessSelector(
               {catalog?.status !== 'error' ? null : (
                 <div className={css.error} role="status">{catalog.error ?? t('catalog.error')}</div>
               )}
-              <div ref={modelListRef} className={css.list}>
+              <div className={css.list}>
                 {!preferencesReady || (models.length === 0 && status === 'loading')
                   ? <div className={css.status} role="status">{t('catalog.loading')}</div>
                   : models.length === 0 && status !== 'error'
@@ -663,16 +648,17 @@ export function HarnessSelector(
                     : <div className={css.status}>{t('catalog.empty')}</div>
                   : models.map(model => {
                     const levels = (model.reasoningEfforts ?? []).filter(level => levelAvailable(availability, activeHarness, model, level.id))
-                    const active = matchesModel(model, previewModel)
-                    const candidate = repeatedNames.has(model.name)
+                    const active = matchesPickerModel(model, previewModel, previewProvider)
+                    const providerLabel = dshGroups.length > 1 ? model.provider?.name : undefined
+                    const candidate = providerLabel ?? (repeatedNames.has(model.name)
                       ? model.id
-                      : model.description ?? model.resolvedModel
+                      : model.description ?? model.resolvedModel)
                     // A meta line repeating the display name tells the user nothing.
-                    const meta = candidate !== undefined && !sameLabel(candidate, model.name)
+                    const meta = candidate !== undefined && (providerLabel !== undefined || !sameLabel(candidate, model.name))
                       ? candidate
                       : undefined
                     return (
-                      <div key={model.id} className={css.modelRow} data-active={active}>
+                      <div key={model.provider === undefined ? model.id : JSON.stringify([model.provider.id, model.id])} className={css.modelRow} data-active={active}>
                         <button
                           type="button"
                           className={css.modelButton}
@@ -714,7 +700,8 @@ export function HarnessSelector(
                   className={css.refresh}
                   aria-label={refreshLabel}
                   aria-description={quotaHint}
-                  disabled={busy || status === 'loading'}
+                  aria-busy={refreshing}
+                  disabled={busy || refreshing}
                   onClick={() => { void loadCatalog(activeHarness, true) }}
                 >
                   <IconRefreshOutlineRegular size={15} />

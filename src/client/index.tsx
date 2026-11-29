@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // catalog-changed event key.
 import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
+import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
 import { registeredToolIds } from './toolDisplay.ts'
@@ -126,6 +127,11 @@ export function apply(ctx: ClientContext): void {
       if (modelRequests.get(requestKey) === pending) modelRequests.delete(requestKey)
     }
   }
+  const loadQuota: HarnessQuotaLoader = async harness => {
+    const result = await (await mountModels()).nativeQuota(harness)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
   const loadRuntime = async (harness: string, probe: boolean): Promise<FederatedRuntimeStatus> => {
     const result = await (await mountModels()).runtimeStatus(harness, probe)
     if (!result.ok) throw new Error(result.error.message)
@@ -155,11 +161,7 @@ export function apply(ctx: ClientContext): void {
             return true
           },
           loadModels,
-          loadQuota: async (harness: string): Promise<NativeQuota> => {
-            const result = await (await mountModels()).nativeQuota(harness)
-            if (!result.ok) throw new Error(result.error.message)
-            return result.value
-          },
+          loadQuota,
           peekModels: (harness: string) => modelCache.get(harness),
           refreshDshModels: async () => {
             const result = await scope.remote.session.modelCatalog()
@@ -308,7 +310,7 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-      inject: () => ({ loadModels, loadRuntime, loadDshModels: async () => {
+      inject: () => ({ loadModels, loadQuota, loadRuntime, loadDshModels: async () => {
         const result = await scope.remote.session.modelCatalog()
         if (!result.ok) throw new Error(result.error.message)
         return result.value

@@ -91,8 +91,9 @@ describe('managed ACP provider', () => {
     const [models, repeated] = await Promise.all([f.provider.listModels(), f.provider.listModels()])
     expect(repeated).toBe(models)
     expect(models).toEqual([
-      { id: 'legacy', name: 'Legacy' }, { id: 'shared', name: 'Shared' },
+      { id: 'shared', name: 'Shared' },
       { id: 'grouped', name: 'grouped', description: 'Grouped choice' },
+      { id: 'legacy', name: 'Legacy' },
     ])
     expect(f.spawn).toHaveBeenCalledTimes(1)
     const cwd = f.spawn.mock.calls[0]?.[0]?.cwd
@@ -170,15 +171,19 @@ describe('managed ACP provider', () => {
     expect(quotaChild.waitForExit).toHaveBeenCalledOnce()
   })
 
-  it('collapses Antigravity legacy IDs that match slider levels and keeps unrelated model rows', async () => {
+  it('uses native Antigravity picker order, with Orchestrator variants and legacy slider aliases', async () => {
     const f = fixture((frame, send) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
       if (frame.method === 'session/new') send({ id: frame.id!, result: {
         sessionId: 'catalog-1', models: { currentModelId: 'fixture-a-high', availableModels: [
-          { modelId: 'fixture-a-high' }, { modelId: 'fixture-b-high' }, { modelId: 'fixture-b-low' }, { modelId: 'other-high' },
+          { modelId: 'fixture-a-high' }, { modelId: 'orchestrator-carbon' }, { modelId: 'orchestrator-neon' },
+          { modelId: 'orchestrator-argon' }, { modelId: 'fixture-b-high' }, { modelId: 'fixture-b-low' }, { modelId: 'other-high' },
         ] }, configOptions: [
           { id: 'model', category: 'model', type: 'select', currentValue: 'fixture-a', options: [
             { value: 'fixture-a' }, { value: 'fixture-b' },
+            { value: 'orchestrator-neon', name: 'Orchestrator (Neon)' },
+            { value: 'orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+            { value: 'orchestrator-argon', name: 'Orchestrator (Argon)' },
           ] },
           { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [
             { value: 'high' }, { value: 'xhigh' },
@@ -187,9 +192,12 @@ describe('managed ACP provider', () => {
       } })
     }, ANTIGRAVITY_ACP)
     expect(await f.provider.listModels()).toEqual([
-      { id: 'other-high', name: 'other-high' },
       { id: 'fixture-a', name: 'fixture-a', reasoningModelAliases: [{ id: 'fixture-a-high', effort: 'high' }], defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'high', name: 'high' }, { id: 'xhigh', name: 'xhigh' }] },
       { id: 'fixture-b', name: 'fixture-b', reasoningModelAliases: [{ id: 'fixture-b-low', effort: 'low' }, { id: 'fixture-b-high', effort: 'high' }], reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }] },
+      { id: 'orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { id: 'orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+      { id: 'orchestrator-argon', name: 'Orchestrator (Argon)' },
+      { id: 'other-high', name: 'other-high' },
     ])
     expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
   })

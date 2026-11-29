@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
@@ -18,6 +19,7 @@ import rows from './SettingsRows.module.css'
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadModels: HarnessModelLoader
+  readonly loadQuota: HarnessQuotaLoader
   readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
 }
@@ -60,10 +62,10 @@ function useStableScroller(active: Tab) {
 
 /**
  * Render persistent settings panels; changing tabs never discards prompt drafts.
- * @param props Locale and the same model loader used by the conversation selector.
+ * @param props Locale and the same catalog and quota loaders used by the conversation selector.
  * @returns The tab strip and the open tab's settings panel.
  */
-export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels }: Props) {
+export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loadDshModels }: Props) {
   const id = useId()
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
@@ -102,7 +104,8 @@ export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels 
         <div className={css.pages}>
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
             id={`${id}-general-panel`} aria-labelledby={`${id}-general-tab`}>
-            <HarnessManagePanel t={t} model={model} loadModels={loadModels} loadRuntime={loadRuntime} loadDshModels={loadDshModels} />
+            <HarnessManagePanel t={t} model={model} active={active === 'general'} loadModels={loadModels}
+              loadQuota={loadQuota} loadRuntime={loadRuntime} loadDshModels={loadDshModels} />
             <HarnessAppearancePanel t={t} model={model} />
             <div className={rows.row}>
               <div className={rows.rowText}>

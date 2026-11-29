@@ -3,10 +3,12 @@ import { EXTERNAL_HARNESS_IDS, isAcpHarness, isRuntimePathHarness } from '../har
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
+import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import type { ExternalHarnessId, HarnessId, HarnessModelInfo } from '../contracts.ts'
-import { isLocalRuntimeEditorHost, type FederatedModelsResult, type FederatedRuntimeStatus } from '../invocations.ts'
+import { isLocalRuntimeEditorHost, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh } from '../invocations.ts'
 import { harnessAvailable, modelAvailable } from '../selection-availability.ts'
+import type { NativeQuota } from '../native-quota.ts'
+import { HarnessQuota, type HarnessQuotaLoader, type QuotaStyle } from './HarnessQuota.tsx'
 import { GLYPH_CHEVRON } from './glyphs.ts'
 import type { DshModelCatalogLoader } from './TeamMembersPanel.tsx'
 import { harnessIcon, modelIconFor } from './icons.ts'
@@ -15,14 +17,16 @@ import type { HarnessSettingsModel } from './settingsState.ts'
 import css from './SettingsRows.module.css'
 
 /** The same native model loader used by the conversation selector. */
-export type HarnessModelLoader = (harness: string, refresh: boolean) => Promise<FederatedModelsResult>
+export type HarnessModelLoader = (harness: string, refresh: ModelCatalogRefresh) => Promise<FederatedModelsResult>
 
 /** Read loaded status or request a local version probe. */
 export type HarnessRuntimeLoader = (harness: ExternalHarnessId, probe: boolean) => Promise<FederatedRuntimeStatus>
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly model: HarnessSettingsModel
+  readonly active: boolean
   readonly loadModels: HarnessModelLoader
+  readonly loadQuota: HarnessQuotaLoader
   readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
 }
@@ -179,11 +183,43 @@ function RuntimePathEditor({ t, label, saved, applied, kind, disabled, failed, s
   </div>
 }
 
+function ManageQuota({ id, active, catalog, loadModels, loadQuota, style, t }: {
+  readonly id: ExternalHarnessId
+  readonly active: boolean
+  readonly catalog: ModelState | undefined
+  readonly loadModels: HarnessModelLoader
+  readonly loadQuota: HarnessQuotaLoader
+  readonly style: QuotaStyle
+  readonly t: Props['t']
+}) {
+  const [quota, setQuota] = useState<NativeQuota>()
+  useEffect(() => {
+    if (!active || catalog?.loading) return
+    let current = true
+    void (async () => {
+      try {
+        let next = await loadQuota(id)
+        if (current && next.status === 'not-loaded') {
+          await loadModels(id, 'if-stale')
+          if (current) next = await loadQuota(id)
+        }
+        if (current) setQuota(next)
+      } catch (error) {
+        // A transport failure does not invalidate the last reported quota.
+        void error
+      }
+    })()
+    return () => { current = false }
+  }, [id, active, catalog, loadModels, loadQuota])
+  if (quota?.status !== 'ready') return null
+  return <div className={css.manageQuota}><HarnessQuota quota={quota} style={style} t={t} /></div>
+}
+
 /**
- * @param props Locale, confirmed settings, and the host catalog and runtime services.
+ * @param props Locale, tab visibility, confirmed settings, and the host catalog, quota, and runtime services.
  * @returns The Harness management controls.
  */
-export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshModels }: Props) {
+export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, loadRuntime, loadDshModels }: Props) {
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarnessId, ModelState>>>({})
   const [runtimes, setRuntimes] = useState<Partial<Record<ExternalHarnessId, RuntimeState>>>({})
   const [lifetime, setLifetime] = useState<AbortSignal>()
@@ -192,6 +228,7 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
   const headingId = `${detailsId}-heading`
   const [dshCatalog, setDshCatalog] = useState<ModelState>()
   const { settings } = model
+  const { showQuota, quotaStyle } = resolveAppearance(settings.appearance)
   const disabled = model.loading || model.saving || model.error === 'load'
   const order = resolveHarnessOrder(settings.appearance)
   const { rowProps: cardDrag, dragHandle } = useReorder(order, disabled, t,
@@ -313,6 +350,10 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
                     : current === undefined ? t('manage.runtime') : t(`manage.current.${current}`)}</span>
                 </span>
               </button>
+              {showQuota && model.error !== 'load' && applied?.registered === true && facts?.status !== 'unavailable' ? (
+                <ManageQuota id={id} active={active} catalog={catalog}
+                  loadModels={loadModels} loadQuota={loadQuota} style={quotaStyle} t={t} />
+              ) : null}
               <Switch checked={enabled} disabled={disabled || applied?.profileEnabled !== true} label={t(`harness.${id}`)}
                 onChange={value => { void model.save({ disabled: { [id]: !value } }) }} />
             </div>

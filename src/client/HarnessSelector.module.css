@@ -248,30 +248,13 @@
 
 .menu[data-picker-layout='stacked'] .list { max-height: 264px; }
 
-.harnessPane,
-.list {
-  --dsh-scrollbar-thumb: transparent;
-  --dsh-scrollbar-thumb-hover: transparent;
-}
-
-.harnessPane[data-scrolling],
-.list[data-scrolling] {
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-}
-
-/* The Claude theme sets scrollbar-color directly on all descendants. */
 .menu[data-picker-layout] :is(.harnessPane, .list) {
-  scrollbar-width: thin;
-  scrollbar-color: var(--dsh-scrollbar-thumb) transparent;
+  scrollbar-width: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .menu[data-picker-layout] :is(.harnessPane, .list) { transition: scrollbar-color 240ms ease; }
-  .harnessPane::-webkit-scrollbar-thumb,
-  .list::-webkit-scrollbar-thumb { transition: background-color 240ms ease; }
+.menu[data-picker-layout] :is(.harnessPane, .list)::-webkit-scrollbar {
+  display: none;
 }
-
 
 .status {
   padding: 10px;
@@ -576,7 +559,14 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.refresh:disabled {
-  color: var(--dsw-alias-label-dimmed);
-  cursor: default;
+.refresh:disabled { cursor: default; }
+.refresh:disabled:not([aria-busy='true']) { color: var(--dsw-alias-label-dimmed); }
+.refresh[aria-busy='true'] { color: var(--dsw-alias-state-business-primary); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .refresh[aria-busy='true'] > svg { animation: togetherPickerRefresh 800ms linear infinite; }
+}
+
+@keyframes togetherPickerRefresh {
+  to { transform: rotate(360deg); }
 }
