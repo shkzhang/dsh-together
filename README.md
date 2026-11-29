@@ -152,8 +152,8 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
 
 ### 第二步：准备你想用的引擎（二选一）
 
-- **✅ 如果你已经在用 Codex、Claude Code、Cursor、OpenCode、Copilot、ZCode、Antigravity 或 Grok：**
-  只需要确保对应的 CLI（或桌面端）已安装并完成登录即可，DSH Together 会自动发现并直接沿用你现有的登录与配置。
+- **✅ 如果你已经在用 Codex、Claude Code、Cursor、OpenCode、Copilot、Antigravity、Grok 或 ZCode：**
+  只需要确保安装并登录对应的 **CLI** 即可（即使平时只用 Cursor、Antigravity 等 IDE，也需安装对应的官方 CLI；仅 ZCode 直接复用桌面应用）。DSH Together 会自动发现并直接沿用你现有的登录与配置。
 - **🚀 如果你还没有配置过第三方 Harness：**
   可以参考各引擎的官方文档完成安装登录，或者直接使用高星开源工具 **[CC-Switch](https://github.com/farion1231/cc-switch)**（[ccswitch.io](https://ccswitch.io)）——一键切换 API 供应商，统一管理 Claude Code、Codex、OpenCode、DeepSeek Harness 等工具的 MCP、Skills 与提示词，不用手改 JSON / TOML / YAML 配置文件。
 

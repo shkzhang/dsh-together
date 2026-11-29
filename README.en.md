@@ -152,8 +152,8 @@ In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, select the pre
 
 ### 2. Connect Your Agents (Pick One Path)
 
-- **✅ Already using Codex, Claude Code, Cursor, OpenCode, Copilot, ZCode, Antigravity, or Grok?**
-  Just make sure the corresponding CLI (or desktop app) is installed and signed in. DSH Together automatically discovers it and reuses your existing login and settings.
+- **✅ Already using Codex, Claude Code, Cursor, OpenCode, Copilot, Antigravity, Grok, or ZCode?**
+  Just make sure the corresponding **CLI** is installed and signed in (even if you normally use an IDE like Cursor or Antigravity, install its official CLI; only ZCode uses its desktop app directly). DSH Together automatically discovers it and reuses your existing login and settings.
 - **🚀 Haven't set up third-party harnesses yet?**
   Follow each agent's official quickstart, or use **[CC-Switch](https://github.com/farion1231/cc-switch)** ([ccswitch.io](https://ccswitch.io)) — the open-source desktop configurator for Claude Code, Codex, OpenCode, DeepSeek Harness, and more — to configure API providers, MCP, Skills, and Prompts in one click without hand-editing config files.
 
