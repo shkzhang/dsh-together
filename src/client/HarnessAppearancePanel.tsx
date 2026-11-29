@@ -44,18 +44,18 @@ function LayoutPreview({ layout }: { readonly layout: 'stacked' | 'sidebar' }) {
 function InsightLayoutPreview({ layout }: { readonly layout: typeof MODEL_INSIGHT_LAYOUTS[number] }) {
   return <svg viewBox="0 0 56 36" width="56" height="36" aria-hidden="true" className={css.insightPreview}>
     <rect x="0.5" y="0.5" width="55" height="35" rx="5" className={css.previewFrame} />
-    <path d="M7 7h17M7 11h11" className={css.previewInk} />
+    <path d="M7 8h14" className={css.previewInk} />
+    <rect x="35" y="5.5" width="14" height="5" rx="2.5" className={css.previewDot} />
     {layout === 'columns' ? <>
-      <path d="M7 30h18m6 0h18M9 28v-8m11 8V17m13 11v-9m12 9v-7" className={css.previewInk} />
-      <path d="M14 28V16m25 12V22" className={css.previewFocus} />
+      <path d="M7 30h42M11 29v-7m8 7V16m16 13v-9m8 9v-5" className={css.previewInk} />
+      <path d="M27 29V19" className={css.previewFocus} />
     </> : layout === 'scale' ? <>
-      <path d="M8 18h40M9 25h31M9 29h21" className={css.previewInk} />
-      <circle cx="15" cy="18" r="1.5" className={css.previewDot} />
-      <circle cx="43" cy="18" r="1.5" className={css.previewDot} />
-      <circle cx="30" cy="18" r="2.25" className={css.previewFocus} />
+      <path d="M9 16h30M9 28h20" className={css.previewInk} />
+      <path d="M9 22h24" className={css.previewFocus} />
     </> : <>
-      <path d="M8 17h40M8 22h8m4 0h12m5 0h9M8 30h8m4 0h9m8 0h7" className={css.previewInk} />
-      <path d="M8 26h8m4 0h13m4 0h7" className={css.previewFocus} />
+      <path d="M8 16h3m4 0h18m6 0h9M8 28h3m4 0h15m9 0h9" className={css.previewInk} />
+      <rect x="6" y="19.5" width="44" height="5" rx="2" className={css.previewRow} />
+      <path d="M8 22h3m4 0h20m4 0h9" className={css.previewFocus} />
     </>}
   </svg>
 }

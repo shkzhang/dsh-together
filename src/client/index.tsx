@@ -297,7 +297,7 @@ export function apply(ctx: ClientContext): void {
         { name: 'sidebar.right.pane.tab', key: NOTES_TAB_ID, locale: NS,
           inject: (sessionId: string) => ({ sessionId }) } as never,
         ((props: unknown) =>
-          createElement(NotesPanel, props as Parameters<typeof NotesPanel>[0])) as never,
+          createElement(NotesPanel, { ...props as Parameters<typeof NotesPanel>[0], t })) as never,
       ),
     ), 'federated-harness: notes sidebar tab body')
   })

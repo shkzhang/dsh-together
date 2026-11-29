@@ -780,23 +780,40 @@
 
 .manageList {
   container-type: inline-size;
-  gap: 8px;
+  gap: 0;
   text-shadow: none;
 }
+.manageHeading { margin-bottom: 8px; }
 
+/* Harnesses form one grouped list: a shared frame with dividers between rows. */
 .manageHarness {
   position: relative;
   min-width: 0;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
+  border-top-width: 0;
   background: transparent;
 }
+.manageHeading + .manageHarness {
+  border-top-width: 1px;
+  border-start-start-radius: 12px;
+  border-start-end-radius: 12px;
+}
+.manageHarness:not(:has(+ .manageHarness)) {
+  border-end-start-radius: 12px;
+  border-end-end-radius: 12px;
+}
+.manageHarness:not(:has(+ .manageHarness)) + * { margin-top: 8px; }
+.manageHarness:has(> .manageHeader .manageDisclosure[aria-expanded='true']) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+}
+.manageHeader:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent); }
+.manageHeading + .manageHarness > .manageHeader { border-start-start-radius: 11px; border-start-end-radius: 11px; }
 
 .manageHeader {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 5px 12px;
+  padding: 2px 12px;
   min-width: 0;
 }
 
@@ -836,8 +853,8 @@
   pointer-events: none;
 }
 
-.manageHarness[data-reorder-drop='before']::after { inset-block-start: -5px; }
-.manageHarness[data-reorder-drop='after']::after { inset-block-end: -5px; }
+.manageHarness[data-reorder-drop='before']::after { inset-block-start: -1px; }
+.manageHarness[data-reorder-drop='after']::after { inset-block-end: -1px; }
 .manageModelRow[data-reorder-drop='before']::after { inset-block-start: 0; }
 .manageModelRow[data-reorder-drop='after']::after { inset-block-end: 0; }
 
@@ -871,8 +888,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  min-height: 38px;
-  padding: 4px 0;
+  min-height: 36px;
+  padding: 3px 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -895,8 +912,6 @@
   min-width: 0;
   padding: 4px 12px;
   border-top: 1px solid var(--dsw-alias-border-l2);
-  border-end-start-radius: 11px;
-  border-end-end-radius: 11px;
 }
 
 .manageDetails > .row:first-child { border-top: 0; }

@@ -156,8 +156,8 @@
 }
 
 .harnessTab[data-active='true'] {
-  border-color: var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
   opacity: 1;
 }
 
@@ -270,6 +270,11 @@
   gap: 8px;
   padding: 4px 6px 4px 4px;
   border-radius: 12px;
+  transition: background-color 100ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modelRow { transition: none; }
 }
 
 .menu[data-picker-layout='sidebar'] .modelRow {
@@ -301,7 +306,11 @@
 }
 
 .modelRow[data-active='true'] {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+}
+
+.modelRow[data-active='true']:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
 }
 
 .modelButton {

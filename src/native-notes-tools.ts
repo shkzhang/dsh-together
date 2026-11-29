@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
+import { notesEntries, notesStamp, serializeNotes, type NotesEntry } from './notes-entries.ts'
 
 /** Shared byte ceiling with the MCP server's notes tools. */
 const NOTES_CAP_BYTES = 64 * 1024
@@ -42,12 +43,6 @@ function identityOf(exec: { readonly agent?: { readonly session?: { readonly id?
 function scopeOf(args: unknown): string {
   const scope = (args as { scope?: unknown } | undefined)?.scope
   return scope === 'project' ? 'project' : 'session'
-}
-
-/** One `## `-headed notes entry; the text before the first heading has heading ''. */
-interface NotesEntry {
-  readonly heading: string
-  readonly body: string
 }
 
 /** One byte window of the selected notes text. */
@@ -101,42 +96,10 @@ function notesPage(buffer: Buffer, offsetArgument: unknown, limitArgument: unkno
   return { bytes, offset: begin, end, returned: end - begin, hasMore: end < bytes, text: buffer.subarray(begin, end).toString('utf8') }
 }
 
-/**
- * Split notes text into entries at line-start `## ` headings. The text before
- * the first heading is one entry whose heading is '' (omitted when blank).
- * @param content - Full notes text.
- * @returns Entries in file order.
- */
-function notesEntries(content: string): NotesEntry[] {
-  const starts: number[] = []
-  const pattern = /^## /gm
-  for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) starts.push(match.index)
-  const entries: NotesEntry[] = []
-  const preamble = content.slice(0, starts.at(0) ?? content.length).trim()
-  if (preamble !== '') entries.push({ heading: '', body: preamble })
-  for (let i = 0; i < starts.length; i += 1) {
-    const start = starts[i] ?? 0
-    const lineEnd = content.indexOf('\n', start)
-    const headEnd = lineEnd === -1 ? content.length : lineEnd
-    entries.push({
-      heading: content.slice(start + 3, headEnd).trim(),
-      body: content.slice(headEnd, starts[i + 1] ?? content.length).trim(),
-    })
-  }
-  return entries
-}
-
 /** Keep entries whose heading or body contains `query`, case-insensitively. */
 function notesMatching(entries: NotesEntry[], query: string): NotesEntry[] {
   const needle = query.toLowerCase()
   return entries.filter(entry => entry.heading.toLowerCase().includes(needle) || entry.body.toLowerCase().includes(needle))
-}
-
-/** Re-serialize entries as `## heading` plus body, `\n\n`-joined with a trailing newline. */
-function serializeNotes(entries: NotesEntry[]): string {
-  if (entries.length === 0) return ''
-  const blocks = entries.map(entry => (entry.heading === '' ? entry.body : `## ${entry.heading}\n\n${entry.body}`))
-  return `${blocks.join('\n\n')}\n`
 }
 
 /**
@@ -173,7 +136,7 @@ async function appendEntry(path: string, entry: string, heading: string): Promis
   } catch {
     // First entry: the append creates the file.
   }
-  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16)
+  const stamp = notesStamp()
   const addition = `\n## ${stamp}${heading === '' ? '' : ` · ${heading}`}\n\n${entry}\n`
   const body = existing.trim() === ''
     ? `${addition.trimStart()}\n`
