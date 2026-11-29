@@ -859,6 +859,33 @@ h2 {
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.75);
 }
 
+/* Notice Strip */
+.notice {
+  border-top: 1px solid var(--border);
+  padding: 36px 0 32px;
+}
+
+.notice-box {
+  padding: 20px 24px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  color: var(--subtle);
+  font-size: 0.84rem;
+  line-height: 1.7;
+}
+
+.notice-box h3 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.notice-box p {
+  margin: 6px 0 0;
+}
+
 /* Footer */
 .footer {
   border-top: 1px solid var(--border);
