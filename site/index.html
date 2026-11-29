@@ -26,7 +26,13 @@
         <a href="#spotlight">界面聚焦</a>
         <a href="#setup">极简上手</a>
       </nav>
-      <a class="lang-btn" href="./en.html" lang="en">English</a>
+      <div class="topbar-actions">
+        <a class="topbar-star" href="https://github.com/shkzhang/dsh-together" target="_blank" rel="noopener" aria-label="在 GitHub 上点亮 Star">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.3l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z"/></svg>
+          <span>Star</span>
+        </a>
+        <a class="lang-btn" href="./en.html" lang="en">English</a>
+      </div>
     </div>
   </header>
 
@@ -64,11 +70,12 @@
       <div class="stage-wrap" id="demo">
         <div class="stage-tabs" role="tablist" aria-label="实录与特写展示">
           <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="实录演示：在输入框直接切换引擎，无缝承接上一轮上下文继续在同一条对话里工作。">实时切换录屏</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="聚焦模型选择器与额度：多引擎模型列表、思考深度与底部扇形套餐额度一目了然。">模型与额度</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tour" data-caption="9 引擎与模型卡巡礼：翻阅全部原生引擎与模型组合，侧边实时弹出能力榜单排名与相对成本卡片。">9 引擎与模型卡巡礼</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="聚焦模型选择器与信息卡：同屏查看综合/编程/Agent/文本四榜能力排名、相对成本与思考深度。">模型信息卡</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="聚焦悬停套餐额度：移至底部额度环即可查看 5h / 7d 多窗口剩余百分比与精确重置日期。">悬停套餐额度</button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="聚焦多引擎接力：Codex 改代码并跑通测试，DSH 原对话无缝接力总结与更新文档。">多引擎接力</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-subagent" data-caption="聚焦子代理任务树：外部引擎原生子代理与后台任务自动映射为 DSH 任务管理树与后台任务面板。">子代理任务树</button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-approve" data-caption="聚焦 AI 自动审批：实时评估命令风险等级，给出清晰理由并自动放行低风险操作。">AI 自动审批</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-team" data-caption="聚焦跨引擎团队：组合 Claude Code、DSH、Codex 专家职务，按需自动委派协作。">跨引擎团队</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-appearance" data-caption="聚焦个性定制：自由切换扇形/进度条额度、选择器布局与跳动/旋转/呼吸工作动效。">动效与外观</button>
         </div>
 
         <div class="window-frame">
@@ -85,20 +92,27 @@
               </video>
               <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ 播放" data-pause="❚❚ 暂停">❚❚ 暂停</button>
             </div>
+            <div class="stage-panel" id="panel-tour" role="tabpanel" hidden>
+              <video loop muted playsinline poster="./media/focus-model-picker.png">
+                <source src="./media/demo-picker-tour.mp4" type="video/mp4">
+                <img src="./media/demo-picker-tour.gif" alt="9 大原生引擎与侧边模型信息卡巡礼演示">
+              </video>
+              <button type="button" class="video-ctrl" data-play="▶ 播放" data-pause="❚❚ 暂停">❚❚ 暂停</button>
+            </div>
+            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
+              <img src="./media/focus-model-picker.png" alt="9 引擎模型选择器与侧边模型能力/相对成本信息卡" data-zoomable loading="lazy">
+            </div>
             <div class="stage-panel" id="panel-quota" role="tabpanel" hidden>
-              <img src="./media/focus-picker-quota.png" alt="Cursor 多引擎模型选择器与底部扇形套餐额度" data-zoomable loading="lazy">
+              <img src="./media/focus-picker-quota.png" alt="模型选择器底部套餐额度环与悬停多窗口重置时间浮层" data-zoomable loading="lazy">
             </div>
             <div class="stage-panel" id="panel-relay" role="tabpanel" hidden>
               <img src="./media/focus-handoff-relay.png" alt="Codex 与 DSH 多引擎无缝接力特写" data-zoomable loading="lazy">
             </div>
+            <div class="stage-panel" id="panel-subagent" role="tabpanel" hidden>
+              <img src="./media/focus-subagent-tree.png" alt="外部 Harness 原生子代理映射为 DSH 任务管理树与后台任务" data-zoomable loading="lazy">
+            </div>
             <div class="stage-panel" id="panel-approve" role="tabpanel" hidden>
               <img src="./media/focus-auto-approve.png" alt="AI 自动审批风险评估与批准理由特写" data-zoomable loading="lazy">
-            </div>
-            <div class="stage-panel" id="panel-team" role="tabpanel" hidden>
-              <img src="./media/focus-team-members.png" alt="跨引擎智能体团队成员配置特写" data-zoomable loading="lazy">
-            </div>
-            <div class="stage-panel" id="panel-appearance" role="tabpanel" hidden>
-              <img src="./media/focus-appearance.png" alt="套餐额度样式、选择器布局与工作 Logo 动效设置特写" data-zoomable loading="lazy">
             </div>
           </div>
         </div>
@@ -160,17 +174,17 @@
         <div class="spotlights">
           <div class="spotlight">
             <div class="spot-copy">
-              <p class="eyebrow">01 / 模型选择器与实时额度</p>
-              <h3>9 大引擎、思考深度与套餐额度，一步到位。</h3>
-              <p>在输入框右下角直接展开全部已启用引擎，切模型、调思考深度、看底部扇形套餐额度，全程不打断写作与编程节奏。</p>
+              <p class="eyebrow">01 / 模型选择器与侧边模型信息卡</p>
+              <h3>9 大引擎、四维能力榜单与相对成本，同屏洞悉。</h3>
+              <p>在输入框右下角展开统一选择器，悬停任意模型即可在侧边查看上下文窗口、相对能力排名（综合 / 编程 / Agent / 文本四榜秒切）与当前引擎内的相对成本倍数。</p>
               <ul class="spot-points">
-                <li>底部实时呈现套餐内 / Auto / API 扇形或进度条额度</li>
-                <li>支持「Harness 在左 / 在上」两种布局与引擎拖拽排序</li>
-                <li>内置跳动、旋转、呼吸三种工作中 Logo 动效</li>
+                <li>内置综合、编程、Agent、文本四类公开基准榜单与相对成本对比</li>
+                <li>直接调节思考深度档位，底部常驻多引擎套餐额度指示</li>
+                <li>支持「Harness 在左 / 在上」双布局与引擎自由拖拽排序</li>
               </ul>
             </div>
             <div class="spot-media">
-              <img src="./media/focus-picker-quota.png" alt="聚焦展示：Cursor 多模型列表与底部扇形套餐额度" data-zoomable loading="lazy">
+              <img src="./media/focus-model-picker.png" alt="聚焦展示：GPT-6.2-Sol 模型能力与相对成本信息卡及 9 引擎选择器" data-zoomable loading="lazy">
             </div>
           </div>
 
@@ -206,20 +220,41 @@
             </div>
           </div>
 
+          <div class="spotlight reverse">
+            <div class="spot-copy">
+              <p class="eyebrow">04 / 原生子代理映射为 DSH 团队树</p>
+              <h3>外部引擎派生的子代理与后台任务，一张拓扑树尽收眼底。</h3>
+              <p>不仅支持跨引擎组队委派，Claude Code 的原生子代理与后台监控任务、Codex 的并行子代理也会自动映射进 DSH 任务管理树与后台任务列表，实时追踪每个节点的调用进展与耗时。</p>
+              <ul class="spot-points">
+                <li>自动将外部 Harness 原生子代理投影为 DSH 可视化任务树节点</li>
+                <li>底部后台任务栏实时同步运行状态、所属引擎与执行时长</li>
+                <li>与跨引擎预设专家团队无缝共存，统一在右侧栏集中检视</li>
+              </ul>
+            </div>
+            <div class="spot-media spot-media-tall">
+              <img src="./media/focus-subagent-tree.png" alt="聚焦展示：外部 Harness 子代理兼容映射显示为 DSH 任务管理树与后台任务" data-zoomable loading="lazy">
+            </div>
+          </div>
+
           <div class="spot-duo">
+            <article class="spot-duo-card">
+              <img src="./media/focus-picker-quota.png" alt="聚焦展示：模型选择器悬停套餐额度明细与重置时间" data-zoomable loading="lazy">
+              <h3>悬停查看多窗口套餐额度与重置日期</h3>
+              <p>鼠标移至底部额度环，即可展开 5h / 7d 多窗口剩余百分比进度条与精确重置日期（如 Gemini 与 Claude 双池额度同屏查看）。</p>
+            </article>
             <article class="spot-duo-card">
               <img src="./media/focus-team-members.png" alt="聚焦展示：跨引擎智能体团队成员配置" data-zoomable loading="lazy">
               <h3>跨引擎团队成员编排</h3>
               <p>自由组合 Claude Code 文案写手、DSH 低成本员工、Codex 代码测试员，按职务精细控制权限与最大并行数。</p>
             </article>
+          </div>
+
+          <div class="spot-trio">
             <article class="spot-duo-card">
               <img src="./media/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作动效定制" data-zoomable loading="lazy">
               <h3>额度样式、布局与工作动效</h3>
-              <p>自定义扇形 / 进度条套餐额度、Harness 在上 / 在左布局、跳动 / 旋转 / 呼吸动效及指令调试开关。</p>
+              <p>自定义扇形 / 进度条套餐额度、模型卡图表样式、跳动 / 旋转 / 呼吸动效及指令调试开关。</p>
             </article>
-          </div>
-
-          <div class="spot-duo">
             <article class="spot-duo-card">
               <img src="./media/focus-settings-engines.png" alt="聚焦展示：引擎管理与拖拽排序设置" data-zoomable loading="lazy">
               <h3>可视化引擎管理与排序</h3>
@@ -277,6 +312,58 @@
         </div>
       </div>
     </section>
+    <section class="star-cta-section" aria-labelledby="star-cta-title">
+      <div class="shell">
+        <div class="star-stage-card">
+          <div class="star-copy">
+            <div class="star-copy-head">
+              <img src="./together.svg" width="20" height="20" alt="">
+              <span>GitHub Open Source · MIT</span>
+            </div>
+            <h2 id="star-cta-title">喜欢 DSH Together？点亮一颗 Star 支持我们！</h2>
+            <p>如果跨引擎接力、模型信息卡与统一审批帮到了你的日常开发，欢迎去 GitHub 点个 Star——你的每一次点亮都能让更多开发者发现这个项目，也是我们持续迭代的最大动力。</p>
+          </div>
+
+          <div class="star-anim-scene" id="star-anim-scene" data-phase="idle">
+            <div class="star-repo-bar">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+              <span>shkzhang / dsh-together</span>
+            </div>
+
+            <div class="star-btn-wrap">
+              <span class="star-ring" aria-hidden="true"></span>
+              <span class="star-sparks" aria-hidden="true">
+                <i style="--ang:0deg"></i>
+                <i style="--ang:45deg"></i>
+                <i style="--ang:90deg"></i>
+                <i style="--ang:135deg"></i>
+                <i style="--ang:180deg"></i>
+                <i style="--ang:225deg"></i>
+                <i style="--ang:270deg"></i>
+                <i style="--ang:315deg"></i>
+              </span>
+              <span class="star-plus-one" aria-hidden="true">+1 ⭐</span>
+
+              <a class="star-btn-live" href="https://github.com/shkzhang/dsh-together" target="_blank" rel="noopener">
+                <svg class="star-icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <path class="star-icon-outline" d="M12 2.6l2.88 5.84 6.45.94-4.66 4.54 1.1 6.42L12 17.3l-5.77 3.04 1.1-6.42-4.66-4.54 6.45-.94L12 2.6z"/>
+                  <path class="star-icon-solid" d="M12 2.2l3.02 6.12 6.75.98-4.88 4.76 1.15 6.72L12 17.6l-6.04 3.18 1.15-6.72-4.88-4.76 6.75-.98L12 2.2z"/>
+                </svg>
+                <span class="star-label-unstarred">点亮 Star</span>
+                <span class="star-label-starred">已点亮 Starred</span>
+                <span class="star-count-pill">★</span>
+              </a>
+
+              <svg class="star-cursor" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <path d="M6 3.5L22.5 13.2L15.1 15.1L18.4 22.8L14.9 24.3L11.6 16.6L6 21.2V3.5Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <p class="star-hint">点击上方按钮直达 GitHub 仓库主页 ↗</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="notice" aria-labelledby="notice-title">
       <div class="shell">
         <div class="notice-box">

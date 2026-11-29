@@ -84,18 +84,22 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
 
 ## Visual Spotlight
 
-### 1. Unified 9-Engine Picker & Live Plan Quotas
-Open the picker above the composer (or run `/harness`) to switch engines, models, and reasoning effort — with live sector or progress-bar plan quotas built right in.
+### 1. Unified 9-Engine Picker, Side Model Cards & Hover Plan Quotas
+Open the picker above the composer (or run `/harness`) to switch across all 9 engines, models, and reasoning effort — hover any model for a **side-by-side Model Information Card** (**Overall / Coding / Agent / Text** capability rankings + relative cost within the active harness), or hover the footer quota rings for multi-window remaining percentages and reset dates.
+
+<p align="center">
+  <img src="assets/demo-picker-tour.gif" alt="Live tour across all 9 native harnesses and side-by-side model capability/cost cards" width="96%" />
+</p>
 
 <table>
   <tr>
-    <td width="56%" valign="top">
-      <img src="assets/focus-model-picker.png" alt="Spotlight: Unified 9-engine model picker with Codex models" width="100%" />
-      <p align="center"><strong>9-Engine Model Picker</strong><br /><sub>Switch engines, models, and reasoning effort without leaving your thread.</sub></p>
+    <td width="58%" valign="top">
+      <img src="assets/focus-model-picker.png" alt="Spotlight: GPT-6.2-Sol model capability &amp; relative cost card beside the 9-engine picker" width="100%" />
+      <p align="center"><strong>9-Engine Picker &amp; Model Info Card</strong><br /><sub>Inspect context window, 4 capability leaderboards, relative cost, and reasoning depth side by side.</sub></p>
     </td>
-    <td width="44%" valign="top">
-      <img src="assets/focus-picker-quota.png" alt="Spotlight: Cursor models with live sector plan quotas" width="100%" />
-      <p align="center"><strong>Live Plan Quota Rings</strong><br /><sub>Check Included, Auto, and API quotas right inside the picker footer.</sub></p>
+    <td width="42%" valign="top">
+      <img src="assets/focus-picker-quota.png" alt="Spotlight: Picker footer quota rings with hover multi-window reset popover" width="100%" />
+      <p align="center"><strong>Live Plan Quotas &amp; Hover Breakdown</strong><br /><sub>Hover to inspect 5h / 7d multi-pool remaining balances and exact reset dates.</sub></p>
     </td>
   </tr>
 </table>
@@ -114,32 +118,37 @@ An AI reviewer evaluates tool calls in context — automatically approving low-r
   <img src="assets/focus-auto-approve.png" alt="Spotlight: AI auto-approval risk assessment and reasoning card" width="86%" />
 </p>
 
-### 4. Cross-Harness Team Roles & Native Appearance Customization
+### 4. Cross-Harness Team Roles & External Subagent Tree Projection
+Configure reusable specialist roles across Claude Code, DSH, and Codex — while native subagents and background monitor jobs spawned by external harnesses automatically map into DSH's Task Management Tree and Background Jobs bar.
 
 <table>
   <tr>
-    <td width="48%" valign="top">
+    <td width="54%" valign="top">
       <img src="assets/focus-team-members.png" alt="Spotlight: Cross-harness team member configuration" width="100%" />
       <p align="center"><strong>Cross-Harness Team Roles</strong><br /><sub>Combine Claude Code, DSH, and Codex specialists with custom permissions &amp; concurrency.</sub></p>
     </td>
-    <td width="52%" valign="top">
-      <img src="assets/focus-appearance.png" alt="Spotlight: Quota styles, picker layouts, and working logo animations" width="100%" />
-      <p align="center"><strong>Native Look &amp; Working Animations</strong><br /><sub>Choose sector/bar quotas, picker layouts, and Bounce/Spin/Breathe animations.</sub></p>
+    <td width="46%" valign="top">
+      <img src="assets/focus-subagent-tree.png" alt="Spotlight: External harness subagents mapped into DSH Task Management Tree and Background Jobs" width="100%" />
+      <p align="center"><strong>External Subagents Mapped to DSH Tree</strong><br /><sub>Track external harness subagent topology and background runtimes right inside DSH.</sub></p>
     </td>
   </tr>
 </table>
 
-### 5. Visual Engine Management, Handoff & Tool Sharing
+### 5. Native Appearance, Engine Ordering & DSH Tool Sharing
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <img src="assets/focus-settings-engines.png" alt="Spotlight: Engine management and drag-to-reorder settings" width="100%" />
-      <p align="center"><strong>Visual Engine Management</strong><br /><sub>Toggle &amp; drag to reorder all 9 engines with one click.</sub></p>
+    <td width="34%" valign="top">
+      <img src="assets/focus-appearance.png" alt="Spotlight: Quota styles, picker layouts, and working logo animations" width="100%" />
+      <p align="center"><strong>Look, Charts &amp; Motion</strong><br /><sub>Customize quota rings/bars, model card charts, and Bounce/Spin/Breathe animations.</sub></p>
     </td>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
+      <img src="assets/focus-settings-engines.png" alt="Spotlight: Engine management and drag-to-reorder settings" width="100%" />
+      <p align="center"><strong>Engine Ordering</strong><br /><sub>Toggle &amp; drag to reorder all 9 engines with one click.</sub></p>
+    </td>
+    <td width="33%" valign="top">
       <img src="assets/focus-handoff-tools.png" alt="Spotlight: Handoff strategies and DSH tool sharing catalog" width="100%" />
-      <p align="center"><strong>Smart Handoff &amp; Tool Sharing</strong><br /><sub>Pick automatic, summary, or notes-based handoff and share DSH tools with one click.</sub></p>
+      <p align="center"><strong>Handoff &amp; Tool Sharing</strong><br /><sub>Pick automatic, summary, or notes handoff and share DSH tools in one click.</sub></p>
     </td>
   </tr>
 </table>

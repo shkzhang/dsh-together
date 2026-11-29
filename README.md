@@ -84,18 +84,22 @@
 
 ## 界面亮点聚焦
 
-### 1. 输入框直达 9 引擎、思考强度与实时套餐额度
-点开输入框右下角的统一选择器（或输入 `/harness`），即可在一处切换引擎、模型、思考深度，并直接查看扇形 / 进度条套餐额度。
+### 1. 9 引擎统一选择器、侧边模型信息卡与悬停套餐额度
+点开输入框右下角的统一选择器（或输入 `/harness`），即可在一处切换 9 大引擎、模型与思考深度；悬停任意模型自动弹出**侧边模型信息卡**（支持**综合 / 编程 / Agent / 文本**四类榜单排名与当前引擎内相对成本对比），移至底部额度环还能查看多窗口剩余百分比与精确重置日期。
+
+<p align="center">
+  <img src="assets/demo-picker-tour.gif" alt="9 大原生引擎与侧边模型能力/相对成本信息卡巡礼演示" width="96%" />
+</p>
 
 <table>
   <tr>
-    <td width="56%" valign="top">
-      <img src="assets/focus-model-picker.png" alt="聚焦展示：9 引擎统一模型选择器与 Codex 模型列表" width="100%" />
-      <p align="center"><strong>9 引擎统一模型选择器</strong><br /><sub>切换引擎、模型与思考深度，不打断当前对话。</sub></p>
+    <td width="58%" valign="top">
+      <img src="assets/focus-model-picker.png" alt="聚焦展示：GPT-6.2-Sol 侧边模型信息卡与 9 引擎统一选择器" width="100%" />
+      <p align="center"><strong>9 引擎选择器与侧边模型信息卡</strong><br /><sub>同屏查看上下文窗口、四维能力榜单排名、相对成本与思考深度。</sub></p>
     </td>
-    <td width="44%" valign="top">
-      <img src="assets/focus-picker-quota.png" alt="聚焦展示：Cursor 多模型列表与底部扇形套餐额度" width="100%" />
-      <p align="center"><strong>实时套餐额度视图</strong><br /><sub>底部直接呈现套餐内 / Auto / API 扇形额度。</sub></p>
+    <td width="42%" valign="top">
+      <img src="assets/focus-picker-quota.png" alt="聚焦展示：底部套餐额度环与悬停多窗口重置时间浮层" width="100%" />
+      <p align="center"><strong>实时套餐额度与悬停重置明细</strong><br /><sub>悬停查看 5h / 7d 多池剩余额度进度条与精确重置日期。</sub></p>
     </td>
   </tr>
 </table>
@@ -114,32 +118,37 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
   <img src="assets/focus-auto-approve.png" alt="聚焦展示：AI 自动审批风险评估与批准理由" width="86%" />
 </p>
 
-### 4. 跨引擎智能体团队协作 & 显示动效定制
+### 4. 跨引擎智能体团队编排 & 外部子代理树兼容映射
+既可以把 Claude Code、DSH、Codex 配置成可复用的跨引擎团队职务按需委派，也能自动将外部 Harness 原生派生的子代理与后台监控任务直接映射进 DSH 的任务管理树与后台任务栏。
 
 <table>
   <tr>
-    <td width="48%" valign="top">
+    <td width="54%" valign="top">
       <img src="assets/focus-team-members.png" alt="聚焦展示：跨引擎智能体团队成员配置" width="100%" />
-      <p align="center"><strong>跨引擎团队成员配置</strong><br /><sub>自由组合 Claude Code、DSH、Codex 专家职务、权限与并发上限。</sub></p>
+      <p align="center"><strong>跨引擎预设团队成员</strong><br /><sub>自由组合 Claude Code、DSH、Codex 专家职务、权限与并发上限。</sub></p>
     </td>
-    <td width="52%" valign="top">
-      <img src="assets/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作中 Logo 动效定制" width="100%" />
-      <p align="center"><strong>原生外观与工作动效定制</strong><br /><sub>自由切换扇形/进度条额度、选择器布局与跳动/旋转/呼吸工作动效。</sub></p>
+    <td width="46%" valign="top">
+      <img src="assets/focus-subagent-tree.png" alt="聚焦展示：各 Harness 的原生子代理兼容映射显示为 DSH 任务管理树与后台任务" width="100%" />
+      <p align="center"><strong>外部子代理映射为 DSH 任务树</strong><br /><sub>实时可视化追踪外部引擎子代理调用拓扑与后台任务耗时。</sub></p>
     </td>
   </tr>
 </table>
 
-### 5. 可视化引擎管理、交接策略与 DSH 工具共享
+### 5. 原生外观动效、引擎排序与 DSH 工具共享
 
 <table>
   <tr>
-    <td width="50%" valign="top">
+    <td width="34%" valign="top">
+      <img src="assets/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作中 Logo 动效定制" width="100%" />
+      <p align="center"><strong>外观、图表与工作动效</strong><br /><sub>自定义额度环/进度条、模型卡样式与跳动/旋转/呼吸动效。</sub></p>
+    </td>
+    <td width="33%" valign="top">
       <img src="assets/focus-settings-engines.png" alt="聚焦展示：9 引擎启停与拖拽排序设置" width="100%" />
       <p align="center"><strong>引擎管理与拖拽排序</strong><br /><sub>一键启停 9 大引擎，拖拽调整展示顺序。</sub></p>
     </td>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
       <img src="assets/focus-handoff-tools.png" alt="聚焦展示：交接策略与 DSH 工具共享目录" width="100%" />
-      <p align="center"><strong>智能交接与 DSH 工具共享</strong><br /><sub>支持自动/摘要/共享笔记交接模式，按需向外部引擎开放 DSH 工具。</sub></p>
+      <p align="center"><strong>交接策略与工具共享</strong><br /><sub>支持自动/摘要/共享笔记交接，按需向外部引擎开放 DSH 工具。</sub></p>
     </td>
   </tr>
 </table>

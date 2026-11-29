@@ -26,7 +26,13 @@
         <a href="#spotlight">Spotlight</a>
         <a href="#setup">Quick Start</a>
       </nav>
-      <a class="lang-btn" href="./index.html" lang="zh-CN">简体中文</a>
+      <div class="topbar-actions">
+        <a class="topbar-star" href="https://github.com/shkzhang/dsh-together" target="_blank" rel="noopener" aria-label="Star on GitHub">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.4l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.3l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.4z"/></svg>
+          <span>Star</span>
+        </a>
+        <a class="lang-btn" href="./index.html" lang="zh-CN">简体中文</a>
+      </div>
     </div>
   </header>
 
@@ -64,11 +70,12 @@
       <div class="stage-wrap" id="demo">
         <div class="stage-tabs" role="tablist" aria-label="Product showcase">
           <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="Real recording: switch engines from the composer picker and continue seamlessly in the same thread.">Live Handoff</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="Spotlight on picker & quotas: browse models, adjust reasoning effort, and check live sector quotas.">Picker &amp; Quotas</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="Spotlight on multi-agent relay: Codex edits code & passes tests, then DSH summarizes and updates docs.">Multi-Agent Relay</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tour" data-caption="9-engine &amp; model card tour: flip across every native harness and model combination with live capability rankings and cost cards.">9-Engine &amp; Model Cards</button>
+          <button type="button" class="stage-tab" role="tab" aria-controls="panel-picker" data-caption="Spotlight on model info cards: inspect Overall / Coding / Agent / Text capability rankings, relative cost, and reasoning depth.">Model Info Card</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="Spotlight on hover quota popovers: hover footer rings to view 5h / 7d remaining percentages and exact reset dates.">Quota Popover</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="Spotlight on multi-agent relay: Codex edits code &amp; passes tests, then DSH summarizes and updates docs.">Multi-Agent Relay</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-subagent" data-caption="Spotlight on subagent projection: external harness subagents and background monitors map directly into DSH's Task Tree.">Subagent Tree</button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-approve" data-caption="Spotlight on AI auto approval: assesses command risk in context and auto-approves low-risk steps with clear reasoning.">AI Auto Approval</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-team" data-caption="Spotlight on cross-harness teams: combine Claude Code, DSH, and Codex specialist roles with custom permissions.">Agent Team</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-appearance" data-caption="Spotlight on native customization: switch quota styles, picker layouts, and working logo animations.">Look &amp; Motion</button>
         </div>
 
         <div class="window-frame">
@@ -85,20 +92,27 @@
               </video>
               <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ Play" data-pause="❚❚ Pause">❚❚ Pause</button>
             </div>
+            <div class="stage-panel" id="panel-tour" role="tabpanel" hidden>
+              <video loop muted playsinline poster="./media/focus-model-picker.png">
+                <source src="./media/demo-picker-tour.mp4" type="video/mp4">
+                <img src="./media/demo-picker-tour.gif" alt="Live tour across 9 native harnesses and side-by-side model information cards">
+              </video>
+              <button type="button" class="video-ctrl" data-play="▶ Play" data-pause="❚❚ Pause">❚❚ Pause</button>
+            </div>
+            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
+              <img src="./media/focus-model-picker.png" alt="Unified 9-engine picker with side-by-side model capability and relative cost card" data-zoomable loading="lazy">
+            </div>
             <div class="stage-panel" id="panel-quota" role="tabpanel" hidden>
-              <img src="./media/focus-picker-quota.png" alt="Spotlight on Cursor model picker and live sector quotas" data-zoomable loading="lazy">
+              <img src="./media/focus-picker-quota.png" alt="Model picker footer rings with hover multi-window quota reset popover" data-zoomable loading="lazy">
             </div>
             <div class="stage-panel" id="panel-relay" role="tabpanel" hidden>
               <img src="./media/focus-handoff-relay.png" alt="Spotlight on Codex and DSH handoff relay" data-zoomable loading="lazy">
             </div>
+            <div class="stage-panel" id="panel-subagent" role="tabpanel" hidden>
+              <img src="./media/focus-subagent-tree.png" alt="External harness subagents projected into DSH Task Management Tree and Background Jobs" data-zoomable loading="lazy">
+            </div>
             <div class="stage-panel" id="panel-approve" role="tabpanel" hidden>
               <img src="./media/focus-auto-approve.png" alt="Spotlight on AI auto approval risk evaluation" data-zoomable loading="lazy">
-            </div>
-            <div class="stage-panel" id="panel-team" role="tabpanel" hidden>
-              <img src="./media/focus-team-members.png" alt="Spotlight on cross-harness team member configuration" data-zoomable loading="lazy">
-            </div>
-            <div class="stage-panel" id="panel-appearance" role="tabpanel" hidden>
-              <img src="./media/focus-appearance.png" alt="Spotlight on quota style, picker layout, and working animations" data-zoomable loading="lazy">
             </div>
           </div>
         </div>
@@ -160,17 +174,17 @@
         <div class="spotlights">
           <div class="spotlight">
             <div class="spot-copy">
-              <p class="eyebrow">01 / Picker &amp; Live Plan Quotas</p>
-              <h3>9 engines, reasoning effort, and plan quotas — one click away.</h3>
-              <p>Pop open the composer picker to switch engines, models, and reasoning depth while checking live Included, Auto, and API quotas in the footer.</p>
+              <p class="eyebrow">01 / Picker &amp; Model Information Cards</p>
+              <h3>9 engines, 4 capability leaderboards, and relative cost — side by side.</h3>
+              <p>Open the composer picker and hover any model to inspect its context window, relative capability across 4 public leaderboards (Overall / Coding / Agent / Text), and relative cost within the active harness.</p>
               <ul class="spot-points">
-                <li>Live sector or progress-bar plan quotas built right into the picker</li>
-                <li>Choose stacked or left-sidebar layouts and drag to reorder engines</li>
-                <li>Pick Bounce, Spin, or Breathe working logo animations</li>
+                <li>Switch Overall, Coding, Agent, and Text rankings right inside the side card</li>
+                <li>Adjust reasoning effort inline with live plan quota rings in the footer</li>
+                <li>Choose left-sidebar or top-tab layouts and drag to reorder engines</li>
               </ul>
             </div>
             <div class="spot-media">
-              <img src="./media/focus-picker-quota.png" alt="Spotlight on Cursor model picker and live sector quotas" data-zoomable loading="lazy">
+              <img src="./media/focus-model-picker.png" alt="Spotlight on GPT-6.2-Sol model capability &amp; relative cost card beside the 9-engine picker" data-zoomable loading="lazy">
             </div>
           </div>
 
@@ -206,20 +220,41 @@
             </div>
           </div>
 
+          <div class="spotlight reverse">
+            <div class="spot-copy">
+              <p class="eyebrow">04 / Native Subagents Projected to DSH Task Tree</p>
+              <h3>External harness subagents &amp; background jobs, mapped onto one live tree.</h3>
+              <p>Beyond cross-harness specialist roles, native subagents spawned inside Claude Code or Codex — along with background monitor jobs — automatically appear as live nodes in DSH's Task Management Tree and Background Jobs bar.</p>
+              <ul class="spot-points">
+                <li>Projects external harness subagents directly into DSH's visual task tree</li>
+                <li>Tracks live status, owning harness, and elapsed runtime in Background Jobs</li>
+                <li>Works seamlessly alongside configured cross-harness specialist team members</li>
+              </ul>
+            </div>
+            <div class="spot-media spot-media-tall">
+              <img src="./media/focus-subagent-tree.png" alt="Spotlight on external harness subagents projected into DSH Task Management Tree" data-zoomable loading="lazy">
+            </div>
+          </div>
+
           <div class="spot-duo">
+            <article class="spot-duo-card">
+              <img src="./media/focus-picker-quota.png" alt="Spotlight on hover multi-window plan quota popover and reset dates" data-zoomable loading="lazy">
+              <h3>Hover Plan Quota &amp; Reset Breakdown</h3>
+              <p>Hover the picker's quota rings to inspect 5h / 7d remaining percentages and exact reset dates across multi-pool plans (such as Gemini + Claude quotas side by side).</p>
+            </article>
             <article class="spot-duo-card">
               <img src="./media/focus-team-members.png" alt="Spotlight on cross-harness team member configuration" data-zoomable loading="lazy">
               <h3>Cross-Harness Team Roles</h3>
               <p>Combine Claude Code writers, fast DSH workers, and Codex testers with per-role permissions and concurrency caps.</p>
             </article>
+          </div>
+
+          <div class="spot-trio">
             <article class="spot-duo-card">
               <img src="./media/focus-appearance.png" alt="Spotlight on quota styles, picker layout, and working animations" data-zoomable loading="lazy">
               <h3>Quotas, Layout &amp; Working Motion</h3>
-              <p>Customize sector or bar quotas, top or left harness layout, Bounce / Spin / Breathe logo animations, and instruction debugging.</p>
+              <p>Customize sector or bar quotas, model card chart styles, Bounce / Spin / Breathe logo animations, and instruction debugging.</p>
             </article>
-          </div>
-
-          <div class="spot-duo">
             <article class="spot-duo-card">
               <img src="./media/focus-settings-engines.png" alt="Spotlight on visual engine management" data-zoomable loading="lazy">
               <h3>Visual Engine Management</h3>
@@ -277,6 +312,58 @@
         </div>
       </div>
     </section>
+    <section class="star-cta-section" aria-labelledby="star-cta-title">
+      <div class="shell">
+        <div class="star-stage-card">
+          <div class="star-copy">
+            <div class="star-copy-head">
+              <img src="./together.svg" width="20" height="20" alt="">
+              <span>GitHub Open Source · MIT</span>
+            </div>
+            <h2 id="star-cta-title">Enjoying DSH Together? Drop a Star on GitHub!</h2>
+            <p>If multi-agent handoff, live model insight cards, and unified approvals speed up your daily coding, give us a Star on GitHub — every Star helps more developers discover the project and fuels future releases.</p>
+          </div>
+
+          <div class="star-anim-scene" id="star-anim-scene" data-phase="idle">
+            <div class="star-repo-bar">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+              <span>shkzhang / dsh-together</span>
+            </div>
+
+            <div class="star-btn-wrap">
+              <span class="star-ring" aria-hidden="true"></span>
+              <span class="star-sparks" aria-hidden="true">
+                <i style="--ang:0deg"></i>
+                <i style="--ang:45deg"></i>
+                <i style="--ang:90deg"></i>
+                <i style="--ang:135deg"></i>
+                <i style="--ang:180deg"></i>
+                <i style="--ang:225deg"></i>
+                <i style="--ang:270deg"></i>
+                <i style="--ang:315deg"></i>
+              </span>
+              <span class="star-plus-one" aria-hidden="true">+1 ⭐</span>
+
+              <a class="star-btn-live" href="https://github.com/shkzhang/dsh-together" target="_blank" rel="noopener">
+                <svg class="star-icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <path class="star-icon-outline" d="M12 2.6l2.88 5.84 6.45.94-4.66 4.54 1.1 6.42L12 17.3l-5.77 3.04 1.1-6.42-4.66-4.54 6.45-.94L12 2.6z"/>
+                  <path class="star-icon-solid" d="M12 2.2l3.02 6.12 6.75.98-4.88 4.76 1.15 6.72L12 17.6l-6.04 3.18 1.15-6.72-4.88-4.76 6.75-.98L12 2.2z"/>
+                </svg>
+                <span class="star-label-unstarred">Star on GitHub</span>
+                <span class="star-label-starred">Starred</span>
+                <span class="star-count-pill">★</span>
+              </a>
+
+              <svg class="star-cursor" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <path d="M6 3.5L22.5 13.2L15.1 15.1L18.4 22.8L14.9 24.3L11.6 16.6L6 21.2V3.5Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <p class="star-hint">Click above to open the GitHub repository ↗</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="notice" aria-labelledby="notice-title">
       <div class="shell">
         <div class="notice-box">

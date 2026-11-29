@@ -111,10 +111,11 @@
 
   for (const tab of tabs) tab.addEventListener('click', () => activate(tab));
 
-  // 3. Video Play/Pause
-  const video = document.getElementById('hero-video');
-  const toggleBtn = document.getElementById('video-toggle');
-  if (video && toggleBtn) {
+  // 3. Video Play/Pause (supports multiple showcase video panels)
+  document.querySelectorAll('.video-ctrl').forEach((toggleBtn) => {
+    const panel = toggleBtn.closest('.stage-panel');
+    const video = panel?.querySelector('video');
+    if (!video) return;
     const lp = toggleBtn.dataset.play || 'Play';
     const ls = toggleBtn.dataset.pause || 'Pause';
     const sync = () => { toggleBtn.textContent = video.paused ? lp : ls; };
@@ -126,9 +127,71 @@
     video.addEventListener('play', sync);
     video.addEventListener('pause', sync);
     sync();
+  });
+
+  // 4. Native Interactive Click-Star CTA Animation Loop
+  const starScene = document.getElementById('star-anim-scene');
+  if (starScene) {
+    const starBtn = starScene.querySelector('.star-btn-live');
+    const countEl = starScene.querySelector('.star-count-pill');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let timers = [];
+    let loopTimer = null;
+
+    const triggerBurst = () => {
+      starScene.classList.remove('is-bursting');
+      void starScene.offsetWidth;
+      starScene.classList.add('is-bursting');
+    };
+
+    const setPhase = (phase) => {
+      starScene.setAttribute('data-phase', phase);
+      if (countEl) countEl.textContent = phase === 'starred' ? '★ +1' : '★';
+    };
+
+    const runCycle = () => {
+      timers.forEach(clearTimeout);
+      timers = [];
+      setPhase('idle');
+      starScene.classList.remove('is-bursting');
+      timers.push(setTimeout(() => setPhase('aim'), 450));
+      timers.push(setTimeout(() => setPhase('press'), 1120));
+      timers.push(
+        setTimeout(() => {
+          setPhase('starred');
+          triggerBurst();
+        }, 1300),
+      );
+      timers.push(setTimeout(() => setPhase('idle'), 3650));
+    };
+
+    if (reduced) {
+      setPhase('starred');
+    } else {
+      runCycle();
+      loopTimer = setInterval(runCycle, 4300);
+    }
+
+    if (starBtn) {
+      starBtn.addEventListener('mouseenter', () => {
+        clearInterval(loopTimer);
+        timers.forEach(clearTimeout);
+        setPhase('starred');
+        triggerBurst();
+      });
+      starBtn.addEventListener('mouseleave', () => {
+        if (!reduced) {
+          loopTimer = setInterval(runCycle, 4300);
+        }
+      });
+      starBtn.addEventListener('click', () => {
+        setPhase('starred');
+        triggerBurst();
+      });
+    }
   }
 
-  // 4. Lightbox Zoom
+  // 5. Lightbox Zoom
   const lightbox = document.getElementById('lightbox');
   const lightboxImg = lightbox?.querySelector('img');
   if (lightbox && lightboxImg) {
