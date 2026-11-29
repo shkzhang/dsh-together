@@ -48,7 +48,10 @@ interface WrittenRequest {
  * does, recording every request it received.
  * @param requests - Collector for the requests the probe writes.
  */
-function answeringChild(requests: WrittenRequest[] = []): SubprocessHandle {
+function answeringChild(
+  requests: WrittenRequest[] = [],
+  onQuota?: (reply: (result: object) => void) => void,
+): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
   const stdin = new Writable({
@@ -59,8 +62,11 @@ function answeringChild(requests: WrittenRequest[] = []): SubprocessHandle {
         const message = JSON.parse(line) as WrittenRequest
         if (message.id !== undefined) {
           requests.push(message)
-          const result = message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' }
-          stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`)
+          const reply = (result: object): void => {
+            stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n`)
+          }
+          if (message.method === 'account/rateLimits/read' && onQuota !== undefined) onQuota(reply)
+          else reply(message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' })
         }
       }
       callback()
@@ -190,6 +196,21 @@ describe('Codex model probe', () => {
         clientInfo: { name: 'codex-tui', version: bundledVersion },
       })
     })
+  })
+
+  it('returns model rows while the same app-server is still reading quota', async () => {
+    const specs: SubprocessSpawnSpec[] = []
+    const requests: WrittenRequest[] = []
+    let reply: ((result: object) => void) | undefined
+    const provider = new CodexManagedProvider(host([answeringChild(requests, done => { reply = done })], specs), config())
+    await expect(provider.readQuota()).resolves.toEqual({ status: 'not-loaded' })
+    await expect(provider.listModels()).resolves.toMatchObject([{ id: 'gpt-5.6-luna' }])
+    expect(specs).toHaveLength(1)
+    expect(requests.map(request => request.method)).toEqual(['initialize', 'model/list', 'account/rateLimits/read'])
+    expect(reply).toBeTypeOf('function')
+    reply?.({ rateLimits: { primary: { usedPercent: 75, windowDurationMins: 300 } } })
+    await expect(provider.readQuota()).resolves.toMatchObject({ status: 'ready', windows: [{ minutes: 300, usedPercent: 75 }] })
+    expect(specs).toHaveLength(1)
   })
 
   it('starts the shim in Node mode under an Electron host', async () => {

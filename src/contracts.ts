@@ -1,3 +1,4 @@
+import type { NativeQuota } from './native-quota.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, ContextFormed, TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -461,6 +462,8 @@ export interface HarnessTurnRequest {
   readonly customSystemPrompt?: string
   /** Observe actual adapter delivery of DSH instruction text; absent when debugging is disabled. */
   readonly onInstructions?: (channel: InstructionDeliveryChannel, text: string) => void
+  /** Observe new turn or steering input at native submission; absent when debugging is disabled. */
+  readonly onMessage?: (textBlocks: readonly string[], images: readonly HarnessTurnImage[]) => void
   /** DSH-owned instruction excerpts of the prompt, excluding user input and attachments. */
   readonly promptInstructions?: readonly string[]
   /**
@@ -556,6 +559,8 @@ export interface HarnessRuntimeDetails {
 /** Runtime adapter for one full Harness. */
 export interface HarnessProvider {
   readonly info: HarnessProviderInfo
+  /** Read quota from an existing native model probe without starting a connection. */
+  readQuota?(): Promise<NativeQuota>
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
   /**

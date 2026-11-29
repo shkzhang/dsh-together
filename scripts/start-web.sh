@@ -61,8 +61,8 @@ if [ ! -f apps/cli/lib/bin.js ]; then
   exit 1
 fi
 
-if [ ! -f plugins/federated-harness/lib/index.js ] || [ ! -f plugins/federated-harness/lib/client.js ]; then
-  echo "start-web.sh: the federated Harness plugin is not built — run 'node scripts/build.mjs' in plugins/federated-harness" >&2
+if [ ! -f plugins/dsh-together/lib/index.js ] || [ ! -f plugins/dsh-together/lib/client.js ]; then
+  echo "start-web.sh: the federated Harness plugin is not built — run 'node scripts/build.mjs' in plugins/dsh-together" >&2
   exit 1
 fi
 

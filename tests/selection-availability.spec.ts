@@ -15,6 +15,15 @@ describe('Harness and model availability', () => {
     expect(harnessAvailable({ disabled: { dsh: true } }, 'dsh')).toBe(true)
   })
 
+  it('offers detected Harnesses without overriding explicit settings', () => {
+    const detected = { detectedHarnesses: ['cursor', 'claude'] as const }
+    expect(harnessAvailable(detected, 'cursor')).toBe(true)
+    expect(harnessAvailable(detected, 'codex')).toBe(false)
+    expect(harnessAvailable({ ...detected, disabled: { cursor: true } }, 'cursor')).toBe(false)
+    expect(harnessAvailable({ ...detected, disabled: { codex: false } }, 'codex')).toBe(true)
+    expect(seedSelectionFrom({ ...base, ...detected, lastSelection: last }, dsh)).toEqual(last)
+  })
+
   it('does not seed a disabled Harness or model, or hide the same model ID from a different Harness', () => {
     expect(seedSelectionFrom({ ...base, lastSelection: last }, dsh)).toEqual(dsh)
     expect(seedSelectionFrom({ ...base, lastSelection: last, disabled: { cursor: false } }, dsh)).toEqual(last)

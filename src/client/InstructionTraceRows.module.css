@@ -1,0 +1,34 @@
+.row .title,
+.source {
+  font-size: clamp(10px, calc(var(--dsh-content-font-size-secondary, 13px) - 2px), 12px);
+}
+
+.separator {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin-inline: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-caption);
+}
+
+.source {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  max-height: 141px;
+  margin: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block);
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 400 11px/16px var(--ds-font-family-code);
+}

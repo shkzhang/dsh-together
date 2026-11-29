@@ -9,11 +9,17 @@ export type ModelAvailability = Readonly<Partial<Record<HarnessId, Readonly<Reco
 export interface SelectionAvailability {
   readonly disabled?: Readonly<Record<string, boolean>>
   readonly modelAvailability?: ModelAvailability
+  /** Host startup discovery; undefined when no detection has been published. */
+  readonly detectedHarnesses?: readonly HarnessId[]
 }
 
 /** Return whether the Harness is offered for new selections. DSH is always present. */
 export function harnessAvailable(settings: SelectionAvailability, id: HarnessId): boolean {
-  return id === 'dsh' || !(settings.disabled?.[id] ?? SETTINGS_OPT_IN_HARNESSES.some(candidate => candidate === id))
+  if (id === 'dsh') return true
+  const override = settings.disabled?.[id]
+  if (override !== undefined) return !override
+  if (settings.detectedHarnesses !== undefined) return settings.detectedHarnesses.includes(id)
+  return !SETTINGS_OPT_IN_HARNESSES.some(candidate => candidate === id)
 }
 
 /** Return whether a model is offered for new selections. Missing overrides are enabled. */

@@ -38,6 +38,17 @@ describe('remote bridge settings document', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ dshRemoteMode: 'mcp', unrelated: 42 })
   })
 
+  it('restores appearance overrides and ignores malformed settings records', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fh-bridge-'))
+    roots.push(root)
+    const path = join(root, 'settings.json')
+    const appearance = { showQuota: false, quotaStyle: 'bar', pickerLayout: 'sidebar', runAnimation: 'spin' } as const
+    writeRemoteBridgeSettings({ dshRemoteMode: 'native', appearance }, path)
+    expect(readRemoteBridgeSettings(path).appearance).toEqual(appearance)
+    writeFileSync(path, JSON.stringify({ appearance: { ...appearance, pickerLayout: 'invalid' } }))
+    expect(readRemoteBridgeSettings(path).appearance).toBeUndefined()
+  })
+
   it('places the document under DSH_HOME', () => {
     expect(remoteBridgeSettingsPath('/tmp/dsh-home')).toBe('/tmp/dsh-home/federated-harness/settings.json')
   })

@@ -5,9 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HarnessRunLayer, type HarnessRunLayerProps } from '../src/client/HarnessRunLayer.tsx'
 import type { HarnessId } from '../src/contracts.ts'
 
+import { HARNESS_SETTINGS_CHANGED } from '../src/client/settingsState.ts'
+
 const mounted: Root[] = []
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ settings: { appearance: { runAnimation: 'spin' } } })))
   vi.useFakeTimers()
 })
 afterEach(async () => {
@@ -58,6 +61,16 @@ describe('running layer ownership', () => {
     mounted.splice(mounted.indexOf(childLayer), 1)
     expect(mark(child)).toBeUndefined()
     expect(mark(adjacent)).toBe('zcode')
+  })
+
+  it('reads saved motion and applies a confirmed change without changing the routed Harness', async () => {
+    const root = conversation()
+    await mount(root, 'codex')
+    expect(root.querySelector('[data-run-harness="codex"]')?.getAttribute('data-run-animation')).toBe('spin')
+    await act(async () => window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: {
+      appearance: { runAnimation: 'bounce' },
+    } })))
+    expect(root.querySelector('[data-run-harness="codex"]')?.getAttribute('data-run-animation')).toBe('bounce')
   })
 
   it('does not fall back to decorating the document without a conversation anchor', async () => {

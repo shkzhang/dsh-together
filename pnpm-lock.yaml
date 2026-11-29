@@ -17,6 +17,9 @@ importers:
       '@openai/codex':
         specifier: 0.153.4
         version: 0.153.4
+      vscode-jsonrpc:
+        specifier: 8.2.1
+        version: 8.2.1
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -1282,6 +1285,10 @@ packages:
       jsdom:
         optional: true
 
+  vscode-jsonrpc@8.2.1:
+    resolution: {integrity: sha512-kdjOSJ2lLIn7r1rtrMbbNCHjyMPfRnowdKjBQ+mGq6NAW5QY2bEZC/khaC5OR8svbbjvLEaIXkOq45e2X9BIbQ==}
+    engines: {node: '>=14.0.0'}
+
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
@@ -2220,6 +2227,8 @@ snapshots:
       '@types/node': 22.20.2
     transitivePeerDependencies:
       - msw
+
+  vscode-jsonrpc@8.2.1: {}
 
   which@2.0.2:
     dependencies:

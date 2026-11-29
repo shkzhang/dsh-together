@@ -1,6 +1,8 @@
-import { harnessAvailable, modelAvailable, parseModelAvailability, type ModelAvailability } from './selection-availability.ts'
+import { appearanceSchema, type AppearanceSettings } from './appearance.ts'
+import { harnessAvailable, modelAvailable, parseModelAvailability, type ModelAvailability, type SelectionAvailability } from './selection-availability.ts'
 import { isHarness } from './harness-ids.ts'
 import type { HarnessId } from './contracts.ts'
+import { parseStoredRuntimePaths, type RuntimePaths } from './runtime-paths.ts'
 /**
  * Persisted Harness selection, prompt additions, and tool-sharing settings.
  * Legacy remote-workspace fields and explicit MCP launch helpers remain
@@ -37,15 +39,15 @@ export interface SeededSelection {
 }
 
 /** The stored settings shape; unknown fields survive a round-trip. */
-export interface RemoteBridgeSettings extends SystemPromptSettings {
+export interface RemoteBridgeSettings extends SystemPromptSettings, SelectionAvailability {
+  /** Presentation preferences shared by all Harnesses. */
+  readonly appearance?: AppearanceSettings
+  /** Local executable overrides loaded at Host startup. */
+  readonly runtimePaths?: RuntimePaths
   /** Reusable cross-Harness member roles; absent means no configured members. */
   readonly team?: TeamSettings
   /** How DSH's own sessions operate remote workspaces. */
   dshRemoteMode: 'native' | 'mcp'
-  /** User overrides for which Harnesses appear in the picker; the Host profile owns registration. */
-  readonly disabled?: Readonly<Record<string, boolean>>
-  /** Per-model choices shown in the picker, independent of the catalog source. */
-  readonly modelAvailability?: ModelAvailability
   /** Per-Harness starting model and effort for new Sessions. */
   readonly defaults?: Readonly<Record<string, HarnessDefaults>>
   /** Whether new conversations preselect the last explicit Harness choice. */
@@ -110,6 +112,19 @@ export function remoteBridgeSettingsPath(dshHome?: string): string {
   return join(root, 'federated-harness', 'settings.json')
 }
 
+/** Read only path overrides for boot, without decoding unrelated settings. */
+export function readSavedRuntimePaths(path: string = remoteBridgeSettingsPath()): RuntimePaths {
+  let raw: Record<string, unknown>
+  try {
+    raw = readRawDocument(path)
+  } catch (error) {
+    // An unreadable or malformed settings file supplies no user path overrides.
+    if (error instanceof Error) return {}
+    throw error
+  }
+  return parseStoredRuntimePaths(raw.runtimePaths)
+}
+
 /** Read legacy fields with defaults; reject malformed configured members or delegation policy. */
 export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath()): RemoteBridgeSettings {
   let parsed: unknown
@@ -119,6 +134,8 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
   }
   if (parsed === null || typeof parsed !== 'object') return { ...DEFAULT_REMOTE_BRIDGE_SETTINGS }
+  const runtimePaths = parseStoredRuntimePaths((parsed as { runtimePaths?: unknown }).runtimePaths)
+  const appearance = appearanceSchema.safeParse((parsed as { appearance?: unknown }).appearance)
   const mode = (parsed as { dshRemoteMode?: unknown }).dshRemoteMode
   const remember = (parsed as { rememberSelection?: unknown }).rememberSelection
   const lastSelection = parseLastSelection((parsed as { lastSelection?: unknown }).lastSelection)
@@ -132,6 +149,8 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
   const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
   const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
   return {
+    ...(appearance.success ? { appearance: appearance.data } : {}),
+    ...(Object.keys(runtimePaths).length === 0 ? {} : { runtimePaths }),
     dshRemoteMode: mode === 'mcp' ? 'mcp' : 'native',
     ...((parsed as { team?: unknown }).team === undefined ? {} : {
       team: parseTeamSettings((parsed as { team: unknown }).team),

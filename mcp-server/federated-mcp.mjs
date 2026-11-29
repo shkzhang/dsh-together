@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * dsh-federated-harness — federated MCP bridge: a standalone stdio MCP server.
+ * dsh-together — federated MCP bridge: a standalone stdio MCP server.
  *
  * Exposes the handoff surface to third-party harnesses (Codex, Claude Code,
  * ZCode): bounded reads of the exported shared transcript (`dsh_context_read`),
@@ -571,7 +571,7 @@ async function handleRequest(message) {
       return jsonRpcResult(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "dsh-federated-harness", version: "1.0.0" },
+        serverInfo: { name: "dsh-together", version: "1.0.0" },
       });
     case "ping":
       return jsonRpcResult(id, {});

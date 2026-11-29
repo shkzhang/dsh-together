@@ -1,8 +1,9 @@
 /** Tabbed Harness settings on one row anatomy and the host's own controls. */
 import { useEffect, useId, useRef, useState } from 'react'
-import { IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
@@ -13,6 +14,7 @@ import { Mark } from './Mark.tsx'
 import { SaveStatus } from './SaveStatus.tsx'
 import { useHarnessSettings } from './settingsState.ts'
 import css from './HarnessSettings.module.css'
+import rows from './SettingsRows.module.css'
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadModels: HarnessModelLoader
@@ -101,6 +103,16 @@ export function HarnessSettingsPage({ t, loadModels, loadRuntime, loadDshModels 
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
             id={`${id}-general-panel`} aria-labelledby={`${id}-general-tab`}>
             <HarnessManagePanel t={t} model={model} loadModels={loadModels} loadRuntime={loadRuntime} loadDshModels={loadDshModels} />
+            <HarnessAppearancePanel t={t} model={model} />
+            <div className={rows.row}>
+              <div className={rows.rowText}>
+                <span className={rows.rowTitle}>{t('settings.debug.title')}</span>
+                <span className={rows.rowDesc}>{t('settings.debug.detail')}</span>
+              </div>
+              <Switch checked={model.settings.debugOutgoingInstructions === true}
+                disabled={model.error === 'load'} label={t('settings.debug.title')}
+                onChange={debugOutgoingInstructions => { model.save({ debugOutgoingInstructions }) }} />
+            </div>
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'prompts'}
             id={`${id}-prompts-panel`} aria-labelledby={`${id}-prompts-tab`}>

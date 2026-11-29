@@ -303,7 +303,9 @@ describe('Harness runtime settings diagnostics', () => {
       grok: { profileEnabled: false, enabledAtLoad: false },
     })
     await expect(remote.runtimeStatus('claude', true)).resolves.toEqual({ profileEnabled: false, enabledAtLoad: false, registered: false })
-    await expect(remote.runtimeStatus('zcode', true)).resolves.toEqual({ profileEnabled: true, enabledAtLoad: true, registered: false })
+    await expect(remote.runtimeStatus('zcode', true)).resolves.toEqual({
+      profileEnabled: true, enabledAtLoad: true, registered: false, runtime: { status: 'unavailable' },
+    })
     expect(inspectRuntime).not.toHaveBeenCalled()
     await expect(remote.runtimeStatus('codex', false)).resolves.toMatchObject({
       transport: 'managed-cli', registered: true, profileModel: 'gpt-5.6-luna', runtime: { status: 'resolved' },

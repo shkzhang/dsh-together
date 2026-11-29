@@ -8,18 +8,21 @@
  * The review is recorded while it runs and when it settles, so a client can
  * show the state at the tool call it decides. Records are session-scoped,
  * bounded, and duplicated into an append-only audit file.
- * @module dsh-federated-harness/auto-approve
+ * @module dsh-together/auto-approve
  */
 
 import { DEFAULT_READ_RULES, type ReadRule } from './readonly-approval.ts'
 import { actionText } from './tool-gate.ts'
 import { AUTO_APPROVE_ATTEMPTS } from './invocations.ts'
+import { automaticReviewModel, providerCatalog } from './review-model.ts'
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open, readFile, rename } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { ReasoningEffortId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { readPermission, type PermissionPresetReader, type PermissionDefaults } from './permissions.ts'
 
@@ -37,7 +40,7 @@ export interface AutoApproveSettings {
    * write an approval ask the reviewer or the user answers.
    */
   readonly defaultSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access'
-  /** Registered LLM provider route the review call runs on. */
+  /** Registered LLM provider ID; leave both IDs empty for automatic selection. */
   readonly provider: string
   /** Model the review call runs on. */
   readonly model: string
@@ -87,13 +90,13 @@ export const DEFAULT_SYSTEM_PROMPT = `你是自主编码代理的审批审查员
 
 只输出一个 JSON 对象，包含 decision（allow 或 deny）、risk（low、medium 或 high）和 reason（简体中文，不超过 200 字符）。`
 
-/** Reviewer defaults: enabled, on the workspace's default reviewer model. */
+/** Reviewer defaults: an empty pair follows the DSH model catalog. */
 export const DEFAULT_AUTO_APPROVE_SETTINGS: AutoApproveSettings = {
   enabled: true,
   trigger: 'native-request',
   network: false,
-  provider: 'sub2api',
-  model: 'gpt-5.6-luna',
+  provider: '',
+  model: '',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   allowList: [],
   allowedDshTools: DEFAULT_READ_RULES,
@@ -436,6 +439,7 @@ interface ReviewLlm {
   stream(options: {
     readonly provider: string
     readonly model: string
+    readonly reasoningEffort?: GenerateOptions['reasoningEffort']
     readonly messages: readonly unknown[]
     readonly system: string
     readonly temperature: number
@@ -469,6 +473,7 @@ export class AutoApproveReviewer {
    * @param options - presets, deployment defaults, and audit sink.
    */
   private loaded = false
+  private readonly loadModels: ReturnType<typeof providerCatalog>
 
   constructor(
     private readonly ctx: Context,
@@ -476,7 +481,14 @@ export class AutoApproveReviewer {
     private readonly options: AutoApproveReviewerOptions,
     /** Audit file whose settled records seed the index after a restart. */
     private readonly auditPath?: string,
-  ) {}
+  ) {
+    this.loadModels = providerCatalog(ctx)
+  }
+
+  /** @returns Registered DSH providers and their advertised review models. */
+  models(): ReturnType<ReturnType<typeof providerCatalog>> {
+    return this.loadModels()
+  }
 
   /** @returns current settings. */
   settings(): Promise<AutoApproveSettings> {
@@ -608,10 +620,25 @@ export class AutoApproveReviewer {
 
     if (!settings.enabled || !permission.autoApprove) return { decision: 'ask' }
 
-    this.record({ ...base, status: 'reviewing', source: 'model', model: settings.model })
+    let reviewSettings = settings
     let verdict: AutoApproveVerdict
     try {
-      verdict = await this.review(settings, request, {
+      if (settings.provider === '' && settings.model === '') {
+        const controller = new AbortController()
+        const signal = request.signal === undefined ? controller.signal : AbortSignal.any([request.signal, controller.signal])
+        try {
+          const catalog = await Promise.race([this.models(), delay(settings.timeoutMs, undefined, { signal })])
+          request.signal?.throwIfAborted()
+          if (catalog === undefined) throw new AutoApproveTimeoutError('Review model discovery timed out.')
+          const selected = automaticReviewModel(catalog)
+          if (selected === undefined) throw new Error('No DSH review model is available.')
+          reviewSettings = { ...settings, ...selected }
+        } finally {
+          controller.abort()
+        }
+      }
+      this.record({ ...base, status: 'reviewing', source: 'model', model: reviewSettings.model })
+      verdict = await this.review(reviewSettings, request, {
         ...subject,
         evidence: reviewEvidence(request.session, this.reviews.get(String(request.session.id)) ?? []),
       }, base.id, permission.sandbox)
@@ -633,7 +660,7 @@ export class AutoApproveReviewer {
         ...base,
         status: fallback === 'ask' ? 'escalated' : fallback === 'deny' ? 'denied' : 'approved',
         source: fallback === 'ask' ? 'human' : 'model',
-        model: settings.model,
+        model: reviewSettings.model,
         rationale: reason,
       })
       return { decision: fallback, reason }
@@ -642,7 +669,7 @@ export class AutoApproveReviewer {
       ...base,
       status: verdict.decision === 'allow' ? 'approved' : 'denied',
       source: 'model',
-      model: settings.model,
+      model: reviewSettings.model,
       ...(verdict.reason === undefined ? {} : { rationale: verdict.reason }),
       ...(verdict.risk === undefined ? {} : { risk: verdict.risk }),
     })
@@ -754,6 +781,8 @@ export class AutoApproveReviewer {
       for await (const chunk of llm.stream({
         provider: settings.provider,
         model: settings.model,
+        // The official Messages adapter otherwise applies the provider's chat default.
+        ...(settings.provider === 'deepseek-official' ? { reasoningEffort: ReasoningEffortId('off') } : {}),
         messages: [message],
         system: settings.systemPrompt,
         temperature: 0,

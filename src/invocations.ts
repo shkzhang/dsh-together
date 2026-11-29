@@ -1,30 +1,65 @@
+import { parseNativeQuota } from './native-quota.ts'
 /**
  * Wire contract shared verbatim by the Host model service and the Client
  * descriptors: namespace, codecs, and invocation descriptors with no runtime
  * dependency beyond the type-only protocol import.
- * @module dsh-federated-harness/invocations
+ * @module dsh-together/invocations
  */
 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo, InstructionDeliveryChannel } from './contracts.ts'
 import { isExternalHarness } from './harness-ids.ts'
 
-/** DSH-owned instruction bytes and their delivery channel. */
-export interface InstructionTrace {
+/** A local diagnostic for a submitted message, native instruction, or rule file. */
+export type InstructionTrace = {
   readonly harness: ExternalHarnessId
   readonly channel: InstructionDeliveryChannel
   readonly text: string
+} | {
+  readonly harness: ExternalHarnessId
+  readonly channel: 'message'
+  readonly textBlocks: readonly string[]
+  readonly attachments: readonly {
+    readonly mediaType: string
+    readonly sizeBytes: number
+    readonly name?: string
+  }[]
 }
 
-/** Validate traces read from local storage or returned by the host. */
+function parseTraceAttachment(value: unknown) {
+  if (typeof value !== 'object' || value === null || !('mediaType' in value) || typeof value.mediaType !== 'string'
+    || !('sizeBytes' in value) || typeof value.sizeBytes !== 'number' || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0) {
+    throw new TypeError('Invalid outgoing attachment metadata')
+  }
+  const attachment = { mediaType: value.mediaType, sizeBytes: value.sizeBytes }
+  if (!('name' in value)) return attachment
+  const { name } = value
+  if (typeof name !== 'string') throw new TypeError('Invalid outgoing attachment name')
+  return { ...attachment, name }
+}
+
+/**
+ * Validate traces read from local storage or returned by the host.
+ * @param value - Saved or RPC-decoded records.
+ * @returns Local diagnostics, including older instruction-only rows.
+ */
 export function parseInstructionTraces(value: unknown): readonly InstructionTrace[] {
   if (!Array.isArray(value)) throw new TypeError('Expected a list of instruction traces')
   return value.map((item: unknown) => {
     if (typeof item !== 'object' || item === null || !('harness' in item) || !isExternalHarness(item.harness)
-      || !('channel' in item) || !('text' in item) || typeof item.text !== 'string') {
-      throw new TypeError('Invalid instruction trace')
+      || !('channel' in item)) throw new TypeError('Invalid instruction trace')
+    const { harness, channel } = item
+    if (channel === 'message') {
+      if (!('textBlocks' in item) || !Array.isArray(item.textBlocks)
+        || !('attachments' in item) || !Array.isArray(item.attachments)) throw new TypeError('Invalid outgoing message')
+      const textBlocks = item.textBlocks.map((block: unknown) => {
+        if (typeof block !== 'string') throw new TypeError('Invalid outgoing text block')
+        return block
+      })
+      return { harness, channel, textBlocks, attachments: item.attachments.map(parseTraceAttachment) }
     }
-    const { harness, channel, text } = item
+    if (!('text' in item) || typeof item.text !== 'string') throw new TypeError('Invalid instruction trace text')
+    const { text } = item
     if (channel !== 'system' && channel !== 'retained' && channel !== 'rules' && channel !== 'prefix') {
       throw new TypeError('Unknown instruction delivery channel')
     }
@@ -50,6 +85,7 @@ export interface FederatedModelsResult {
   readonly source?: 'native' | 'profile'
   readonly fetchedAt?: string
   readonly needsRefresh?: true
+  readonly errorCode?: 'authentication-required'
   readonly error?: string
 }
 
@@ -61,6 +97,8 @@ export interface FederatedRuntimeStatus {
   readonly transport?: HarnessProviderInfo['transport']
   readonly profileModel?: string
   readonly runtime?: HarnessRuntimeDetails
+  readonly runtimePathEditable?: boolean
+  readonly appliedRuntimePath?: string
 }
 
 function parseRuntimeStatus(value: unknown): FederatedRuntimeStatus {
@@ -91,6 +129,8 @@ function parseRuntimeStatus(value: unknown): FederatedRuntimeStatus {
     profileEnabled: parseBoolean(row.profileEnabled),
     enabledAtLoad: parseBoolean(row.enabledAtLoad),
     registered: parseBoolean(row.registered),
+    ...(row.runtimePathEditable === undefined ? {} : { runtimePathEditable: parseBoolean(row.runtimePathEditable) }),
+    ...(row.appliedRuntimePath === undefined ? {} : { appliedRuntimePath: parseString(row.appliedRuntimePath) }),
     ...(transport === undefined ? {} : { transport }),
     ...(profileModel === undefined ? {} : { profileModel: parseString(profileModel) }),
     ...(details === undefined ? {} : { runtime: details }),
@@ -121,7 +161,7 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
 }
 
 const codec = <T>(typeSymbol: string, parse: (value: unknown) => T) =>
-  ({ mode: 'strict' as const, typeSymbol: `dsh-federated-harness#${typeSymbol}`, create: () => ({ parse }) })
+  ({ mode: 'strict' as const, typeSymbol: `dsh-together#${typeSymbol}`, create: () => ({ parse }) })
 
 /**
  * Host HTTP routes the browser half reads and writes. Declared here, beside
@@ -150,7 +190,7 @@ export const SHARED_TOOLS_CATALOG_ROUTE = '/federated-harness/api/shared-tools/c
 
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
-  id: 'dsh-federated-harness#federatedHarnessModels/models',
+  id: 'dsh-together#federatedHarnessModels/models',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'models',
@@ -161,7 +201,17 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('ModelsResult', parseModelsResult),
 }, {
-  id: 'dsh-federated-harness#federatedHarnessModels/runtimeStatus',
+  id: 'dsh-together#federatedHarnessModels/nativeQuota',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'nativeQuota',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'harness', wire: 'harness', source: 'json', codec: codec('HarnessId', parseString) },
+  ],
+  result: codec('NativeQuota', parseNativeQuota),
+}, {
+  id: 'dsh-together#federatedHarnessModels/runtimeStatus',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'runtimeStatus',
@@ -172,7 +222,7 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('RuntimeStatus', parseRuntimeStatus),
 }, {
-  id: 'dsh-federated-harness#federatedHarnessModels/instructionTraces',
+  id: 'dsh-together#federatedHarnessModels/instructionTraces',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'instructionTraces',
@@ -183,3 +233,8 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('InstructionTraces', parseInstructionTraces),
 }]
+
+/** Runtime executable settings can be edited only from the local Host's browser origin. */
+export function isLocalRuntimeEditorHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+}

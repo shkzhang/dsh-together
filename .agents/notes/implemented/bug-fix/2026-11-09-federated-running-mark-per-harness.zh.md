@@ -33,23 +33,13 @@ DSH 的运行行只有一条指示器：`@deepseek-ai/dsh-client-ui-chat` 的 `R
 
 **工具行的鲸鱼改为就地重绘。** 兄弟节点方案即使在盒外也不成立：那一行是 flex，新增节点会继承 `gap`，实际测量中标记比原 SVG 偏了 6px，行文字随之移动。改为把同一张 `<svg>` 的内容替换成该 Harness 的图形：元素、位置、尺寸全部不变。切回 DSH 时从 WeakMap 里取回原始 innerHTML 还原。
 
-**三条腿各画自己的标记。** 不能直接用 `HarnessSelector` 与答案徽章里的品牌图标：那些是菜单尺寸的身份标记，实心图形（尤其 Codex 的绳结）在 14px 下糊成一团灰块——实测确认过。因此在 `runMarks.ts` 里按各自产品的视觉语言重绘为 16 单位视图框的线稿，笔画宽度 1.1，与鲸鱼自身一致：
-
-| Harness | 图形 | 动效 |
-| --- | --- | --- |
-| Claude | 星芒，12 道射线 | 缩放 + 小幅旋转呼吸（1.9s） |
-| Codex | 四段弧组成的环 | 连续旋转（1.4s linear） |
-| ZCode | 圆角方框内的 Z | 像编辑器光标一样明灭（1.1s） |
-
-配色沿用各自产品的做法：Claude 保留品牌橙 `#D97757`，Codex 与 ZCode 取 `currentColor`（与原图标一致）。`prefers-reduced-motion: reduce` 下三条动画全部关闭。
-
-ZCode 起初设计为沿对角线描出 Z，实测发现每轮开头 Z 完全不可见、只剩一个空方框，在 14px 下像是图标坏了，因此改成明灭：任何一帧都保持可读。
+**外部 Harness 复用选择器中的产品图标。** 将 SVG 放进宿主图标框时保留原始 `viewBox`。设置预览与运行标记共用动效样式；系统开启减弱动态效果时，图标保持静止。
 
 **DSH 轮次保持原样。** 鲸鱼本来就是 DSH 自己的标记，替换它只会丢掉产品自身的动画，所以 `harness === 'dsh'` 时恢复原始鲸鱼。
 
 ## 结构
 
-- `src/client/runMarks.ts` — 三枚标记的 SVG 线稿与 `runMarkSvg()`
+- `src/client/runMarks.ts` — 共用的产品 SVG 与 `runMarkSvg()`
 - `src/client/RunMark.tsx` — 标记的包装、`RUN_MARK_ATTRIBUTE`、`isRunMarkFor()`
 - `src/client/RunMark.module.css` — 尺寸、两处放置方式、三条 keyframes
 - `src/client/runMarkDom.ts` — 纯 DOM 的 `findWhales` / `replaceWhale` / `reconcileWhales`，不依赖 React，因此可直接测
@@ -61,9 +51,4 @@ ZCode 起初设计为沿对角线描出 Z，实测发现每轮开头 Z 完全不
 
 ## 验证
 
-- `tests/run-layer.spec.ts`（8 条，jsdom）跑真实选择器与真实标记：指示器去重、盒子内替换、工具行裸 SVG 替换且行文字不变、切回 DSH 恢复、切换 Harness 时旧标记不残留、多枚鲸鱼全部替换、无关 SVG 不受影响。
-- `tests/run-mark.spec.ts`（5 条）覆盖标记身份与 DSH 空标记。
-- `tests/run-e2e.spec.ts` 与 `tests/run-perf.spec.ts` 覆盖两处放置的端到端替换与 reconcile 开销。
-- 14px 真实尺寸渲染与动画关键帧逐帧检查，确认线稿在该尺寸下可辨、动效连贯。
-- 全量 410 tests / 47 files 通过；`tsc --noEmit` 干净。
-- 部署到 `~/.dsh/local-plugins/federated-harness`：只替换 `client.js`（本次为纯客户端改动），`index.js` 保持原有已修版本未动。
+`tests/run-layer.spec.ts` 与 `tests/run-placement.spec.ts` 覆盖两种放置方式、恢复和会话隔离。`tests/run-layer-ui.spec.ts` 覆盖所选动效应用到运行标记。

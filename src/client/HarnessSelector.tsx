@@ -27,6 +27,9 @@ import { harnessIcon, modelIconFor } from './icons.ts'
 import { seatRoute } from './decisions.ts'
 import { Mark } from './Mark.tsx'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
+import type { NativeQuota } from '../native-quota.ts'
+import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
+import { HarnessQuota } from './HarnessQuota.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -43,6 +46,7 @@ export interface HarnessSelectorInjected {
     load(): Promise<ModelDirectoryState>
     select(selection: ModelSelection): Promise<RemoteResult<void>>
   }
+  readonly loadQuota?: (harness: string) => Promise<NativeQuota>
   readonly peekModels?: (harness: string) => FederatedModelsResult | undefined
   readonly refreshDshModels?: () => Promise<ModelDirectoryState['groups']>
   readonly command: (line: string) => Promise<boolean>
@@ -57,7 +61,7 @@ export type HarnessSelectorProps =
   & InjectFace<HarnessSelectorInjected>
   & PropsLocale<'federatedHarness'>
 
-type PickerPreferences = SelectionAvailability & Pick<RemoteBridgeSettings, 'defaults'>
+type PickerPreferences = SelectionAvailability & Pick<RemoteBridgeSettings, 'defaults' | 'appearance'>
 
 type ExternalHarness = Exclude<HarnessId, 'dsh'>
 
@@ -68,6 +72,7 @@ interface CatalogState {
 }
 
 const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
+const SCROLLBAR_IDLE_MS = 700
 const EFFORT_THUMB_SIZE = 13
 const EFFORT_TRACK_STYLE = { '--effort-thumb-size': `${EFFORT_THUMB_SIZE}px` } as CSSProperties
 
@@ -207,7 +212,7 @@ function levelAvailable(settings: SelectionAvailability, harness: HarnessId, mod
  * @returns the trigger chip and, while open, the model card.
  */
 export function HarnessSelector(
-  { locked, sessionId, useProjection, directory, command, loadModels, peekModels, refreshDshModels, modelEfforts, t }: HarnessSelectorProps,
+  { locked, sessionId, useProjection, directory, command, loadModels, loadQuota, peekModels, refreshDshModels, modelEfforts, t }: HarnessSelectorProps,
 ) {
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
@@ -215,20 +220,25 @@ export function HarnessSelector(
   const [dshRefreshing, setDshRefreshing] = useState(false)
   const [open, setOpen] = useState(false)
   const [availability, setAvailability] = useState<PickerPreferences>({})
+  const { pickerLayout, quotaStyle, showQuota } = resolveAppearance(availability.appearance)
   const [preferencesReady, setPreferencesReady] = useState(false)
   const [previewHarness, setPreviewHarness] = useState<HarnessId | undefined>(undefined)
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
+  const [quota, setQuota] = useState<{ harness: HarnessId; value: NativeQuota }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const harnessPaneRef = useRef<HTMLDivElement | null>(null)
+  const modelListRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => directory.store.subscribe(() => setDirectoryState(directory.store.getSnapshot())), [directory])
 
   const selected = projection?.selected ?? { harness: 'dsh' as const, mode: 'default' as const }
   const providers = projection?.providers ?? []
   const harnesses = useMemo<readonly HarnessId[]>(
-    () => ['dsh', ...providers.map(provider => provider.id).filter(id => harnessAvailable(availability, id))],
+    () => resolveHarnessOrder(availability.appearance).filter(id => id === 'dsh'
+      || (harnessAvailable(availability, id) && providers.some(provider => provider.id === id))),
     [providers, availability],
   )
   const shown = seatRoute(selected, open, {
@@ -275,8 +285,9 @@ export function HarnessSelector(
   const configuredModel = activeHarness === 'dsh' ? undefined : availability.defaults?.[activeHarness]?.model ?? external?.defaultModel
   const offered = configuredModel !== undefined && !catalogModels.some(item => matchesModel(item, configuredModel))
     ? [...catalogModels, { id: configuredModel, name: configuredModel }] : catalogModels
-  const models = offered.filter(item => modelAvailable(availability, activeHarness, item.id)
+  const visibleModels = offered.filter(item => modelAvailable(availability, activeHarness, item.id)
     && (!item.reasoningEfforts?.length || item.reasoningEfforts.some(level => levelAvailable(availability, activeHarness, item, level.id))))
+  const models = resolveModelOrder(visibleModels, availability.appearance?.modelOrder?.[activeHarness])
   // Aliases that resolve to one wire model repeat a display name; those rows
   // carry their selectable id so the duplicated names stay distinguishable.
   const repeatedNames = useMemo(() => {
@@ -287,8 +298,8 @@ export function HarnessSelector(
   const previewModel = activeHarness === 'dsh'
     ? directoryState.current?.model
     : selected.harness === activeHarness
-      ? selected.model ?? external?.defaultModel ?? models[0]?.id
-      : models.some(item => matchesModel(item, configuredModel)) ? configuredModel : models[0]?.id
+      ? selected.model ?? external?.defaultModel ?? visibleModels[0]?.id
+      : visibleModels.some(item => matchesModel(item, configuredModel)) ? configuredModel : visibleModels[0]?.id
   const previewModelInfo = models.find(model => matchesModel(model, previewModel))
   // A selection omits the effort when the user never chose one; the knob then
   // shows the level the model itself would default to, which is what the Host
@@ -361,6 +372,17 @@ export function HarnessSelector(
   }, [open, activeHarness, preferencesReady])
 
   useEffect(() => {
+    if (!open || !preferencesReady || !showQuota || activeHarness === 'dsh' || loadQuota === undefined) return
+    let current = true
+    void loadQuota(activeHarness).then(value => {
+      if (current) setQuota({ harness: activeHarness, value })
+    }, () => {
+      if (current) setQuota({ harness: activeHarness, value: { status: 'unavailable' } })
+    })
+    return () => { current = false }
+  }, [open, preferencesReady, showQuota, activeHarness, catalog, loadQuota])
+
+  useEffect(() => {
     const controller = new AbortController()
     const update = (event: Event) => {
       if (!(event instanceof CustomEvent)) return
@@ -387,23 +409,61 @@ export function HarnessSelector(
     }
   }, [open])
 
+  useEffect(() => {
+    if (!open) return
+    const detach = [harnessPaneRef.current, modelListRef.current].map(scroller => {
+      if (scroller === null) return undefined
+      let idle: number | undefined
+      const onScroll = () => {
+        scroller.setAttribute('data-scrolling', '')
+        window.clearTimeout(idle)
+        idle = window.setTimeout(() => scroller.removeAttribute('data-scrolling'), SCROLLBAR_IDLE_MS)
+      }
+      scroller.addEventListener('scroll', onScroll, { passive: true })
+      return () => {
+        scroller.removeEventListener('scroll', onScroll)
+        window.clearTimeout(idle)
+        scroller.removeAttribute('data-scrolling')
+      }
+    })
+    return () => { for (const dispose of detach) dispose?.() }
+  }, [open])
+
   useLayoutEffect(() => {
     if (!open) return
     const trigger = triggerRef.current
     const menu = menuRef.current
     if (trigger === null || menu === null) return
-    const rect = trigger.getBoundingClientRect()
-    const width = menu.offsetWidth
-    const height = menu.offsetHeight
-    const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8))
-    const above = rect.top - height - 8
-    const top = above >= 8
-      ? above
-      : Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - height - 8))
-    menu.style.left = `${left}px`
-    menu.style.top = `${top}px`
-    menu.style.visibility = 'visible'
-  }, [open, catalog, activeHarness, availability, directoryState, preferencesReady])
+    const position = () => {
+      const rect = trigger.getBoundingClientRect()
+      const width = menu.offsetWidth
+      // The tab and gap widths match the CSS. Balance the row sizes before
+      // measuring the menu's height so a lone tab cannot spill to a new row.
+      if (width > 0 && harnesses.length > 0 && pickerLayout === 'stacked') {
+        const capacity = Math.max(1, Math.floor((width - 20 + 4) / 40))
+        const columns = Math.ceil(harnesses.length / Math.ceil(harnesses.length / capacity))
+        menu.style.setProperty('--harness-row-width', `${columns * 40 - 4}px`)
+      }
+      const height = menu.offsetHeight
+      const centered = rect.left + (rect.width - width) / 2
+      const left = Math.min(Math.max(8, centered), Math.max(8, window.innerWidth - width - 8))
+      const above = rect.top - height - 8
+      const top = above >= 8
+        ? above
+        : Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - height - 8))
+      menu.style.left = `${left}px`
+      menu.style.top = `${top}px`
+      menu.style.visibility = 'visible'
+    }
+    position()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position)
+    observer?.observe(menu)
+    window.addEventListener('resize', position)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [open, catalog, activeHarness, availability, directoryState, preferencesReady, harnesses.length, pickerLayout])
 
   useEffect(() => {
     if (!open) return
@@ -518,6 +578,12 @@ export function HarnessSelector(
 
   const status = activeHarness === 'dsh' ? (dshRefreshing ? 'loading' : directoryState.status) : catalog?.status
 
+  const activeQuota = showQuota && quota?.harness === activeHarness && loadQuota !== undefined ? quota.value : undefined
+  const quotaHint = activeQuota?.status === 'unavailable' && activeQuota.reason !== undefined
+    ? t(`quota.${activeQuota.reason}`)
+    : activeQuota === undefined || activeQuota.status === 'ready' ? undefined : t(`quota.${activeQuota.status}`)
+  const refreshLabel = t('menu.refresh')
+
   return (
     <div className={css.root}>
       <button
@@ -556,87 +622,98 @@ export function HarnessSelector(
           ref={menuRef}
           className={css.menu}
           style={MEASURE_STYLE}
+          data-picker-layout={pickerLayout}
           role="dialog"
           aria-label={t('menu.title')}
         >
-          <div className={css.harnessRow} role="tablist" aria-label={t('menu.harness')}>
-            {(preferencesReady ? harnesses : []).map(id => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={id === activeHarness}
-                aria-label={harnessLabel(id, t)}
-                title={harnessLabel(id, t)}
-                className={css.harnessTab}
-                data-active={id === activeHarness}
-                disabled={busy}
-                onClick={() => chooseHarness(id)}
-              >
-                <Mark svg={harnessIcon(id)} className={css.harnessMark} />
-              </button>
-            ))}
-          </div>
-          {error === null ? null : <div className={css.error} role="status">{error}</div>}
-          {catalog?.status !== 'error' ? null : (
-            <div className={css.error} role="status">{catalog.error ?? t('catalog.error')}</div>
-          )}
-          <div className={css.list}>
-            {!preferencesReady || (models.length === 0 && status === 'loading')
-              ? <div className={css.status} role="status">{t('catalog.loading')}</div>
-              : models.length === 0 && status !== 'error'
-              ? isAcpHarness(activeHarness) && offered.length === 0 && status === 'ready'
-                ? <button type="button" className={css.modelButton} disabled={busy}
-                  onClick={() => { void run(`/harness ${activeHarness} @native @native`).then(ok => { if (ok) setOpen(false) }) }}>{t('manage.modelNative')}</button>
-                : <div className={css.status}>{t('catalog.empty')}</div>
-              : models.map(model => {
-                const levels = (model.reasoningEfforts ?? []).filter(level => levelAvailable(availability, activeHarness, model, level.id))
-                const active = matchesModel(model, previewModel)
-                const candidate = repeatedNames.has(model.name)
-                  ? model.id
-                  : model.description ?? model.resolvedModel
-                // A meta line repeating the display name tells the user nothing.
-                const meta = candidate !== undefined && !sameLabel(candidate, model.name)
-                  ? candidate
-                  : undefined
-                return (
-                  <div key={model.id} className={css.modelRow} data-active={active}>
-                    <button
-                      type="button"
-                      className={css.modelButton}
-                      title={model.id}
-                      disabled={busy}
-                      onClick={() => chooseModel(model)}
-                    >
-                      <Mark svg={modelIconFor(model, activeHarness)} className={css.modelMark} />
-                      <span className={css.modelCopy}>
-                        <span className={css.modelName}>{model.name}</span>
-                        {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
-                      </span>
-                    </button>
-                    {levels.length < 2 ? (activeHarness === 'cursor' && model.defaultReasoningEffort !== undefined
-                      ? <span className={css.effortName}>{effortLabel(model.defaultReasoningEffort, t)}</span> : null) : (
-                      <EffortSlider
-                        levels={levels}
-                        label={t('menu.effort')}
-                        value={active
-                          ? previewEffort
-                          : modelEfforts[`${activeHarness}/${model.id}`] ?? model.defaultReasoningEffort}
-                        disabled={busy}
-                        onCommit={effort => chooseEffort(model, effort)}
-                      />
-                    )}
-                  </div>
-                )
-              })}
+          <div className={css.pickerBody}>
+            <div ref={harnessPaneRef} className={css.harnessPane}>
+              <div className={css.harnessRow} role="tablist" aria-label={t('menu.harness')} aria-orientation={pickerLayout === 'sidebar' ? 'vertical' : 'horizontal'}>
+                {(preferencesReady ? harnesses : []).map(id => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={id === activeHarness}
+                    aria-label={harnessLabel(id, t)}
+                    title={harnessLabel(id, t)}
+                    className={css.harnessTab}
+                    data-active={id === activeHarness}
+                    disabled={busy}
+                    onClick={() => chooseHarness(id)}
+                  >
+                    <Mark svg={harnessIcon(id)} className={css.harnessMark} />
+                    {pickerLayout === 'sidebar' ? <span className={css.harnessName}>{harnessLabel(id, t)}</span> : null}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className={css.modelPane}>
+              {error === null ? null : <div className={css.error} role="status">{error}</div>}
+              {catalog?.status !== 'error' ? null : (
+                <div className={css.error} role="status">{catalog.error ?? t('catalog.error')}</div>
+              )}
+              <div ref={modelListRef} className={css.list}>
+                {!preferencesReady || (models.length === 0 && status === 'loading')
+                  ? <div className={css.status} role="status">{t('catalog.loading')}</div>
+                  : models.length === 0 && status !== 'error'
+                  ? isAcpHarness(activeHarness) && offered.length === 0 && status === 'ready'
+                    ? <button type="button" className={css.modelButton} disabled={busy}
+                      onClick={() => { void run(`/harness ${activeHarness} @native @native`).then(ok => { if (ok) setOpen(false) }) }}>{t('manage.modelNative')}</button>
+                    : <div className={css.status}>{t('catalog.empty')}</div>
+                  : models.map(model => {
+                    const levels = (model.reasoningEfforts ?? []).filter(level => levelAvailable(availability, activeHarness, model, level.id))
+                    const active = matchesModel(model, previewModel)
+                    const candidate = repeatedNames.has(model.name)
+                      ? model.id
+                      : model.description ?? model.resolvedModel
+                    // A meta line repeating the display name tells the user nothing.
+                    const meta = candidate !== undefined && !sameLabel(candidate, model.name)
+                      ? candidate
+                      : undefined
+                    return (
+                      <div key={model.id} className={css.modelRow} data-active={active}>
+                        <button
+                          type="button"
+                          className={css.modelButton}
+                          title={model.id}
+                          disabled={busy}
+                          onClick={() => chooseModel(model)}
+                        >
+                          <Mark svg={modelIconFor(model, activeHarness)} className={css.modelMark} />
+                          <span className={css.modelCopy}>
+                            <span className={css.modelName}>{model.name}</span>
+                            {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
+                          </span>
+                        </button>
+                        {levels.length < 2 ? (activeHarness === 'cursor' && model.defaultReasoningEffort !== undefined
+                          ? <span className={css.effortName}>{effortLabel(model.defaultReasoningEffort, t)}</span> : null) : (
+                          <EffortSlider
+                            levels={levels}
+                            label={t('menu.effort')}
+                            value={active
+                              ? previewEffort
+                              : modelEfforts[`${activeHarness}/${model.id}`] ?? model.defaultReasoningEffort}
+                            disabled={busy}
+                            onCommit={effort => chooseEffort(model, effort)}
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+              </div>
+            </div>
           </div>
           {!preferencesReady ? null : (
             <div className={css.footer}>
-              <Tooltip label={t('menu.refresh')} side="top" portal>
+              {activeQuota?.status === 'ready'
+                ? <HarnessQuota key={activeHarness} quota={activeQuota} style={quotaStyle} t={t} /> : null}
+              <Tooltip label={quotaHint === undefined ? refreshLabel : `${refreshLabel} · ${quotaHint}`} side="top" portal>
                 <button
                   type="button"
                   className={css.refresh}
-                  aria-label={t('menu.refresh')}
+                  aria-label={refreshLabel}
+                  aria-description={quotaHint}
                   disabled={busy || status === 'loading'}
                   onClick={() => { void loadCatalog(activeHarness, true) }}
                 >

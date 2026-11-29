@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 
 const root = new URL('../', import.meta.url)
 const lib = new URL('./lib/', root)
+const { name: packageName } = JSON.parse(await readFile(new URL('./package.json', root), 'utf8'))
 
 await rm(lib, { recursive: true, force: true })
 await mkdir(new URL('./types/', lib), { recursive: true })
@@ -30,8 +31,8 @@ await new Promise((resolve, reject) => {
 })
 
 await build({
-  entryPoints: [fileURLToPath(new URL('./src/index.ts', root))],
-  outfile: fileURLToPath(new URL('./index.js', lib)),
+  entryPoints: ['index.ts', 'permission-preset.ts'].map(file => fileURLToPath(new URL(`./src/${file}`, root))),
+  outdir: fileURLToPath(lib),
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -89,7 +90,7 @@ await build({
   // platform's job; only this plugin's `.module.css` files are bundled, and the
   // module plugin below intercepts those before this loader applies.
   loader: { '.css': 'empty', '.svg': 'text' },
-  banner: { js: `var module = { exports: {} }; var exports = module.exports; window.__ModuleLoader__.load({ id: ${JSON.stringify('dsh-federated-harness')}, factory: (require) => {` },
+  banner: { js: `var module = { exports: {} }; var exports = module.exports; window.__ModuleLoader__.load({ id: ${JSON.stringify(packageName)}, factory: (require) => {` },
   footer: { js: 'return module.exports; } });' },
   plugins: [cssModules],
 })

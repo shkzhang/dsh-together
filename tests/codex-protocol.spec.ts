@@ -458,6 +458,7 @@ describe('CodexAppServerProtocol', () => {
     const clientOutput = new PassThrough()
     const server = new JsonRpcLineTransport(clientOutput, clientInput)
     const steered: Array<Record<string, unknown>> = []
+    const onMessage = vi.fn()
     let releaseTurn: () => void = () => {}
     // The fake turn stays open until the steering request arrives, so the test
     // steers a genuinely live turn rather than an already settled one.
@@ -501,6 +502,7 @@ describe('CodexAppServerProtocol', () => {
       interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
       signal: new AbortController().signal,
       emit: () => {},
+      onMessage,
       stallMs: 60_000,
       streamAttempts: 1,
     })
@@ -522,6 +524,7 @@ describe('CodexAppServerProtocol', () => {
       // the next DSH step, which the runtime restores from the inbox.
       await expect(steer?.({ text: 'too late', images: [] })).rejects
         .toThrow(/no active turn to steer/u)
+      expect(onMessage.mock.calls).toEqual([[['start the refactor'], []], [['also update the docs'], []]])
     } finally {
       protocol.close()
       server.close()

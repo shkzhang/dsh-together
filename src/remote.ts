@@ -1,13 +1,15 @@
+import type { NativeQuota } from './native-quota.ts'
 import { isExternalHarness } from './harness-ids.ts'
 /**
  * Host Remote namespace that resolves native Harness model catalogs for the
  * Web client on demand, so the selector never needs a Session-log round trip.
- * @module dsh-federated-harness/remote
+ * @module dsh-together/remote
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { HarnessCatalog } from './catalog.ts'
+import { AcpRequestError } from './providers/acp-connection.ts'
 import type { ExternalHarnessId, HarnessRuntimeDetails } from './contracts.ts'
 import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh, type InstructionTrace } from './invocations.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
@@ -16,7 +18,7 @@ export { MODEL_INVOCATIONS as INVOCATIONS, REMOTE_NAMESPACE, type FederatedModel
 
 /** Host manifest registered through `ctx.typert.register`. */
 export const TYPERT_MANIFEST = {
-  package: 'dsh-federated-harness',
+  package: 'dsh-together',
   face: 'host' as const,
   schemas: [],
   model: {
@@ -26,6 +28,7 @@ export const TYPERT_MANIFEST = {
       description: 'Resolve each registered Harness model catalog and runtime diagnostics.',
       tags: [],
       members: [
+        { kind: 'method' as const, name: 'nativeQuota', signature: 'nativeQuota(harness: string): Promise<NativeQuota>' },
         { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
         { kind: 'method' as const, name: 'instructionTraces', signature: 'instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]>' },
         { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult>' },
@@ -39,7 +42,7 @@ export const TYPERT_MANIFEST = {
 }
 
 /** Profile values captured at plugin load, before adapters are registered. */
-export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' | 'enabledAtLoad' | 'profileModel'>
+export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' | 'enabledAtLoad' | 'profileModel' | 'runtimePathEditable' | 'appliedRuntimePath'>
 
 /** Expose the plugin's native model catalogs to the connected clients. */
 export class FederatedHarnessCatalogService extends TypertRemoteService {
@@ -48,40 +51,59 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
     return this.runtime.instructionTraces(sessionId, turn)
   }
 
+  /** @returns Quota from a registered adapter's existing native model probe. */
+  async nativeQuota(harness: string): Promise<NativeQuota> {
+    if (!isExternalHarness(harness)) return { status: 'unsupported' }
+    const provider = this.runtime.provider(harness)
+    return await provider?.readQuota?.() ?? { status: 'unsupported' }
+  }
+
   private readonly runtimeProbes = new Map<ExternalHarnessId, Promise<HarnessRuntimeDetails>>()
   /**
    * @param ctx - owning Cordis Context.
    * @param runtime - router that owns the registered Harness providers.
    * @param catalog - shared probe cache.
    * @param policy - policy applied when this plugin instance loaded.
+   * @param discovery - Optional registration retry and publication of refreshed local availability.
    */
   constructor(
     ctx: Context,
     private readonly runtime: FederatedHarnessRuntime,
     private readonly catalog: HarnessCatalog,
     private readonly policy: Readonly<Record<ExternalHarnessId, LoadedHarnessPolicy>>,
+    private readonly discovery?: {
+      readonly retryRegistration: (id: ExternalHarnessId) => void
+      readonly record: (id: ExternalHarnessId, available: boolean) => Promise<void>
+    },
   ) {
     super(ctx, REMOTE_NAMESPACE)
   }
 
   /**
    * @param harness - Configured external Harness identifier.
-   * @param probe - Request a local version probe for an already registered adapter.
+   * @param probe - Recheck the local runtime and report its version when available.
    * @returns The loaded policy, registration and local runtime diagnostics.
    */
   async runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus> {
     if (!isExternalHarness(harness)) {
       throw new Error('Unknown external Harness')
     }
-    const provider = this.runtime.provider(harness)
     const policy = this.policy[harness]
-    if (provider === undefined) return { ...policy, registered: false }
+    if (!policy.profileEnabled) return { ...policy, registered: false }
+    if (probe && this.runtime.provider(harness) === undefined) this.discovery?.retryRegistration(harness)
+    const provider = this.runtime.provider(harness)
+    if (provider === undefined) {
+      return { ...policy, registered: false, ...(policy.enabledAtLoad ? { runtime: { status: 'unavailable' } } : {}) }
+    }
     const base = { ...policy, registered: true, transport: provider.info.transport }
     if (provider.inspectRuntime === undefined) return base
     if (!probe) return { ...base, runtime: await provider.inspectRuntime(false) }
     let pending = this.runtimeProbes.get(harness)
     if (pending === undefined) {
-      pending = provider.inspectRuntime(true)
+      pending = provider.inspectRuntime(true).then(async details => {
+        await this.discovery?.record(harness, details.status !== 'unavailable')
+        return details
+      })
       this.runtimeProbes.set(harness, pending)
     }
     try {
@@ -123,6 +145,9 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
         ...(entry.needsRefresh ? { needsRefresh: true } : {}),
       }
     } catch (error: unknown) {
+      if (error instanceof AcpRequestError && error.authenticationRequired) {
+        return { ok: false, errorCode: 'authentication-required', error: error.message }
+      }
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
   }

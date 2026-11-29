@@ -83,11 +83,12 @@ export function codexModelsFromList(payload: unknown): readonly HarnessModelInfo
 /**
  * Convert a Claude Agent SDK `supportedModels()` response into model rows.
  * @param payload - Resolved `supportedModels()` array.
- * @returns Models in product order; `value` stays the selectable id and the
- * resolved wire model is appended to the description when it differs.
+ * @param modelOverrides - Optional modeled-to-gateway mappings passed to the SDK.
+ * @returns Models in product order, with stable selectable IDs and visible gateway IDs for mapped entries.
  */
-export function claudeModelsFromSupported(payload: unknown): readonly HarnessModelInfo[] {
+export function claudeModelsFromSupported(payload: unknown, modelOverrides?: Readonly<Record<string, string>>): readonly HarnessModelInfo[] {
   if (!Array.isArray(payload)) return []
+  const gatewayModels = new Set(Object.values(modelOverrides ?? {}))
   const models: HarnessModelInfo[] = []
   for (const item of payload) {
     const entry = record(item)
@@ -95,11 +96,13 @@ export function claudeModelsFromSupported(payload: unknown): readonly HarnessMod
     const id = text(entry.value)
     if (id === undefined) continue
     const resolved = text(entry.resolvedModel)
-    const description = text(entry.description)
+    const displayName = text(entry.displayName) ?? id
+    const mapped = resolved !== undefined && gatewayModels.has(resolved)
+    const description = mapped ? (id === 'default' ? displayName : id !== resolved ? id : undefined) : text(entry.description)
     const efforts = entry.supportsEffort === true ? effortRows(entry.supportedEffortLevels) : []
     models.push({
       id,
-      name: text(entry.displayName) ?? id,
+      name: mapped ? resolved : displayName,
       ...(description === undefined ? {} : { description }),
       ...(resolved === undefined || resolved === id ? {} : { resolvedModel: resolved }),
       ...(efforts.length === 0 ? {} : { reasoningEfforts: efforts }),
@@ -127,7 +130,7 @@ const modelSchema = z.object({
   ...(row.reasoningModelAliases === undefined ? {} : { reasoningModelAliases: row.reasoningModelAliases }),
   ...(row.defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort: row.defaultReasoningEffort }),
 }))
-const diskCatalog = z.object({ version: z.literal(1), fetchedAt: z.iso.datetime(), models: z.array(modelSchema).min(1) })
+const diskCatalog = z.object({ version: z.literal(1), fetchedAt: z.iso.datetime(), models: z.array(modelSchema) })
 
 /** Keep the last successful native catalog per Harness and share concurrent probes. */
 export class HarnessCatalog {
@@ -199,7 +202,7 @@ export class HarnessCatalog {
     try {
       const data: unknown = JSON.parse(await readFile(file, 'utf8'))
       const parsed = diskCatalog.safeParse(data)
-      if (!parsed.success) return
+      if (!parsed.success || parsed.data.models.length === 0) return
       const { models, fetchedAt } = parsed.data
       this.entries.set(harness, { models, fetchedAt, source: 'native' })
       this.restored.add(harness)
@@ -219,7 +222,8 @@ export class HarnessCatalog {
     let models: readonly HarnessModelInfo[]
     try {
       models = await probe()
-      if (models.length === 0) throw new Error('native catalog is empty')
+      // ZCode can use its own default without publishing a selectable model.
+      if (models.length === 0 && harness !== 'zcode') throw new Error('native catalog is empty')
     } catch (error: unknown) {
       if (strict) throw error
       const entry: HarnessCatalogEntry = { models: fallback, source: 'profile', fetchedAt: new Date().toISOString() }
@@ -227,7 +231,9 @@ export class HarnessCatalog {
       return entry
     }
     const fetchedAt = new Date().toISOString()
-    const entry: HarnessCatalogEntry = { models, source: 'native', fetchedAt }
+    const entry: HarnessCatalogEntry = models.length === 0
+      ? { models: fallback, source: 'profile', fetchedAt }
+      : { models, source: 'native', fetchedAt }
     if (file !== undefined) {
       try {
         const snapshot = diskCatalog.parse({ version: 1, fetchedAt, models })

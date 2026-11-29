@@ -1,23 +1,29 @@
+import { appearanceSchema, mergeAppearance } from './appearance.ts'
 import { mergeModelAvailability, parseModelAvailability } from './selection-availability.ts'
 /**
  * Host HTTP surface for the reviewer's settings panel and the review rows the
  * transcript shows. The Web client reads and writes through these routes
  * instead of a Typert namespace, because both consumers are plain browser
  * components on the same origin and the review feed is a poll.
- * @module dsh-federated-harness/control-routes
+ * @module dsh-together/control-routes
  */
 
 import { DEFAULT_READ_RULES } from './readonly-approval.ts'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { IncomingHttpHeaders } from 'node:http'
+import type { RuntimePathHarnessId } from './harness-ids.ts'
+import { patchRuntimePaths } from './runtime-paths.ts'
+import { automaticReviewModel } from './review-model.ts'
+import type { HarnessId } from './contracts.ts'
 import {
   DEFAULT_AUTO_APPROVE_SETTINGS,
   type AutoApproveReview, type AutoApproveReviewer, type AutoApproveSettings,
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CONTROL_ROUTE_PREFIX, SHARED_TOOLS_CATALOG_ROUTE,
+  CONTROL_ROUTE_PREFIX, SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
 } from './invocations.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
@@ -73,6 +79,8 @@ async function settingsToolCatalog(ctx: Context): Promise<{ name: string; descri
 interface RouteRequest {
   readonly method?: string
   readonly url?: string
+  readonly headers?: IncomingHttpHeaders
+  readonly socket?: { readonly remoteAddress?: string | undefined }
   on(event: 'data', listener: (chunk: unknown) => void): unknown
   on(event: 'end', listener: () => void): unknown
   on(event: 'error', listener: (error: unknown) => void): unknown
@@ -98,51 +106,23 @@ export interface ControlRouteHost {
   }): () => void
 }
 
-/** One provider the reviewer may be pointed at, with the models it advertises. */
-export interface ProviderCatalogEntry {
-  readonly id: string
-  readonly name: string
-  readonly models: readonly { readonly id: string; readonly name: string }[]
+interface ControlRouteOptions {
+  readonly federatedRoot?: string
+  readonly localHarnesses?: () => Promise<readonly HarnessId[]>
+  readonly canSetRuntimePath?: (id: RuntimePathHarnessId) => boolean
 }
 
-/** Shape of the `llm` service these routes read. */
-interface LlmCatalogService {
-  listProviders(): readonly { readonly id: string; readonly name: string }[]
-  listModels(provider: string): Promise<readonly { readonly id: string; readonly name: string }[]>
-}
-
-/**
- * How long one provider discovery stays fresh. The panel reads this on open;
- * provider discovery can reach a provider endpoint, so repeated opens must not
- * repeat it.
- */
-const PROVIDER_CATALOG_TTL_MS = 60_000
-
-/**
- * Build the reviewer's provider select from the composed LLM service.
- * @param ctx - Context owning the optional `llm` service.
- * @returns a loader that caches one discovery for {@link PROVIDER_CATALOG_TTL_MS}.
- */
-function providerCatalog(ctx: Context): () => Promise<readonly ProviderCatalogEntry[]> {
-  const llm = (ctx as unknown as { get(key: string): unknown }).get('llm') as LlmCatalogService | undefined
-  let cached: { readonly at: number; readonly value: readonly ProviderCatalogEntry[] } | undefined
-  return async () => {
-    if (llm === undefined) return []
-    if (cached !== undefined && Date.now() - cached.at < PROVIDER_CATALOG_TTL_MS) return cached.value
-    const value = await Promise.all(llm.listProviders().map(async (provider): Promise<ProviderCatalogEntry> => {
-      let models: readonly { readonly id: string; readonly name: string }[] = []
-      try {
-        models = (await llm.listModels(provider.id)).map(model => ({ id: model.id, name: model.name }))
-      } catch (error: unknown) {
-        // A provider that cannot answer discovery still selectable: the panel
-        // keeps whatever model id is already configured for it.
-        ctx.logger.debug('federated-harness: model discovery failed for %s: %s', provider.id, String(error))
-      }
-      return { id: provider.id, name: provider.name, models }
-    }))
-    cached = { at: Date.now(), value }
-    return value
-  }
+/** Runtime paths determine which code the Host launches later. */
+function isLocalRuntimePathWrite(request: RouteRequest): boolean {
+  const address = request.socket?.remoteAddress
+  if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
+  const { host, origin, 'content-type': contentType, 'sec-fetch-site': fetchSite } = request.headers ?? {}
+  if (typeof host !== 'string' || typeof origin !== 'string' || typeof contentType !== 'string'
+    || contentType.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json'
+    || (fetchSite !== undefined && fetchSite !== 'same-origin')) return false
+  const url = URL.parse(origin)
+  return url !== null && (url.protocol === 'http:' || url.protocol === 'https:')
+    && url.origin === origin && url.host === host && isLocalRuntimeEditorHost(url.hostname)
 }
 
 function json(response: RouteResponse, status: number, value: unknown): void {
@@ -214,7 +194,7 @@ function harnessPromptPatch(current: RemoteBridgeSettings['harnessSystemPrompts'
 export function registerControlRoutes(
   ctx: Context,
   reviewer: AutoApproveReviewer,
-  options?: { readonly federatedRoot?: string },
+  options?: ControlRouteOptions,
 ): readonly (() => void)[] {
   const webServer = (ctx as unknown as { get(key: string): unknown }).get('webServer') as
     | ControlRouteHost
@@ -223,7 +203,10 @@ export function registerControlRoutes(
     ctx.logger.debug('federated-harness: no web server; the auto-approve settings panel stays hidden')
     return []
   }
-  const providers = providerCatalog(ctx)
+  const withDetection = async (settings: RemoteBridgeSettings): Promise<RemoteBridgeSettings> => {
+    const detectedHarnesses = await options?.localHarnesses?.()
+    return detectedHarnesses === undefined ? settings : { ...settings, detectedHarnesses }
+  }
   const disposers: Array<() => void> = []
   disposers.push(webServer.register({
     kind: 'exact', path: APPROVAL_TOOL_CATALOG_ROUTE,
@@ -249,12 +232,12 @@ export function registerControlRoutes(
     handler: async (request, response) => {
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
-        // The panel offers a "restore defaults" action, so the answer
-        // carries the shipped document beside the stored one.
+        const [settings, providers] = await Promise.all([reviewer.settings(), reviewer.models()])
         json(response, 200, {
-          settings: await reviewer.settings(),
+          settings,
           defaults: DEFAULT_AUTO_APPROVE_SETTINGS,
-          providers: await providers(),
+          providers,
+          automaticModel: automaticReviewModel(providers),
         })
         return
       }
@@ -278,7 +261,7 @@ export function registerControlRoutes(
       if (method === 'GET' || method === 'HEAD') {
         const settings = readRemoteBridgeSettings()
         json(response, 200, {
-          settings, teamRevision: templateRevision(settings.team),
+          settings: await withDetection(settings), teamRevision: templateRevision(settings.team),
           defaults: DEFAULT_REMOTE_BRIDGE_SETTINGS,
         })
         return
@@ -302,7 +285,14 @@ export function registerControlRoutes(
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
         }
+        if (body.runtimePaths !== undefined && !isLocalRuntimePathWrite(request)) {
+          json(response, 403, { error: 'Runtime paths must be edited in the local Host settings page' })
+          return
+        }
+        const appearance = body.appearance === undefined ? undefined : appearanceSchema.parse(body.appearance)
         const current = readRemoteBridgeSettings()
+        const runtimePaths = body.runtimePaths === undefined ? current.runtimePaths
+          : patchRuntimePaths(current.runtimePaths, body.runtimePaths, options?.canSetRuntimePath ?? (() => false))
         // Panel posts carry one knob at a time; each merges into the stored
         // value so a partial save never drops the other handoff fields.
         const handoff = body.handoff === undefined
@@ -317,7 +307,10 @@ export function registerControlRoutes(
           : { ...current.systemPromptAppend, ...addition }
         const harnessSystemPrompts = harnessPromptPatch(current.harnessSystemPrompts, body.harnessSystemPrompts)
         const modelAvailability = mergeModelAvailability(current.modelAvailability, parseModelAvailability(body.modelAvailability))
+        const mergedAppearance = mergeAppearance(current.appearance, appearance)
         const saved: RemoteBridgeSettings = {
+          ...(mergedAppearance === undefined ? {} : { appearance: mergedAppearance }),
+          ...(runtimePaths === undefined ? {} : { runtimePaths }),
           ...(modelAvailability === undefined ? {} : { modelAvailability }),
           dshRemoteMode: body.dshRemoteMode ?? current.dshRemoteMode,
           ...(body.team === undefined && current.team === undefined ? {} : {
@@ -344,7 +337,8 @@ export function registerControlRoutes(
           return
         }
         writeRemoteBridgeSettings(saved)
-        json(response, 200, body.team === undefined ? saved : { ...saved, teamRevision: templateRevision(saved.team) })
+        const view = await withDetection(saved)
+        json(response, 200, body.team === undefined ? view : { ...view, teamRevision: templateRevision(saved.team) })
       } catch (error: unknown) {
         json(response, 400, { error: error instanceof Error ? error.message : String(error) })
       }
@@ -494,7 +488,7 @@ export function registerControlRoutes(
 export function registerNotesRoute(
   ctx: Context,
   webServer: ControlRouteHost,
-  options?: { readonly federatedRoot?: string },
+  options?: { readonly federatedRoot?: string; readonly localHarnesses?: () => Promise<readonly HarnessId[]> },
 ): () => void {
   const NOTES_ROUTE = `${CONTROL_ROUTE_PREFIX}/notes`
   const NOTES_CAP_BYTES = 64 * 1024

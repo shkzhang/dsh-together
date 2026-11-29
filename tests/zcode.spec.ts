@@ -18,7 +18,7 @@ import {
   type HarnessEvent,
   type ZcodeTimelineRow,
 } from '../src/providers/zcode-protocol.ts'
-import { ZcodeManagedProvider, probeZcodeBinary, resolveZcodeHome, writeZcodeWorkspaceMcp, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
+import { ZcodeManagedProvider, probeZcodeLaunch, resolveZcodeHome, writeZcodeWorkspaceMcp, zcodeBundledProviderSeed, zcodeDbPath } from '../src/providers/zcode.ts'
 import { ZcodeAppServerClient, applySessionEvent, type ZcodeAppServerEvents } from '../src/providers/zcode-appserver.ts'
 import { zcodeToolDisplay } from '../src/providers/zcode-tools.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
@@ -231,11 +231,11 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-describe('probeZcodeBinary', () => {
+describe('probeZcodeLaunch', () => {
   it('fails loud on an explicitly configured core that does not exist', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-'))
     roots.push(root)
-    expect(() => probeZcodeBinary({ binary: join(root, 'missing.cjs') }, {}, []))
+    expect(() => probeZcodeLaunch({ binary: join(root, 'missing.cjs') }, {}, []))
       .toThrow(/zcode\.binary/u)
   })
 
@@ -246,14 +246,14 @@ describe('probeZcodeBinary', () => {
     const inherited = join(root, 'inherited.cjs')
     const bundled = join(root, 'bundled.cjs')
     for (const path of [configured, inherited, bundled]) await writeFile(path, '')
-    expect(probeZcodeBinary({ binary: configured }, { GLM_BINARY_PATH: inherited }, [bundled]))
-      .toBe(configured)
-    expect(probeZcodeBinary({}, { GLM_BINARY_PATH: inherited }, [bundled])).toBe(inherited)
-    expect(probeZcodeBinary({}, {}, [bundled])).toBe(bundled)
+    expect(probeZcodeLaunch({ binary: configured }, { GLM_BINARY_PATH: inherited }, [bundled]))
+      .toEqual({ executable: configured, source: 'explicit' })
+    expect(probeZcodeLaunch({}, { GLM_BINARY_PATH: inherited }, [bundled])).toEqual({ executable: inherited, source: 'env' })
+    expect(probeZcodeLaunch({}, {}, [bundled])).toEqual({ executable: bundled, source: 'app' })
   })
 
   it('reports an absent product without throwing', () => {
-    expect(probeZcodeBinary({}, {}, [])).toBeUndefined()
+    expect(probeZcodeLaunch({}, {}, [])).toBeUndefined()
   })
 })
 
@@ -1284,7 +1284,9 @@ describe('ZcodeManagedProvider.runTurn', () => {
     const server = scriptedAppServer({})
     const provider = providerWith(server.handle)
     try {
-      await provider.runTurn(turnRequest({ unifiedPrompt: 'Host instructions', customSystemPrompt: 'Shared and Harness instructions' }))
+      const onMessage = vi.fn()
+      await provider.runTurn(turnRequest({ unifiedPrompt: 'Host instructions', customSystemPrompt: 'Shared and Harness instructions', onMessage }))
+      expect(onMessage).toHaveBeenCalledExactlyOnceWith(['Host instructions\n\n---\n\nShared and Harness instructions\n\n---\n\ndo it'], [])
       await provider.runTurn(turnRequest({ binding: { nativeSessionId: 'sess_turn_1', cursor: 1, updatedAt: 'fixture' },
         customSystemPrompt: 'Updated Harness instructions' }))
       await provider.runTurn(turnRequest({ binding: { nativeSessionId: 'sess_turn_1', cursor: 2, updatedAt: 'fixture' } }))
@@ -1395,6 +1397,53 @@ describe('zcodePersonalProviders', () => {
       baseUrl: 'https://example.com/api/',
     }])
     expect(JSON.stringify(providers)).not.toContain('not-a-real-secret')
+  })
+
+  const templateRegistry = {
+    config: { providerConfigRules: { templateRules: [
+      { templateId: 'bigmodel-api', config: {
+        api: { type: 'anthropic-messages', baseUrl: 'https://example.com/anthropic' },
+        builtinModelIds: ['GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash'],
+      } },
+      { templateId: 'untouched', config: { builtinModelIds: ['unconfigured-model'] } },
+    ] } },
+  }
+
+  it('lists a configured API template with no personal model IDs under its actual provider ID', () => {
+    const personal = zcodePersonalProviders({ config: { providerConfigRules: { providerRules: [
+      { providerId: 'configured-provider', providerName: 'BigModel Coding Plan (API)', templateId: 'bigmodel-api',
+        config: { personalModelIds: [], modelOrder: [] } },
+      { providerId: 'disabled-provider', enabled: false, templateId: 'bigmodel-api', config: {} },
+      { providerId: 'unresolved-provider', templateId: 'unknown-template', config: {} },
+    ] } } }, templateRegistry)
+    expect(personal).toEqual([{
+      providerId: 'configured-provider',
+      providerName: 'BigModel Coding Plan (API)',
+      templateId: 'bigmodel-api',
+      models: ['GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash'],
+      apiType: 'anthropic-messages',
+      baseUrl: 'https://example.com/anthropic',
+    }])
+    expect(zcodeModelsFromEndpointRegistry({ builtin: templateRegistry, personal }).map(({ name, providerId }) => [name, providerId])).toEqual([
+      ['GLM-5.4', 'configured-provider'], ['GLM-5.3', 'configured-provider'], ['GLM-5.3-Flash', 'configured-provider'],
+    ])
+  })
+
+  it('merges inherited and personal models in native order without reviving stale order entries', () => {
+    const personal = zcodePersonalProviders({ config: { providerConfigRules: { providerRules: [
+      { providerId: 'ordered-provider', templateId: 'bigmodel-api', config: {
+        personalModelIds: ['extra', 'GLM-5.3', 'later'],
+        modelOrder: ['extra', 'removed', 'GLM-5.3-Flash', 'extra'],
+        api: { baseUrl: 'https://example.com/override' },
+      } },
+    ] } } }, templateRegistry)
+    expect(personal).toEqual([{
+      providerId: 'ordered-provider',
+      templateId: 'bigmodel-api',
+      models: ['GLM-5.4', 'GLM-5.3', 'extra', 'GLM-5.3-Flash', 'later'],
+      apiType: 'anthropic-messages',
+      baseUrl: 'https://example.com/override',
+    }])
   })
 
   it('skips builtin account providers and empty declarations', () => {

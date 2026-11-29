@@ -7,6 +7,16 @@ export function acpObject(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
+/** A JSON-RPC error identified by its numeric ACP code; remote messages/data stay out of diagnostics. */
+export class AcpRequestError extends Error {
+  constructor(readonly code: number | undefined) {
+    super(`ACP request failed (${code ?? 'unknown'})`)
+  }
+
+  /** ACP v1 Authentication required. */
+  get authenticationRequired(): boolean { return this.code === -32000 }
+}
+
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 type MessageHandler = (method: string, params: unknown, request: boolean) => Promise<unknown>
@@ -102,8 +112,10 @@ export class AcpConnection {
         const { id, result, error } = message
         this.incoming = this.incoming.then(() => {
           const settle = this.pending.get(id)
-          if (error !== undefined) settle?.({ error: new Error(`ACP request failed (${String(acpObject(error)?.code ?? 'unknown')})`) })
-          else if ('result' in message) settle?.({ value: result })
+          if (error !== undefined) {
+            const code = acpObject(error)?.code
+            settle?.({ error: new AcpRequestError(typeof code === 'number' && Number.isInteger(code) ? code : undefined) })
+          } else if ('result' in message) settle?.({ value: result })
           else settle?.({ error: new Error('ACP response has no result') })
         })
       }

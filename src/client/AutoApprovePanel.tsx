@@ -6,6 +6,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
+import type { ReviewModel } from '../review-model.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_ATTEMPTS, AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
@@ -137,6 +138,7 @@ export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
 export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
+  const [automaticModel, setAutomaticModel] = useState<ReviewModel | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [loadFailed, setLoadFailed] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -164,11 +166,13 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           settings: AutoApproveSettings
           defaults: AutoApproveSettings
           providers?: readonly ProviderOption[]
+          automaticModel?: ReviewModel
         }
         if (!live) return
         setDraft(draftOf(body.settings))
         setDefaults(body.defaults)
         setProviders(body.providers ?? [])
+        setAutomaticModel(body.automaticModel)
       } catch {
         if (live) setLoadFailed(true)
       }
@@ -199,10 +203,12 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const update = <Key extends keyof Draft>(key: Key, value: Draft[Key], typed = false): void => {
     commit({ ...draft, [key]: value }, typed)
   }
-  const models = providers.find(candidate => candidate.id === draft.provider)?.models ?? []
+  const usingAutomatic = draft.provider === '' && draft.model === ''
+  const displayedProvider = usingAutomatic ? automaticModel?.provider ?? '' : draft.provider
+  const displayedModel = usingAutomatic ? automaticModel?.model ?? '' : draft.model
+  const models = providers.find(candidate => candidate.id === displayedProvider)?.models ?? []
   return (
     <div className={css.rows}>
-      <div className={css.group}>{t('perm.sandbox.title')}</div>
       <div className={css.row}>
         <div className={css.rowText}>
           <label className={css.rowTitle} htmlFor="federated-default-sandbox">{t('perm.sandbox.default')}</label>
@@ -225,7 +231,6 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
         <Switch checked={draft.network} onChange={next => { update('network', next) }}
           label={t('perm.sandbox.networkTitle')} />
       </div>
-      <div className={css.group}>{t('perm.auto.title')}</div>
       <div className={css.row}>
         <div className={css.rowText}>
           <label className={css.rowTitle} htmlFor="federated-approval-trigger">{t('autoApprove.trigger')}</label>
@@ -241,26 +246,28 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
       <div className={`${css.row} ${css.reviewerRow}`}>
         <span className={`${css.rowTitle} ${css.reviewerTitle}`}>{t('autoApprove.model')}</span>
         <div className={css.reviewerControls}>
-          <select className={`${css.plate} ${css.select}`} value={draft.enabled ? `provider:${draft.provider}` : 'manual'}
+          <select className={`${css.plate} ${css.select}`} value={draft.enabled ? `provider:${displayedProvider}` : 'manual'}
             aria-label={t('autoApprove.provider')}
             onChange={event => {
               const value = event.target.value
               if (value === 'manual') { update('enabled', false); return }
+              if (value === 'automatic') { commit({ ...draft, enabled: true, provider: '', model: '' }); return }
               const provider = value.slice('provider:'.length)
               const model = provider === draft.provider ? draft.model : providers.find(item => item.id === provider)?.models[0]?.id ?? ''
               commit({ ...draft, enabled: true, provider, model })
             }}>
             <option value="manual">{t('autoApprove.manual')}</option>
-            {draft.provider === '' ? <option value="provider:">{t('autoApprove.unconfigured')}</option> : null}
-            {optionRows(providers, draft.provider).map(option => (
+            {(!usingAutomatic || !draft.enabled) ? <option value="automatic">{t('autoApprove.automaticModel')}</option> : null}
+            {displayedProvider === '' ? <option value="provider:" disabled>{t('autoApprove.unconfigured')}</option> : null}
+            {optionRows(providers, displayedProvider).map(option => (
               <option key={option.id} value={`provider:${option.id}`}>{option.label}</option>
             ))}
           </select>
-          <select className={`${css.plate} ${css.select}`} value={draft.model} disabled={!draft.enabled}
+          <select className={`${css.plate} ${css.select}`} value={displayedModel} disabled={!draft.enabled}
             aria-label={t('autoApprove.model')}
-            onChange={event => { update('model', event.target.value) }}>
-            {draft.model === '' ? <option value="">{t('autoApprove.unconfigured')}</option> : null}
-            {optionRows(models, draft.model).map(option => (
+            onChange={event => { commit({ ...draft, provider: displayedProvider, model: event.target.value }) }}>
+            {displayedModel === '' ? <option value="">{t('autoApprove.unconfigured')}</option> : null}
+            {optionRows(models, displayedModel).map(option => (
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
@@ -318,7 +325,6 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
             onBlur={() => { queue.flush() }} />
         </div>
       </div>
-      <div className={css.group}>{t('autoApprove.lists.title')}</div>
       <div className={css.field}>
         <ApprovalToolPicker t={t} selected={draft.allowedDshTools} onChange={ids => update('allowedDshTools', ids)}
           rules={draft.allowList} onRulesChange={value => update('allowList', value, true)} onRulesBlur={() => queue.flush()} />

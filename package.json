@@ -1,8 +1,8 @@
 {
-  "name": "dsh-federated-harness",
+  "name": "dsh-together",
   "version": "0.1.0",
   "icon": "./assets/together-color.svg",
-  "description": "Federated Codex and Claude Code sessions inside DeepSeek Harness",
+  "description": "Switch between native coding agents in one DeepSeek Harness conversation.",
   "packageManager": "pnpm@11.7.0",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
@@ -15,6 +15,7 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./permission-preset": "./lib/permission-preset.js",
     "./package.json": "./package.json",
     "./client": {
       "types": "./lib/types/client/index.d.ts",
@@ -24,7 +25,9 @@
   "files": [
     "assets/together-color.svg",
     "assets/together-mono.svg",
+    "assets/together-handoff.svg",
     "lib/index.js",
+    "lib/permission-preset.js",
     "lib/client.js",
     "lib/federated-mcp.js",
     "lib/index.js.map",
@@ -34,6 +37,9 @@
     "README.md",
     "README.zh.md",
     "README.i18n.yaml",
+    "docs/README.md",
+    "docs/README.zh.md",
+    "docs/README.i18n.yaml",
     ".agents/notes/**/*.md",
     ".agents/notes/**/*.yaml",
     "LICENSE",
@@ -72,7 +78,9 @@
     "deepseek-harness",
     "dsh-plugin",
     "codex",
-    "claude-code"
+    "claude-code",
+    "zcode",
+    "agent-client-protocol"
   ],
   "license": "MIT",
   "peerDependencies": {
@@ -131,6 +139,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.319",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@openai/codex": "0.153.4",
+    "vscode-jsonrpc": "8.2.1",
     "zod": "4.4.3"
   },
   "devDependencies": {

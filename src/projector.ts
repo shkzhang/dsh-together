@@ -53,6 +53,8 @@ type WithheldEntry =
 
 /** Optional publication hook for transient live-assistant frames. */
 export interface DshTurnProjectorOptions {
+  /** Explicit reasoning effort passed to the routed Harness for this turn. */
+  readonly effort?: string
   /** Scoped render_ui output presenter, supplied only when the bridge shares that tool. */
   readonly presentRenderUi?: (args: unknown, receipt: string) => JsonValue | undefined
   /**
@@ -849,6 +851,7 @@ export class DshTurnProjector {
             harness: this.harness,
             nativeMessageId: this.stepNativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
             phase: this.stepPhase,
+            ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },
       }),

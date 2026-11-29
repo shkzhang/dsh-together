@@ -1,0 +1,63 @@
+.optionGroup {
+  display: grid;
+  gap: 8px;
+}
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+}
+.option {
+  flex: 0 1 116px;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.option[aria-pressed='true'] { border-color: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary); }
+.option:hover:not(:disabled):not([aria-pressed='true']) { border-color: var(--dsw-alias-border-l4); }
+.option:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.option:disabled { cursor: default; opacity: .65; }
+.preview {
+  display: grid;
+  place-items: center;
+  width: min(100%, 136px);
+  height: 38px;
+}
+.quotaPreview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  justify-items: center;
+  gap: 8px;
+  width: 56px;
+  --quota-sector-size: 22px;
+}
+.layout {
+  display: flex;
+  flex-direction: column;
+  width: 56px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.layoutHarnesses { display: flex; justify-content: center; align-items: center; gap: 3px; padding: 3px; background: var(--dsw-alias-state-business-tertiary); }
+.layoutHarnesses i { width: 5px; height: 5px; border-radius: 50%; background: var(--dsw-alias-state-business-primary); }
+.layoutModels { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 3px; padding: 4px 7px; }
+.layoutModels i { height: 2px; border-radius: 2px; background: var(--dsw-alias-label-dimmed); }
+.layoutModels i:last-child { width: 62%; }
+.layout[data-preview-layout='sidebar'] { flex-direction: row; }
+.layout[data-preview-layout='sidebar'] .layoutHarnesses { flex-direction: column; }
+.logo [data-federated-run-mark] { width: 27px; height: 27px; color: var(--dsw-alias-label-primary); }

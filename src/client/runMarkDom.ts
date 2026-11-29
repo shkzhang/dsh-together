@@ -10,8 +10,9 @@
  * @module dsh-federated-harness/client/runMarkDom
  */
 
+import { DEFAULT_APPEARANCE } from '../appearance.ts'
 import type { HarnessId } from '../contracts.ts'
-import { RUN_HARNESS_ATTRIBUTE, RUN_MARK_ATTRIBUTE, harnessRunMark } from './RunMark.tsx'
+import { RUN_ANIMATION_ATTRIBUTE, RUN_HARNESS_ATTRIBUTE, RUN_MARK_ATTRIBUTE, harnessRunMark, type RunAnimation } from './RunMark.tsx'
 import { runMarkSvg } from './runMarks.ts'
 
 /** Marker attribute on the shipped whale parts this module hid. */
@@ -97,14 +98,14 @@ export function findWhales(root: ParentNode, sweep: Sweep = 'full'): readonly Wh
   // The geometry sweep catches a whale a row draws outside the indicator, and
   // costs one pass over the icons the first time each one appears.
   for (const svg of root.querySelectorAll('svg')) {
-    if (notWhale.has(svg)) continue
+    if (seen.has(svg) || notWhale.has(svg)) continue
     const data = svg.querySelector('path')?.getAttribute('d') ?? ''
     if (!data.startsWith(WHALE_PATH_PREFIX)) {
       notWhale.add(svg)
       continue
     }
     // The indicator's own fallback SVG is already covered by its box.
-    if (svg.closest(ICON_SELECTOR) !== null || seen.has(svg)) continue
+    if (svg.closest(ICON_SELECTOR) !== null) continue
     seen.add(svg)
     found.push({ element: svg, box: false })
   }
@@ -177,8 +178,9 @@ function restoreWhale(whale: Whale): void {
  * @param whale - the whale to replace.
  * @param harness - Harness the running turn is routed through; `dsh` restores
  * the shipped whale, which is DSH's own mark.
+ * @param animation - motion used by the external mark.
  */
-export function replaceWhale(whale: Whale, harness: HarnessId): void {
+export function replaceWhale(whale: Whale, harness: HarnessId, animation: RunAnimation = DEFAULT_APPEARANCE.runAnimation): void {
   const current = markOf(whale)
   if (harness === 'dsh') {
     current?.remove()
@@ -191,11 +193,13 @@ export function replaceWhale(whale: Whale, harness: HarnessId): void {
   if (whale.box) {
     if (markOf(whale) === null) {
       const holder = whale.element.ownerDocument.createElement('span')
-      holder.innerHTML = harnessRunMark(harness, 'box')
+      holder.innerHTML = harnessRunMark(harness, 'box', animation)
       const next = holder.firstElementChild
       if (next === null) return
       whale.element.appendChild(next)
     }
+    const mark = markOf(whale)
+    if (mark?.getAttribute(RUN_ANIMATION_ATTRIBUTE) !== animation) mark?.setAttribute(RUN_ANIMATION_ATTRIBUTE, animation)
     hideWhale(whale)
     return
   }
@@ -203,6 +207,7 @@ export function replaceWhale(whale: Whale, harness: HarnessId): void {
   // sibling would inherit the line's gap and shift the row's text, so the glyph
   // is redrawn inside the SVG instead: same element, same box, same layout.
   redrawWhale(whale.element, harness)
+  if (whale.element.getAttribute(RUN_ANIMATION_ATTRIBUTE) !== animation) whale.element.setAttribute(RUN_ANIMATION_ATTRIBUTE, animation)
 }
 
 /**
@@ -215,11 +220,12 @@ function redrawWhale(element: Element, harness: HarnessId): void {
   if (svg === '') return
   if (!redrawn.has(element)) redrawn.set(element, element.innerHTML)
   if (element.getAttribute(RUN_HARNESS_ATTRIBUTE) === harness) return
-  const inner = /<svg[^>]*>([\s\S]*)<\/svg>\s*$/u.exec(svg)?.[1] ?? ''
+  // A nested SVG scales each product's own viewBox into the original glyph's box.
+  const nested = svg.replace(/<svg\b[^>]*>/u, tag => tag.replace(/\s(?:width|height)="[^"]*"/gu, '').replace('<svg', '<svg width="100%" height="100%"'))
   element.setAttribute(RUN_MARK_ATTRIBUTE, '')
   element.setAttribute(RUN_HARNESS_ATTRIBUTE, harness)
   element.setAttribute('data-federated-run-place', 'in-place')
-  element.innerHTML = inner
+  element.innerHTML = nested
 }
 
 /**
@@ -232,6 +238,7 @@ function restoreRedrawn(element: Element): void {
   redrawn.delete(element)
   element.removeAttribute(RUN_MARK_ATTRIBUTE)
   element.removeAttribute(RUN_HARNESS_ATTRIBUTE)
+  element.removeAttribute(RUN_ANIMATION_ATTRIBUTE)
   element.removeAttribute('data-federated-run-place')
   element.innerHTML = original
 }
@@ -241,12 +248,13 @@ function restoreRedrawn(element: Element): void {
  * @param root - document or subtree to reconcile.
  * @param harness - Harness the running turn is routed through.
  * @param sweep - whether to also sweep SVG geometry; defaults to the full search.
+ * @param animation - motion used by the external marks.
  */
-export function reconcileWhales(root: ParentNode, harness: HarnessId, sweep: Sweep = 'full'): void {
+export function reconcileWhales(root: ParentNode, harness: HarnessId, sweep: Sweep = 'full', animation: RunAnimation = DEFAULT_APPEARANCE.runAnimation): void {
   for (const whale of findWhales(root, sweep)) {
     // Nested conversations own their own running marks, including on cleanup.
     if ('matches' in root && (root as Element).matches('[data-conversation-content]')
       && whale.element.closest('[data-conversation-content]') !== root) continue
-    replaceWhale(whale, harness)
+    replaceWhale(whale, harness, animation)
   }
 }

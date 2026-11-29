@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -21,6 +22,8 @@ import SubprocessRuntime, {
 } from '@deepseek-ai/dsh-subprocess'
 import { AutoApproveReviewer } from '../src/auto-approve.ts'
 import * as FederatedHarnessPlugin from '../src/index.ts'
+import * as zcodeProvider from '../src/providers/zcode.ts'
+import { FederatedHarnessCatalogService, REMOTE_NAMESPACE } from '../src/remote.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { executeDshTool } from '../src/shared-tool-catalog.ts'
 import { testAgent, testSession } from './harness.ts'
@@ -58,7 +61,9 @@ const TestSubprocessPlugin = {
   },
 }
 
-async function boot(pluginConfig: readonly string[], approvalSettings?: object): Promise<Context> {
+async function boot(
+  pluginConfig: readonly string[], approvalSettings?: object, prepare?: (home: string) => Promise<void>,
+): Promise<Context> {
   root = await mkdtemp(join(tmpdir(), 'dsh-federated-loader-'))
   // Hermetic settings: the runtime's seed and last-selection records resolve
   // through DSH_HOME, which must stay inside this temp root.
@@ -68,11 +73,12 @@ async function boot(pluginConfig: readonly string[], approvalSettings?: object):
     await mkdir(directory)
     await writeFile(join(directory, 'auto-approve.json'), JSON.stringify(approvalSettings))
   }
+  await prepare?.(root)
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
     "- name: '@deepseek-ai/dsh-commands'",
     '- name: test-subprocess',
-    '- name: dsh-federated-harness',
+    '- name: dsh-together',
     ...pluginConfig.length === 0 ? [] : ['  config:', ...pluginConfig],
     '',
   ].join('\n'))
@@ -85,7 +91,7 @@ async function boot(pluginConfig: readonly string[], approvalSettings?: object):
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-commands', CommandRuntime],
     ['test-subprocess', TestSubprocessPlugin],
-    ['dsh-federated-harness', FederatedHarnessPlugin],
+    ['dsh-together', FederatedHarnessPlugin],
   ])
   ctx.loader.internal = {
     version: 'v2',
@@ -128,12 +134,25 @@ function bridgeLookup(ctx: Context) {
 }
 
 describe('real Loader composition', () => {
+  it('defaults ZCode quota to the personal provider lookup and validates overrides', () => {
+    const validate = FederatedHarnessPlugin.Config
+    expect(validate({}).zcode?.codingPlanQuota).toBeUndefined()
+    expect(validate({ zcode: { codingPlanQuota: false } }).zcode?.codingPlanQuota).toBe(false)
+    expect(validate({ zcode: { codingPlanQuota: { platform: 'bigmodel', apiKeyEnv: 'DSH_PLAN_KEY' } } })
+      .zcode?.codingPlanQuota).toEqual({ platform: 'bigmodel', apiKeyEnv: 'DSH_PLAN_KEY', timeoutMs: 5000 })
+    expect(() => validate({ zcode: { codingPlanQuota: { platform: 'bigmodel' } } })).toThrow(/apiKeyEnv/u)
+    expect(() => validate({ zcode: { codingPlanQuota: { platform: 'zai', apiKeyEnv: 'DSH-PLAN-KEY' } } })).toThrow(/apiKeyEnv/u)
+    expect(() => validate({ zcode: { codingPlanQuota: { platform: 'zai', apiKeyEnv: 'PATH' } } })).toThrow(/apiKeyEnv/u)
+  })
+
   it('registers profile providers and applies live menu choices to the Session-scoped /harness command', async () => {
     // ZCode registers by probing the installed product, so the composition pins
     // the probe to a fixture core instead of the host machine's app bundle.
     const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-federated-loader-core-'))
     const core = join(fixtureRoot, 'zcode-core.cjs')
     await writeFile(core, '')
+    const executable = join(fixtureRoot, 'harness-fixture.exe')
+    await writeFile(executable, '', { mode: 0o700 })
     const previous = process.env.GLM_BINARY_PATH
     process.env.GLM_BINARY_PATH = core
     let ctx: Context | undefined
@@ -144,6 +163,10 @@ describe('real Loader composition', () => {
         '    handoffRoot: .federated',
         '    codex:',
         '      enabled: true',
+        '      launchMode: system',
+        `      binaryPath: ${JSON.stringify(executable)}`,
+        '    cursor:',
+        `      binaryPath: ${JSON.stringify(executable)}`,
         '    claude:',
         '      enabled: true',
       ])
@@ -153,36 +176,95 @@ describe('real Loader composition', () => {
         .map(entry => entry.options.name)
       expect(unloaded).toEqual([])
       expect(ctx.federatedHarness.list().map(provider => provider.id)).toEqual(['codex', 'claude', 'zcode', 'copilot', 'opencode', 'antigravity', 'cursor', 'grok'])
+      const session = testSession(root!, 'loader-command')
+      const agent = testAgent(ctx!, session)
+      const execution = await ctx!.commands.execute(
+        agent,
+        '/harness codex plan',
+        [],
+        new AbortController().signal,
+      )
+      expect(execution?.result).toMatchObject({
+        kind: 'success',
+        text: expect.stringContaining('Current Harness: codex'),
+      })
+      expect(execution?.result.text).toContain('Mode: plan')
+      expect(execution?.result.text).toContain('Codex capabilities:')
+      expect(execution?.result.text).toContain('Claude Code capabilities:')
+
+      const select = (args: string) => ctx!.commands.execute(agent, `/harness ${args}`, [], new AbortController().signal)
+      await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'success', text: expect.stringContaining('Current Harness: cursor') } })
+      await select('dsh')
+      const settings = readRemoteBridgeSettings()
+      writeRemoteBridgeSettings({ ...settings, disabled: { cursor: true } })
+      await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'error', text: expect.stringContaining('disabled') } })
+      writeRemoteBridgeSettings({ ...settings, disabled: { cursor: false }, modelAvailability: { cursor: { fixture: false } } })
+      await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'error', text: expect.stringContaining('model fixture is disabled') } })
+      writeRemoteBridgeSettings({ ...settings, disabled: { cursor: false }, modelAvailability: { cursor: { fixture: true } } })
+      await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'success', text: expect.stringContaining('Current Harness: cursor') } })
     } finally {
       if (previous === undefined) delete process.env.GLM_BINARY_PATH
       else process.env.GLM_BINARY_PATH = previous
       await rm(fixtureRoot, { recursive: true, force: true })
     }
+  })
 
-    const session = testSession(root!, 'loader-command')
-    const agent = testAgent(ctx!, session)
-    const execution = await ctx!.commands.execute(
-      agent,
-      '/harness codex plan',
-      [],
-      new AbortController().signal,
-    )
-    expect(execution?.result).toMatchObject({
-      kind: 'success',
-      text: expect.stringContaining('Current Harness: codex'),
+  it('loads saved runtime files while keeping Profile pins and allowing a missing ZCode core', async () => {
+    const ctx = await boot([
+      '    codex:',
+      '      launchMode: system',
+      '    copilot:',
+      '      enabled: false',
+      '    cursor:',
+      `      binaryPath: ${JSON.stringify(join(tmpdir(), 'dsh-profile-pin.exe'))}`,
+    ], undefined, async home => {
+      const executable = join(home, 'saved-runtime.exe')
+      await writeFile(executable, '', { mode: 0o700 })
+      writeRemoteBridgeSettings({ ...readRemoteBridgeSettings(), runtimePaths: {
+        codex: executable, opencode: executable, cursor: executable, copilot: executable,
+        zcode: join(home, 'removed-zcode.cjs'),
+      } })
     })
-    expect(execution?.result.text).toContain('Mode: plan')
-    expect(execution?.result.text).toContain('Codex capabilities:')
-    expect(execution?.result.text).toContain('Claude Code capabilities:')
+    await ctx.plugin(TypertRegistry)
+    const remote = ctx.get(REMOTE_NAMESPACE)
+    if (!(remote instanceof FederatedHarnessCatalogService)) throw new Error('missing Harness diagnostics service')
+    const executable = join(root!, 'saved-runtime.exe')
+    for (const id of ['codex', 'opencode'] as const) {
+      await expect(remote.runtimeStatus(id, false)).resolves.toMatchObject({ registered: true, runtimePathEditable: true, appliedRuntimePath: executable })
+      await expect(ctx.federatedHarness.provider(id)?.inspectRuntime?.(false))
+        .resolves.toMatchObject({ status: 'resolved', executable })
+    }
+    const cursor = await remote.runtimeStatus('cursor', false)
+    expect(cursor).toMatchObject({ registered: true, runtimePathEditable: false })
+    expect(cursor.appliedRuntimePath).toBeUndefined()
+    await expect(remote.runtimeStatus('copilot', false)).resolves.toMatchObject({ registered: false, runtimePathEditable: false })
+    await expect(remote.runtimeStatus('zcode', true)).resolves.toMatchObject({
+      registered: false, runtimePathEditable: true, appliedRuntimePath: join(root!, 'removed-zcode.cjs'),
+      runtime: { status: 'unavailable' },
+    })
+  })
 
-    const select = (args: string) => ctx!.commands.execute(agent, `/harness ${args}`, [], new AbortController().signal)
-    await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'error', text: expect.stringContaining('disabled') } })
-    const settings = readRemoteBridgeSettings()
-    writeRemoteBridgeSettings({ ...settings, disabled: { cursor: false }, modelAvailability: { cursor: { fixture: false } } })
-    await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'error', text: expect.stringContaining('model fixture is disabled') } })
-    writeRemoteBridgeSettings({ ...settings, disabled: { cursor: false }, modelAvailability: { cursor: { fixture: true } } })
-    await expect(select('cursor default fixture')).resolves.toMatchObject({ result: { kind: 'success', text: expect.stringContaining('Current Harness: cursor') } })
+  it('registers a newly installed ZCode core on a manual runtime check without restarting', async () => {
+    const findCore = vi.spyOn(zcodeProvider, 'probeZcodeLaunch').mockReturnValueOnce(undefined)
+    const ctx = await boot(['    handoffRoot: .federated'])
+    await ctx.plugin(TypertRegistry)
+    const remote = ctx.get(REMOTE_NAMESPACE)
+    if (!(remote instanceof FederatedHarnessCatalogService)) throw new Error('missing Harness diagnostics service')
+    await expect(remote.runtimeStatus('zcode', false)).resolves.toMatchObject({ registered: false, runtime: { status: 'unavailable' } })
+    expect(findCore).toHaveBeenCalledTimes(1)
 
+    const core = join(root!, 'installed-zcode.cjs')
+    await writeFile(core, '')
+    vi.stubEnv('GLM_BINARY_PATH', core)
+    await expect(remote.runtimeStatus('zcode', true)).resolves.toMatchObject({
+      registered: true, runtime: { status: 'resolved', executable: core },
+    })
+    expect(findCore).toHaveBeenCalledTimes(2)
+    await expect(remote.runtimeStatus('zcode', true)).resolves.toMatchObject({ registered: true })
+    expect(findCore).toHaveBeenCalledTimes(2)
+    const session = testSession(root!, 'loader-redetection')
+    await expect(ctx.commands.execute(testAgent(ctx, session), '/harness zcode', [], new AbortController().signal))
+      .resolves.toMatchObject({ result: { kind: 'success', text: expect.stringContaining('Current Harness: zcode') } })
   })
 
   it('lets newConversation override the legacy default aliases', async () => {

@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, LlmRuntime, ReasoningEffortId, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { HarnessCatalog } from '../src/catalog.ts'
@@ -93,7 +93,76 @@ class TestPlanMode extends Service {
   }
 }
 
+type NativeSelection = Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>
+
+async function nativeSelectionFixture(effort?: string, supportsEffort = true) {
+  const ctx = await mount()
+  const llm = new LlmRuntime(ctx)
+  const route = { provider: 'deepseek-official', model: 'deepseek-v4.1-flash' }
+  const resolve = vi.spyOn(llm, 'resolveModelInfo').mockResolvedValue({
+    provider: route.provider, id: route.model, name: 'DeepSeek Flash',
+    ...(supportsEffort ? { reasoning: {
+      efforts: [{ id: ReasoningEffortId('off'), name: 'Off' }, { id: ReasoningEffortId('high'), name: 'High' }],
+      defaultEffort: ReasoningEffortId('high'),
+    } } : {}),
+  })
+  const session = testSession(await workspace())
+  let selected: NativeSelection = { ...route, ...(effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(effort) }) }
+  const model = {
+    current: () => ({ ...selected }),
+    select: vi.fn((selection: NativeSelection) => {
+      session.append('model/selection', selection)
+      selected = selection
+    }),
+  }
+  const agent = Object.assign(testAgent(ctx, session), { model })
+  return { ctx, session, agent, model, resolve, route }
+}
+
 describe('FederatedHarnessRuntime', () => {
+  it('records the native model default before first send without a picker interaction', async () => {
+    const { ctx, session, agent, model, route } = await nativeSelectionFixture()
+    await agentEvents(ctx, agent).serial('agent/created', { source: 'startup' })
+    expect(model.current()).toEqual({ ...route, reasoningEffort: 'high' })
+    expect(session.snapshotEvents().some(event => event.type === 'model/selection'
+      && event.data.reasoningEffort === 'high')).toBe(true)
+  })
+
+  it('repairs an unsupported native effort on return from Claude without using the Claude effort', async () => {
+    const { ctx, agent, model, resolve, route } = await nativeSelectionFixture('xhigh')
+    ctx.federatedHarness.register({ info: claudeInfo(), runTurn: vi.fn() })
+    await ctx.federatedHarness.select(agent, 'claude', 'default', 'sonnet', false, 'low')
+    expect(resolve).not.toHaveBeenCalled()
+    expect(model.select).not.toHaveBeenCalled()
+    await ctx.federatedHarness.select(agent, 'dsh', 'default')
+    expect(model.current()).toEqual({ ...route, reasoningEffort: 'high' })
+  })
+
+  it('keeps a supported explicit effort and leaves models without efforts unset', async () => {
+    const explicit = await nativeSelectionFixture('off')
+    await agentEvents(explicit.ctx, explicit.agent).serial('agent/created', { source: 'startup' })
+    await explicit.ctx.federatedHarness.select(explicit.agent, 'dsh', 'default')
+    expect(explicit.model.current().reasoningEffort).toBe('off')
+    expect(explicit.model.select).not.toHaveBeenCalled()
+
+    const noReasoning = await nativeSelectionFixture(undefined, false)
+    await agentEvents(noReasoning.ctx, noReasoning.agent).serial('agent/created', { source: 'startup' })
+    expect(noReasoning.model.select).not.toHaveBeenCalled()
+  })
+
+  it('does not overwrite a newer manual choice while model capability lookup is pending', async () => {
+    const { ctx, agent, model, resolve, route } = await nativeSelectionFixture('xhigh')
+    const catalog = await resolve.getMockImplementation()?.(route.provider, route.model)
+    if (catalog === undefined) throw new Error('missing native model fixture')
+    resolve.mockImplementationOnce(async () => {
+      model.select({ ...route, reasoningEffort: ReasoningEffortId('off') })
+      return catalog
+    })
+    await ctx.federatedHarness.select(agent, 'dsh', 'default')
+    expect(model.current().reasoningEffort).toBe('off')
+    expect(model.select).toHaveBeenCalledTimes(1)
+  })
+
   it('records outgoing instructions only while debugging, outside durable model messages and handoff data', async () => {
     const ctx = await mount(undefined, true, true)
     const session = testSession(await workspace(), 'runtime-instruction-trace')
@@ -102,13 +171,16 @@ describe('FederatedHarnessRuntime', () => {
     const traceText = '  exact instruction\n'
     const settingsPath = join(lastMountRoot, 'settings.json')
     const debugHooks: boolean[] = []
+    const exactPayload = '  exact submitted message\n'
     ctx.federatedHarness.register({
       info: info(),
       async runTurn(request) {
         debugHooks.push(request.onInstructions !== undefined)
+        expect(request.onMessage === undefined).toBe(request.onInstructions === undefined)
         expect(request.prompt).toContain('Verbatim user input')
         expect(request.promptInstructions?.join(' ') ?? '').not.toContain('Verbatim user input')
         request.onInstructions?.('system', traceText)
+        request.onMessage?.(['Verbatim user input', exactPayload], [{ mediaType: 'image/png', data: Uint8Array.of(1, 2, 3), name: 'attachment.png' }])
         request.emit({ type: 'assistant', id: `trace-${debugHooks.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
         return { status: 'completed', binding: { nativeSessionId: 'trace-native', updatedAt: 'fixture' } }
       },
@@ -124,7 +196,11 @@ describe('FederatedHarnessRuntime', () => {
     }
     expect(debugHooks).toEqual([false, true, false])
     expect(await ctx.federatedHarness.instructionTraces(String(session.id), 1)).toEqual([])
-    expect(await ctx.federatedHarness.instructionTraces(String(session.id), 2)).toEqual([{ harness: 'codex', channel: 'system', text: traceText }])
+    expect(await ctx.federatedHarness.instructionTraces(String(session.id), 2)).toEqual([
+      { harness: 'codex', channel: 'system', text: traceText },
+      { harness: 'codex', channel: 'message', textBlocks: ['Verbatim user input', exactPayload],
+        attachments: [{ mediaType: 'image/png', sizeBytes: 3, name: 'attachment.png' }] },
+    ])
     expect(await ctx.federatedHarness.instructionTraces(String(session.id), 3)).toEqual([])
     expect(JSON.stringify(session.deriveMessages())).not.toContain('exact instruction')
     expect(JSON.stringify(session.snapshotEvents())).not.toContain('exact instruction')
@@ -132,6 +208,8 @@ describe('FederatedHarnessRuntime', () => {
     const transcript = await readFile(join(directory, 'transcript.md'), 'utf8')
     expect(transcript).toContain('Earlier DSH message')
     expect(transcript).not.toContain('exact instruction')
+    expect(transcript).not.toContain(exactPayload)
+    expect(JSON.stringify(session.snapshotEvents())).not.toContain('exact submitted message')
   })
 
   it('dispatches a bridged goal pause in its own driver after another session starts the poller', async () => {

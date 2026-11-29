@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`dsh-federated-harness`：DeepSeek Harness 的联邦 Harness 插件，独立 git 仓库。
+`dsh-together`：DeepSeek Harness 的联邦 Harness 插件，独立 git 仓库。
 
 ## 项目定位
 
@@ -13,7 +13,7 @@
 ## 命令（在本目录执行）
 
 - 类型检查：`node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit`
-- 单元测试：`(cd ../.. && node plugins/federated-harness/node_modules/vitest/vitest.mjs run --config plugins/federated-harness/vitest.config.ts)`。界面测试从工作区根加载宿主组件源码。
+- 单元测试：`(cd ../.. && node plugins/dsh-together/node_modules/vitest/vitest.mjs run --config plugins/dsh-together/vitest.config.ts)`。界面测试从工作区根加载宿主组件源码。
 - 构建：`node scripts/build.mjs`
 - 启动带插件的 Web：`bash scripts/start-web.sh --port 3080`
 - 沙箱内 `pnpm` 可能被拦（网络/IPC），优先用上面的直接命令。
@@ -35,7 +35,7 @@
 
 - 提交发生在**本目录**的 git 仓库；不要动上游仓库的工作区或索引。
 - 中英文档成对维护：改完 `README.md` / `README.zh.md` 后，在仓库根执行
-  `node --import tsx/esm scripts/verify-translation-pairing.ts --write plugins/federated-harness/README.md`
+  `node --import tsx/esm scripts/verify-translation-pairing.ts --write plugins/dsh-together/README.md`
   重新记录配对哈希（该脚本只读上游工作区，写本目录的 `README.i18n.yaml`）。Agent Note 同样保持中英成对并更新各自的 `.i18n.yaml`。
 
 ## 约定

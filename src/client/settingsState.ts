@@ -6,6 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { mergeAppearance } from '../appearance.ts'
 import { mergeModelAvailability } from '../selection-availability.ts'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
@@ -54,8 +55,11 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
       harnessSystemPrompts[harness] = { ...harnessSystemPrompts[harness], ...value }
     }
   }
+  const appearance = mergeAppearance(pending.appearance, next.appearance)
   const modelAvailability = mergeModelAvailability(pending.modelAvailability, next.modelAvailability)
-  return { ...pending, ...next, ...shared, ...(modelAvailability === undefined ? {} : { modelAvailability }), ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
+  const runtimePaths = pending.runtimePaths !== undefined && next.runtimePaths !== undefined
+    ? { runtimePaths: { ...pending.runtimePaths, ...next.runtimePaths } } : {}
+  return { ...pending, ...next, ...shared, ...runtimePaths, ...(appearance === undefined ? {} : { appearance }), ...(modelAvailability === undefined ? {} : { modelAvailability }), ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
 }
 
 /** Browser event carrying confirmed settings to an open composer menu. */

@@ -15,6 +15,7 @@ import type {
   HarnessSteerMessage,
   HarnessSteeringRegistrar,
   HarnessTurnImage,
+  HarnessTurnRequest,
 } from '../contracts.ts'
 import {
   codexApprovalFor, codexSandboxPolicyFor, type HarnessPermission,
@@ -42,6 +43,7 @@ export interface CodexProtocolConfig {
   readonly developerInstructions?: string
   readonly onDeveloperInstructions?: (text: string) => void
   readonly onPromptAccepted?: () => void
+  readonly onMessage?: HarnessTurnRequest['onMessage']
   /** Permission snapshot this turn runs under; DSH owns the ceiling. */
   readonly permission: HarnessPermission
   readonly mode: HarnessMode
@@ -916,6 +918,7 @@ export class CodexAppServerProtocol {
     }, this.config.signal), 'turn/start response')
     const turn = object(response.turn, 'turn/start turn')
     const turnId = string(turn.id, 'turn id')
+    this.config.onMessage?.([prompt], images)
     this.config.onPromptAccepted?.()
     this.commitTurnId(turnId)
     this.turnActive = true
@@ -961,6 +964,7 @@ export class CodexAppServerProtocol {
       expectedTurnId: turnId,
       input: codexTurnInput(message.text, message.images),
     }, this.config.signal)
+    this.config.onMessage?.([message.text], message.images)
   }
 
   /**

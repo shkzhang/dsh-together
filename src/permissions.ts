@@ -57,8 +57,11 @@ export interface HarnessPermission {
   readonly autoApprove: boolean
 }
 
+/** Identifier shared by bundle registration and the approval reviewer. */
+export const AUTO_APPROVE_PRESET_ID = 'auto-approve'
+
 /** Session-preset keys whose approvals the plugin's own reviewer answers. */
-export const DEFAULT_AUTO_APPROVE_PRESETS: readonly string[] = ['auto-approve']
+export const DEFAULT_AUTO_APPROVE_PRESETS: readonly string[] = [AUTO_APPROVE_PRESET_ID]
 
 /** Sandbox a Session without an override runs under. */
 export const DEFAULT_SANDBOX: SandboxMode = 'workspace-write'

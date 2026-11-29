@@ -21,3 +21,11 @@ export function isExternalHarness(value: unknown): value is typeof EXTERNAL_HARN
 export function isAcpHarness(value: unknown): value is AcpHarnessId {
   return ACP_HARNESS_IDS.some(id => id === value)
 }
+
+/** External adapters with a user-selectable local runtime file. */
+export type RuntimePathHarnessId = 'codex' | 'zcode' | AcpHarnessId
+
+/** Check whether the adapter launches a separately installed local file. */
+export function isRuntimePathHarness(id: unknown): id is RuntimePathHarnessId {
+  return id === 'codex' || id === 'zcode' || isAcpHarness(id)
+}

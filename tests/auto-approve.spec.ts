@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { ToolCallId, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createAssistantMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT,
@@ -69,7 +69,7 @@ function priorReview(overrides: Partial<AutoApproveReview> = {}): AutoApproveRev
 }
 
 function settingsStore(overrides: Partial<AutoApproveSettings> = {}): AutoApproveSettingsStore {
-  const settings = { ...parseAutoApproveSettings({}), ...overrides }
+  const settings = { ...parseAutoApproveSettings({ provider: 'deepseek', model: 'deepseek-v4.1-flash' }), ...overrides }
   return { read: async () => settings, save: async value => parseAutoApproveSettings(value) } as unknown as AutoApproveSettingsStore
 }
 
@@ -92,8 +92,8 @@ describe('parseAutoApproveSettings', () => {
       enabled: true,
       trigger: 'native-request',
       network: false,
-      provider: 'sub2api',
-      model: 'gpt-5.6-luna',
+      provider: '',
+      model: '',
       systemPrompt: DEFAULT_SYSTEM_PROMPT,
       allowList: [],
       allowedDshTools: ['dsh_notes_read', 'dsh_context_read', 'skill'],
@@ -334,6 +334,49 @@ describe('AutoApproveReviewer', () => {
     ])
   })
 
+  it('uses the registered DeepSeek Flash model instead of the first advertised provider', async () => {
+    const stream = vi.fn(streamingLlm('{"decision":"allow"}').stream)
+    const listModels = vi.fn(async (provider: string) => provider === 'deepseek-official'
+      ? [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' }]
+      : [{ id: 'fallback', name: 'Fallback' }])
+    const session = testSession('/tmp/federated-review', 'review-auto-route')
+    const reviewer = reviewerFor(settingsStore({ provider: '', model: '' }), { llm: {
+      stream, listModels, listProviders: () => [{ id: 'other', name: 'Other' }, { id: 'deepseek-official', name: 'DeepSeek' }],
+    } })
+    await expect(reviewer.authorize({ session, toolName: 'bash' })).resolves.toMatchObject({ decision: 'allow' })
+    expect(stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      provider: 'deepseek-official', model: 'deepseek-v4.1-flash', reasoningEffort: 'off',
+    }))
+  })
+
+  it('requests an explicit non-thinking review on the official DeepSeek route only', async () => {
+    for (const provider of ['deepseek-official', 'compatible-provider']) {
+      const stream = vi.fn(async function* (request: Pick<GenerateOptions, 'reasoningEffort'>) {
+        if (provider === 'deepseek-official' && request.reasoningEffort !== 'off') {
+          yield { type: 'finish', reason: { kind: 'error', failure: { message: 'Invalid input at thinking' } } }
+          return
+        }
+        yield { type: 'text-delta', text: '{"decision":"deny","reason":"not authorized"}' }
+      })
+      const reviewer = reviewerFor(settingsStore({ provider }), { llm: { stream } })
+      const session = testSession('/tmp/federated-review', `review-thinking-${provider}`)
+      await expect(reviewer.authorize({ session, toolName: 'bash' }))
+        .resolves.toEqual({ decision: 'deny', reason: 'not authorized' })
+      expect(stream).toHaveBeenCalledTimes(1)
+      if (provider !== 'deepseek-official') expect(stream.mock.calls[0]?.[0]).not.toHaveProperty('reasoningEffort')
+    }
+  })
+
+  it('asks a human when no registered review model is available', async () => {
+    const stream = vi.fn()
+    const session = testSession('/tmp/federated-review', 'review-no-route')
+    const reviewer = reviewerFor(settingsStore({ provider: '', model: '' }), { llm: {
+      stream, listProviders: () => [], listModels: vi.fn(),
+    } })
+    await expect(reviewer.authorize({ session, toolName: 'bash' })).resolves.toMatchObject({ decision: 'ask' })
+    expect(stream).not.toHaveBeenCalled()
+  })
+
   it('records the model verdict with its rationale', async () => {
     const reviewer = reviewerFor(
       settingsStore({}),
@@ -343,13 +386,13 @@ describe('AutoApproveReviewer', () => {
 
     await expect(reviewer.decide({ session, toolName: 'bash' })).resolves.toBe('allow')
     expect(reviewer.list(String(session.id))).toMatchObject([
-      { status: 'approved', source: 'model', model: 'gpt-5.6-luna', rationale: 'writes inside the workspace', risk: 'low' },
+      { status: 'approved', source: 'model', model: 'deepseek-v4.1-flash', rationale: 'writes inside the workspace', risk: 'low' },
     ])
   })
 
   it.each([undefined, '自定义审查提示词'])('sends the resolved reviewer prompt (%s)', async systemPrompt => {
     const stream = vi.fn(streamingLlm('{"decision":"deny","risk":"high","reason":"凭据会外发"}').stream)
-    const settings = parseAutoApproveSettings({ systemPrompt })
+    const settings = parseAutoApproveSettings({ provider: 'deepseek', model: 'deepseek-v4.1-flash', systemPrompt })
     const reviewer = reviewerFor(settingsStore(settings), { llm: { stream } })
     await expect(reviewer.decide({ session: testSession('/tmp/federated-review', 'review-prompt'), toolName: 'bash' })).resolves.toBe('deny')
     const expected = systemPrompt ?? DEFAULT_SYSTEM_PROMPT

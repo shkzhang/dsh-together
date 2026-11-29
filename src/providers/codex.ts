@@ -1,3 +1,4 @@
+import { NativeQuotaCache, codexQuota } from '../native-quota.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -365,6 +366,11 @@ export class CodexManagedProvider implements HarnessProvider {
     return { ...launch, clientVersion }
   }
 
+  private readonly quota = new NativeQuotaCache()
+
+  /** @returns Limits collected by the latest model probe, without another native request. */
+  readQuota() { return this.quota.read() }
+
   /** Read the signed-in account's Codex model catalog from the app server. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
     const facts: ModelProbeFacts = { stderr: '', exit: undefined, timedOut: false }
@@ -399,23 +405,31 @@ export class CodexManagedProvider implements HarnessProvider {
       child.stdout as NonNullable<SubprocessHandle['stdout']>,
       child.stdin as NonNullable<SubprocessHandle['stdin']>,
     )
+    const close = async (): Promise<void> => {
+      transport.close()
+      try {
+        child.stdin?.end()
+      } catch (error) {
+        // The subprocess remains responsible for teardown after stdin closes.
+        void error
+      }
+      child.terminate()
+      await child.waitForExit().catch(() => {})
+    }
     try {
       transport.start()
       await transport.request('initialize', codexInitializeParams(launch.clientVersion))
       transport.notify('initialized')
       await transport.flush()
-      return codexModelsFromList(await transport.request('model/list', {}))
-    } finally {
+      const models = codexModelsFromList(await transport.request('model/list', {}))
+      void this.quota.collect(async () => codexQuota(await transport.request('account/rateLimits/read', {}, timeout)), timeout)
+        .then(close).catch(error => this.ctx.logger.debug('Codex model probe cleanup failed: %s', error))
+      return models
+    } catch (error) {
       facts.timedOut = timeout.aborted
-      transport.close()
-      try {
-        child.stdin?.end()
-      } catch {
-        // The managed range below remains the cleanup authority after concurrent stdin closure.
-      }
-      child.terminate()
-      await child.waitForExit().catch(() => {})
+      await close()
       facts.exit = await child.done.catch(() => undefined)
+      throw error
     }
   }
 
@@ -447,6 +461,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
+        ...(request.onMessage === undefined ? {} : { onMessage: request.onMessage }),
         ...(request.onInstructions === undefined ? {} : {
           onDeveloperInstructions: (text: string) => request.onInstructions?.('system', text),
           onPromptAccepted: () => {
@@ -595,6 +610,7 @@ export class CodexManagedProvider implements HarnessProvider {
         signal: request.signal,
         emit: request.emit,
         ...(instructions === undefined ? {} : { developerInstructions: instructions }),
+        ...(request.onMessage === undefined ? {} : { onMessage: request.onMessage }),
         ...(request.onInstructions === undefined ? {} : {
           onDeveloperInstructions: (text: string) => request.onInstructions?.('system', text),
           onPromptAccepted: () => {
@@ -683,6 +699,7 @@ export class CodexManagedProvider implements HarnessProvider {
           input: codexTurnInput(message.text, message.images),
           cwd: request.cwd,
         })
+        request.onMessage?.([message.text], message.images)
       })
       let outcome: Awaited<ReturnType<typeof runOwnedTurn>>
       try {
@@ -697,6 +714,7 @@ export class CodexManagedProvider implements HarnessProvider {
           emit: request.emit,
           ipc,
           onPromptAccepted: () => {
+            request.onMessage?.([request.prompt], request.images)
             for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
           },
           readTurns: (id, limit) => protocol.readTurns(id, limit),

@@ -3,7 +3,7 @@ import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
 import { beginHandoffDelivery } from './handoff-delivery.ts'
 /**
  * Session-scoped Harness selection and external-turn projection into DSH.
- * @module dsh-federated-harness/runtime
+ * @module dsh-together/runtime
  */
 
 import { SESSION_QUERY_TOOL } from './session-query-tool.ts'
@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { ToolCallId, type UserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, type UserMessage, type GenerateOptions, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -112,6 +112,8 @@ export interface FederatedHarnessRuntimeConfig {
   readonly seedSelection?: () => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>
   /** Settings document the last selection is recorded to; default resolves `$DSH_HOME`. */
   readonly remoteSettingsPath?: string
+  /** Local discovery to await before accepting a new Harness selection. */
+  readonly localHarnesses?: () => Promise<readonly HarnessId[]>
   /** Native model catalog used to validate one model and effort pair when it is available. */
   readonly catalog?: HarnessCatalog
   /**
@@ -446,13 +448,18 @@ export class FederatedHarnessRuntime extends Service {
     return readInstructionTraces(federatedRoot(this.config.handoffRoot), sessionId, turn)
   }
 
-  private outgoingTrace(agent: Agent, turn: number, harness: ExternalHarnessId, enabled?: boolean): Pick<HarnessTurnRequest, 'onInstructions'> {
+  private outgoingTrace(agent: Agent, turn: number, harness: ExternalHarnessId, enabled?: boolean): Pick<HarnessTurnRequest, 'onInstructions' | 'onMessage'> {
     if (enabled !== true) return {}
-    return { onInstructions: (channel, text) => {
-      if (text.trim() === '') return
-      try { recordInstructionTrace(federatedRoot(this.config.handoffRoot), String(agent.session.id), turn, { harness, channel, text }) }
-      catch (error) { this.ctx.logger.warn('federated-harness: could not save outgoing instruction trace (%s)', (error as NodeJS.ErrnoException).code ?? 'unknown error') }
-    } }
+    const record = (trace: InstructionTrace) => {
+      try { recordInstructionTrace(federatedRoot(this.config.handoffRoot), String(agent.session.id), turn, trace) }
+      catch (error) { this.ctx.logger.warn('federated-harness: could not save outgoing trace (%s)', (error as NodeJS.ErrnoException).code ?? 'unknown error') }
+    }
+    return {
+      onInstructions: (channel, text) => { if (text.trim() !== '') record({ harness, channel, text }) },
+      onMessage: (textBlocks, images) => record({ harness, channel: 'message', textBlocks,
+        attachments: images.map(({ name, mediaType, data }) => ({ mediaType, sizeBytes: data.byteLength, ...(name === undefined ? {} : { name }) })),
+      }),
+    }
   }
 
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
@@ -484,6 +491,16 @@ export class FederatedHarnessRuntime extends Service {
     // projector's steps corrupted the stored log (session-bb8b8cb2,
     // 2026-11-08, repaired by renumbering).
     this.rearmPreStepListener()
+    ctx.effect(() => ctx.on('agent/created', async ({ agent, signal }) => {
+      try {
+        if ((await this.state.read(agent.session)).selected.harness === 'dsh') {
+          await this.initializeNativeEffort(agent, signal)
+        }
+      } catch (error: unknown) {
+        if (!signal?.aborted) this.ctx.logger.debug('federated-harness: native reasoning initialization failed: %s', String(error))
+      }
+      return undefined
+    }), 'federated-harness: initialize native reasoning effort')
     // 会话创建即应用记住的权限预设：选择器在首条消息之前就显示记住的值。
     // 应用要落 `permission/preset`（以及沙箱、审批两条事件），而 Session 在
     // 自己的 `session/created` 派发期间拒绝追加 —— 0.2 起的存储层用这个窗口
@@ -628,7 +645,11 @@ export class FederatedHarnessRuntime extends Service {
     }
     const current = await this.state.read(agent.session)
     const sameHarness = current.selected.harness === harness
-    const availability = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    const detectedHarnesses = await this.config.localHarnesses?.()
+    const availability = {
+      ...readRemoteBridgeSettings(this.config.remoteSettingsPath),
+      ...(detectedHarnesses === undefined ? {} : { detectedHarnesses }),
+    }
     if (!harnessAvailable(availability, harness) && (!sameHarness || model !== undefined || resetModel)) {
       throw new Error(`federated-harness: ${harness} is disabled in Harness settings`)
     }
@@ -664,6 +685,7 @@ export class FederatedHarnessRuntime extends Service {
         throw new Error(`federated-harness: ${harness} model ${selectedModel} or its selected effort is disabled in Harness settings`)
       }
     }
+    if (harness === 'dsh') await this.initializeNativeEffort(agent)
     const selected = current.selected.harness === harness
       && current.selected.mode === selectedMode
       && current.selected.model === selectedModel
@@ -803,6 +825,41 @@ export class FederatedHarnessRuntime extends Service {
     const levels = info?.reasoningEfforts
     if (levels === undefined || levels.length === 0) return effort
     return levels.some(level => level.id === effort) ? effort : info?.defaultReasoningEffort
+  }
+
+  /** Resolve the native route before the official loop snapshots its model selection. */
+  private async initializeNativeEffort(agent: Agent, signal?: AbortSignal): Promise<void> {
+    // The official desktop exposes Agent.model; earlier host builds do not.
+    type Selection = Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>
+    const controller = (agent as Agent & { readonly model?: {
+      current(): Selection | undefined
+      select(selection: Selection): void
+    } }).model
+    const llm = this.ctx.get('llm')
+    const selected = controller?.current()
+    if (controller === undefined || llm === undefined || selected === undefined) return
+
+    let reasoning
+    try {
+      reasoning = (await llm.resolveModelInfo(selected.provider, selected.model, signal)).reasoning
+    } catch (error: unknown) {
+      if (!signal?.aborted) {
+        this.ctx.logger.debug('federated-harness: cannot resolve native reasoning effort for %s/%s: %s',
+          selected.provider, selected.model, String(error))
+      }
+      return
+    }
+    const effort = selected.reasoningEffort
+    if (effort !== undefined && reasoning?.efforts.some(level => level.id === effort)) return
+    const fallback = reasoning?.defaultEffort
+    if (effort === fallback || signal?.aborted) return
+    const latest = controller.current()
+    if (latest?.provider !== selected.provider || latest.model !== selected.model || latest.reasoningEffort !== effort) return
+    controller.select({
+      provider: selected.provider,
+      model: selected.model,
+      ...(fallback === undefined ? {} : { reasoningEffort: fallback }),
+    })
   }
 
   private describe(agent: Agent, state: FederatedSessionState): string {
@@ -1283,6 +1340,7 @@ export class FederatedHarnessRuntime extends Service {
       // brand rather than falling back to the Harness.
       state.selected.model ?? `${harness}:native`,
       {
+        ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         emitFrame,
         nextRevision,
         ...(renderOutput?.presentationMeta === undefined ? {} : {

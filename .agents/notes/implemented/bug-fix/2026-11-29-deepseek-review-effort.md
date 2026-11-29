@@ -1,0 +1,3 @@
+# Separate official DeepSeek reviews from chat effort
+
+Together's one-shot reviewer does not pass the session's model or effort. Without a request effort, the official DeepSeek adapter falls back to its deployment default and serializes a thinking-enabled Messages request. Windows audit records showed `Invalid input at thinking` on the automatically selected Flash reviewer. Together now requests the official adapter's `off` effort, which serializes disabled thinking and omits the effort payload. Compatible and custom routes keep their existing adapter defaults. Review errors still follow the configured fallback policy; a valid allow or deny verdict is not retried.

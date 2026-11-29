@@ -1,0 +1,97 @@
+/** Compact plan windows and read-only details for the active Harness. */
+import type { CSSProperties } from 'react'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { NativeQuota, NativeQuotaWindow } from '../native-quota.ts'
+import type { AppearanceSettings } from '../appearance.ts'
+import type { FederatedHarnessKey } from './locales.ts'
+import css from './HarnessQuota.module.css'
+
+type Translate = (key: FederatedHarnessKey) => string
+export type QuotaStyle = NonNullable<AppearanceSettings['quotaStyle']>
+
+function duration(minutes: number, t: Translate): string {
+  const days = minutes % 1440 === 0
+  const hours = minutes % 60 === 0
+  return t(days ? 'quota.days' : hours ? 'quota.hours' : 'quota.minutes')
+    .replace('{count}', String(minutes / (days ? 1440 : hours ? 60 : 1)))
+}
+
+function rowTitle(window: NativeQuotaWindow, t: Translate): string {
+  const pool = window.label ?? (window.pool === undefined ? undefined : t(`quota.${window.pool}`))
+  const period = window.period === 'month' ? t('quota.month') : window.minutes === undefined ? undefined : duration(window.minutes, t)
+  return [pool, period].filter(Boolean).join(' · ') || t('quota.pool')
+}
+
+function compactPeriod(window: NativeQuotaWindow, t: Translate): string | undefined {
+  if (window.period === 'month') return t('quota.shortMonth')
+  if (window.minutes === undefined) return undefined
+  const minutes = window.minutes
+  return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
+}
+
+function compactPool(window: NativeQuotaWindow, t: Translate): string | undefined {
+  if (window.label !== undefined) {
+    if (window.label === 'OpenCode Go') return undefined
+    if (/^Gemini(?: models?| pool)?$/iu.test(window.label)) return 'Gemini'
+    if (window.label === 'premium interactions') return t('quota.shortPremium')
+    if (window.label === 'completions') return t('quota.shortCompletions')
+    if (window.label === 'chat') return t('quota.shortChat')
+    return window.label
+  }
+  if (window.pool === 'cursorIncluded') return t('quota.shortIncluded')
+  return window.pool === undefined || window.pool === 'all' ? undefined : t(`quota.${window.pool}`)
+}
+
+const resetFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const resetDayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+const usdFormat = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', currencyDisplay: 'code' })
+
+/** @param props - The percentage remaining and how to draw it. @returns An accessible-by-adjacent-text quota graphic. */
+export function QuotaGraphic({ style, percent }: { readonly style: QuotaStyle; readonly percent: number }) {
+  const tone = percent <= 0 ? 'empty' : percent <= 20 ? 'critical' : percent <= 50 ? 'low' : 'normal'
+  if (style === 'bar') return <span className={css.graphic} data-quota-graphic={style} data-quota-tone={tone} style={{ '--quota-remaining': `${percent}%` } as CSSProperties} aria-hidden="true" />
+
+  const angle = percent * Math.PI / 50
+  return <svg className={css.graphic} data-quota-graphic={style} data-quota-tone={tone} viewBox="0 0 20 20" aria-hidden="true">
+    <circle className={css.rim} cx="10" cy="10" r="9" />
+    <circle className={css.track} cx="10" cy="10" r="7" />
+    {percent >= 100 ? <circle className={css.fill} cx="10" cy="10" r="7" />
+      : percent > 0 ? <path className={css.fill} d={`M 10 10 V 3 A 7 7 0 ${percent > 50 ? 1 : 0} 1 ${10 + 7 * Math.sin(angle)} ${10 - 7 * Math.cos(angle)} Z`} />
+        : null}
+  </svg>
+}
+
+/** @param props - Quota snapshot, appearance and labels. @returns A quota display with portaled details. */
+export function HarnessQuota({ quota, style, t }: { readonly quota: NativeQuota; readonly style: QuotaStyle; readonly t: Translate }) {
+  if (quota.status !== 'ready') return null
+  const pools = quota.windows.map(window => compactPool(window, t))
+  const windows = quota.windows.map((window, index) => {
+    const title = rowTitle(window, t)
+    const percent = window.unlimited || window.usedPercent === undefined ? undefined : Math.min(100, Math.max(0, 100 - window.usedPercent))
+    const value = window.unlimited ? t('quota.unlimitedWindow') : percent === undefined ? undefined : `${numberFormat.format(percent)}%`
+    const reset = window.resetsAt !== undefined ? resetFormat.format(window.resetsAt)
+      : window.resetsOn === undefined ? undefined : resetDayFormat.format(Date.UTC(2000, window.resetsOn.month - 1, window.resetsOn.day))
+    const remaining = percent === undefined ? value : t('quota.remaining').replace('{percent}', numberFormat.format(percent))
+    const detail = [title, remaining, reset === undefined ? undefined : t('quota.resets').replace('{time}', reset)].filter(Boolean).join(' · ')
+    const pool = pools[index]
+    const period = compactPeriod(window, t)
+    const label = pool === undefined ? (period ?? title)
+      : period !== undefined && pools.indexOf(pool) !== pools.lastIndexOf(pool) ? `${pool} ${period}` : pool
+    return { label, percent, detail, unlimited: window.unlimited }
+  })
+  const credits = quota.credits?.unlimited ? t('quota.unlimited') : quota.credits?.balance === undefined ? undefined
+    : t('quota.credits').replace('{balance}', numberFormat.format(quota.credits.balance))
+  const prepaid = quota.prepaidUsd === undefined ? undefined : t('quota.prepaid').replace('{balance}', usdFormat.format(quota.prepaidUsd))
+  const details = [t('quota.title'), ...windows.map(window => window.detail), credits, prepaid,
+    t('quota.observed').replace('{time}', resetFormat.format(quota.observedAt))].filter(Boolean).join('\n')
+  return <Tooltip label={details} side="top" portal maxWidth={360}>
+    <div className={css.quota} data-quota-style={style} tabIndex={0} aria-label={details}>
+      {windows.map(({ label, percent, unlimited }, index) => <span className={css.window} key={index}>
+        <span className={css.title}>{label}</span>
+        {percent !== undefined ? <QuotaGraphic style={style} percent={percent} /> : unlimited ? <span aria-hidden="true">∞</span> : null}
+      </span>)}
+      {windows.length === 0 ? <span className={css.title}>{t('quota.shortBalance')}</span> : null}
+    </div>
+  </Tooltip>
+}

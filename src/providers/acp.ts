@@ -9,11 +9,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
 import type { AcpHarnessId } from '../harness-ids.ts'
-import { AcpConnection, acpObject } from './acp-connection.ts'
+import { NativeQuotaCache, grokQuota, type NativeQuota, type QuotaValues } from '../native-quota.ts'
+import { AcpConnection, AcpRequestError, acpObject } from './acp-connection.ts'
 import { askAcpForm } from './acp-elicitation.ts'
 import { prepareAcpRules } from './acp-instructions.ts'
 import { openAcpMcpHttp } from './acp-mcp-http.ts'
 import { resolveHostExecutable } from './codex-launch.ts'
+import { resolveCursorLaunch, type CursorLaunch } from './cursor-launch.ts'
+import { readCursorCliQuota } from './cursor-quota.ts'
+import { readStandaloneCliQuota } from './quota-cli.ts'
 
 const require = createRequire(import.meta.url)
 const pluginManifest = z.object({ version: z.string().min(1) })
@@ -25,6 +29,8 @@ export interface AcpProviderConfig {
   readonly models: readonly HarnessModelInfo[]
   readonly env: Readonly<Record<string, string>>
   readonly startupTimeoutMs: number
+  /** Cursor TUI settling time before requesting the built-in usage completion. */
+  readonly quotaWarmupMs: number
   readonly disposeGraceMs: number
 }
 
@@ -83,7 +89,7 @@ async function initializeAcp(connection: AcpConnection, signal: AbortSignal, cur
       ...(cursorParameters ? { _meta: { parameterizedModelPicker: true } } : {}),
       ...(formElicitation ? { elicitation: { form: {} } } : {}),
     },
-    clientInfo: { name: 'dsh-together', version: pluginManifest.parse(require('dsh-federated-harness/package.json')).version },
+    clientInfo: { name: 'dsh-together', version: pluginManifest.parse(require('dsh-together/package.json')).version },
   }, signal))
   if (initialized?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version')
   return initialized
@@ -231,6 +237,8 @@ export class AcpManagedProvider implements HarnessProvider {
   private disposed = false
   private readonly catalogLifetime = new AbortController()
   private catalogProbe: Promise<readonly HarnessModelInfo[]> | undefined
+  private readonly quota = new NativeQuotaCache()
+  private quotaWork: Promise<void> | undefined
 
   constructor(private readonly ctx: Context, private readonly product: AcpProduct, private readonly config: AcpProviderConfig) {
     this.info = acpProviderInfo(product, config)
@@ -246,17 +254,51 @@ export class AcpManagedProvider implements HarnessProvider {
     finally { this.catalogProbe = undefined }
   }
 
+  /** @returns The latest account quota read; this never starts a process. */
+  readQuota(): Promise<NativeQuota> {
+    const id = this.product.id
+    return id === 'cursor' || id === 'grok' || id === 'copilot' || id === 'antigravity' || id === 'opencode'
+      ? this.quota.read() : Promise.resolve({ status: 'unsupported' })
+  }
+
+  private startQuota(work: () => Promise<QuotaValues>, signal: AbortSignal, release?: () => Promise<void>): boolean {
+    if (this.quotaWork !== undefined || signal.aborted) return false
+    // The cache settles on timeout; keep the native operation owned until its teardown finishes.
+    const operation = Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return work()
+    })
+    void this.quota.collect(() => operation, signal)
+    this.quotaWork = operation.catch(() => { /* The cache reports an unavailable result. */ })
+      .then(release).catch(() => { /* Quota teardown must not fail the model catalog. */ })
+      .finally(() => { this.quotaWork = undefined })
+    return true
+  }
+
+  private async resolveLaunch(): Promise<CursorLaunch> {
+    if (this.product.id === 'cursor') return resolveCursorLaunch(this.config.binaryPath, this.config.env)
+    const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
+    return { ...launch, argv: [launch.executable], env: this.config.env }
+  }
+
   private async probeModels(): Promise<readonly HarnessModelInfo[]> {
     const signal = AbortSignal.any([this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
-    const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
+    const launch = await this.resolveLaunch()
     signal.throwIfAborted()
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-acp-models-'))
     let child: SubprocessHandle | undefined
     let connection: AcpConnection | undefined
+    let quotaOwnsProbe = false
+    const close = async () => {
+      connection?.close()
+      try {
+        if (child !== undefined) { child.terminate(); await child.waitForExit() }
+      } finally { await rm(cwd, { recursive: true, force: true }) }
+    }
     try {
       signal.throwIfAborted()
       child = this.ctx.subprocess.spawn({
-        argv: [launch.executable, ...this.product.argv], cwd, env: this.config.env,
+        argv: [...launch.argv, ...this.product.argv], cwd, env: launch.env,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 4096 } }, graceMs: this.config.disposeGraceMs,
       })
       if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
@@ -268,43 +310,54 @@ export class AcpManagedProvider implements HarnessProvider {
       void child.done.then(() => connection?.close(new Error('ACP process exited')), () => connection?.close(new Error('ACP process failed')))
       await initializeAcp(connection, signal, this.product.id === 'cursor')
       if (this.product.id === 'cursor') {
+        const quotaSignal = AbortSignal.any([this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
+        this.startQuota(() => readCursorCliQuota(this.ctx, launch.argv, { ...this.config, env: launch.env }, quotaSignal), quotaSignal)
         try {
           return cursorCatalog(await connection.request('cursor/list_available_models', {}, signal))
         } catch (error: unknown) {
-          if (!(error instanceof Error) || error.message !== 'ACP request failed (-32601)') throw error
+          if (!(error instanceof AcpRequestError) || error.code !== -32601) throw error
         }
       }
       const opened = acpObject(await connection.request('session/new', { cwd, mcpServers: [] }, signal))
       if (typeof opened?.sessionId !== 'string' || opened.sessionId.length === 0) throw new Error('ACP did not return a session ID')
-      return catalogFromSession(this.product.id, opened)
+      const id = this.product.id
+      const models = catalogFromSession(id, opened)
+      if (id === 'grok') {
+        const cli = connection
+        quotaOwnsProbe = this.startQuota(async () => grokQuota(await cli.request('_x.ai/billing', {}, signal)), signal, close)
+      } else if (id === 'copilot' || id === 'antigravity' || id === 'opencode') {
+        const quotaSignal = AbortSignal.any([this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
+        this.startQuota(() => readStandaloneCliQuota(this.ctx, id, launch.executable, this.config, quotaSignal), quotaSignal)
+      }
+      return models
     } finally {
-      connection?.close()
-      if (child !== undefined) { child.terminate(); await child.waitForExit() }
-      await rm(cwd, { recursive: true, force: true })
+      if (!quotaOwnsProbe) await close()
     }
   }
 
   /** Describe the resolved executable without creating or authenticating a native session. */
   async inspectRuntime(probe: boolean): Promise<HarnessRuntimeDetails> {
-    let launch: Awaited<ReturnType<typeof resolveHostExecutable>>
-    try { launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env) }
+    let launch: CursorLaunch
+    try { launch = await this.resolveLaunch() }
     catch { return { status: 'unavailable' } }
-    if (!probe) return { ...launch, status: 'resolved' }
+    const { executable, source } = launch
+    if (!probe) return { executable, source, status: 'resolved' }
     let child: SubprocessHandle | undefined
     try {
       const signal = AbortSignal.timeout(this.config.startupTimeoutMs)
       child = this.ctx.subprocess.spawn({
-        argv: [launch.executable, '--version'], cwd: process.cwd(), env: this.config.env,
+        argv: [...launch.argv, '--version'], cwd: process.cwd(), env: launch.env,
         stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } },
         graceMs: this.config.disposeGraceMs, signal,
       })
       const outcome = await child.done
       signal.throwIfAborted()
       const text = child.collected.stdout?.readFrom(0).text ?? ''
-      const version = /\b(\d+\.\d+\.\d+(?:[-+][a-z0-9.-]+)?)(?:\s|$)/iu.exec(text)?.[1]
-      return outcome.exitCode === 0 && version !== undefined ? { ...launch, status: 'verified', version } : { ...launch, status: 'probe-failed' }
+      // OpenCode prefixes its version with v; Copilot ends its version sentence with a period.
+      const version = /\bv?(\d+\.\d+\.\d+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)(?=\.?(?:\s|$))/iu.exec(text)?.[1]
+      return outcome.exitCode === 0 && version !== undefined ? { executable, source, status: 'verified', version } : { executable, source, status: 'probe-failed' }
     } catch {
-      return { ...launch, status: 'probe-failed' }
+      return { executable, source, status: 'probe-failed' }
     } finally {
       if (child !== undefined) { child.terminate(); await child.waitForExit() }
     }
@@ -325,20 +378,20 @@ export class AcpManagedProvider implements HarnessProvider {
     const key = String(request.dshSessionId)
     if (this.disposed || this.active.has(key)) throw new Error('ACP session is unavailable or already running')
     request.signal.throwIfAborted()
-    const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
+    const launch = await this.resolveLaunch()
     request.signal.throwIfAborted()
     const systemParts = [request.unifiedPrompt, request.customSystemPrompt]
       .filter((text): text is string => text !== undefined && text.trim() !== '')
-    const nativeRules = await prepareAcpRules(this.product.id, systemParts, this.config.env)
+    const nativeRules = await prepareAcpRules(this.product.id, systemParts, launch.env)
     let child: SubprocessHandle
     try {
       request.signal.throwIfAborted()
       if (this.disposed || this.active.has(key)) throw new Error('ACP session is unavailable or already running')
       child = this.ctx.subprocess.spawn({
         argv: nativeRules?.afterCommand === true
-          ? [launch.executable, ...this.product.argv, ...nativeRules.flags]
-          : [launch.executable, ...(nativeRules?.flags ?? []), ...this.product.argv],
-        cwd: request.cwd, env: nativeRules?.env ?? this.config.env,
+          ? [...launch.argv, ...this.product.argv, ...nativeRules.flags]
+          : [...launch.argv, ...(nativeRules?.flags ?? []), ...this.product.argv],
+        cwd: request.cwd, env: nativeRules?.env ?? launch.env,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 4096 } }, graceMs: this.config.disposeGraceMs,
       })
     } catch (error) {
@@ -523,11 +576,12 @@ export class AcpManagedProvider implements HarnessProvider {
       request.signal.throwIfAborted()
       const receipt = await request.structuredHandoff?.recordAttempt(sessionId)
       prompting = true
+      const promptBlocks = [...(nativeSystemPrompt ? [] : systemBlocks), ...turnBlocks]
       const response = acpObject(await connection.request('session/prompt', { sessionId, prompt: [
-        ...(nativeSystemPrompt ? [] : systemBlocks),
-        ...turnBlocks,
+        ...promptBlocks,
         ...request.images.map(image => ({ type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType })),
-      ] }, request.signal, request.onInstructions === undefined ? undefined : () => {
+      ] }, request.signal, request.onInstructions === undefined && request.onMessage === undefined ? undefined : () => {
+        request.onMessage?.(promptBlocks.map(block => block.text), request.images)
         if (!nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('prefix', text)
         if (request.structuredHandoff !== undefined) {
           if (request.structuredHandoff.context) request.onInstructions?.('prefix', request.structuredHandoff.context)
@@ -563,6 +617,7 @@ export class AcpManagedProvider implements HarnessProvider {
     await Promise.all([
       ...active.map(({ child }) => child.waitForExit()),
       this.catalogProbe?.catch(() => { /* The catalog caller receives the failure. */ }),
+      this.quotaWork,
     ])
   }
 }

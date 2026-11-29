@@ -1,3 +1,5 @@
+import { NativeQuotaCache, type NativeQuota } from '../native-quota.ts'
+import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, readZcodeActivePlanQuota, readZcodeCodingPlanQuota, readZcodePersonalQuota, type ZcodeQuotaConfig } from './zcode-quota.ts'
 import { bridgeReadRule } from '../readonly-approval.ts'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -34,6 +36,7 @@ import {
   type ZcodeTimelineToolState,
 } from './zcode-protocol.ts'
 import { zcodeToolDisplay } from './zcode-tools.ts'
+import { findWindowsZcodeCore } from './zcode-discovery.ts'
 import {
   readZcodeUserProviderConfig,
   writeZcodeManagedProviderConfig,
@@ -67,6 +70,7 @@ export interface ZcodeProviderConfig {
   readonly models: readonly HarnessModelInfo[]
   readonly env: Record<string, string>
   readonly disposeGraceMs: number
+  readonly codingPlanQuota?: false | ZcodeQuotaConfig
   /** Absolute path of the bundled `zcode.cjs` agent core. */
   readonly binary?: string
   /** Root of the ZCode installation; defaults to `~/.zcode` (or `ZCODE_HOME`). */
@@ -108,13 +112,14 @@ export function resolveZcodeInterpreter(env: NodeJS.ProcessEnv = process.env): s
   // The desktop build ships its own Node under the resources root; that copy
   // is the one the host's runtime shim would have used.
   const resources = (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath
+  const node = process.platform === 'win32' ? 'node.exe' : 'node'
   if (typeof resources === 'string' && resources.length > 0) {
-    const bundled = join(resources, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node')
+    const bundled = join(resources, 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', node)
     if (existsSync(bundled)) return bundled
   }
   for (const entry of (env['PATH'] ?? '').split(delimiter)) {
     if (entry.length === 0) continue
-    const candidate = join(entry, 'node')
+    const candidate = join(entry, node)
     // A shim re-enters the Electron binary in Node mode; the point here is a
     // process that cannot become an app window at all.
     if (candidate === process.execPath || !existsSync(candidate)) continue
@@ -180,7 +185,10 @@ export async function newestZcodeRuntimeConfig(home: string, version?: string): 
   try {
     files = (await readdir(root, { recursive: true }))
       .filter((entry): entry is string => typeof entry === 'string')
-      .filter(path => path.endsWith('/zcode-builtin.json') && (version === undefined || path.split('/')[1] === version))
+      .filter(path => {
+        const parts = path.split(/[\\/]/u)
+        return parts.length > 1 && parts.at(-1) === 'zcode-builtin.json' && (version === undefined || parts[1] === version)
+      })
       .map(entry => join(root, entry))
   } catch {
     return undefined
@@ -197,58 +205,38 @@ export async function newestZcodeRuntimeConfig(home: string, version?: string): 
   return newest?.path
 }
 
-/**
- * Probe for the bundled agent core this provider drives.
- * @param config - provider configuration carrying an explicit override.
- * @param env - environment the probe reads `GLM_BINARY_PATH` from.
- * @param probes - bundle locations probed after the environment.
- * @returns the absolute path of the `zcode.cjs` script, or undefined when no
- * probed location holds one.
- * @throws when an explicitly configured `binary` does not exist — that is a
- * self-contained misconfiguration the deployment must fix, not an absent
- * product.
- */
-export function probeZcodeBinary(
-  config: Pick<ZcodeProviderConfig, 'binary'> = {},
-  env: NodeJS.ProcessEnv = process.env,
-  probes: readonly string[] = BINARY_PROBES,
-): string | undefined {
-  if (config.binary !== undefined) {
-    if (!existsSync(config.binary)) {
-      throw new Error(`federated-harness: zcode.binary ${JSON.stringify(config.binary)} does not exist`)
-    }
-    return config.binary
-  }
-  return zcodeBinaryCandidates(config, env, probes).find(({ executable }) => existsSync(executable))?.executable
-}
-
 interface ZcodeLaunch {
   readonly executable: string
   readonly source: 'explicit' | 'env' | 'app'
 }
 
-function zcodeBinaryCandidates(
-  config: Pick<ZcodeProviderConfig, 'binary'>,
-  env: NodeJS.ProcessEnv,
-  probes: readonly string[],
-): readonly ZcodeLaunch[] {
+/**
+ * Probe for the bundled agent core this provider drives.
+ * @param config - provider configuration carrying an explicit override.
+ * @param env - environment used for overrides and local installation paths.
+ * @param probes - exact bundle locations to probe in place of platform discovery.
+ * @returns the core path and how it was found, or undefined when absent.
+ * @throws when an explicitly configured `binary` does not exist.
+ */
+export function probeZcodeLaunch(
+  config: Pick<ZcodeProviderConfig, 'binary'> = {},
+  env: NodeJS.ProcessEnv = process.env,
+  probes?: readonly string[],
+): ZcodeLaunch | undefined {
+  if (config.binary !== undefined) {
+    if (!existsSync(config.binary)) {
+      throw new Error(`federated-harness: zcode.binary ${JSON.stringify(config.binary)} does not exist`)
+    }
+    return { executable: config.binary, source: 'explicit' }
+  }
   const inherited = env[BINARY_ENV]
-  const candidates: ZcodeLaunch[] = []
-  if (config.binary !== undefined) candidates.push({ executable: config.binary, source: 'explicit' })
-  if (inherited) candidates.push({ executable: inherited, source: 'env' })
-  for (const path of probes) candidates.push({ executable: expand(path), source: 'app' })
-  return candidates
-}
-
-function resolveZcodeLaunch(config: Pick<ZcodeProviderConfig, 'binary'>): ZcodeLaunch {
-  const candidates = zcodeBinaryCandidates(config, process.env, BINARY_PROBES)
-  const resolved = candidates.find(({ executable }) => existsSync(executable))
-  if (resolved !== undefined) return resolved
-  throw new Error(
-    'federated-harness: no ZCode agent core found. Install the ZCode desktop app, '
-    + `or set zcode.binary in the Bundle config (or ${BINARY_ENV}) to the bundled `
-    + `zcode.cjs. Probed: ${candidates.map(({ executable }) => executable).join(', ')}`,
-  )
+  if (inherited && existsSync(inherited)) return { executable: inherited, source: 'env' }
+  const executable = probes !== undefined
+    ? probes.map(expand).find(candidate => existsSync(candidate))
+    : process.platform === 'win32'
+      ? findWindowsZcodeCore(env)
+      : BINARY_PROBES.map(expand).find(candidate => existsSync(candidate))
+  return executable === undefined ? undefined : { executable, source: 'app' }
 }
 
 /** Server id the remote-workspace MCP server is registered under. */
@@ -679,13 +667,44 @@ export class ZcodeManagedProvider implements HarnessProvider {
   private client: ZcodeAppServerClient | undefined
   private clientChild: SubprocessHandle | undefined
   private readonly active = new Map<string, ActiveZcodeTurn>()
+  private readonly quota = new NativeQuotaCache()
+  private readonly quotaLifetime = new AbortController()
+  private quotaAttempt: Promise<void> | undefined
+
+  /** @returns The latest quota attempt, without issuing a new query. */
+  readQuota(): Promise<NativeQuota> {
+    return this.config.codingPlanQuota === false ? Promise.resolve({ status: 'unsupported' }) : this.quota.read()
+  }
+
+  private startQuotaProbe(): void {
+    const config = this.config.codingPlanQuota
+    if (config === false || this.quotaAttempt !== undefined || this.quotaLifetime.signal.aborted) return
+    const signal = AbortSignal.any([this.quotaLifetime.signal, AbortSignal.timeout(config?.timeoutMs ?? DEFAULT_ZCODE_QUOTA_TIMEOUT_MS)])
+    const work = config === undefined
+      ? this.readDesktopPlanQuota(signal)
+      : readZcodeCodingPlanQuota(config, signal)
+    this.quotaAttempt = Promise.allSettled([work, this.quota.collect(() => work, signal)])
+      .then(() => { this.quotaAttempt = undefined })
+  }
+
+  private async readDesktopPlanQuota(signal: AbortSignal) {
+    const home = this.home()
+    const [active, availability, settings] = await Promise.all([
+      readJsonOptional(join(home, 'v2', 'config.json')),
+      readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
+      readJsonOptional(join(home, 'v2', 'setting.json')),
+    ])
+    const official = await readZcodeActivePlanQuota(active, availability, settings, signal)
+    return official ?? readZcodePersonalQuota(await readZcodeUserProviderConfig(home), signal)
+  }
 
   constructor(
     private readonly ctx: Context,
     private readonly config: ZcodeProviderConfig,
+    launch = probeZcodeLaunch(config),
   ) {
     this.info = zcodeProviderInfo(config.models)
-    const launch = resolveZcodeLaunch(config)
+    if (launch === undefined) throw new Error('federated-harness: no ZCode agent core found; install ZCode Desktop or configure its zcode.cjs path')
     this.binary = launch.executable
     this.binarySource = launch.source
   }
@@ -736,7 +755,12 @@ export class ZcodeManagedProvider implements HarnessProvider {
    * @returns the model rows with provider-qualified ids and registry metadata.
    * @throws when the selected built-in registry is missing or unreadable.
    */
-  async listModels(): Promise<readonly HarnessModelInfo[]> {
+  listModels(): Promise<readonly HarnessModelInfo[]> {
+    this.startQuotaProbe()
+    return this.readModelRegistry()
+  }
+
+  private async readModelRegistry(): Promise<readonly HarnessModelInfo[]> {
     const path = await this.builtinProviderConfigPath()
     const builtin = path === undefined ? undefined : await readJsonOptional(path)
     if (builtin === undefined) {
@@ -745,7 +769,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
         : `federated-harness: cannot read ZCode endpoint registry ${JSON.stringify(path)}`)
     }
     const { userConfig, managed } = await this.personalConfigs(builtin)
-    return zcodeModelsFromEndpointRegistry({ builtin, personal: zcodePersonalProviders(managed ?? userConfig) })
+    return zcodeModelsFromEndpointRegistry({ builtin, personal: zcodePersonalProviders(managed ?? userConfig, builtin) })
   }
 
   private readonly clientEvents: ZcodeAppServerEvents = {
@@ -945,7 +969,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     effort: string | undefined,
   ): Promise<Record<string, unknown> | undefined> {
     if (model === undefined) return undefined
-    const rows = await this.listModels().catch(() => [] as readonly HarnessModelInfo[])
+    const rows = await this.readModelRegistry().catch(() => [] as readonly HarnessModelInfo[])
     const row = rows.find(candidate => candidate.id === model)
     if (row?.providerId === undefined) {
       this.ctx.logger.warn(
@@ -1087,7 +1111,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     // context-meter denominator is published from the catalog here. Without it
     // every ZCode turn leaves the composer meter hidden.
     if (request.model !== undefined) {
-      const capacity = (await this.listModels().catch(() => [] as readonly HarnessModelInfo[]))
+      const capacity = (await this.readModelRegistry().catch(() => [] as readonly HarnessModelInfo[]))
         .find(row => row.id === request.model)?.contextWindow
       if (capacity !== undefined) request.emit({ type: 'accounting', model: request.model, contextWindow: capacity })
     }
@@ -1152,6 +1176,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
       if (sendResponse.accepted !== true) {
         throw new Error(`federated-harness: ZCode refused the turn: ${JSON.stringify(sendResponse).slice(0, 300)}`)
       }
+      request.onMessage?.([content], images)
       for (const text of instructions) request.onInstructions?.('prefix', text)
       return await leg
     }
@@ -1236,9 +1261,11 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   /** Stop the app server and every turn it still drives, called on disposal. */
   async dispose(): Promise<void> {
+    this.quotaLifetime.abort()
     this.client?.close(new Error('federated-harness: ZCode provider disposed while a turn may still run'))
     this.client = undefined
     this.clientChild?.terminate()
     this.clientChild = undefined
+    await this.quotaAttempt
   }
 }

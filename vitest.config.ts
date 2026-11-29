@@ -11,6 +11,16 @@ const pluginRoot = relative(repositoryRoot, fileURLToPath(new URL('.', import.me
 export default defineConfig({
   root: repositoryRoot,
   plugins: [
+    {
+      name: 'federated-brand-svg',
+      enforce: 'pre',
+      // Production esbuild loads brand SVGs as inline text rather than URLs.
+      resolveId(source, importer) {
+        if (importer?.endsWith('/src/client/icons.ts') && source.endsWith('.svg')) {
+          return this.resolve(`${source}?raw`, importer, { skipSelf: true })
+        }
+      },
+    },
     tsconfigPaths({ projects: [`${repositoryRoot}/tsconfig.base.json`] }),
     standardDecoratorPlugin(),
   ],

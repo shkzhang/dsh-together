@@ -36,49 +36,28 @@
   overflow: visible;
 }
 
-/* Claude: the star's rays draw outward and settle, the way its own mark reads
-   as an explosion rather than a spinner. */
-[data-run-harness="claude"] [data-run-part="rays"] {
-  transform-origin: 50% 50%;
-  animation: dsh-federated-run-claude 1.9s ease-in-out infinite;
+/* The dedicated inner SVG moves without changing the host layout box. */
+[data-run-animation] > svg {
+  transform-box: fill-box;
+  transform-origin: center;
 }
+[data-run-animation="bounce"] > svg { animation: dsh-federated-run-bounce 2.35s ease-in-out infinite; }
+[data-run-animation="spin"] > svg { animation: dsh-federated-run-spin 2.8s infinite; }
+[data-run-animation="breathe"] > svg { animation: dsh-federated-run-breathe 2.5s ease-in-out infinite; }
 
-/* Codex: the knot's ring turns continuously, matching its own symmetry. Its
-   product mark is monochrome, so the ring takes the row's primary label colour
-   rather than the running row's own tint, which is coloured by design. */
-[data-run-harness="codex"] [data-run-part="ring"] {
-  transform-origin: 50% 50%;
-  stroke: var(--dsw-alias-label-primary, currentColor);
-  animation: dsh-federated-run-codex 1.4s linear infinite;
+@keyframes dsh-federated-run-bounce {
+  0%, 39%, 76%, 100% { transform: translateY(0) scale(.88); }
+  52% { transform: translateY(-9%) scale(.78, .94); }
+  66% { transform: translateY(2%) scale(.96, .80); }
 }
-
-/* ZCode: the Z blinks like the text cursor in its editor. Tracing the Z
-   instead would leave the box empty at the start of every cycle, which at 14px
-   reads as a broken icon rather than as writing. */
-[data-run-harness="zcode"] [data-run-part="zed"] {
-  animation: dsh-federated-run-zcode 1.1s steps(2, jump-none) infinite;
+@keyframes dsh-federated-run-spin {
+  0%, 37% { transform: rotate(0deg) scale(.72); animation-timing-function: cubic-bezier(.45, .06, .19, 1); }
+  64%, 100% { transform: rotate(360deg) scale(.72); }
 }
-
-@keyframes dsh-federated-run-claude {
-  0% { opacity: 0.55; transform: scale(0.82) rotate(-12deg); }
-  45% { opacity: 1; transform: scale(1) rotate(0deg); }
-  100% { opacity: 0.55; transform: scale(0.82) rotate(-12deg); }
+@keyframes dsh-federated-run-breathe {
+  0%, 100% { opacity: .66; transform: scale(.78); }
+  48% { opacity: 1; transform: scale(.94); }
 }
-
-@keyframes dsh-federated-run-codex {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
-}
-
-/* A cursor blink: the Z dims but never disappears, so the mark stays readable
-   at every frame. */
-@keyframes dsh-federated-run-zcode {
-  0% { opacity: 1; }
-  100% { opacity: 0.3; }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .mark [data-run-part] {
-    animation: none;
-  }
+  [data-run-animation] > svg { animation: none; }
 }

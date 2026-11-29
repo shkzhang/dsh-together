@@ -53,7 +53,7 @@ afterEach(async () => {
   await Promise.all(providers.splice(0).map(provider => provider.dispose()))
 })
 
-function fixture() {
+function fixture(modelOverrides?: Record<string, string>) {
   const ctx = new Context()
   const session = testSession('/tmp', 'claude-lifecycle')
   const followups = new Pipe<Parameters<HarnessTurnRequest['agent']['followup']>[0]>()
@@ -102,7 +102,10 @@ function fixture() {
     calls.push({ request, output, prompts, done, close, inputEnded: () => inputEnded })
     return { [Symbol.asyncIterator]: () => output, close }
   }
-  const provider = new ClaudeManagedProvider(ctx, { models: [], env: {}, disposeGraceMs: 1_000 })
+  const provider = new ClaudeManagedProvider(ctx, {
+    models: [], env: {}, disposeGraceMs: 1_000,
+    ...(modelOverrides === undefined ? {} : { modelOverrides }),
+  })
   providers.push(provider)
   const turn = (overrides: Partial<HarnessTurnRequest> = {}): HarnessTurnRequest => ({
     agent, dshSessionId: session.id, cwd: '/tmp', prompt: 'first', images: [], currentMessages: [],
@@ -132,11 +135,28 @@ async function value<T>(pipe: Pipe<T>): Promise<T> {
 }
 
 describe('Claude native session lifecycle', () => {
+  it('forwards a gateway capability mapping without changing the selected model or system append', async () => {
+    const modelOverrides = { 'claude-opus-4-7': 'deepseek-v4.1-flash' }
+    const f = fixture(modelOverrides)
+    const onMessage = vi.fn()
+    const running = f.provider.runTurn(f.turn({ model: 'opus', prompt: '  User input\n', unifiedPrompt: 'Shared', customSystemPrompt: 'Claude only', onMessage }))
+    const q = await value(f.calls)
+    expect(q.request.options).toMatchObject({
+      model: 'opus', settings: { modelOverrides },
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'Shared\n\nClaude only' },
+    })
+    expect((await value(q.prompts)).message.role).toBe('user')
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(['  User input\n'], [])
+    q.output.push(result())
+    await running
+  })
+
   it('fails with the SDK API rejection rather than a success subtype', async () => {
     const f = fixture()
     const running = f.provider.runTurn(f.turn())
     const q = await value(f.calls)
     await value(q.prompts)
+    expect(q.request.options.settings).toBeUndefined()
     const detail = "API Error: 400 Invalid discriminator value. Expected 'user' | 'assistant' at messages.1.role"
     q.output.push({ type: 'assistant', uuid: 'api-error', session_id: 'native-session', parent_tool_use_id: null,
       message: { model: '<synthetic>', content: [{ type: 'text', text: detail }] },

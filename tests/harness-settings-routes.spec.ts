@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
 import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
-import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL } from '../src/team-settings.ts'
 
@@ -30,9 +30,16 @@ class CatalogTools extends Service {
   }
 }
 
-function request(method: string, body?: unknown): Parameters<Route['handler']>[0] {
+type RouteRequest = Parameters<Route['handler']>[0]
+const localBrowser = {
+  headers: { host: '127.0.0.1:1234', origin: 'http://127.0.0.1:1234', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+  socket: { remoteAddress: '127.0.0.1' },
+} satisfies Pick<RouteRequest, 'headers' | 'socket'>
+
+function request(method: string, body?: unknown, source?: Pick<RouteRequest, 'headers' | 'socket'>): RouteRequest {
   const listeners = new Map<string, (value?: unknown) => void>()
   return {
+    ...source,
     method,
     on(event, listener) {
       listeners.set(event, listener)
@@ -61,7 +68,8 @@ describe('Harness settings routes', () => {
       autoApprovePresets: [], permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
       presets: () => undefined,
     })
-    dispose = registerControlRoutes(ctx, reviewer, { federatedRoot: join(root, 'federated-harness') })
+    dispose = registerControlRoutes(ctx, reviewer, { federatedRoot: join(root, 'federated-harness'), localHarnesses: async () => ['cursor'],
+      canSetRuntimePath: id => id === 'codex' || id === 'zcode' })
   })
 
   afterEach(async () => {
@@ -71,16 +79,45 @@ describe('Harness settings routes', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  async function call(path: string, method: string, body?: unknown) {
+  async function call(path: string, method: string, body?: unknown, source?: Pick<RouteRequest, 'headers' | 'socket'>) {
     const route = host.routes.get(path)
     if (route === undefined) throw new Error(`route missing: ${path}`)
     let status = 0
     let text = ''
-    await route.handler(request(method, body), {
+    await route.handler(request(method, body, source), {
       writeHead(value) { status = value }, end(value) { text = value ?? '' },
     })
     return { status, body: JSON.parse(text) }
   }
+
+  it('returns host discovery without allowing the client to change or store it', async () => {
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.settings.detectedHarnesses).toEqual(['cursor'])
+    const saved = await call(BRIDGE_SETTINGS_ROUTE, 'POST', { disabled: { cursor: true }, detectedHarnesses: ['grok'] })
+    expect(saved.status).toBe(200)
+    expect(saved.body).toMatchObject({ detectedHarnesses: ['cursor'], disabled: { cursor: true } })
+    const stored = JSON.parse(await readFile(remoteBridgeSettingsPath(), 'utf8'))
+    expect(stored).not.toHaveProperty('detectedHarnesses')
+  })
+
+  it('stores only existing local runtime paths and clears one without dropping others', async () => {
+    const cli = join(root, 'local Codex.exe')
+    const core = join(root, 'zcode.cjs')
+    await writeFile(cli, '', { mode: 0o700 })
+    await writeFile(core, '')
+    const save = (runtimePaths: object, source: Pick<RouteRequest, 'headers' | 'socket'> = localBrowser) =>
+      call(BRIDGE_SETTINGS_ROUTE, 'POST', { runtimePaths }, source)
+    expect((await save({ codex: cli }, { ...localBrowser, headers: { ...localBrowser.headers, origin: 'https://example.test' } })).status).toBe(403)
+    expect((await save({ codex: cli }, { ...localBrowser, socket: { remoteAddress: '192.0.2.1' } })).status).toBe(403)
+    expect((await save({ cursor: cli })).status).toBe(400)
+    expect((await save({ claude: cli })).status).toBe(400)
+    expect((await save({ codex: cli, zcode: join(root, 'absent.cjs') })).status).toBe(400)
+    expect(readRemoteBridgeSettings().runtimePaths).toBeUndefined()
+    expect((await save({ codex: cli, zcode: core })).body.runtimePaths).toEqual({ codex: cli, zcode: core })
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { disabled: { cursor: true } })).body.runtimePaths).toEqual({ codex: cli, zcode: core })
+    expect((await save({ codex: ' ' })).body.runtimePaths).toEqual({ zcode: core })
+    expect((await save({ zcode: '' })).body.runtimePaths).toEqual({})
+    expect(readRemoteBridgeSettings().runtimePaths).toBeUndefined()
+  })
 
   it('persists partial per-Harness model changes, and rejects invalid patches without discarding confirmed choices', async () => {
     const save = (patch: unknown) => call(BRIDGE_SETTINGS_ROUTE, 'POST', patch)
@@ -90,6 +127,24 @@ describe('Harness settings routes', () => {
     expect((await save({ modelAvailability: { grok: { common: 'true' } } })).status).toBe(400)
     expect((await read()).body.settings.modelAvailability).toEqual({
       cursor: { common: true, second: false }, grok: { common: false }, dsh: { common: false },
+    })
+  })
+
+  it('merges appearance fields and rejects malformed edits before writing them', async () => {
+    const save = (appearance: unknown) => call(BRIDGE_SETTINGS_ROUTE, 'POST', { appearance })
+    expect((await save({ showQuota: false, quotaStyle: 'bar' })).status).toBe(200)
+    expect((await save({ harnessOrder: ['zcode', 'dsh'] })).status).toBe(200)
+    expect((await save({ pickerLayout: 'sidebar', runAnimation: 'spin' })).status).toBe(200)
+    expect((await save({ modelOrder: { codex: ['a', 'b'], dsh: ['c'] } })).status).toBe(200)
+    expect((await save({ modelOrder: { codex: ['b', 'a'] } })).status).toBe(200)
+    for (const invalid of [{ showQuota: 'off' }, { quotaStyle: 'numeric' }, { pickerLayout: 'floating' }, { runAnimation: 'flash' },
+      { harnessOrder: ['dsh', 'dsh'] }, { harnessOrder: ['unknown'] }, { modelOrder: { codex: ['a', 'a'] } },
+      { modelOrder: { codex: [''] } }, { modelOrder: { unknown: ['a'] } }, null]) {
+      expect((await save(invalid)).status).toBe(400)
+    }
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.settings.appearance).toEqual({
+      showQuota: false, quotaStyle: 'bar', pickerLayout: 'sidebar', runAnimation: 'spin', harnessOrder: ['zcode', 'dsh'],
+      modelOrder: { codex: ['b', 'a'], dsh: ['c'] },
     })
   })
 

@@ -1,7 +1,7 @@
-import { HARNESS_IDS } from './harness-ids.ts'
+import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
 /**
  * Installable DSH Bundle that routes complete turns through Codex or Claude Code.
- * @module dsh-federated-harness
+ * @module dsh-together
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -22,13 +22,14 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { isDshToolApproval, productReadFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
-import type { AcpHarnessId } from './harness-ids.ts'
+import type { AcpHarnessId, RuntimePathHarnessId } from './harness-ids.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
-import type { HarnessId, HarnessMode, HarnessModelInfo, HarnessProvider, NewConversationDefaults } from './contracts.ts'
+import type { ExternalHarnessId, HarnessId, HarnessMode, HarnessModelInfo, HarnessProvider, NewConversationDefaults } from './contracts.ts'
 import { ClaudeManagedProvider, claudeProviderInfo, type ClaudeProviderConfig } from './providers/claude.ts'
 import type { CodexLaunchMode } from './providers/codex-launch.ts'
 import { CodexManagedProvider, codexProviderInfo, resolveCodexHome, type CodexProviderConfig } from './providers/codex.ts'
-import { ZcodeManagedProvider, probeZcodeBinary, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
+import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, type ZcodeQuotaConfig } from './providers/zcode-quota.ts'
+import { ZcodeManagedProvider, probeZcodeLaunch, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
 import { installLightweightSessionReferences } from './session-mentions.ts'
@@ -36,9 +37,11 @@ import { sessionQueryDefinition } from './session-query-tool.ts'
 import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { federatedRoot } from './notes-paths.ts'
 import { installFederatedHarnessProjection } from './projection.ts'
-import { readRemoteBridgeSettings, seedSelectionFrom } from './remote-bridge.ts'
+import { discoverLocalHarnesses } from './local-harnesses.ts'
+import { runtimePathExists } from './runtime-paths.ts'
+import { readRemoteBridgeSettings, readSavedRuntimePaths, seedSelectionFrom } from './remote-bridge.ts'
 import { systemPromptFor } from './system-prompts.ts'
-import { FederatedHarnessCatalogService, TYPERT_MANIFEST } from './remote.ts'
+import { FederatedHarnessCatalogService, TYPERT_MANIFEST, type LoadedHarnessPolicy } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
@@ -90,7 +93,7 @@ export {
   type FederatedModelsResult,
 } from './remote.ts'
 
-export const name = 'federated-harness'
+export const name = 'dsh-together'
 
 /** Tools that reach the network on a route without a sandbox. */
 const NETWORK_TOOLS: readonly string[] = ['web_fetch', 'web_search']
@@ -164,6 +167,8 @@ export interface CodexConfig {
 
 /** Claude Code adapter configuration. */
 export interface ClaudeConfig {
+  /** Claude Code capability profiles mapped to their actual gateway model IDs. */
+  readonly modelOverrides?: Record<string, string>
   /** Whether this profile exposes Claude Code as a selectable Harness. */
   readonly enabled?: boolean
   /** Native model override; omission leaves Claude settings authoritative. */
@@ -196,6 +201,8 @@ export interface ZcodeConfig {
   readonly home?: string
   /** ZCode session database, when it is not under the installation root. */
   readonly dbPath?: string
+  /** Override automatic personal GLM Coding Plan lookup or disable it explicitly. */
+  readonly codingPlanQuota?: false | (Omit<ZcodeQuotaConfig, 'timeoutMs'> & { readonly timeoutMs?: number })
   /** Grace between managed process termination tiers. */
   readonly disposeGraceMs?: number
 }
@@ -294,6 +301,7 @@ const codexSchema: z<CodexConfig> = z.object({
 })
 
 const claudeSchema: z<ClaudeConfig> = z.object({
+  modelOverrides: z.dict(z.string().min(1)),
   enabled: z.boolean().default(true),
   model: z.string().min(1),
   effort: z.string().min(1),
@@ -310,31 +318,36 @@ interface AcpConfig {
   readonly models?: HarnessModelInfo[]
   readonly env?: Record<string, string>
   readonly startupTimeoutMs?: number
+  readonly quotaWarmupMs?: number
   readonly disposeGraceMs?: number
 }
 
 const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP, ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP] as const
 const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 15_000
+const DEFAULT_CURSOR_QUOTA_WARMUP_MS = 5_000
 
 function resolveAcpConfig(config: AcpConfig | undefined, profileDefault = false): { readonly enabled: boolean; readonly provider: AcpProviderConfig } {
   return { enabled: config?.enabled ?? profileDefault, provider: {
     models: config?.models ?? [], env: config?.env ?? {},
     startupTimeoutMs: config?.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS,
+    quotaWarmupMs: config?.quotaWarmupMs ?? DEFAULT_CURSOR_QUOTA_WARMUP_MS,
     disposeGraceMs: config?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
     ...(config?.binaryPath === undefined ? {} : { binaryPath: config.binaryPath }),
     ...(config?.model === undefined ? {} : { model: config.model }),
   } }
 }
 
-const acpSchema = (profileDefault: boolean): z<AcpConfig> => z.object({
+const acpSchema = (profileDefault: boolean, cursorQuota = false): z<AcpConfig> => z.object({
   enabled: z.boolean().default(profileDefault),
   binaryPath: z.string().min(1),
   model: z.string().min(1),
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
   startupTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ACP_STARTUP_TIMEOUT_MS),
+  ...(cursorQuota ? { quotaWarmupMs: z.number().step(1).min(0).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CURSOR_QUOTA_WARMUP_MS) } : {}),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_DISPOSE_GRACE_MS),
 })
+
 
 const zcodeSchema: z<ZcodeConfig> = z.object({
   enabled: z.boolean().default(true),
@@ -343,6 +356,11 @@ const zcodeSchema: z<ZcodeConfig> = z.object({
   binary: z.string().min(1),
   home: z.string().min(1),
   dbPath: z.string().min(1),
+  codingPlanQuota: z.union([z.const(false), z.object({
+    platform: z.union(['zai', 'bigmodel'] as const).required(),
+    apiKeyEnv: z.string().pattern(/^DSH_[A-Z0-9_]+_KEY$/u).required(),
+    timeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ZCODE_QUOTA_TIMEOUT_MS),
+  })]),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
     .default(DEFAULT_DISPOSE_GRACE_MS),
 })
@@ -385,7 +403,7 @@ export const Config: z<Config> = z.object({
   copilot: acpSchema(true),
   opencode: acpSchema(true),
   antigravity: acpSchema(true),
-  cursor: acpSchema(true),
+  cursor: acpSchema(true, true),
   grok: acpSchema(true),
 })
 
@@ -466,6 +484,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     claude: {
       enabled: claude?.enabled ?? true,
       provider: {
+        ...(claude?.modelOverrides === undefined ? {} : { modelOverrides: claude.modelOverrides }),
         models: claude?.models ?? [],
         env: claude?.env ?? {},
         disposeGraceMs: claude?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
@@ -486,6 +505,10 @@ function resolveConfig(config: Config): ResolvedConfig {
         ...(zcode?.binary === undefined ? {} : { binary: zcode.binary }),
         ...(zcode?.home === undefined ? {} : { home: zcode.home }),
         ...(zcode?.dbPath === undefined ? {} : { dbPath: zcode.dbPath }),
+        ...(zcode?.codingPlanQuota === undefined ? {} : { codingPlanQuota: zcode.codingPlanQuota === false ? false : {
+          ...zcode.codingPlanQuota,
+          timeoutMs: zcode.codingPlanQuota.timeoutMs ?? DEFAULT_ZCODE_QUOTA_TIMEOUT_MS,
+        } }),
       },
     },
   }
@@ -499,7 +522,34 @@ function resolveConfig(config: Config): ResolvedConfig {
  * @param config Harness selection, handoff, and product settings.
  */
 export function apply(ctx: Context, config: Config = {}): void {
-  const resolved = resolveConfig(config)
+  const profile = resolveConfig(config)
+  const canSetRuntimePath = (id: RuntimePathHarnessId): boolean => {
+    if (id === 'codex') return profile.codex.enabled && profile.codex.provider.launchMode === 'system' && profile.codex.provider.binaryPath === undefined
+    if (id === 'zcode') return profile.zcode.enabled && profile.zcode.provider.binary === undefined
+    return profile.acp[id].enabled && profile.acp[id].provider.binaryPath === undefined
+  }
+  const savedPaths = readSavedRuntimePaths()
+  const userPath = (id: RuntimePathHarnessId) => canSetRuntimePath(id) ? savedPaths[id] : undefined
+  const pathPolicy = (id: RuntimePathHarnessId): Pick<LoadedHarnessPolicy, 'runtimePathEditable' | 'appliedRuntimePath'> => {
+    const path = userPath(id)
+    return { runtimePathEditable: canSetRuntimePath(id), ...(path === undefined ? {} : { appliedRuntimePath: path }) }
+  }
+  const codexPath = userPath('codex')
+  const zcodePath = userPath('zcode')
+  const acpWithPath = (id: AcpHarnessId) => {
+    const binaryPath = userPath(id)
+    const adapter = profile.acp[id]
+    return binaryPath === undefined ? adapter : { ...adapter, provider: { ...adapter.provider, binaryPath } }
+  }
+  const resolved = {
+    ...profile,
+    codex: codexPath === undefined ? profile.codex : { ...profile.codex, provider: { ...profile.codex.provider, binaryPath: codexPath } },
+    zcode: zcodePath === undefined ? profile.zcode : { ...profile.zcode, provider: { ...profile.zcode.provider, binary: zcodePath } },
+    acp: {
+      copilot: acpWithPath('copilot'), opencode: acpWithPath('opencode'), antigravity: acpWithPath('antigravity'),
+      cursor: acpWithPath('cursor'), grok: acpWithPath('grok'),
+    },
+  }
   // The notes files (native tools, the panel route, the handoff injection)
   // resolve from one root so every channel reads and writes the same files.
   const notesRoot = federatedRoot(resolved.handoffRoot)
@@ -555,6 +605,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     } : {}),
     ...(zcodeEnabled ? { zcode: join(homedir(), '.agents') } : {}),
   } as const
+  let detectedHarnesses: readonly HarnessId[] | undefined
+  let localDiscovery: Promise<readonly HarnessId[]> = Promise.resolve([])
+  const localHarnesses = async () => {
+    await localDiscovery
+    return detectedHarnesses ?? []
+  }
+  let retryZcodeRegistration: (() => void) | undefined
+  const seedSelection = () => seedSelectionFrom({
+    ...readRemoteBridgeSettings(),
+    ...(detectedHarnesses === undefined ? {} : { detectedHarnesses }),
+  }, newConversationDefaults)
   const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
@@ -578,7 +639,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     autoApprovePresets: resolved.autoApprovePresets,
     network: () => autoApproveStore.snapshot()?.network ?? resolved.network,
     defaultSandbox: () => autoApproveStore.snapshot()?.defaultSandbox,
-    seedSelection: () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
+    seedSelection,
+    localHarnesses,
     catalog,
   })
   let configuredMembers: ConfiguredMembers | undefined
@@ -779,19 +841,20 @@ export function apply(ctx: Context, config: Config = {}): void {
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
   ctx.inject(['webServer'], (routeCtx) => {
-    const disposers = registerControlRoutes(routeCtx, autoApprove, { federatedRoot: notesRoot })
+    const disposers = registerControlRoutes(routeCtx, autoApprove, { federatedRoot: notesRoot, localHarnesses, canSetRuntimePath })
     routeCtx.effect(() => () => {
       for (const dispose of disposers) dispose()
     }, 'federated-harness: auto-approve control routes')
   })
   const acpPolicy = (id: AcpHarnessId) => {
     const { enabled, provider } = resolved.acp[id]
-    return { profileEnabled: enabled, enabledAtLoad: enabledAcp.some(product => product.id === id),
+    return { ...pathPolicy(id), profileEnabled: enabled, enabledAtLoad: enabledAcp.some(product => product.id === id),
       ...(provider.model === undefined ? {} : { profileModel: provider.model }) }
   }
   ctx.inject(['typert'], (remoteCtx) => {
     new FederatedHarnessCatalogService(remoteCtx, runtime, catalog, {
       codex: {
+        ...pathPolicy('codex'),
         profileEnabled: resolved.codex.enabled,
         enabledAtLoad: codexEnabled,
         ...(resolved.codex.provider.model === undefined ? {} : { profileModel: resolved.codex.provider.model }),
@@ -801,12 +864,21 @@ export function apply(ctx: Context, config: Config = {}): void {
         enabledAtLoad: claudeEnabled,
         ...(resolved.claude.provider.model === undefined ? {} : { profileModel: resolved.claude.provider.model }),
       },
-      zcode: { profileEnabled: resolved.zcode.enabled, enabledAtLoad: zcodeEnabled },
+      zcode: { ...pathPolicy('zcode'), profileEnabled: resolved.zcode.enabled, enabledAtLoad: zcodeEnabled },
       copilot: acpPolicy('copilot'),
       opencode: acpPolicy('opencode'),
       antigravity: acpPolicy('antigravity'),
       cursor: acpPolicy('cursor'),
       grok: acpPolicy('grok'),
+    }, {
+      retryRegistration: id => { if (id === 'zcode') retryZcodeRegistration?.() },
+      async record(id: ExternalHarnessId, available: boolean) {
+        await localDiscovery
+        const detected = new Set(detectedHarnesses)
+        if (available) detected.add(id)
+        else detected.delete(id)
+        detectedHarnesses = [...detected]
+      },
     })
     remoteCtx.effect(
       () => remoteCtx.typert.register(TYPERT_MANIFEST),
@@ -822,7 +894,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   installFederatedHarnessProjection(ctx,
     // The seed resolves per NEW session, so the remembered selection follows
     // the settings document as it changes — not the apply-time snapshot.
-    () => seedSelectionFrom(readRemoteBridgeSettings(), newConversationDefaults),
+    seedSelection,
     projectionProviders,
     // Replay uses the Session's sidecar or log before the global seed.
     header => header.cwd === undefined
@@ -848,31 +920,39 @@ export function apply(ctx: Context, config: Config = {}): void {
       providers.push(provider)
     }
     if (zcodeEnabled) {
-      // Registration follows the installed product, not just the config row:
-      // a machine without the ZCode app keeps the Bundle usable and names the
-      // missing core once, instead of failing every Session the router serves.
-      const core = probeZcodeBinary(resolved.zcode.provider)
-      if (core === undefined) {
-        providerCtx.logger.warn(
-          'federated-harness: ZCode stays unregistered — no agent core found. '
-          + 'Install the ZCode desktop app or set zcode.binary (or GLM_BINARY_PATH) '
-          + 'to the bundled zcode.cjs',
-        )
-      } else {
-        const provider = new ZcodeManagedProvider(
-          providerCtx,
-          resolved.zcode.provider,
-        )
+      const registerZcode = () => {
+        if (runtime.provider('zcode') !== undefined) return
+        if (zcodePath !== undefined && !runtimePathExists('zcode', zcodePath)) return
+        const launch = probeZcodeLaunch(resolved.zcode.provider)
+        if (launch === undefined) return
+        const provider = new ZcodeManagedProvider(providerCtx, resolved.zcode.provider, launch)
         providerCtx.federatedHarness.register(provider)
-        providers.push(provider)
+        return provider
       }
+      const provider = registerZcode()
+      if (provider !== undefined) providers.push(provider)
+      else providerCtx.logger.warn(
+        'federated-harness: ZCode stays unregistered — no agent core found. '
+        + 'Install the ZCode desktop app or set zcode.binary (or GLM_BINARY_PATH) '
+        + 'to the bundled zcode.cjs',
+      )
+      providerCtx.effect(() => {
+        retryZcodeRegistration = registerZcode
+        return () => { if (retryZcodeRegistration === registerZcode) retryZcodeRegistration = undefined }
+      }, 'federated-harness: ZCode local discovery retry')
     }
     for (const product of enabledAcp) {
       const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider)
       providerCtx.federatedHarness.register(provider)
+      providers.push(provider)
     }
+    localDiscovery = discoverLocalHarnesses(providers).then(found => {
+      detectedHarnesses = found
+      return found
+    })
     if (resolved.modelProbeWarmup) {
       for (const provider of providers) {
+        if (isAcpHarness(provider.info.id)) continue
         void catalog
           .models(
             provider.info.id,

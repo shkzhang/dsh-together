@@ -10,7 +10,7 @@ import { isClaudeTaskFrame, type ClaudeTaskFrame } from './claude-task-events.ts
 
 /** Prompt stream owned by a native session, not by any one foreground turn. */
 export interface ClaudeSessionInput extends AsyncIterable<SDKUserMessage> {
-  push(message: SDKUserMessage): void
+  push(message: SDKUserMessage, onYield?: () => void): void
   close(): void
 }
 
@@ -157,7 +157,8 @@ export class ClaudeQuerySession {
           throw new Error('federated-harness: Claude Code stopped accepting input for this turn')
         }
         request.signal.throwIfAborted()
-        this.input.push(this.hooks.message(message.text, message.images, randomUUID()))
+        this.input.push(this.hooks.message(message.text, message.images, randomUUID()),
+          request.onMessage === undefined ? undefined : () => request.onMessage?.([message.text], message.images))
       })
       for (const waiter of this.waiters) waiter.resolve(request)
       this.waiters.clear()
@@ -289,7 +290,8 @@ export class ClaudeQuerySession {
         active.promptSent = true
         this.awaitingResult = true
         this.running = true
-        this.input.push(this.hooks.message(active.request.prompt, active.request.images, this.promptUuid))
+        const { prompt, images, onMessage } = active.request
+        this.input.push(this.hooks.message(prompt, images, this.promptUuid), onMessage === undefined ? undefined : () => onMessage([prompt], images))
         this.hooks.promptSubmitted?.(active.request, false)
       } else if (active.request.continuation !== undefined && !this.awaitingResult && !this.running) {
         this.finish({ binding: this.binding() })

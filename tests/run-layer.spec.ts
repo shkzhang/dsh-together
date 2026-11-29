@@ -101,7 +101,7 @@ describe('running-mark replacement', () => {
     const svg = found[0]!.element
     expect(svg.getAttribute('data-federated-run-mark')).toBe('')
     expect(svg.getAttribute('data-federated-run-place')).toBe('in-place')
-    expect(doc.querySelectorAll('.row svg')).toHaveLength(1)
+    expect(doc.querySelectorAll('.row > svg')).toHaveLength(1)
     expect(doc.querySelector('.row')?.textContent).toContain('查看 SSH 主机与 stash')
   })
 

@@ -71,6 +71,20 @@ describe('codexModelsFromList', () => {
 })
 
 describe('claudeModelsFromSupported', () => {
+  it('shows the configured gateway model without changing SDK selection IDs', () => {
+    const target = 'deepseek-v4.1-flash'
+    const rows = claudeModelsFromSupported([
+      { value: 'default', displayName: 'Default (recommended)', resolvedModel: target },
+      { value: 'opus', displayName: 'Opus 4.7', resolvedModel: target, supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
+      { value: 'fable', displayName: 'Fable', resolvedModel: 'claude-fable-5-1' },
+    ], { 'claude-opus-4-7': target })
+    expect(rows).toMatchObject([
+      { id: 'default', name: target, resolvedModel: target, description: 'Default (recommended)' },
+      { id: 'opus', name: target, resolvedModel: target, description: 'opus', reasoningEfforts: [{ id: 'low' }, { id: 'high' }] },
+      { id: 'fable', name: 'Fable', resolvedModel: 'claude-fable-5-1' },
+    ])
+  })
+
   it('maps alias rows to their wire model and effort levels', () => {
     const models = claudeModelsFromSupported(claudePayload)
     expect(models).toHaveLength(2)
@@ -181,6 +195,32 @@ describe('HarnessCatalog', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('keeps the ZCode account fallback on an empty refresh without restoring old models on restart', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-model-catalog-'))
+    const fallback = [{ id: 'zcode-account', name: 'ZCode account model' }]
+    const native = [{ id: 'plan/model', name: 'Plan model' }]
+    const empty = async () => []
+    try {
+      const catalog = new HarnessCatalog(root)
+      expect(await catalog.models('zcode', async () => native, fallback)).toMatchObject({ source: 'native', models: native })
+      expect(await catalog.models('zcode', empty, fallback, { refresh: true })).toMatchObject({ source: 'profile', models: fallback })
+      expect(await catalog.models('zcode', empty, fallback)).toMatchObject({ source: 'profile', models: fallback })
+      const reopened = new HarnessCatalog(root)
+      expect(await reopened.models('zcode', empty, fallback)).toMatchObject({ source: 'profile', models: fallback })
+      expect(await reopened.models('zcode', async () => native, fallback, { refresh: true })).toMatchObject({ source: 'native', models: native })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('still reports unreadable ZCode registries and unexpected empty directories for other Harnesses', async () => {
+    const catalog = new HarnessCatalog()
+    await expect(catalog.models('zcode', async () => { throw new Error('unreadable registry') }, profileRows, { refresh: true }))
+      .rejects.toThrow('unreadable registry')
+    await expect(catalog.models('codex', async () => [], profileRows, { refresh: true }))
+      .rejects.toThrow('native catalog is empty')
   })
 
   it('falls back to profile rows on a failed probe and reports it when refreshing', async () => {

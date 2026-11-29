@@ -335,7 +335,7 @@ export function attachTurnUsage(
 export interface ZcodePersonalProvider {
   readonly providerId: string
   readonly providerName?: string
-  /** Model ids in the provider's own display order (`modelOrder`, else `personalModelIds`). */
+  /** Inherited and personal model IDs in ZCode's display order. */
   readonly models: readonly string[]
   /** API protocol used by the app-server when matching model rules. */
   readonly apiType?: string
@@ -345,37 +345,50 @@ export interface ZcodePersonalProvider {
   readonly templateId?: string
 }
 
+function zcodeModelIds(value: unknown): readonly string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id.length > 0) : []
+}
+
 /**
- * Reduce ZCode's personal provider configuration to its model rows. The
+ * Reduce ZCode's personal providers and their named templates to model rows. The
  * personal configuration file also carries credentials, so this reader takes a
  * field whitelist for model discovery and never reads
  * `access`, `apiKey`, or any other secret-bearing member.
  * @param config - parsed `provider_config.json` of the ZCode installation.
- * @returns personal providers with their model rows, in configuration order.
+ * @param builtin - parsed built-in registry that the app-server uses.
+ * @returns enabled personal providers with their model rows, in configuration order.
  */
-export function zcodePersonalProviders(config: unknown): readonly ZcodePersonalProvider[] {
+export function zcodePersonalProviders(config: unknown, builtin?: unknown): readonly ZcodePersonalProvider[] {
   const root = object(object(config)?.config)
   const rules = object(root?.providerConfigRules)
   if (!Array.isArray(rules?.providerRules)) return []
+  const templateRules = object(object(object(builtin)?.config)?.providerConfigRules)?.templateRules
+  const templates = new Map<string, JsonObject>()
+  for (const entry of Array.isArray(templateRules) ? templateRules : []) {
+    const rule = object(entry)
+    const id = text(rule?.templateId)
+    const template = object(rule?.config)
+    if (id !== undefined && template !== undefined) templates.set(id, template)
+  }
   const providers: ZcodePersonalProvider[] = []
   for (const entry of rules.providerRules) {
     const rule = object(entry)
     const providerId = text(rule?.providerId)
-    if (providerId === undefined || providerId.startsWith('account:')) continue
+    if (providerId === undefined || providerId.startsWith('account:') || rule?.enabled === false) continue
     const providerConfig = object(rule?.config)
-    const order = Array.isArray(providerConfig?.modelOrder)
-      ? providerConfig.modelOrder.filter((id): id is string => typeof id === 'string' && id.length > 0)
-      : undefined
-    const declared = Array.isArray(providerConfig?.personalModelIds)
-      ? providerConfig.personalModelIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-      : []
-    const models = [...new Set(order === undefined || order.length === 0 ? declared : order)]
+    const templateId = text(rule?.templateId)
+    const template = templateId === undefined ? undefined : templates.get(templateId)
+    const inherited = new Set(zcodeModelIds(providerConfig?.builtinModelIds ?? template?.builtinModelIds))
+    const personal = [...new Set(zcodeModelIds(providerConfig?.personalModelIds))].filter(id => !inherited.has(id))
+    const owned = new Set([...inherited, ...personal])
+    const ordered = new Set(zcodeModelIds(providerConfig?.modelOrder).filter(id => owned.has(id)))
+    const models = [...[...inherited].filter(id => !ordered.has(id)), ...ordered, ...personal.filter(id => !ordered.has(id))]
     if (models.length === 0) continue
     const providerName = text(rule?.providerName)
     const api = object(providerConfig?.api)
-    const apiType = text(api?.type)
-    const baseUrl = text(api?.baseUrl)
-    const templateId = text(rule?.templateId)
+    const templateApi = object(template?.api)
+    const apiType = text(api?.type) ?? text(templateApi?.type)
+    const baseUrl = text(api?.baseUrl) ?? text(templateApi?.baseUrl)
     providers.push({
       providerId,
       ...(providerName === undefined ? {} : { providerName }),

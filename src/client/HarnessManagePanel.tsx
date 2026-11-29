@@ -1,10 +1,11 @@
-import { EXTERNAL_HARNESS_IDS, isAcpHarness } from '../harness-ids.ts'
+import { EXTERNAL_HARNESS_IDS, isAcpHarness, isRuntimePathHarness } from '../harness-ids.ts'
 /** Per-Harness enablement, native model defaults, and new-conversation memory. */
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ExternalHarnessId, HarnessModelInfo } from '../contracts.ts'
-import type { FederatedModelsResult, FederatedRuntimeStatus } from '../invocations.ts'
+import { resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
+import type { ExternalHarnessId, HarnessId, HarnessModelInfo } from '../contracts.ts'
+import { isLocalRuntimeEditorHost, type FederatedModelsResult, type FederatedRuntimeStatus } from '../invocations.ts'
 import { harnessAvailable, modelAvailable } from '../selection-availability.ts'
 import { GLYPH_CHEVRON } from './glyphs.ts'
 import type { DshModelCatalogLoader } from './TeamMembersPanel.tsx'
@@ -32,12 +33,150 @@ interface ModelState {
   readonly loading: boolean
   readonly failed: boolean
   readonly source?: FederatedModelsResult['source']
+  readonly errorCode?: FederatedModelsResult['errorCode']
 }
 
 interface RuntimeState {
   readonly value?: FederatedRuntimeStatus | undefined
   readonly loading: boolean
   readonly failed: boolean
+}
+
+function useReorder<Id extends string>(order: readonly Id[], disabled: boolean, t: Props['t'], save: (ids: Id[]) => void) {
+  const drag = useRef<Id | undefined>(undefined)
+  const [dropPosition, setDropPosition] = useState<{ id: Id; side: 'before' | 'after' }>()
+
+  const finishDrag = () => {
+    drag.current = undefined
+    setDropPosition(undefined)
+  }
+  const move = (source: Id, target: Id, side: 'before' | 'after') => {
+    if (disabled || source === target || !order.includes(source)) return
+    const next = order.filter(id => id !== source)
+    const targetIndex = next.indexOf(target)
+    if (targetIndex < 0) return
+    next.splice(targetIndex + (side === 'after' ? 1 : 0), 0, source)
+    if (next.some((id, index) => id !== order[index])) save(next)
+  }
+  const dropSide = (event: DragEvent<HTMLDivElement>) => {
+    const { top, height } = event.currentTarget.getBoundingClientRect()
+    return event.clientY < top + height / 2 ? 'before' : 'after'
+  }
+  const rowProps = (id: Id) => ({
+    'data-reorder-drop': dropPosition?.id === id ? dropPosition.side : undefined,
+    onDragOver(event: DragEvent<HTMLDivElement>) {
+      if (disabled || drag.current === undefined) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      if (drag.current === id) setDropPosition(undefined)
+      else {
+        const side = dropSide(event)
+        setDropPosition(previous => previous?.id === id && previous.side === side ? previous : { id, side })
+      }
+    },
+    onDragLeave(event: DragEvent<HTMLDivElement>) {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+      setDropPosition(previous => previous?.id === id ? undefined : previous)
+    },
+    onDrop(event: DragEvent<HTMLDivElement>) {
+      if (drag.current === undefined) return
+      event.preventDefault()
+      move(drag.current, id, dropSide(event))
+      finishDrag()
+    },
+  })
+  const dragHandle = (id: Id, name: string) => {
+    const label = t('manage.reorder').replace('{name}', () => name)
+    return <button type="button" className={css.manageDragHandle} draggable={!disabled} title={label} aria-label={label}
+      aria-disabled={disabled}
+      onDragStart={event => {
+        if (disabled) { event.preventDefault(); return }
+        drag.current = id
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', name)
+      }} onDragEnd={finishDrag}
+      onKeyDown={event => {
+        if (disabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+        event.preventDefault()
+        const upwards = event.key === 'ArrowUp'
+        const neighbor = order[order.indexOf(id) + (upwards ? -1 : 1)]
+        if (neighbor !== undefined) move(id, neighbor, upwards ? 'before' : 'after')
+      }}><span aria-hidden="true" /></button>
+  }
+  return { rowProps, dragHandle }
+}
+
+interface ModelRowsProps extends Pick<Props, 't' | 'model'> {
+  readonly id: HarnessId
+  readonly models: readonly HarnessModelInfo[]
+  readonly disabled: boolean
+}
+
+function ModelRows({ id, models, t, model, disabled }: ModelRowsProps) {
+  const { settings } = model
+  const stored = settings.appearance?.modelOrder?.[id]
+  const ordered = resolveModelOrder(models, stored)
+  const ids = ordered.map(item => item.id)
+  const { rowProps, dragHandle } = useReorder(ids, disabled, t, next => {
+    // Keep saved IDs that a partial catalog no longer advertises.
+    const present = new Set(ids)
+    const saved = [...next, ...(stored?.filter(modelId => !present.has(modelId)) ?? [])]
+    model.save({ appearance: { modelOrder: { [id]: saved } } })
+  })
+  return ordered.length === 0 ? null : <div className={css.manageModelList}>
+    <div className={css.manageModelHeading}>{t('manage.availableModels')}</div>
+    {ordered.map(item => (
+      <div className={css.manageModelRow} key={item.id} {...rowProps(item.id)}>
+        <div className={css.manageModelIdentity}>
+          {ordered.length > 1 ? dragHandle(item.id, item.name) : null}
+          <Mark className={css.scopeMark} svg={modelIconFor(item, id)} />
+          <span className={css.manageModelName}>{item.name}</span>
+        </div>
+        <Switch className={css.manageModelSwitch} checked={modelAvailable(settings, id, item.id)} disabled={disabled}
+          label={`${t(`harness.${id}`)} · ${item.name}${item.name === item.id ? '' : ` · ${item.id}`}`}
+          onChange={value => model.save({ modelAvailability: { [id]: { [item.id]: value } } })} />
+      </div>
+    ))}
+  </div>
+}
+
+function RuntimePathEditor({ t, label, saved, applied, kind, disabled, failed, save }: {
+  readonly t: Props['t']
+  readonly label: string
+  readonly saved: string
+  readonly applied: string
+  readonly kind: 'zcode' | 'cursor' | 'cli'
+  readonly disabled: boolean
+  readonly failed: boolean
+  readonly save: (path: string) => void
+}) {
+  const inputId = useId()
+  const [draft, setDraft] = useState(saved)
+  const [submitted, setSubmitted] = useState(false)
+  const value = draft.trim()
+  const invalid = failed && submitted && value !== saved
+  const canSave = !disabled && value !== saved
+  const submit = () => {
+    if (!canSave) return
+    setSubmitted(true)
+    save(value)
+  }
+  return <div className={`${css.row} ${css.runtimePathRow}`}>
+    <label className={css.rowTitle} htmlFor={inputId}>{t('manage.runtimePath')}</label>
+    <div className={css.runtimePathControls}>
+      <input id={inputId} type="text" className={`${css.plate} ${css.runtimePathInput}`} value={draft}
+        autoComplete="off" spellCheck={false} aria-label={label} aria-describedby={`${inputId}-hint`}
+        placeholder={t('manage.runtimePathAuto')} disabled={disabled} aria-invalid={invalid || undefined}
+        onChange={event => { setDraft(event.currentTarget.value); setSubmitted(false) }}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submit() }
+        }} />
+      <button type="button" className={css.textButton} disabled={!canSave} onClick={submit}>{t('manage.runtimePathSave')}</button>
+    </div>
+    <p id={`${inputId}-hint`} className={css.rowDesc}>{t(kind === 'zcode' ? 'manage.runtimePathCoreHint' : kind === 'cursor' ? 'manage.runtimePathCursorHint' : 'manage.runtimePathCliHint')}</p>
+    {invalid ? <p className={css.rowDesc} role="alert">{t('manage.runtimePathError')}</p> : null}
+    {saved !== applied ? <p className={css.rowDesc} role="status">{t('manage.runtimePathRestart')}</p> : null}
+  </div>
 }
 
 /**
@@ -50,15 +189,24 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
   const [lifetime, setLifetime] = useState<AbortSignal>()
   const [expanded, setExpanded] = useState<ExternalHarnessId | 'dsh'>()
   const detailsId = useId()
+  const headingId = `${detailsId}-heading`
   const [dshCatalog, setDshCatalog] = useState<ModelState>()
   const { settings } = model
   const disabled = model.loading || model.saving || model.error === 'load'
+  const order = resolveHarnessOrder(settings.appearance)
+  const { rowProps: cardDrag, dragHandle } = useReorder(order, disabled, t,
+    next => model.save({ appearance: { harnessOrder: next } }))
 
   const loadCatalog = useCallback(async (id: ExternalHarnessId, refresh: boolean, signal: AbortSignal) => {
-    setCatalogs(current => ({ ...current, [id]: { models: [], ...current[id], loading: true, failed: false } }))
+    setCatalogs(current => ({ ...current, [id]: { models: [], ...current[id], loading: true, failed: false, errorCode: undefined } }))
     try {
       const result = await loadModels(id, refresh)
-      if (!result.ok) throw new Error(result.error ?? 'model catalog unavailable')
+      if (!result.ok) {
+        if (!signal.aborted) setCatalogs(current => ({ ...current, [id]: {
+          models: [], ...current[id], loading: false, failed: true, errorCode: result.errorCode,
+        } }))
+        return
+      }
       if (!signal.aborted) setCatalogs(current => ({
         ...current, [id]: { models: result.models ?? [], loading: false, failed: false, source: result.source },
       }))
@@ -80,7 +228,7 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
     }
     if (signal.aborted) return
     setRuntimes(current => ({ ...current, [id]: { value: status, loading: false, failed: false } }))
-    if (status.registered && probe) await loadCatalog(id, true, signal)
+    if (status.registered && probe && status.runtime?.status !== 'unavailable') await loadCatalog(id, true, signal)
   }, [loadRuntime, loadCatalog])
 
   useEffect(() => {
@@ -89,23 +237,6 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
     for (const id of EXTERNAL_HARNESS_IDS) void load(id, false, controller.signal)
     return () => { controller.abort() }
   }, [load])
-
-  const modelRows = (id: ExternalHarnessId | 'dsh', models: readonly HarnessModelInfo[]) => (
-    models.length === 0 ? null : <div className={css.manageModelList}>
-      <div className={css.manageModelHeading}>{t('manage.availableModels')}</div>
-      {models.map(item => (
-        <div className={css.manageModelRow} key={item.id}>
-          <div className={css.manageModelIdentity}>
-            <Mark className={css.scopeMark} svg={modelIconFor(item, id)} />
-            <span className={css.manageModelName}>{item.name}</span>
-          </div>
-          <Switch className={css.manageModelSwitch} checked={modelAvailable(settings, id, item.id)} disabled={disabled}
-            label={`${t(`harness.${id}`)} · ${item.name}${item.name === item.id ? '' : ` · ${item.id}`}`}
-            onChange={value => model.save({ modelAvailability: { [id]: { [item.id]: value } } })} />
-        </div>
-      ))}
-    </div>
-  )
 
   const loadDshCatalog = async () => {
     setDshCatalog(current => ({ models: current?.models ?? [], loading: true, failed: false }))
@@ -119,39 +250,42 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
   }
 
   return (
-    <section className={`${css.rows} ${css.manageList}`} aria-label={t('manage.heading')}>
-      <div className={css.group}>{t('manage.heading')}</div>
-      <div className={css.manageHarness} role="group" aria-label={t('harness.dsh')}>
-        <div className={css.manageHeader}>
-          <button type="button" className={css.manageDisclosure} aria-expanded={expanded === 'dsh'} aria-label={t('harness.dsh')}
-            aria-controls={expanded === 'dsh' ? `${detailsId}-dsh` : undefined}
-            onClick={() => {
-              setExpanded(expanded === 'dsh' ? undefined : 'dsh')
-              if (expanded !== 'dsh' && (dshCatalog === undefined || dshCatalog.failed)) void loadDshCatalog()
-            }}>
-            <Mark svg={GLYPH_CHEVRON} className={css.manageChevron} />
-            <Mark svg={harnessIcon('dsh')} className={css.mark} />
-            <span className={css.rowTitle}>{t('harness.dsh')}</span>
-          </button>
-          <span className={css.rowDesc}>{t('manage.nativeHarness')}</span>
+    <section className={`${css.rows} ${css.manageList}`} aria-labelledby={headingId}>
+      <h3 className={css.manageHeading} id={headingId}>{t('manage.heading')}</h3>
+      {order.map(id => {
+        if (id === 'dsh') return <div key={id} className={css.manageHarness} role="group" aria-label={t('harness.dsh')} {...cardDrag(id)}>
+          <div className={css.manageHeader}>
+            {dragHandle(id, t(`harness.${id}`))}
+            <button type="button" className={css.manageDisclosure} aria-expanded={expanded === 'dsh'} aria-label={t('harness.dsh')}
+              aria-controls={expanded === 'dsh' ? `${detailsId}-dsh` : undefined}
+              onClick={() => {
+                setExpanded(expanded === 'dsh' ? undefined : 'dsh')
+                if (expanded !== 'dsh' && (dshCatalog === undefined || dshCatalog.failed)) void loadDshCatalog()
+              }}>
+              <Mark svg={GLYPH_CHEVRON} className={css.manageChevron} />
+              <Mark svg={harnessIcon('dsh')} className={css.mark} />
+              <span className={css.rowTitle}>{t('harness.dsh')}</span>
+            </button>
+            <span className={css.rowDesc}>{t('manage.nativeHarness')}</span>
+          </div>
+          {expanded !== 'dsh' ? null : <div id={`${detailsId}-dsh`} className={css.manageDetails} aria-busy={dshCatalog?.loading === true}>
+            {dshCatalog?.failed ? <button type="button" className={css.textButton} onClick={() => { void loadDshCatalog() }}>{t('settings.retry')}</button> : null}
+            {dshCatalog !== undefined && !dshCatalog.loading && !dshCatalog.failed && dshCatalog.models.length === 0
+              ? <p className={css.rowDesc}>{t('catalog.empty')}</p> : null}
+            <ModelRows id="dsh" models={dshCatalog?.models ?? []} t={t} model={model} disabled={disabled} />
+          </div>}
         </div>
-        {expanded !== 'dsh' ? null : <div id={`${detailsId}-dsh`} className={css.manageDetails} aria-busy={dshCatalog?.loading === true}>
-          {dshCatalog?.failed ? <button type="button" className={css.textButton} onClick={() => { void loadDshCatalog() }}>{t('settings.retry')}</button> : null}
-          {dshCatalog !== undefined && !dshCatalog.loading && !dshCatalog.failed && dshCatalog.models.length === 0
-            ? <p className={css.rowDesc}>{t('catalog.empty')}</p> : null}
-          {modelRows('dsh', dshCatalog?.models ?? [])}
-        </div>}
-      </div>
-      {EXTERNAL_HARNESS_IDS.map(id => {
         const inspection = runtimes[id]
         const applied = inspection?.value
         const facts = applied?.runtime
-        const enabled = applied?.profileEnabled !== false && harnessAvailable(settings, id)
+        const enabled = applied?.profileEnabled !== false && (settings.disabled?.[id] === undefined && facts !== undefined
+          ? facts.status !== 'unavailable' : harnessAvailable(settings, id))
         const current = applied === undefined ? undefined
           : !applied.profileEnabled ? 'profile-disabled'
-            : !enabled ? 'disabled'
+            : settings.disabled?.[id] === true ? 'disabled'
               : facts?.status === 'unavailable' ? 'missing-cli'
-                : applied.registered ? 'registered' : 'not-registered'
+                : !enabled ? 'disabled'
+                  : applied.registered ? 'registered' : 'not-registered'
         const selected = settings.defaults?.[id]?.model ?? ''
         const catalog = catalogs[id]
         const models = [...new Map((catalog?.models ?? []).map(item => [item.id, item])).values()]
@@ -159,13 +293,15 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
         const toggleModels = configured !== undefined && !models.some(item => item.id === configured)
           ? [...models, { id: configured, name: configured }] : models
         return (
-          <div key={id} className={css.manageHarness} role="group" aria-label={t(`harness.${id}`)}>
+          <div key={id} className={css.manageHarness} role="group" aria-label={t(`harness.${id}`)} {...cardDrag(id)}>
             <div className={css.manageHeader}>
+              {dragHandle(id, t(`harness.${id}`))}
               <button type="button" className={css.manageDisclosure} aria-expanded={expanded === id} aria-label={t(`harness.${id}`)}
                 aria-controls={expanded === id ? `${detailsId}-${id}` : undefined}
                 onClick={() => {
                   setExpanded(expanded === id ? undefined : id)
-                  if (expanded !== id && lifetime !== undefined && applied?.registered === true && (catalog === undefined || catalog.failed)) {
+                  if (expanded !== id && lifetime !== undefined && applied?.registered === true && facts?.status !== 'unavailable'
+                    && (catalog === undefined || catalog.failed)) {
                     void loadCatalog(id, false, lifetime)
                   }
                 }}>
@@ -196,17 +332,22 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
                   </p>}
                   {facts?.executable === undefined ? null : <span className={`${css.rowDesc} ${css.mono}`}>{facts.executable}</span>}
                 </div>
-                {applied?.registered === true || inspection?.failed === true ? (
-                  <button type="button" className={css.textButton}
-                    aria-label={`${t(`harness.${id}`)} ${t('manage.check')}`}
-                    disabled={lifetime === undefined || inspection?.loading === true || catalog?.loading === true}
-                    onClick={() => { if (lifetime !== undefined) void load(id, true, lifetime) }}>{t('manage.check')}</button>
-                ) : null}
+                <button type="button" className={css.textButton}
+                  aria-label={`${t(`harness.${id}`)} ${t('manage.check')}`}
+                  disabled={applied?.profileEnabled === false || lifetime === undefined || inspection?.loading === true || catalog?.loading === true}
+                  onClick={() => { if (lifetime !== undefined) void load(id, true, lifetime) }}>{t('manage.check')}</button>
               </div>
+              {isRuntimePathHarness(id) && applied?.runtimePathEditable === true && isLocalRuntimeEditorHost(window.location.hostname) ? (
+                <RuntimePathEditor key={settings.runtimePaths?.[id] ?? ''} t={t}
+                  label={`${t(`harness.${id}`)} ${t('manage.runtimePath')}`}
+                  saved={settings.runtimePaths?.[id] ?? ''} applied={applied.appliedRuntimePath ?? ''}
+                  kind={id === 'zcode' || id === 'cursor' ? id : 'cli'} disabled={disabled} failed={model.error === 'save'}
+                  save={path => model.save({ runtimePaths: { [id]: path } })} />
+              ) : null}
               <div className={css.row}>
                 <div className={css.rowText}>
                   <span className={css.rowTitle}>{t('manage.defaultModel')}</span>
-                  {catalog?.failed === true ? <p className={css.rowDesc}>{t('manage.modelsError')}</p> : null}
+                  {catalog?.failed === true ? <p className={css.rowDesc}>{t(catalog.errorCode === 'authentication-required' ? 'manage.modelsAuthRequired' : 'manage.modelsError')}</p> : null}
                   {catalog?.source === undefined ? null : <p className={css.rowDesc}>{t(`manage.catalog.${catalog.source}`)}</p>}
                 </div>
                 <div className={css.rowControl}>
@@ -241,12 +382,11 @@ export function HarnessManagePanel({ t, model, loadModels, loadRuntime, loadDshM
                   </select>}
                 </div>
               </div>
-              {modelRows(id, toggleModels)}
+              <ModelRows id={id} models={toggleModels} t={t} model={model} disabled={disabled} />
             </div>}
           </div>
         )
       })}
-      <div className={css.group}>{t('manage.memory.title')}</div>
       <div className={css.row}>
         <div className={css.rowText}>
           <span className={css.rowTitle}>{t('manage.memory.rowTitle')}</span>

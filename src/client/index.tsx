@@ -1,3 +1,4 @@
+import type { NativeQuota } from '../native-quota.ts'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -18,7 +19,9 @@ import { HarnessBadge } from './HarnessBadge.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
 import { registeredToolIds } from './toolDisplay.ts'
-import { FederatedHandoffCard, FederatedToolCard, InstructionTraceCards } from './FederatedToolCards.tsx'
+import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
+import { InstructionTraceRows } from './InstructionTraceRows.tsx'
+import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instruction-trace-node.ts'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
@@ -53,6 +56,7 @@ type RemoteAnswer<T> =
   | { readonly ok: false; readonly error: { readonly message: string } }
 
 interface RemoteModelsHandle {
+  nativeQuota(harness: string): Promise<RemoteAnswer<NativeQuota>>
   instructionTraces(sessionId: string, turn: number): Promise<RemoteAnswer<readonly InstructionTrace[]>>
   models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
   runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
@@ -79,7 +83,7 @@ export function apply(ctx: ClientContext): void {
     if (mounted !== undefined) return Promise.resolve(mounted)
     mounting ??= (async () => {
       try {
-        await ctx.remote.$mount({ package: 'dsh-federated-harness', descriptors: [...MODEL_INVOCATIONS] })
+        await ctx.remote.$mount({ package: 'dsh-together', descriptors: [...MODEL_INVOCATIONS] })
         const handle = mountedModels(ctx)
         if (handle === undefined) {
           throw new Error('federated-harness: the federatedHarnessModels Remote namespace did not mount')
@@ -151,6 +155,11 @@ export function apply(ctx: ClientContext): void {
             return true
           },
           loadModels,
+          loadQuota: async (harness: string): Promise<NativeQuota> => {
+            const result = await (await mountModels()).nativeQuota(harness)
+            if (!result.ok) throw new Error(result.error.message)
+            return result.value
+          },
           peekModels: (harness: string) => modelCache.get(harness),
           refreshDshModels: async () => {
             const result = await scope.remote.session.modelCatalog()
@@ -169,11 +178,12 @@ export function apply(ctx: ClientContext): void {
   // rides the shipped assistant action strip instead of the reply row. The
   // model directory resolves its catalog through `remote.session`, so this
   // scope declares that dependency too.
-  ctx.inject(['slots', 'modelDirectories', 'remote.session'], scope => {
+  ctx.inject(['slots', 'locale', 'modelDirectories', 'remote.session'], scope => {
     scope.slots.inject('conversation.chat.assistant-actions', () => {
       return scope.slots.register({
         name: 'conversation.chat.assistant-actions',
         id: 'harness',
+        locale: NS,
         order: 20,
         inject: (sessionId: SessionId) => ({
           directory: scope.modelDirectories.directoryFor(sessionId),
@@ -244,11 +254,14 @@ export function apply(ctx: ClientContext): void {
     if (!result.ok) throw new Error(result.error.message)
     return result.value
   }
-  ctx.inject(['slots', 'locale'], scope => {
-    scope.slots.inject('conversation.chat.turnTail', () => scope.slots.register({
-      name: 'conversation.chat.turnTail', id: 'federated-instruction-trace', locale: NS,
+  ctx.inject(['slots', 'locale', 'uiConversation'], scope => {
+    scope.effect(() => scope.uiConversation.events.register(instructionTraceDefinition), 'federated-harness: instruction trace node')
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node', key: INSTRUCTION_TRACE_NODE, locale: NS,
       inject: (sessionId: SessionId) => ({ sessionId, load: loadInstructionTraces }),
-    }, InstructionTraceCards))
+    }, ({ sessionId, node, load, t }) => (
+      <InstructionTraceRows sessionId={sessionId} turn={node.data.turn} live={node.data.live} load={load} t={t} />
+    )))
   })
   // ---- Sidebar notes panel (session + project scopes) ----
   // Two-stage registration: the tab type goes into sidebarRightTabs first

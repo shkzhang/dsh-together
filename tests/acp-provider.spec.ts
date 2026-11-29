@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import type { SubprocessHandle, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessEvent, HarnessTurnRequest } from '../src/contracts.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP } from '../src/providers/acp.ts'
@@ -22,7 +22,7 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 type Frame = { readonly id?: number | string; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: unknown }
-function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, product = COPILOT_ACP, env: Record<string, string> = {}) {
+function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, product = COPILOT_ACP, env: Record<string, string> = {}, quotaChild?: SubprocessHandle, spawnTerminal?: (spec: SubprocessTerminalSpawnSpec) => Promise<never>) {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const sent: Frame[] = []
@@ -43,8 +43,13 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
     }
   })
   const spawn = vi.fn((_spec: { cwd: string; argv: readonly string[]; env: Record<string, string> }) => child)
-  const context = { subprocess: { spawn } }
-  const provider = new AcpManagedProvider(context as never, product, { binaryPath, models: [], env, startupTimeoutMs: 5000, disposeGraceMs: 50 })
+  const spawnQuota = vi.fn((_spec: Parameters<typeof spawn>[0]) => {
+    if (quotaChild === undefined) throw new Error('No quota subprocess fixture')
+    return quotaChild
+  })
+  const context = { subprocess: { spawnTerminal, spawn: (spec: Parameters<typeof spawn>[0]) => spec.argv[1] === '--server' || spec.argv[1] === '--settings' || spec.argv[1] === 'serve'
+    ? spawnQuota(spec) : spawn(spec) } }
+  const provider = new AcpManagedProvider(context as never, product, { binaryPath, models: [], env, startupTimeoutMs: 5000, quotaWarmupMs: 0, disposeGraceMs: 50 })
   const events: HarnessEvent[] = []
   const approve = vi.fn(async () => true)
   const persistBinding = vi.fn(async () => {})
@@ -55,7 +60,7 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
     emit: event => events.push(event), steering: () => {}, persistBinding,
     interaction: { approve, ask: async () => ({ selected: [] }) },
   }
-  return { child, provider, sent, events, request, spawn, approve, persistBinding, send }
+  return { child, provider, sent, events, request, spawn, spawnQuota, approve, persistBinding, send }
 }
 
 const newSession = { sessionId: 'native-1', configOptions: [{ id: 'm', category: 'model', type: 'select' }] }
@@ -119,7 +124,48 @@ describe('managed ACP provider', () => {
       { id: 'fixture-grok', name: 'Grok', defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
       { id: 'other', name: 'Other' },
     ])
+    const quota = f.sent.find(frame => frame.method === '_x.ai/billing')
+    expect(quota?.params).toEqual({})
+    expect(f.child.terminate).not.toHaveBeenCalled()
+    f.send({ id: quota?.id, result: { config: { creditUsagePercent: 12 } } })
+    await expect(f.provider.readQuota()).resolves.toMatchObject({ status: 'ready', windows: [{ usedPercent: 12 }] })
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', '_x.ai/billing'])
+    await f.provider.dispose()
+    expect(f.spawn).toHaveBeenCalledTimes(1)
+    expect(f.spawnQuota).not.toHaveBeenCalled()
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
+  })
+
+  it('leaves Grok models usable when an older CLI does not provide the quota method', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId: 'catalog', models: { availableModels: [{ modelId: 'fixture' }] } } })
+      if (frame.method === '_x.ai/billing') send({ id: frame.id, error: { code: -32601 } })
+    }, GROK_ACP)
+    await expect(f.provider.listModels()).resolves.toEqual([{ id: 'fixture', name: 'fixture' }])
+    await expect(f.provider.readQuota()).resolves.toEqual({ status: 'unavailable' })
+    await f.provider.dispose()
+    expect(f.spawnQuota).not.toHaveBeenCalled()
+  })
+
+  it('collects the Antigravity built-in usage report from an isolated child without an agent prompt', async () => {
+    const quotaChild: SubprocessHandle = {
+      stdin: undefined, stdout: undefined, stderr: undefined, control: undefined,
+      collected: { stdout: { readFrom: () => ({ text: 'Gemini Models\tWeekly Limit Remaining\t27%\t2026-12-05T04:56:18Z', nextOffset: 75, lossy: false }) } },
+      done: Promise.resolve({ exitCode: 0, signal: null }), terminate: vi.fn(), waitForExit: vi.fn(async () => true),
+    }
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId: 'catalog' } })
+    }, ANTIGRAVITY_ACP, {}, quotaChild)
+    await expect(f.provider.readQuota()).resolves.toEqual({ status: 'not-loaded' })
+    expect(f.spawnQuota).not.toHaveBeenCalled()
+    await f.provider.listModels()
+    await expect(f.provider.readQuota()).resolves.toMatchObject({ status: 'ready', windows: [{ label: 'Gemini Models', usedPercent: 73, minutes: 10_080 }] })
+    expect(f.spawnQuota).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ argv: [binaryPath, '--settings', '{"disableSlashCommands":false}', '--print', '/usage'] }))
     expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
+    await f.provider.dispose()
+    expect(quotaChild.waitForExit).toHaveBeenCalledOnce()
   })
 
   it('collapses Antigravity legacy IDs that match slider levels and keeps unrelated model rows', async () => {
@@ -162,6 +208,25 @@ describe('managed ACP provider', () => {
     ])
     expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'cursor/list_available_models'])
     expect(f.sent[0]?.params).toMatchObject({ clientCapabilities: { _meta: { parameterizedModelPicker: true } } })
+  })
+
+  it('returns the Cursor catalog while its quota terminal still starts and aborts it on disposal', async () => {
+    const start = vi.fn(({ signal }: SubprocessTerminalSpawnSpec): Promise<never> => new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+    }))
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'cursor/list_available_models') send({ id: frame.id!, result: { models: [
+        { value: 'plain', name: 'Plain' },
+      ] } })
+    }, CURSOR_ACP, {}, undefined, start)
+    await expect(f.provider.listModels()).resolves.toEqual([{ id: 'plain', name: 'Plain' }])
+    const quota = f.provider.readQuota()
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+    await f.provider.dispose()
+    await expect(quota).resolves.toEqual({ status: 'unavailable' })
+    await expect(readdir(start.mock.calls[0]![0].cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'cursor/list_available_models'])
   })
 
   it('writes the current Cursor model effort using its advertised config ID', async () => {
@@ -308,6 +373,48 @@ describe('managed ACP provider', () => {
     const canExecute = async (candidate: string) => candidate === path
     await expect(resolveHostExecutable(product.command, undefined, {}, host, canExecute))
       .resolves.toEqual({ source: 'path', executable: path })
+  })
+
+  it.each([
+    [COPILOT_ACP, 'GitHub Copilot CLI 1.0.117.\nRun \'copilot update\' to install the latest version.', 0, '1.0.117'],
+    [OPENCODE_ACP, 'opencode v2.4.1\n', 0, '2.4.1'],
+    [ANTIGRAVITY_ACP, '1.5.20\n', 0, '1.5.20'],
+    [COPILOT_ACP, 'GitHub Copilot CLI 1.0.117.', 1, undefined],
+    [OPENCODE_ACP, 'not a version', 0, undefined],
+  ] as const)('checks %j version output %j with exit code %i', async (product, text, exitCode, version) => {
+    const f = fixture(() => {}, product)
+    Object.assign(f.child, {
+      done: Promise.resolve({ exitCode, signal: null }),
+      collected: { stdout: { readFrom: () => ({ text, nextOffset: text.length, lossy: false }) } },
+    })
+    await expect(f.provider.inspectRuntime(true)).resolves.toEqual({ executable: binaryPath, source: 'explicit',
+      ...(version === undefined ? { status: 'probe-failed' } : { status: 'verified', version }),
+    })
+    expect(f.spawn).toHaveBeenCalledWith(expect.objectContaining({ argv: [binaryPath, '--version'] }))
+    expect(f.sent).toEqual([])
+  })
+
+  it('reads OpenCode models from configOptions even when the legacy list is empty', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: { sessionId: 'fixture',
+        models: { availableModels: [] }, configOptions: [{ id: 'model', category: 'model', type: 'select',
+          currentValue: 'provider/fixture', options: [{ value: 'provider/fixture', name: 'Fixture' }],
+        }],
+      } })
+    }, OPENCODE_ACP)
+    await expect(f.provider.listModels()).resolves.toEqual([expect.objectContaining({ id: 'provider/fixture', name: 'Fixture' })])
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
+    await f.provider.dispose()
+  })
+
+  it('keeps the native authentication code from session creation without exposing remote text', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, error: { code: -32000, message: 'private CLI data' } })
+    })
+    await expect(f.provider.listModels()).rejects.toMatchObject({ code: -32000, message: 'ACP request failed (-32000)', authenticationRequired: true })
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new'])
   })
 
   it('resumes an existing thread when only the ACP resume method was advertised', async () => {
@@ -649,7 +756,9 @@ describe('managed ACP provider', () => {
       if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
     }, product, env)
     const onInstructions = vi.fn()
-    await f.provider.runTurn({ ...f.request, unifiedPrompt: 'Host rules', customSystemPrompt: 'Shared\n\nSpecific', onInstructions })
+    const onMessage = vi.fn()
+    await f.provider.runTurn({ ...f.request, unifiedPrompt: 'Host rules', customSystemPrompt: 'Shared\n\nSpecific', onInstructions, onMessage })
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(['Host rules', 'Shared\n\nSpecific', 'Verbatim request'], [])
     expect(onInstructions.mock.calls).toEqual([['prefix', 'Host rules'], ['prefix', 'Shared\n\nSpecific']])
     expect(f.spawn.mock.calls[0]?.[0]).toMatchObject({ argv: [binaryPath, ...product.argv], env })
     expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({ sessionId: 'native-1', prompt:

@@ -14,11 +14,16 @@
  * @module dsh-federated-harness/client/HarnessRunLayer
  */
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
 import type { HarnessId } from '../contracts.ts'
+import { DEFAULT_APPEARANCE } from '../appearance.ts'
+import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
+import type { RemoteBridgeSettings } from '../remote-bridge.ts'
+import type { RunAnimation } from './RunMark.tsx'
+import { HARNESS_SETTINGS_CHANGED } from './settingsState.ts'
 import { reconcileWhales } from './runMarkDom.ts'
 
 /** Props of the running-mark layer: the Session projection hook and the dictionary. */
@@ -39,7 +44,34 @@ export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const harness: HarnessId = projection?.selected.harness ?? 'dsh'
 
+  const external = harness !== 'dsh'
+  const [animation, setAnimation] = useState<RunAnimation>(DEFAULT_APPEARANCE.runAnimation)
+
   useEffect(() => {
+    if (!external) return
+    const controller = new AbortController()
+    const apply = (settings: Pick<RemoteBridgeSettings, 'appearance'>): void => {
+      setAnimation(settings.appearance?.runAnimation ?? DEFAULT_APPEARANCE.runAnimation)
+    }
+    const changed = (event: Event): void => {
+      if (!(event instanceof CustomEvent)) return
+      controller.abort()
+      apply(event.detail as RemoteBridgeSettings)
+    }
+    window.addEventListener(HARNESS_SETTINGS_CHANGED, changed)
+    void fetch(BRIDGE_SETTINGS_ROUTE, { signal: controller.signal }).then(async response => {
+      if (!response.ok) return
+      const { settings } = await response.json() as { settings: RemoteBridgeSettings }
+      if (!controller.signal.aborted) apply(settings)
+    }).catch((error: unknown) => { void error /* Keep the last displayed motion on read failure. */ })
+    return () => {
+      controller.abort()
+      window.removeEventListener(HARNESS_SETTINGS_CHANGED, changed)
+    }
+  }, [external])
+
+  useEffect(() => {
+    if (!external) return
     const root = anchor.current?.closest('[data-conversation-content]')
     if (root === undefined || root === null) return
     // This layer's own insertions reach the observer; the guard keeps one
@@ -49,7 +81,7 @@ export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
       if (running) return
       running = true
       try {
-        reconcileWhales(root, harness, sweep)
+        reconcileWhales(root, harness, sweep, animation)
       } finally {
         running = false
       }
@@ -68,7 +100,7 @@ export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
       clearInterval(timer)
       reconcileWhales(root, 'dsh')
     }
-  }, [harness])
+  }, [external, harness, animation])
 
   return <span ref={anchor} hidden aria-hidden />
 }

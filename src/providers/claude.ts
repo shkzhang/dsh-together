@@ -1,3 +1,4 @@
+import { NativeQuotaCache, claudeQuota } from '../native-quota.ts'
 import { readFile } from 'node:fs/promises'
 import { bridgeReadRule } from '../readonly-approval.ts'
 import { Buffer } from 'node:buffer'
@@ -48,6 +49,8 @@ function loadClaudeAgentSdk(): Promise<typeof import('@anthropic-ai/claude-agent
 
 /** Deployment-owned Claude Code process and permission settings. */
 export interface ClaudeProviderConfig {
+  /** Claude Code `modelOverrides` for gateway model IDs, scoped to this provider. */
+  readonly modelOverrides?: Record<string, string>
   readonly model?: string
   readonly effort?: string
   readonly models: readonly HarnessModelInfo[]
@@ -170,25 +173,27 @@ interface ClaudeAttempt {
  * open for future input and native permission replies; only teardown ends it.
  */
 export class ClaudeTurnInput implements AsyncIterable<SDKUserMessage> {
-  private readonly queued: SDKUserMessage[] = []
+  private readonly queued: { message: SDKUserMessage; onYield: (() => void) | undefined }[] = []
   private wake: (() => void) | undefined
   private closed = false
 
   /**
    * @param first - The turn's own message, yielded before any steering.
+   * @param onFirstYield - Called when the SDK reads the first message.
    */
-  constructor(private readonly first: SDKUserMessage) {}
+  constructor(private readonly first: SDKUserMessage, private readonly onFirstYield?: () => void) {}
 
   /**
    * Queue one mid-turn user message for the running query.
    * @param message - Message to hand the product.
+   * @param onYield - Called when the SDK reads this message.
    * @throws {Error} once the query stopped accepting input for this turn.
    */
-  push(message: SDKUserMessage): void {
+  push(message: SDKUserMessage, onYield?: () => void): void {
     if (this.closed) {
       throw new Error('federated-harness: Claude Code stopped accepting input for this turn')
     }
-    this.queued.push(message)
+    this.queued.push({ message, onYield })
     this.wake?.()
   }
 
@@ -199,11 +204,13 @@ export class ClaudeTurnInput implements AsyncIterable<SDKUserMessage> {
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<SDKUserMessage> {
+    this.onFirstYield?.()
     yield this.first
     for (;;) {
       const next = this.queued.shift()
       if (next !== undefined) {
-        yield next
+        next.onYield?.()
+        yield next.message
         continue
       }
       if (this.closed) return
@@ -366,6 +373,11 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     return { ...scrubbedParentEnv(), ...this.config.env }
   }
 
+  private modelSettings(): Pick<Options, 'settings'> {
+    const { modelOverrides } = this.config
+    return modelOverrides === undefined || Object.keys(modelOverrides).length === 0 ? {} : { settings: { modelOverrides } }
+  }
+
   /** @returns SDK availability and installed SDK version without starting Claude Code. */
   async inspectRuntime(): Promise<HarnessRuntimeDetails> {
     try {
@@ -380,10 +392,14 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     }
   }
 
+  private readonly quota = new NativeQuotaCache()
+
+  /** @returns Limits collected by the latest model probe, without another native request. */
+  readQuota() { return this.quota.read() }
+
   /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(new Error('federated-harness: Claude model probe timed out')), MODEL_PROBE_TIMEOUT_MS)
     const children: SubprocessHandle[] = []
     const { query } = await loadClaudeAgentSdk()
     const handle = query({
@@ -393,6 +409,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
         cwd: process.cwd(),
         permissionMode: 'default',
         env: this.childEnv(),
+        ...this.modelSettings(),
         spawnClaudeCodeProcess: (spawn: SpawnOptions) => {
           const spawned = this.ctx.subprocess.spawn(claudeSpawnSpec(spawn, this.config.disposeGraceMs))
           children.push(spawned)
@@ -400,11 +417,23 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
         },
       },
     })
-    try {
-      return claudeModelsFromSupported(await handle.supportedModels())
-    } finally {
+    const timeout = setTimeout(() => controller.abort(new Error('federated-harness: Claude model probe timed out')), MODEL_PROBE_TIMEOUT_MS)
+    const close = async (): Promise<void> => {
       clearTimeout(timeout)
-      await dispose(handle, children).catch(() => {})
+      await dispose(handle, children).catch(error => this.ctx.logger.debug('Claude model probe cleanup failed: %s', error))
+    }
+    try {
+      const models = claudeModelsFromSupported(await handle.supportedModels(), this.config.modelOverrides)
+      if (typeof handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') {
+        await close()
+        return models
+      }
+      void this.quota.collect(async () => claudeQuota(await handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })), controller.signal)
+        .then(close).catch(error => this.ctx.logger.debug('Claude model probe cleanup failed: %s', error))
+      return models
+    } catch (error) {
+      await close()
+      throw error
     }
   }
 
@@ -532,6 +561,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       tools: { type: 'preset', preset: 'claude_code' },
       ...(disallowedTools.length === 0 ? {} : { disallowedTools: [...disallowedTools] }),
       env: this.childEnv(),
+      ...this.modelSettings(),
       ...((request.model ?? this.config.model) === undefined ? {} : { model: request.model ?? this.config.model }),
       ...(effort === undefined ? {} : { effort }),
       ...(request.binding === undefined
@@ -626,7 +656,8 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       },
     }
 
-    const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images, promptUuid))
+    const input = new ClaudeTurnInput(claudeUserMessage(request.prompt, request.images, promptUuid),
+      request.onMessage === undefined ? undefined : () => request.onMessage?.([request.prompt], request.images))
     // The roster outlives a single turn: a native task keeps running across
     // wakes, so its job record is settled only by the task itself or by this
     // connection's teardown.

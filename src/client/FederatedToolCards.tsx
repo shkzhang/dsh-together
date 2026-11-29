@@ -1,16 +1,14 @@
 /** Localized tool rows derived from the durable call and result, including replay. */
 
-import { Fragment, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
   IconInspectOutlineRegular, IconLinkOutlineRegular, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { toolDisplay, viaBridge } from './toolDisplay.ts'
 import css from './FederatedToolCards.module.css'
-import type { InstructionTrace } from '../invocations.ts'
 import { historicalMcpResultText } from '../mcp-result.ts'
 import { startsWithToolImage, toolOutputParts } from './tool-output-images.ts'
 
@@ -357,37 +355,4 @@ export function FederatedToolCard(
       ) : null}
     </div>
   )
-}
-
-function InstructionTraceCard({ trace, t }: PropsLocale<'federatedHarness'> & { readonly trace: InstructionTrace }) {
-  const { open, disclosureProps } = useDisclosure(true)
-  return <div className={css.card} data-tool="federated-instructions" data-state="ok">
-    <div className={css.row} data-expandable {...disclosureProps}>
-      <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, 'ok', open, true)}</span>
-      <span className={css.title}>{t('card.instructions.title')}</span>
-      <span className={css.summary}>{t(`harness.${trace.harness}`)} · {t(`card.instructions.${trace.channel}`)}</span>
-    </div>
-    {open && <div className={css.bodyWrap}>
-      <PreSection caption={t('card.instructions.body')} text={trace.text} />
-    </div>}
-  </div>
-}
-
-/** Show saved diagnostics before the completed turn’s action row. */
-export function InstructionTraceCards({ sessionId, turn: { turn }, seq, load, t }: PropsLocale<'federatedHarness'> & {
-  readonly sessionId: string
-  readonly turn: Pick<TurnLocation, 'turn'>
-  readonly seq: number
-  readonly load: (sessionId: string, turn: number) => Promise<readonly InstructionTrace[]>
-}) {
-  const [saved, setSaved] = useState<{ sessionId: string; turn: number; traces: readonly InstructionTrace[] }>()
-  useEffect(() => {
-    let active = true
-    void load(sessionId, turn).then(traces => {
-      if (active) setSaved({ sessionId, turn, traces })
-    }, () => { if (active) setSaved(undefined) })
-    return () => { active = false }
-  }, [load, sessionId, turn, seq])
-  if (saved?.sessionId !== sessionId || saved.turn !== turn) return null
-  return <>{saved.traces.map((trace, index) => <InstructionTraceCard key={index} trace={trace} t={t} />)}</>
 }

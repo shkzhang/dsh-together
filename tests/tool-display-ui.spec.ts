@@ -2,9 +2,15 @@
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FederatedToolCard, InstructionTraceCards } from '../src/client/FederatedToolCards.tsx'
+import { FederatedToolCard } from '../src/client/FederatedToolCards.tsx'
+import { InstructionTraceRows } from '../src/client/InstructionTraceRows.tsx'
 import { registeredToolIds, toolDisplay } from '../src/client/toolDisplay.ts'
 import { en, zh } from '../src/client/locales.ts'
+
+// The plugin and host source trees resolve React independently in this fixture.
+vi.mock('../../../packages/client/ui-primitives/src/TextShimmer.tsx', () => ({
+  TextShimmer: ({ children, className }: { children: string; className?: string }) => createElement('span', { className }, children),
+}))
 
 const mount = (toolName: string, callId: string, lang: typeof en | typeof zh, output = 'result text') => {
   const host = document.createElement('div')
@@ -18,7 +24,7 @@ const mount = (toolName: string, callId: string, lang: typeof en | typeof zh, ou
   return { host, unmount: () => act(() => root.unmount()) }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('federated call rows', () => {
   it('renders saved instruction bytes in a collapsed, presentation-only card', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -27,15 +33,55 @@ describe('federated call rows', () => {
     const text = 'Shared\n\nHarness-specific  \n'
     const load = vi.fn(async () => [{ harness: 'grok', channel: 'prefix', text }] as const)
     try {
-      await act(async () => root.render(createElement(InstructionTraceCards, {
-        sessionId: 'session-1', turn: { turn: 2 }, seq: 30, load, t: key => zh[key],
+      await act(async () => root.render(createElement(InstructionTraceRows, {
+        sessionId: 'session-1', turn: 2, live: false, load, t: key => zh[key],
       })))
       expect(load).toHaveBeenCalledWith('session-1', 2)
-      expect(host.textContent).toContain('上下文注入 / 指令')
+      expect(host.textContent).toContain('上下文注入')
       expect(host.textContent).toContain('消息上下文')
       expect(host.querySelector('pre')).toBeNull()
       act(() => host.querySelector<HTMLElement>('[role="button"]')!.click())
       expect(host.querySelector('pre')?.textContent).toBe(text)
+    } finally { act(() => root.unmount()) }
+  })
+  it('expands the complete outgoing message in submitted block order, with attachment metadata', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const textBlocks = ['Injected context  ', '  User message\nSecond line\n']
+    const load = async () => [{ harness: 'cursor', channel: 'message', textBlocks,
+      attachments: [{ name: 'example.png', mediaType: 'image/png', sizeBytes: 37 }],
+    }] as const
+    try {
+      await act(async () => root.render(createElement(InstructionTraceRows, {
+        sessionId: 'session-1', turn: 2, live: false, load, t: key => zh[key],
+      })))
+      expect(host.textContent).toContain(zh['card.instructions.messageTitle'])
+      expect(host.textContent).not.toContain('User message')
+      act(() => host.querySelector<HTMLElement>('[role="button"]')!.click())
+      expect(host.querySelector('pre')?.textContent).toBe(
+        `${textBlocks.join('\n\n')}\n\n${zh['card.instructions.attachments']}\n1. example.png · image/png · 37 B`,
+      )
+    } finally { act(() => root.unmount()) }
+  })
+  it('reveals instructions in a live turn and stops reloading once it closes', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const trace = { harness: 'grok', channel: 'prefix', text: 'sent' } as const
+    const load = vi.fn(async () => [trace] as readonly typeof trace[]).mockResolvedValueOnce([])
+    const t = (key: keyof typeof zh) => zh[key]
+    const render = (live: boolean) => root.render(createElement(InstructionTraceRows, { sessionId: 'session-1', turn: 2, live, load, t }))
+    try {
+      await act(async () => render(true))
+      expect(host.textContent).toBe('')
+      await act(async () => { await vi.advanceTimersToNextTimerAsync() })
+      expect(host.textContent).toContain('上下文注入')
+      await act(async () => render(false))
+      expect(load).toHaveBeenCalledTimes(3)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(load).toHaveBeenCalledTimes(3)
     } finally { act(() => root.unmount()) }
   })
   it.each([

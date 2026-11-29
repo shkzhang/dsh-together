@@ -29,6 +29,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 export interface FederatedAnswerRoute {
   readonly harness: HarnessId
   readonly model: string
+  readonly effort?: string
 }
 
 /** Client-visible Harness choice and profile model catalog. */
@@ -40,6 +41,7 @@ export interface FederatedHarnessProjection {
 }
 
 interface FederatedProjectionState extends FederatedHarnessProjection {
+  readonly requestEffort?: { readonly provider: string; readonly model: string; readonly effort: string } | undefined
   readonly awaitingMember?: 'queued' | 'running' | undefined
   readonly routeCommitted?: true
 }
@@ -96,6 +98,7 @@ const projectionObject = z.object({
   answers: z.record(z.string(), z.object({
     harness: z.enum(HARNESS_IDS),
     model: z.string().min(1),
+    effort: z.string().min(1).optional(),
   }).strict()),
 }).strict()
 const projectionSchema = projectionObject as ZodType<FederatedHarnessProjection>
@@ -230,8 +233,9 @@ export function createFederatedHarnessProjectionDefinition(
 
   const definition = {
     key: 'federatedHarness',
-    stateVersion: 6,
+    stateVersion: 7,
     stateSchema: projectionObject.extend({
+      requestEffort: z.object({ provider: z.string(), model: z.string(), effort: z.string().min(1) }).optional(),
       awaitingMember: z.enum(['queued', 'running']).optional(),
       routeCommitted: z.literal(true).optional(),
     }) as ZodType<FederatedProjectionState>,
@@ -258,18 +262,31 @@ export function createFederatedHarnessProjectionDefinition(
       // Every answer records the product and model that produced it, so a
       // client can label a message with the route it actually ran on even
       // after the Session switches Harness.
+      if (event.type === 'request/header') {
+        const { config } = event.data.header
+        const effort = event.data.header.adapterDefaults?.reasoningEffort === true ? undefined : config.reasoningEffort
+        return { ...state, requestEffort: effort === undefined ? undefined : {
+          provider: config.provider, model: config.model, effort,
+        } }
+      }
       if (event.type === 'assistant/message') {
         const message = event.data.message
         if (message.source.model === '') return state
         const observed = observedAnswerSelection(message.source, state.selected.mode)
         const harness = observed?.harness
           ?? (message.source.provider.startsWith(`${TEAM_PROVIDER}:`) ? state.selected.harness : 'dsh')
+        const replay = z.object({ schema: z.literal('dsh.federated.replay.v1'), effort: z.string().min(1) })
+          .safeParse(message.source.replayState)
+        const native = state.requestEffort
+        const effort = harness === 'dsh'
+          ? native?.provider === message.source.provider && native.model === message.source.model ? native.effort : undefined
+          : replay.success ? replay.data.effort : undefined
         return {
           ...state,
           ...(state.routeCommitted || observed === undefined ? {} : { selected: observed }),
           answers: {
             ...state.answers,
-            [String(message.id)]: { harness, model: message.source.model },
+            [String(message.id)]: { harness, model: message.source.model, ...(effort === undefined ? {} : { effort }) },
           },
         }
       }
@@ -312,7 +329,7 @@ export function createFederatedHarnessProjectionDefinition(
         ? state
         : { ...state, selected, routeCommitted: true }
     },
-    wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, routeCommitted: _committed, ...view }) => view },
+    wire: { viewSchema: projectionSchema, view: ({ awaitingMember: _awaiting, routeCommitted: _committed, requestEffort: _requestEffort, ...view }) => view },
   } satisfies FederatedHarnessProjectionDefinition
   return definition
 }

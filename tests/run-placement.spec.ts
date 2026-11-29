@@ -54,7 +54,7 @@ describe('mark placement', () => {
     expect(svg.getAttribute('data-federated-run-mark')).toBe('')
     expect(svg.getAttribute('data-federated-run-place')).toBe('in-place')
     expect(svg.getAttribute('data-run-harness')).toBe('claude')
-    expect(row.querySelectorAll('svg')).toHaveLength(1)
+    expect(row.querySelectorAll(':scope > svg')).toHaveLength(1)
     expect(row.children).toHaveLength(2)
     expect(row.textContent).toContain('工具行')
   })
@@ -69,8 +69,25 @@ describe('mark placement', () => {
       expect(rowSvg.getAttribute('data-federated-run-place')).toBe('in-place')
       expect(boxMark.getAttribute('data-run-harness')).toBe(harness)
       expect(rowSvg.getAttribute('data-run-harness')).toBe(harness)
-      expect(doc.querySelectorAll('.row svg')).toHaveLength(1)
+      expect(doc.querySelectorAll('.row > svg')).toHaveLength(1)
     }
+  })
+
+  it('updates both logo placements without altering the host SVG box', () => {
+    const doc = shipped()
+    const row = doc.querySelector('.row > svg')!
+    const originalViewBox = row.getAttribute('viewBox')
+    reconcileWhales(doc, 'codex', 'full', 'spin')
+    const logo = row.querySelector('svg')!
+    expect(logo.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(row.getAttribute('viewBox')).toBe(originalViewBox)
+    reconcileWhales(doc, 'codex', 'full', 'bounce')
+    expect(row.querySelector('svg')).toBe(logo)
+    expect([...doc.querySelectorAll('[data-run-animation]')].map(mark => mark.getAttribute('data-run-animation'))).toEqual(['bounce', 'bounce'])
+    reconcileWhales(doc, 'dsh')
+    expect(doc.querySelector('[data-run-animation]')).toBeNull()
+    reconcileWhales(doc, 'claude', 'full', 'breathe')
+    expect(row.getAttribute('data-run-animation')).toBe('breathe')
   })
 
   it('restores the row’s own whale when routing back to DSH', () => {

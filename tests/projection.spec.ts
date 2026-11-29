@@ -62,8 +62,32 @@ describe('federated Harness projection', () => {
     const later = { ...task, seq: 3, data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: memberTask({ ...snapshot, member: { ...snapshot.member, harness: 'claude' } }, 'Ignore') }] }) }
     expect(definition.apply(state, later).selected.harness).toBe('codex')
     expect(definition.wire.view(state)).not.toHaveProperty('awaitingMember')
-    expect(definition.stateVersion).toBe(6)
+    expect(definition.stateVersion).toBe(7)
   })
+  it('labels each answer with effort from its own request, not the current selection', () => {
+    const definition = createFederatedHarnessProjectionDefinition({ harness: 'codex', mode: 'default', model: 'fixture', effort: 'low' }, providers)
+    const message = (provider: string, replayState?: unknown) => createAssistantMessage({
+      source: { provider, model: 'fixture', replayState }, content: [{ type: 'text', text: 'done' }],
+    })
+    const external = message('federated/codex', { schema: 'dsh.federated.replay.v1', effort: 'high' })
+    const native = message('deepseek')
+    const old = message('federated/codex')
+    let state = definition.init()
+    state = definition.apply(state, { type: 'request/header', seq: 1, time: 1,
+      data: { header: { config: { provider: 'deepseek', model: 'fixture', reasoningEffort: 'medium' } }, reason: 'initial' } } as never)
+    for (const answer of [external, native, old]) {
+      state = definition.apply(state, { type: 'assistant/message', seq: 2, time: 1,
+        data: { message: answer } } as never)
+    }
+    const view = definition.wire.view(definition.stateSchema.parse(state))
+    expect(definition.wire.viewSchema.parse(view).answers).toEqual({
+      [String(external.id)]: { harness: 'codex', model: 'fixture', effort: 'high' },
+      [String(native.id)]: { harness: 'dsh', model: 'fixture', effort: 'medium' },
+      [String(old.id)]: { harness: 'codex', model: 'fixture' },
+    })
+    expect(view).not.toHaveProperty('requestEffort')
+  })
+
   it('selects the target Harness default model when a command omits one', () => {
     const definition = createFederatedHarnessProjectionDefinition(
       { selected: { harness: 'dsh', mode: 'default' } },

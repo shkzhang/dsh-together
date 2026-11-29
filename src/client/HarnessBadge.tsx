@@ -7,10 +7,11 @@
  */
 
 import { useEffect, useState } from 'react'
-import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { FederatedHarnessProjection } from '../projection.ts'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import css from './HarnessBadge.module.css'
 
@@ -44,13 +45,14 @@ function directoryStoreOf(directory: unknown): {
 export type HarnessBadgeProps =
   PropsRuntime<'conversation.chat.assistant-actions'>
   & InjectFace<HarnessBadgeInjected>
+  & PropsLocale<'federatedHarness'>
 
 /**
  * Render the product and model this conversation is routed through.
  * @param props - injected directory access and the Session projection hook.
  * @returns the badge, or nothing while the route names no model.
  */
-export function HarnessBadge({ messageId, directory: injectedDirectory, useProjection }: HarnessBadgeProps) {
+export function HarnessBadge({ messageId, directory: injectedDirectory, useProjection, t }: HarnessBadgeProps) {
   const directory = directoryStoreOf(injectedDirectory)
   const [directoryState, setDirectoryState] = useState<DirectoryState>(() => directory.getSnapshot())
   useEffect(() => directory.subscribe(() => { setDirectoryState(directory.getSnapshot()) }), [directory])
@@ -63,10 +65,15 @@ export function HarnessBadge({ messageId, directory: injectedDirectory, useProje
   const display = directoryState.groups
     .flatMap(group => group.models)
     .find(candidate => candidate.id === answer.model)?.name ?? answer.model
-  return (
-    <span className={css.badge} title={`${answer.harness} · ${answer.model}`} data-harness={answer.harness}>
+  const details = [
+    `${t('menu.harness')}: ${t(`harness.${answer.harness}`)}`,
+    `${t('badge.model')}: ${answer.model}`,
+    `${t('menu.effort')}: ${answer.effort ?? t('badge.unrecorded')}`,
+  ].join('\n')
+  return <Tooltip label={details} side="top" portal>
+    <span className={css.badge} data-harness={answer.harness} tabIndex={0} aria-label={details}>
       <HarnessModelMark harness={answer.harness} model={answer.model} modelName={display} />
       <span className={css.name}>{display}</span>
     </span>
-  )
+  </Tooltip>
 }
