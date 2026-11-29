@@ -16,6 +16,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
 </p>
 
 <p>
+  <a href="https://www.npmjs.com/package/dsh-harness-together"><img src="https://img.shields.io/npm/v/dsh-harness-together?style=flat-square&color=6366f1&label=npm" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6366f1?style=flat-square" alt="DeepSeek Harness Plugin" />
   <img src="https://img.shields.io/badge/Native%20Agents-9%20Engines-10b981?style=flat-square" alt="9 Native Agents" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
@@ -148,7 +149,7 @@ An AI reviewer evaluates tool calls in context — automatically approving low-r
 ## Quick Start
 
 ### 1. Install the Plugin
-In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, select the prebuilt `dsh-together-*.tgz` package, and enable it (restart Desktop if prompted).
+In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, enter `dsh-harness-together`, install and enable it (restart Desktop if prompted).
 
 ### 2. Connect Your Agents (Pick One Path)
 

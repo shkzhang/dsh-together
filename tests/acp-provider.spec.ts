@@ -455,7 +455,7 @@ describe('managed ACP provider', () => {
     })
     const result = await f.provider.runTurn({ ...f.request, model: 'fixture-selected' })
     expect(f.spawn).toHaveBeenCalledWith(expect.objectContaining({ argv: [binaryPath, '--acp', '--stdio'] }))
-    expect(f.sent.find(item => item.method === 'initialize')?.params).toMatchObject({ clientInfo: { name: 'dsh-together' }, clientCapabilities: {} })
+    expect(f.sent.find(item => item.method === 'initialize')?.params).toMatchObject({ clientInfo: { name: 'dsh-harness-together' }, clientCapabilities: {} })
     expect(f.sent.find(item => item.method === 'session/set_config_option')?.params).toEqual({ sessionId: 'native-1', configId: 'm', value: 'fixture-selected' })
     expect(f.persistBinding).toHaveBeenCalledWith(expect.objectContaining({ cursor: 0, nativeSessionId: 'native-1' }))
     expect(f.events.map(event => event.type)).toEqual(['tool-started', 'tool-completed', 'assistant-delta', 'assistant'])

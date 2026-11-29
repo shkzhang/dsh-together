@@ -3,14 +3,14 @@
   name: '@deepseek-ai/dsh-permission-presets'
   inject: [togetherPermissionPresetDefaults]
 - insert:
-    - id: dsh-together-permission-preset
-      name: dsh-together/permission-preset
+    - id: dsh-harness-together-permission-preset
+      name: dsh-harness-together/permission-preset
 
 # Host bridge. The enabled row also makes the package discoverable to DSH's
 # plugin inventory while every user-facing event reuses the standard chat UI.
 - insert:
-    - id: dsh-together
-      name: dsh-together
+    - id: dsh-harness-together
+      name: dsh-harness-together
       config:
         zcode:
           models:

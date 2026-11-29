@@ -161,7 +161,7 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
 }
 
 const codec = <T>(typeSymbol: string, parse: (value: unknown) => T) =>
-  ({ mode: 'strict' as const, typeSymbol: `dsh-together#${typeSymbol}`, create: () => ({ parse }) })
+  ({ mode: 'strict' as const, typeSymbol: `dsh-harness-together#${typeSymbol}`, create: () => ({ parse }) })
 
 /**
  * Host HTTP routes the browser half reads and writes. Declared here, beside
@@ -190,7 +190,7 @@ export const SHARED_TOOLS_CATALOG_ROUTE = '/federated-harness/api/shared-tools/c
 
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
-  id: 'dsh-together#federatedHarnessModels/models',
+  id: 'dsh-harness-together#federatedHarnessModels/models',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'models',
@@ -201,7 +201,7 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('ModelsResult', parseModelsResult),
 }, {
-  id: 'dsh-together#federatedHarnessModels/nativeQuota',
+  id: 'dsh-harness-together#federatedHarnessModels/nativeQuota',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'nativeQuota',
@@ -211,7 +211,7 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('NativeQuota', parseNativeQuota),
 }, {
-  id: 'dsh-together#federatedHarnessModels/runtimeStatus',
+  id: 'dsh-harness-together#federatedHarnessModels/runtimeStatus',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'runtimeStatus',
@@ -222,7 +222,7 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('RuntimeStatus', parseRuntimeStatus),
 }, {
-  id: 'dsh-together#federatedHarnessModels/instructionTraces',
+  id: 'dsh-harness-together#federatedHarnessModels/instructionTraces',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
   method: 'instructionTraces',

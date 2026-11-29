@@ -89,7 +89,7 @@ async function initializeAcp(connection: AcpConnection, signal: AbortSignal, cur
       ...(cursorParameters ? { _meta: { parameterizedModelPicker: true } } : {}),
       ...(formElicitation ? { elicitation: { form: {} } } : {}),
     },
-    clientInfo: { name: 'dsh-together', version: pluginManifest.parse(require('dsh-together/package.json')).version },
+    clientInfo: { name: 'dsh-harness-together', version: pluginManifest.parse(require('dsh-harness-together/package.json')).version },
   }, signal))
   if (initialized?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version')
   return initialized

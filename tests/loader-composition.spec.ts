@@ -78,7 +78,7 @@ async function boot(
   await writeFile(configPath, [
     "- name: '@deepseek-ai/dsh-commands'",
     '- name: test-subprocess',
-    '- name: dsh-together',
+    '- name: dsh-harness-together',
     ...pluginConfig.length === 0 ? [] : ['  config:', ...pluginConfig],
     '',
   ].join('\n'))
@@ -91,7 +91,7 @@ async function boot(
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-commands', CommandRuntime],
     ['test-subprocess', TestSubprocessPlugin],
-    ['dsh-together', FederatedHarnessPlugin],
+    ['dsh-harness-together', FederatedHarnessPlugin],
   ])
   ctx.loader.internal = {
     version: 'v2',

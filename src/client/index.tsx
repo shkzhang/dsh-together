@@ -83,7 +83,7 @@ export function apply(ctx: ClientContext): void {
     if (mounted !== undefined) return Promise.resolve(mounted)
     mounting ??= (async () => {
       try {
-        await ctx.remote.$mount({ package: 'dsh-together', descriptors: [...MODEL_INVOCATIONS] })
+        await ctx.remote.$mount({ package: 'dsh-harness-together', descriptors: [...MODEL_INVOCATIONS] })
         const handle = mountedModels(ctx)
         if (handle === undefined) {
           throw new Error('federated-harness: the federatedHarnessModels Remote namespace did not mount')

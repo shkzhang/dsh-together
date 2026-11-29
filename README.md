@@ -16,6 +16,7 @@
 </p>
 
 <p>
+  <a href="https://www.npmjs.com/package/dsh-harness-together"><img src="https://img.shields.io/npm/v/dsh-harness-together?style=flat-square&color=6366f1&label=npm" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6366f1?style=flat-square" alt="DeepSeek Harness 插件" />
   <img src="https://img.shields.io/badge/Native%20Agents-9%20Engines-10b981?style=flat-square" alt="9 大原生智能体引擎" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT 许可" /></a>
@@ -148,7 +149,7 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
 ## 极简上手
 
 ### 第一步：安装插件
-打开 **DeepSeek Harness Desktop → 插件 → 添加插件**，选择构建好的 `dsh-together-*.tgz` 包并启用（如提示重启，重新打开 Desktop 即可）。
+打开 **DeepSeek Harness Desktop → 插件 → 添加插件**，输入包名 `dsh-harness-together` 安装并启用（如提示重启，重新打开 Desktop 即可）。
 
 ### 第二步：准备你想用的引擎（二选一）
 

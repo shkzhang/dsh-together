@@ -19,7 +19,7 @@ export function apply(ctx: Context): void {
     // The released Cordis passes the Fiber as an argument; the reference checkout binds it to this.
     const fiber = config instanceof Fiber ? config : this
     if (!fiber || fiber.entry?.options.name !== permissionPlugin || fiber.parent.fiber?.entry === fiber.entry) return raw
-    if (![...ctx.loader.entries()].some(entry => entry.options.name === 'dsh-together' && !entry.disabled)) return raw
+    if (![...ctx.loader.entries()].some(entry => entry.options.name === 'dsh-harness-together' && !entry.disabled)) return raw
     if (raw !== undefined && !isRecord(raw)) return raw
     let presets = raw?.presets
     if (presets === undefined) {

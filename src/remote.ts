@@ -18,7 +18,7 @@ export { MODEL_INVOCATIONS as INVOCATIONS, REMOTE_NAMESPACE, type FederatedModel
 
 /** Host manifest registered through `ctx.typert.register`. */
 export const TYPERT_MANIFEST = {
-  package: 'dsh-together',
+  package: 'dsh-harness-together',
   face: 'host' as const,
   schemas: [],
   model: {

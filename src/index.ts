@@ -93,7 +93,7 @@ export {
   type FederatedModelsResult,
 } from './remote.ts'
 
-export const name = 'dsh-together'
+export const name = 'dsh-harness-together'
 
 /** Tools that reach the network on a route without a sandbox. */
 const NETWORK_TOOLS: readonly string[] = ['web_fetch', 'web_search']

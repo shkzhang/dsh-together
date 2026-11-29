@@ -57,8 +57,8 @@ async function boot(profile: PatchOptions[] = []): Promise<Context> {
   Object.assign(ctx.loader.builtins, {
     include: Include,
     group: Group,
-    'dsh-together': Together,
-    'dsh-together/permission-preset': PresetBootstrap,
+    'dsh-harness-together': Together,
+    'dsh-harness-together/permission-preset': PresetBootstrap,
     '@deepseek-ai/dsh-permission-presets': PermissionPresetService,
   })
   // Module names use the same Loader import path as installed packages.
@@ -96,7 +96,7 @@ describe('Together auto-approval preset on a composed host', () => {
     const ctx = await boot()
     const [hook] = ctx.events.dispatch('waterfall', ['internal/config'])
     const permission = [...ctx.loader.entries()].find(entry => entry.options.id === 'permission')!.fiber!
-    const unrelated = [...ctx.loader.entries()].find(entry => entry.options.id === 'dsh-together')!.fiber!
+    const unrelated = [...ctx.loader.entries()].find(entry => entry.options.id === 'dsh-harness-together')!.fiber!
     const validated = PermissionPresetService.Config({})
     const compose = vi.fn(() => validated)
     expect(hook(permission, compose)).toMatchObject({
@@ -178,7 +178,7 @@ describe('Together auto-approval preset on a composed host', () => {
   })
 
   it('does not add a preset when the main Together entry is disabled at startup', async () => {
-    const ctx = await boot([{ id: 'dsh-together', disabled: true }])
+    const ctx = await boot([{ id: 'dsh-harness-together', disabled: true }])
     expect(ctx.permissionPresets.catalog().options.map(option => option.value)).not.toContain('auto-approve')
   })
 })

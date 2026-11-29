@@ -1,8 +1,20 @@
 {
-  "name": "dsh-together",
+  "name": "dsh-harness-together",
   "version": "0.1.0",
   "icon": "./assets/together-color.svg",
   "description": "Switch between native coding agents in one DeepSeek Harness conversation.",
+  "author": "shkzhang",
+  "homepage": "https://shkzhang.github.io/dsh-together/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shkzhang/dsh-together.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shkzhang/dsh-together/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "packageManager": "pnpm@11.7.0",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
