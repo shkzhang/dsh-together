@@ -1,117 +1,138 @@
 <div align="center">
 
-<img src="assets/together-color.svg" width="80" height="80" alt="DSH Together" />
+<img src="assets/together-color.svg" width="84" height="84" alt="DSH Together" />
 
 # DSH Together
 
-**Switch agents. Keep the conversation.**
+### **换引擎，不换对话 · 在一个界面里调度所有编程智能体**
 
-Bring **Claude Code, Codex, ZCode, GitHub Copilot, OpenCode, Antigravity, Cursor, Grok CLI**, and **DeepSeek Harness** together in one unified thread.
+把 **DeepSeek Harness、Codex、Claude Code、ZCode、GitHub Copilot、OpenCode、Antigravity、Cursor、Grok CLI** 聚合到同一条对话里，共享生态、无缝接力、统一审批、组队协作。
 
 <p>
-  <a href="README.md"><strong>English</strong></a> ·
-  <a href="README.zh.md">简体中文</a>
+  <strong>简体中文</strong> ·
+  <a href="README.en.md">English</a> ·
+  <a href="https://shkzhang.github.io/dsh-together/">项目官网</a> ·
+  <a href="docs/README.zh.md">完整文档</a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/DeepSeek%20Harness-Plugin-5b6cff?style=flat-square" alt="DeepSeek Harness Plugin" />
-  <img src="https://img.shields.io/badge/Native%20Agents-9-10b981?style=flat-square" alt="9 Native Agents" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
-  <a href="docs/README.md"><img src="https://img.shields.io/badge/Docs-Full%20Reference-6366f1?style=flat-square" alt="Full Reference" /></a>
+  <img src="https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6366f1?style=flat-square" alt="DeepSeek Harness 插件" />
+  <img src="https://img.shields.io/badge/Native%20Agents-9%20Engines-10b981?style=flat-square" alt="9 大原生智能体引擎" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT 许可" /></a>
 </p>
 
 <br />
 
-<img src="assets/demo-handoff.gif" alt="DSH Together live demo — switching engines mid-conversation in DeepSeek Harness Desktop" width="100%" />
+<img src="assets/working-harnesses.gif" alt="9 大原生引擎专属工作动效轮播展示（跳动、旋转、呼吸）" width="92%" />
+
+<br />
+<br />
+
+<img src="assets/demo-handoff.gif" alt="DSH Together 实录演示：在 DeepSeek Harness Desktop 同一条对话中切换引擎接力协作" width="100%" />
 
 </div>
 
 <br />
 
-## Supported Native Agents
+## 核心特色
 
-Use the right coding agent for every step — plan with DeepSeek, implement with Codex, review with Claude Code — all inside the same conversation.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 一处调度所有智能体，共享 DSH 生态</h3>
+      <p>在熟悉的 DeepSeek Harness 桌面端统一驾驭 <strong>9 大原生编程智能体</strong>。一键把 DSH 的插件、工具与技能共享给外部引擎，同时 100% 保留各家原生运行时、账号订阅、Hooks 与 MCP。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔗 多智能体无缝接力，上下文不断线</h3>
+      <p>同一条对话随时换引擎——<strong>DeepSeek 定方案 → Codex 改代码跑测试 → Claude Code 做审查</strong>。智能交接摘要与跨引擎共享笔记自动接棒，每条回复独立保留引擎与模型徽标。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🛡️ 统一权限边界与 AI 自动审批</h3>
+      <p>一套安全策略管住全部引擎：高风险操作集中审批把关，常规读写、构建与测试由 AI 审查员自动放行，彻底告别不同终端里反复弹出的确认框。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>👥 跨引擎智能体团队协作</h3>
+      <p>把不同引擎的最强模型配置成可复用职务（如 Codex 代码审稿、Claude 架构设计、DeepSeek 极速检索），主代理可跨 Harness 委派任务、多引擎协同推进。</p>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+## 支持的 9 大原生引擎
 
 <div align="center">
 <table>
   <tr>
-    <td align="center" width="105"><img src="assets/icons/dsh.svg" width="42" height="42" alt="DSH" /><br /><sub><strong>DSH</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/codex.svg" width="42" height="42" alt="Codex" /><br /><sub><strong>Codex</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/claude-color.svg" width="42" height="42" alt="Claude Code" /><br /><sub><strong>Claude Code</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/zcode.svg" width="42" height="42" alt="ZCode" /><br /><sub><strong>ZCode</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/copilot.svg" width="42" height="42" alt="GitHub Copilot" /><br /><sub><strong>Copilot</strong></sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="105"><img src="assets/icons/opencode.svg" width="42" height="42" alt="OpenCode" /><br /><sub><strong>OpenCode</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/antigravity.svg" width="42" height="42" alt="Antigravity" /><br /><sub><strong>Antigravity</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/cursor.svg" width="42" height="42" alt="Cursor" /><br /><sub><strong>Cursor</strong></sub></td>
-    <td align="center" width="105"><img src="assets/icons/grok.svg" width="42" height="42" alt="Grok CLI" /><br /><sub><strong>Grok CLI</strong></sub></td>
-    <td align="center" width="105"><sub><strong>One Thread</strong><br />9 Native Runtimes</sub></td>
+    <td align="center" width="96"><img src="assets/icons/dsh.svg" width="40" height="40" alt="DSH" /><br /><sub><strong>DSH</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/codex.svg" width="40" height="40" alt="Codex" /><br /><sub><strong>Codex</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/claude-color.svg" width="40" height="40" alt="Claude Code" /><br /><sub><strong>Claude</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/zcode.svg" width="40" height="40" alt="ZCode" /><br /><sub><strong>ZCode</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/copilot.svg" width="40" height="40" alt="GitHub Copilot" /><br /><sub><strong>Copilot</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/opencode.svg" width="40" height="40" alt="OpenCode" /><br /><sub><strong>OpenCode</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/antigravity.svg" width="40" height="40" alt="Antigravity" /><br /><sub><strong>Antigravity</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/cursor.svg" width="40" height="40" alt="Cursor" /><br /><sub><strong>Cursor</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/grok.svg" width="40" height="40" alt="Grok CLI" /><br /><sub><strong>Grok CLI</strong></sub></td>
   </tr>
 </table>
 </div>
 
 ---
 
-## Why DSH Together?
+## 界面亮点聚焦
 
-- **Switch mid-conversation, never lose context** — Change engines or models anytime from the composer picker or `/harness`. Every turn stays on one clean timeline with its own engine & model badge.
-- **Keep every agent's native superpowers** — Each agent runs on its own native runtime, session resume, subscription, tools, skills, hooks, and MCP servers. Nothing is stripped down to a generic API wrapper.
-- **Smart context handoff & shared notes** — Automatic handoff briefs plus shared session and project notes carry goals, decisions, and progress smoothly from one agent to the next.
-- **Share DSH tools & unify approvals** — Expose your DSH tools to external agents with a toggle, and manage permissions and AI-assisted auto approval from a single place.
-- **Cross-harness team collaboration** — Define reusable specialist roles (such as a Codex reviewer, Claude architect, or DeepSeek fast researcher) that your lead agent can delegate to across engines.
-- **Unified visibility in one desktop UI** — Track reasoning effort, live engine status, working animations, and plan quotas side by side inside DeepSeek Harness Desktop.
+### 1. 输入框直达 9 引擎与思考强度
+点开输入框右下角的统一选择器（或输入 `/harness`），即可在一处切换引擎、模型与思考深度，无需跳出当前对话。
 
----
+<p align="center">
+  <img src="assets/focus-model-picker.png" alt="聚焦展示：DeepSeek Harness 9 引擎统一模型选择器" width="76%" />
+</p>
 
-## Visual Tour
+### 2. 同一条对话里的多引擎接力
+Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话无缝承接上下文、总结改动并更新文档——改动卡片、工具轨迹与各引擎徽标清晰留在同一时间线。
+
+<p align="center">
+  <img src="assets/focus-handoff-relay.png" alt="聚焦展示：Codex 改动文件卡片与 DSH 无缝接力总结" width="80%" />
+</p>
+
+### 3. 可视化引擎管理、交接策略与工具共享
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/model-picker.png" alt="Unified 9-engine model picker in DSH Desktop" width="100%" />
-      <p align="center"><strong>9-Engine Model Picker</strong><br /><sub>Pick any agent, model, and reasoning effort right above the composer.</sub></p>
+      <img src="assets/focus-settings-engines.png" alt="聚焦展示：9 引擎启停、排序与工作动效设置" width="100%" />
+      <p align="center"><strong>引擎管理与拖拽排序</strong><br /><sub>一键启停 9 大引擎，自定义选择器布局、额度样式与工作动效。</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img src="assets/handoff-thread.png" alt="Codex and DSH collaborating in one conversation thread" width="100%" />
-      <p align="center"><strong>Seamless Multi-Agent Handoff</strong><br /><sub>Codex writes code & runs tests; DSH picks up the exact same thread to summarize and update docs.</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/engine-settings.png" alt="Engine management and drag-to-reorder settings" width="100%" />
-      <p align="center"><strong>Visual Engine Management</strong><br /><sub>Enable, disable, and drag to reorder engines, customize picker layouts and animations.</sub></p>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/handoff-tools.png" alt="Flexible handoff strategies and DSH tool sharing catalog" width="100%" />
-      <p align="center"><strong>Flexible Handoff & Tool Sharing</strong><br /><sub>Choose automatic, summary, or notes-based handoff and share DSH tools with one click.</sub></p>
+      <img src="assets/focus-handoff-tools.png" alt="聚焦展示：交接策略与 DSH 工具共享目录" width="100%" />
+      <p align="center"><strong>智能交接与 DSH 工具共享</strong><br /><sub>支持自动/摘要/共享笔记交接模式，按需向外部引擎开放 DSH 工具。</sub></p>
     </td>
   </tr>
 </table>
 
 ---
 
-## Quick Start
+## 极简上手
 
-### 1. Install the Plugin
+### 第一步：安装插件
+打开 **DeepSeek Harness Desktop → 插件 → 添加插件**，选择构建好的 `dsh-together-*.tgz` 包并启用（如提示重启，重新打开 Desktop 即可）。
 
-In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, select the `dsh-together-*.tgz` package, and enable it (restart Desktop if prompted).
+### 第二步：准备你想用的引擎（二选一）
 
-### 2. Connect the Agents You Want
+- **✅ 如果你已经在用 Codex、Claude Code、Cursor、OpenCode、Copilot、ZCode、Antigravity 或 Grok：**
+  只需要确保对应的 CLI（或桌面端）已安装并完成登录即可，DSH Together 会自动发现并直接沿用你现有的登录与配置。
+- **🚀 如果你还没有配置过第三方 Harness：**
+  可以参考各引擎的官方文档完成安装登录，或者直接使用高星开源工具 **[CC-Switch](https://github.com/farion1231/cc-switch)**（[ccswitch.io](https://ccswitch.io)）——一键切换 API 供应商，统一管理 Claude Code、Codex、OpenCode、DeepSeek Harness 等工具的 MCP、Skills 与提示词，不用手改 JSON / TOML / YAML 配置文件。
 
-- **Already using Codex, Claude Code, Cursor, OpenCode, Copilot, ZCode, Antigravity, or Grok?**
-  You're ready to go — just make sure the corresponding CLI (or desktop app) is installed and signed in. DSH Together automatically discovers it and reuses your existing login and settings.
-- **New to third-party harnesses?**
-  Follow each agent's official quickstart, or use **[CC-Switch](https://github.com/farion1231/cc-switch)** ([ccswitch.io](https://ccswitch.io)) to configure API providers, MCP, Skills, and Prompts for Claude Code, Codex, OpenCode, DeepSeek Harness, and more in one click — no hand-editing config files required.
-
-### 3. Switch Agents in Any Conversation
-
-Start a conversation in DSH, then pick another agent from the composer's model picker (or run `/harness`) to hand off the next turn in the **same thread**.
+### 第三步：在对话中随时切换
+像平时一样发起对话，想换引擎时点开右下角模型选择器（或输入 `/harness`），选好目标引擎与模型，在**同一条对话**里发送下一条消息即可接力。
 
 ---
 
-## Documentation & License
+## 更多资源
 
-- **[Full Usage & Technical Reference](docs/README.md)** — Configuration options, handoff modes, shared notes, cross-harness team members, auto approval, and architecture details.
-- **[中文文档](README.zh.md)** · **[完整中文参考](docs/README.zh.md)**
-- Licensed under the [MIT License](LICENSE).
+- 📖 **[完整使用与技术参考](docs/README.zh.md)** — 交接策略、共享笔记、跨引擎团队角色、AI 自动审批与架构说明
+- 🌍 **[English README](README.en.md)** · **[Full English Reference](docs/README.md)**
+- 📄 基于 **[MIT License](LICENSE)** 开源

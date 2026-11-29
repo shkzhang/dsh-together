@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080a10">
+  <meta name="description" content="Orchestrate 9 native coding agents inside DeepSeek Harness Desktop — shared DSH ecosystem, seamless handoff, unified approvals, and cross-harness teamwork.">
+  <meta property="og:title" content="DSH Together — Switch agents. Keep the conversation.">
+  <meta property="og:description" content="Unite 9 native coding agents in one DeepSeek Harness thread with shared tools, seamless handoff, unified approvals, and teamwork.">
+  <meta property="og:image" content="./media/focus-model-picker.png">
+  <title>DSH Together — Switch agents. Keep the conversation.</title>
+  <link rel="icon" href="./together.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./handoff.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="./en.html">
+        <img src="./together.svg" width="30" height="30" alt="">
+        <span>DSH Together</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#features">Highlights</a>
+        <a href="#demo">Live Demo</a>
+        <a href="#spotlight">Spotlight</a>
+        <a href="#setup">Quick Start</a>
+      </nav>
+      <a class="lang-btn" href="./index.html" lang="zh-CN">简体中文</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell">
+      <div class="pill"><span class="pill-dot" aria-hidden="true"></span>Plugin for DeepSeek Harness · 9 Native Coding Agents</div>
+      <h1>Switch agents.<br><span class="grad">Keep the conversation.</span></h1>
+      <p class="hero-lead">Orchestrate every major coding agent inside DeepSeek Harness Desktop — share DSH plugins, tools, and skills while enjoying seamless handoff, unified approvals, and cross-engine teamwork.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#setup">Quick Start</a>
+        <a class="btn btn-ghost" href="#demo">Watch Live Demo</a>
+      </div>
+
+      <!-- Interactive 9-Harness Working Indicator -->
+      <div class="work-widget" id="work-widget" aria-label="Live preview of working animations across all 9 harnesses">
+        <div class="work-top">
+          <span class="work-title"><span class="pill-dot" aria-hidden="true"></span>Live Working Indicators · Click any engine or motion style</span>
+          <div class="work-motions" role="group" aria-label="Select motion style">
+            <button type="button" class="motion-btn" data-motion="bounce" aria-pressed="true">Bounce</button>
+            <button type="button" class="motion-btn" data-motion="spin" aria-pressed="false">Spin</button>
+            <button type="button" class="motion-btn" data-motion="breathe" aria-pressed="false">Breathe</button>
+          </div>
+        </div>
+        <div class="work-center">
+          <div class="work-pill">
+            <span class="work-mark" id="work-mark" data-motion="bounce" aria-hidden="true"></span>
+            <span class="work-shimmer" id="work-status">DeepSeek reasoning</span>
+            <span class="work-timer" id="work-timer">8s</span>
+          </div>
+        </div>
+        <div class="work-dock" id="work-dock"></div>
+      </div>
+
+      <!-- Interactive Demo & Spotlight Tabs -->
+      <div class="stage-wrap" id="demo">
+        <div class="stage-tabs" role="tablist" aria-label="Product showcase">
+          <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="Real recording: switch engines from the composer picker and continue seamlessly in the same thread.">Live Handoff</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="Spotlight on the 9-engine picker: switch agents, models, and reasoning effort in one click.">Model Picker</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="Spotlight on multi-agent relay: Codex edits code & passes tests, then DSH summarizes and updates docs.">Multi-Agent Relay</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-engines" data-caption="Spotlight on engine settings: toggle, drag-to-reorder all 9 engines, and pick animations.">Engine Settings</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tools" data-caption="Spotlight on handoff & tools: choose handoff strategies and share DSH tools with one toggle.">Handoff &amp; Tools</button>
+        </div>
+
+        <div class="window-frame">
+          <div class="window-bar">
+            <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>DeepSeek Harness Desktop · DSH Together</span>
+            <span>todo-app</span>
+          </div>
+          <div class="window-body">
+            <div class="stage-panel" id="panel-demo" role="tabpanel">
+              <video id="hero-video" autoplay loop muted playsinline poster="./media/handoff-thread.png">
+                <source src="./media/demo-handoff.mp4" type="video/mp4">
+                <img src="./media/demo-handoff.gif" alt="Live demo switching coding agents in one DeepSeek Harness thread">
+              </video>
+              <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ Play" data-pause="❚❚ Pause">❚❚ Pause</button>
+            </div>
+            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
+              <img src="./media/focus-model-picker.png" alt="Spotlight on unified 9-engine model picker" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-relay" role="tabpanel" hidden>
+              <img src="./media/focus-handoff-relay.png" alt="Spotlight on Codex and DSH handoff relay" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-engines" role="tabpanel" hidden>
+              <img src="./media/focus-settings-engines.png" alt="Spotlight on 9-engine toggle and reorder settings" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-tools" role="tabpanel" hidden>
+              <img src="./media/focus-handoff-tools.png" alt="Spotlight on handoff strategies and DSH tool sharing" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+        <p class="stage-caption" id="stage-caption">Real recording: switch engines from the composer picker and continue seamlessly in the same thread.</p>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">Four Standout Strengths</p>
+          <h2>Every top coding agent, working as one team.</h2>
+          <p class="section-sub">Stop juggling windows and pasting context between tools. Get the best out of every agent in one unified workspace.</p>
+        </div>
+        <div class="pillar-grid">
+          <article class="pillar">
+            <div class="pillar-head">
+              <span class="pillar-num">01</span>
+              <h3>Orchestrate All Agents, Share DSH Ecosystem</h3>
+            </div>
+            <p>Drive 9 native coding agents inside DeepSeek Harness Desktop. Share DSH plugins, tools, and skills with external engines in one click while keeping every agent's native runtime, subscription, hooks, and MCP intact.</p>
+            <div class="pillar-tags"><span>9 Native Engines</span><span>Shared DSH Tools &amp; Skills</span><span>Native Subs &amp; MCP</span></div>
+          </article>
+          <article class="pillar">
+            <div class="pillar-head">
+              <span class="pillar-num">02</span>
+              <h3>Seamless Multi-Agent Handoff</h3>
+            </div>
+            <p>Switch engines mid-thread — plan with DeepSeek, code &amp; test with Codex, review with Claude Code. Smart handoff briefs and shared notes carry context cleanly, with per-reply engine badges.</p>
+            <div class="pillar-tags"><span>Instant /harness Switch</span><span>Auto Brief &amp; Notes</span><span>Per-Turn Engine Badges</span></div>
+          </article>
+          <article class="pillar">
+            <div class="pillar-head">
+              <span class="pillar-num">03</span>
+              <h3>Unified Approvals &amp; AI Auto Review</h3>
+            </div>
+            <p>One safety boundary governs every agent: risky actions go through a single approval surface while routine edits, builds, and tests are reviewed and auto-approved by an AI reviewer.</p>
+            <div class="pillar-tags"><span>Unified Sandbox</span><span>AI Auto Approval</span><span>Exact Tool Allowlist</span></div>
+          </article>
+          <article class="pillar">
+            <div class="pillar-head">
+              <span class="pillar-num">04</span>
+              <h3>Cross-Harness Agent Teamwork</h3>
+            </div>
+            <p>Define reusable specialist roles across engines — like a Codex reviewer, Claude architect, or DeepSeek fast researcher — so your lead agent can delegate and collaborate in parallel.</p>
+            <div class="pillar-tags"><span>Reusable Specialist Roles</span><span>Cross-Engine Delegation</span><span>Parallel Collaboration</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="spotlight">
+      <div class="shell">
+        <div class="section-head">
+          <p class="eyebrow">Focused Spotlight</p>
+          <h2>Built from the ground up for multi-agent flow.</h2>
+        </div>
+
+        <div class="spotlights">
+          <div class="spotlight">
+            <div class="spot-copy">
+              <p class="eyebrow">01 / Model Picker Spotlight</p>
+              <h3>9 engines, models, and effort — one click away.</h3>
+              <p>Pop open the composer picker to switch engines, models, and reasoning depth without breaking your flow.</p>
+              <ul class="spot-points">
+                <li>Choose stacked or left-sidebar picker layouts</li>
+                <li>Drag to reorder your favorite engines in Settings</li>
+                <li>Live plan quota views &amp; custom working logo animations</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/focus-model-picker.png" alt="Spotlight on unified 9-engine model picker" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight reverse">
+            <div class="spot-copy">
+              <p class="eyebrow">02 / Multi-Agent Relay Spotlight</p>
+              <h3>Codex codes &amp; tests; DSH summarizes &amp; ships docs.</h3>
+              <p>Keep file-edit diff cards, tool traces, and per-turn engine badges cleanly linked on one single timeline.</p>
+              <ul class="spot-points">
+                <li>Every reply preserves its own answering engine &amp; model badge</li>
+                <li>Switch back anytime — native sessions stay resumable</li>
+                <li>Session &amp; project notes persist across every engine</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/focus-handoff-relay.png" alt="Spotlight on Codex and DSH handoff relay" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spot-duo">
+            <article class="spot-duo-card">
+              <img src="./media/focus-settings-engines.png" alt="Spotlight on visual engine management" data-zoomable loading="lazy">
+              <h3>Visual Engine Management</h3>
+              <p>Toggle and drag to reorder all 9 engines, and pick your favorite working animation (Bounce / Spin / Breathe).</p>
+            </article>
+            <article class="spot-duo-card">
+              <img src="./media/focus-handoff-tools.png" alt="Spotlight on handoff and DSH tool sharing" data-zoomable loading="lazy">
+              <h3>Smart Handoff &amp; Tool Sharing</h3>
+              <p>Choose automatic, summary, notes, or pointer handoff and share DSH ecosystem tools with external agents in one click.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="setup">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">Quick Start</p>
+          <h2>Up and running in minutes.</h2>
+          <p class="section-sub">Zero config files to hand-edit. Reuse the CLIs you already have, or set them up in one click.</p>
+        </div>
+
+        <div class="setup-steps">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h3>Install the plugin</h3>
+            <p>In <strong>DeepSeek Harness Desktop → Plugins → Add plugin</strong>, select <code>dsh-together-*.tgz</code> and enable it.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h3>Connect your agents</h3>
+            <p>Keep your favorite CLI or desktop app installed and signed in — DSH Together auto-discovers it.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h3>Switch mid-thread</h3>
+            <p>Pick any agent from the composer model picker (or run <code>/harness</code>) and send your next turn in the same thread.</p>
+          </div>
+        </div>
+
+        <div class="paths">
+          <article class="path-card">
+            <span class="path-tag">Path A · Already using those harnesses?</span>
+            <h3>Just install &amp; sign in to the CLI</h3>
+            <p>If you already use Codex, Claude Code, Cursor, OpenCode, GitHub Copilot, ZCode, Antigravity, or Grok CLI, you're ready to go — DSH Together automatically discovers your installed tools and reuses your existing auth and settings.</p>
+          </article>
+          <article class="path-card alt">
+            <span class="path-tag">Path B · New to third-party harnesses?</span>
+            <h3>Follow official docs or use CC-Switch</h3>
+            <p>Follow each agent's official guide, or use <strong>CC-Switch</strong> — the popular open-source desktop configurator for Claude Code, Codex, OpenCode, DeepSeek Harness, and more — to configure API providers, MCP, and Skills in one click.</p>
+            <a class="path-link" href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener">Explore CC-Switch on GitHub ↗</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <div class="footer-brand">
+        <img src="./together.svg" width="22" height="22" alt="">
+        <span>DSH Together</span>
+        <span style="color:var(--subtle);font-weight:400;">· MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html" lang="zh-CN">简体中文</a>
+        <!-- repository-links -->
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+    <img src="" alt="">
+  </div>
+</body>
+</html>

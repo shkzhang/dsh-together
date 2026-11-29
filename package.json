@@ -35,7 +35,7 @@
     "lib/types/**/*.d.ts.map",
     "cordis.patch.yml",
     "README.md",
-    "README.zh.md",
+    "README.en.md",
     "README.i18n.yaml",
     "docs/README.md",
     "docs/README.zh.md",

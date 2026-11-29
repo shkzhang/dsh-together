@@ -1,0 +1,138 @@
+<div align="center">
+
+<img src="assets/together-color.svg" width="84" height="84" alt="DSH Together" />
+
+# DSH Together
+
+### **Switch agents. Keep the conversation. Orchestrate every coding agent in one place.**
+
+Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, Antigravity, Cursor, and Grok CLI** inside a single conversation — shared ecosystem, seamless handoff, unified approvals, and cross-engine teamwork.
+
+<p>
+  <a href="README.md">简体中文</a> ·
+  <strong>English</strong> ·
+  <a href="https://shkzhang.github.io/dsh-together/en.html">Website</a> ·
+  <a href="docs/README.md">Full Docs</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6366f1?style=flat-square" alt="DeepSeek Harness Plugin" />
+  <img src="https://img.shields.io/badge/Native%20Agents-9%20Engines-10b981?style=flat-square" alt="9 Native Agents" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<br />
+
+<img src="assets/working-harnesses.gif" alt="Live working indicator animations across all 9 native harnesses" width="92%" />
+
+<br />
+<br />
+
+<img src="assets/demo-handoff.gif" alt="DSH Together live demo — switching engines mid-conversation in DeepSeek Harness Desktop" width="100%" />
+
+</div>
+
+<br />
+
+## Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 Orchestrate Every Agent, Share the DSH Ecosystem</h3>
+      <p>Drive <strong>9 native coding agents</strong> from one DeepSeek Harness Desktop surface. Share DSH plugins, tools, and skills with external agents in one click while keeping each agent's native runtime, subscription, hooks, and MCP intact.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔗 Seamless Multi-Agent Handoff</h3>
+      <p>Switch engines mid-thread — <strong>plan with DeepSeek → code &amp; test with Codex → review with Claude Code</strong>. Automatic handoff briefs and shared notes carry context cleanly, with per-reply engine &amp; model badges.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🛡️ Unified Permissions &amp; AI Auto Approval</h3>
+      <p>One safety policy governs every agent: risky operations surface in a single approval flow, while routine edits, builds, and tests are reviewed and auto-approved by an AI reviewer.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>👥 Cross-Harness Agent Teamwork</h3>
+      <p>Configure reusable specialist roles across different engines (such as a Codex reviewer, Claude architect, or DeepSeek fast researcher) so your lead agent can delegate across harnesses.</p>
+    </td>
+  </tr>
+</table>
+
+<br />
+
+## 9 Supported Native Agents
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="96"><img src="assets/icons/dsh.svg" width="40" height="40" alt="DSH" /><br /><sub><strong>DSH</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/codex.svg" width="40" height="40" alt="Codex" /><br /><sub><strong>Codex</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/claude-color.svg" width="40" height="40" alt="Claude Code" /><br /><sub><strong>Claude</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/zcode.svg" width="40" height="40" alt="ZCode" /><br /><sub><strong>ZCode</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/copilot.svg" width="40" height="40" alt="GitHub Copilot" /><br /><sub><strong>Copilot</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/opencode.svg" width="40" height="40" alt="OpenCode" /><br /><sub><strong>OpenCode</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/antigravity.svg" width="40" height="40" alt="Antigravity" /><br /><sub><strong>Antigravity</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/cursor.svg" width="40" height="40" alt="Cursor" /><br /><sub><strong>Cursor</strong></sub></td>
+    <td align="center" width="96"><img src="assets/icons/grok.svg" width="40" height="40" alt="Grok CLI" /><br /><sub><strong>Grok CLI</strong></sub></td>
+  </tr>
+</table>
+</div>
+
+---
+
+## Visual Spotlight
+
+### 1. Unified 9-Engine Model & Effort Picker
+Open the picker above the composer (or run `/harness`) to switch engines, models, and reasoning effort without leaving your conversation.
+
+<p align="center">
+  <img src="assets/focus-model-picker.png" alt="Spotlight: Unified 9-engine model picker in DeepSeek Harness Desktop" width="76%" />
+</p>
+
+### 2. True Multi-Agent Relay in One Thread
+Codex edits source files and passes `npm test`; DSH picks up the exact same thread to summarize changes and update docs — diff cards, tool traces, and engine badges all stay on one clean timeline.
+
+<p align="center">
+  <img src="assets/focus-handoff-relay.png" alt="Spotlight: Codex diff card and DSH handoff summary in one thread" width="80%" />
+</p>
+
+### 3. Visual Engine Management, Handoff & Tool Sharing
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/focus-settings-engines.png" alt="Spotlight: Engine management and drag-to-reorder settings" width="100%" />
+      <p align="center"><strong>Visual Engine Management</strong><br /><sub>Toggle &amp; drag to reorder all 9 engines, customize picker layouts, quotas, and animations.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/focus-handoff-tools.png" alt="Spotlight: Handoff strategies and DSH tool sharing catalog" width="100%" />
+      <p align="center"><strong>Smart Handoff &amp; Tool Sharing</strong><br /><sub>Pick automatic, summary, or notes-based handoff and share DSH tools with one click.</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Quick Start
+
+### 1. Install the Plugin
+In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, select the prebuilt `dsh-together-*.tgz` package, and enable it (restart Desktop if prompted).
+
+### 2. Connect Your Agents (Pick One Path)
+
+- **✅ Already using Codex, Claude Code, Cursor, OpenCode, Copilot, ZCode, Antigravity, or Grok?**
+  Just make sure the corresponding CLI (or desktop app) is installed and signed in. DSH Together automatically discovers it and reuses your existing login and settings.
+- **🚀 Haven't set up third-party harnesses yet?**
+  Follow each agent's official quickstart, or use **[CC-Switch](https://github.com/farion1231/cc-switch)** ([ccswitch.io](https://ccswitch.io)) — the open-source desktop configurator for Claude Code, Codex, OpenCode, DeepSeek Harness, and more — to configure API providers, MCP, Skills, and Prompts in one click without hand-editing config files.
+
+### 3. Switch Mid-Conversation
+Start any conversation as usual. Whenever you want another engine, open the model picker (or type `/harness`), pick your target agent & model, and send your next message in the **same thread**.
+
+---
+
+## Resources
+
+- 📖 **[Full Usage & Technical Reference](docs/README.md)** — Handoff modes, shared notes, cross-harness team members, AI auto approval, and architecture details
+- 🇨🇳 **[简体中文 README](README.md)** · **[完整中文参考](docs/README.zh.md)**
+- 📄 Released under the **[MIT License](LICENSE)**

@@ -33,7 +33,7 @@ jobs:
           repo = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
           ref = quote(os.environ['GITHUB_REF_NAME'], safe='')
           marker = '<!-- repository-links -->'
-          for name, guide, label in [('index.html', 'README.md', 'Full reference'), ('zh.html', 'README.zh.md', '完整参考')]:
+          for name, guide, label in [('index.html', 'README.zh.md', '完整参考'), ('en.html', 'README.md', 'Full reference')]:
               page = Path('_site', name)
               text = page.read_text(encoding='utf-8')
               if text.count(marker) != 1:
