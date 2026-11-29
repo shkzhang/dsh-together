@@ -1,35 +1,38 @@
-# DSH Together · 发布和录制
+# DSH Together · 一键发布与站点说明
 
-## 先预览，再发布
+## 一键推送 GitHub + 发布 GitHub Release + 发布 npm
 
-在插件仓库根目录运行 `python3 -m http.server 8765 --bind 127.0.0.1 --directory site`；浏览器打开 `http://127.0.0.1:8765/zh.html`，英文页是 `/`。静态站不需要安装前端依赖。README 与网站的接力图均为流程示意，不是运行截图。
+仓库内置零外部 CLI 依赖的一键发布脚本 [`scripts/release.mjs`](../scripts/release.mjs)，在同一流程中完成**类型检查、构建产物、打包 `.tgz`、推送 GitHub 代码与 Tag、创建/更新 GitHub Release 并上传 `.tgz` 安装包、以及发布同一个 `.tgz` 到 npm（`dsh-harness-together`）**。
 
-**GitHub。** 在目标插件仓库合并这批发布文件，再进入 **Settings → Pages → Source → GitHub Actions**。在默认分支手动运行 **Deploy project site**；成功后用该次任务给出的实际地址。工作流只打包 `site/`，从当前仓库生成源码和参考文档链接，不构建插件或随代码推送自动上线。拿到正式地址后，在两份根 README 补网站入口，并为仓库 About 填网站和主题。项目站采用子路径也无需修改站内资源地址。
+在插件目录 `plugins/dsh-together` 下执行：
 
-**npm。** npm 用根 `README.md` 渲染详情页，不维护另一份正文。确认公开 GitHub 仓库和 Pages 地址后，在 `package.json` 填正式 `repository`、`bugs`、`homepage`，再核验 npm 渲染出的图片、链接与双语跳转。发布前审核 Git 提交与 tarball：保留 Host、Client、MCP 入口、安装清单、许可和介绍资料；不要打入站点预览、测试素材、个人配置或账号数据。确认发布者有包名权限，用最终包在干净的官方 Desktop 验收后，再决定发布版本、标签与发布时间。当前包名维持 `dsh-together`。
+```sh
+# 1. 最常用：代码已 git commit 后，自动递增 patch 版本并一键推送 GitHub + Release + npm
+pnpm run release
 
-**包名冲突。** 2026 年 11 月 29 日核对 npm 公共注册表，`dsh-together@0.0.1` 已被登记为 Together AI provider bridge 的占位包，不是这里的多引擎接力插件。本地目录、包清单和插件注册名仍使用 `dsh-together`。在确认现有包持有者授权并协调包名用途前，不要向该包发布，也不要让用户在 Desktop 里直接输入裸包名安装；使用为本项目构建的本地 `.tgz`。不要把占位包指向的仓库填成项目链接。
+# 2. 如果工作区还有未提交修改，一条命令连同提交一起发布：
+pnpm run release -- -m "feat: 更新模型信息卡与设置样式"
 
-### 设计参考
+# 3. 指定递增 minor / major 或指定精确版本号：
+pnpm run release -- minor
+pnpm run release -- 0.2.0
 
-- [T3 Code](https://github.com/pingdotgg/t3code)：与本项目最接近的多引擎入口。借鉴它先讲用途再引导安装，不照搬客户端样式。
-- [OpenCode](https://opencode.ai/)：首屏集中说明产品和下一步；借鉴一个主行动入口，深入配置移到参考文档。
-- [Cline](https://github.com/cline/cline)：安装按产品入口区分；DSH Together 明确装到 Desktop，不写成全局 npm CLI。
+# 4. 传入 npm 二次验证动态口令（OTP），或仅发部分渠道：
+pnpm run release -- --otp=123456
+pnpm run release -- --skip-npm              # 仅推送 GitHub + 发 GitHub Release
+pnpm run release -- --skip-github-release   # 仅推送 GitHub + 发 npm
 
-## 拍两份真实素材
+# 5. 预演检查（只跑类型检查、构建和打包预览，不修改远端）：
+pnpm run release -- --dry-run
+```
 
-先用独立演示工作区，例如 `together-demo`，只放一个公开、无凭据的示例项目。用已验证能正常回复的账号与引擎；如果 Windows 上只验过 DSH 和 Codex，就只展示这两个，不标成其他适配器已验证。开启免打扰，隐藏侧栏里的个人会话，避免露出邮箱、帐号头像、额度、绝对路径、API Key 和真实仓库名。
+### 断点续发保护
 
-### 首图：模型选择器
+如果某次发布时 GitHub 代码和 GitHub Release 已经成功，但最后一步 `npm publish` 因浏览器二次验证未及时点击而中断，**无需修改版本号**——直接再次运行 `pnpm run release`，脚本会自动识别当前 `HEAD` 已对齐 `v<version>` 且 npm 尚未收录该版本，直接跳过升版并补完 `npm publish`。
 
-1. DSH Desktop 窗口尽量接近 16:10，例如 1440×900。打开演示对话，先用 DSH 生成一条短回复。
-2. 打开底部模型选择器，点 Codex 图标预览，让引擎列表、模型和之前的 DSH 回复尽量同框。鼠标停稳，不遮住模型名。
-3. 截取整个应用窗口，提供原始 PNG，建议命名 `model-picker.png`。如果出现额度或帐号信息，关闭对应展示或重拍，优先不要用喷涂遮盖。
+---
 
-### 短片：同一条对话换引擎
+## 项目官网（GitHub Pages）预览与自动部署
 
-1. 录制前先用 DSH 发送「为这个示例项目写一个三步验收计划」，保留短回复和模型标记。
-2. 开始录屏：打开底部选择器 → 选 Codex → 在原对话发送「沿用上面的计划，只列第 2 步的检查项」→ 等 Codex 回复。让两轮引擎标记和同一对话标题至少停留两秒。
-3. 提供无声的 MP4 原片，建议命名 `handoff.mp4`。原片稍长没关系，出展示版时可剪掉等待，但不要把不同对话剪成一次交接。若选择器或原生回复未成功，请不要录成成功案例。
-
-GitHub 和 npm 首图优先用静态图，短片优先放网站并由用户点击播放；接到素材后再加海报帧和阅读替代文本。
+- **本地预览**：在插件根目录执行 `python3 -m http.server 8765 --bind 127.0.0.1 --directory site`，浏览器打开 `http://127.0.0.1:8765/`（默认简体中文首页，英文页为 `/en.html`）。
+- **自动部署**：每次向 `main` 推送修改时，[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) 会自动将 `site/` 构建部署至 `https://shkzhang.github.io/dsh-together/`，并把 `<!-- repository-links -->` 占位符注入为当前仓库源码与参考文档地址。

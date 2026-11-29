@@ -66,6 +66,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build",
+    "release": "node scripts/release.mjs",
     "test:session-replay": "node --expose-internals scripts/check-session-replay.mjs",
     "repair:advertised-calls": "node scripts/repair-advertised-calls.mjs"
   },
