@@ -83,12 +83,21 @@
 
 ## 界面亮点聚焦
 
-### 1. 输入框直达 9 引擎与思考强度
-点开输入框右下角的统一选择器（或输入 `/harness`），即可在一处切换引擎、模型与思考深度，无需跳出当前对话。
+### 1. 输入框直达 9 引擎、思考强度与实时套餐额度
+点开输入框右下角的统一选择器（或输入 `/harness`），即可在一处切换引擎、模型、思考深度，并直接查看扇形 / 进度条套餐额度。
 
-<p align="center">
-  <img src="assets/focus-model-picker.png" alt="聚焦展示：DeepSeek Harness 9 引擎统一模型选择器" width="76%" />
-</p>
+<table>
+  <tr>
+    <td width="56%" valign="top">
+      <img src="assets/focus-model-picker.png" alt="聚焦展示：9 引擎统一模型选择器与 Codex 模型列表" width="100%" />
+      <p align="center"><strong>9 引擎统一模型选择器</strong><br /><sub>切换引擎、模型与思考深度，不打断当前对话。</sub></p>
+    </td>
+    <td width="44%" valign="top">
+      <img src="assets/focus-picker-quota.png" alt="聚焦展示：Cursor 多模型列表与底部扇形套餐额度" width="100%" />
+      <p align="center"><strong>实时套餐额度视图</strong><br /><sub>底部直接呈现套餐内 / Auto / API 扇形额度。</sub></p>
+    </td>
+  </tr>
+</table>
 
 ### 2. 同一条对话里的多引擎接力
 Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话无缝承接上下文、总结改动并更新文档——改动卡片、工具轨迹与各引擎徽标清晰留在同一时间线。
@@ -97,13 +106,35 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
   <img src="assets/focus-handoff-relay.png" alt="聚焦展示：Codex 改动文件卡片与 DSH 无缝接力总结" width="80%" />
 </p>
 
-### 3. 可视化引擎管理、交接策略与工具共享
+### 3. AI 自动审批：风险评估透明、常规操作秒放行
+内置 AI 审批审查员结合上下文判断工具调用影响：低风险命令自动批准并写明判断理由，高风险操作集中拦截提示。
+
+<p align="center">
+  <img src="assets/focus-auto-approve.png" alt="聚焦展示：AI 自动审批风险评估与批准理由" width="86%" />
+</p>
+
+### 4. 跨引擎智能体团队协作 & 显示动效定制
+
+<table>
+  <tr>
+    <td width="48%" valign="top">
+      <img src="assets/focus-team-members.png" alt="聚焦展示：跨引擎智能体团队成员配置" width="100%" />
+      <p align="center"><strong>跨引擎团队成员配置</strong><br /><sub>自由组合 Claude Code、DSH、Codex 专家职务、权限与并发上限。</sub></p>
+    </td>
+    <td width="52%" valign="top">
+      <img src="assets/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作中 Logo 动效定制" width="100%" />
+      <p align="center"><strong>原生外观与工作动效定制</strong><br /><sub>自由切换扇形/进度条额度、选择器布局与跳动/旋转/呼吸工作动效。</sub></p>
+    </td>
+  </tr>
+</table>
+
+### 5. 可视化引擎管理、交接策略与 DSH 工具共享
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="assets/focus-settings-engines.png" alt="聚焦展示：9 引擎启停、排序与工作动效设置" width="100%" />
-      <p align="center"><strong>引擎管理与拖拽排序</strong><br /><sub>一键启停 9 大引擎，自定义选择器布局、额度样式与工作动效。</sub></p>
+      <img src="assets/focus-settings-engines.png" alt="聚焦展示：9 引擎启停与拖拽排序设置" width="100%" />
+      <p align="center"><strong>引擎管理与拖拽排序</strong><br /><sub>一键启停 9 大引擎，拖拽调整展示顺序。</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="assets/focus-handoff-tools.png" alt="聚焦展示：交接策略与 DSH 工具共享目录" width="100%" />

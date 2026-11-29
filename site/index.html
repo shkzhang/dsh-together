@@ -64,10 +64,11 @@
       <div class="stage-wrap" id="demo">
         <div class="stage-tabs" role="tablist" aria-label="实录与特写展示">
           <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="实录演示：在输入框直接切换引擎，无缝承接上一轮上下文继续在同一条对话里工作。">实时切换录屏</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="聚焦模型选择器：9 大引擎、模型与思考深度一处直达。">模型选择器特写</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="聚焦多引擎接力：Codex 改代码并跑通测试，DSH 原对话无缝接力总结与更新文档。">多引擎接力特写</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-engines" data-caption="聚焦引擎设置：一键启停、拖拽排序 9 大引擎并定制工作动效。">引擎设置特写</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tools" data-caption="聚焦交接与工具：灵活选择交接策略，一键把 DSH 工具开放给外部引擎。">交接与工具特写</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="聚焦模型选择器与额度：多引擎模型列表、思考深度与底部扇形套餐额度一目了然。">模型与额度</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="聚焦多引擎接力：Codex 改代码并跑通测试，DSH 原对话无缝接力总结与更新文档。">多引擎接力</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-approve" data-caption="聚焦 AI 自动审批：实时评估命令风险等级，给出清晰理由并自动放行低风险操作。">AI 自动审批</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-team" data-caption="聚焦跨引擎团队：组合 Claude Code、DSH、Codex 专家职务，按需自动委派协作。">跨引擎团队</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-appearance" data-caption="聚焦个性定制：自由切换扇形/进度条额度、选择器布局与跳动/旋转/呼吸工作动效。">动效与外观</button>
         </div>
 
         <div class="window-frame">
@@ -84,17 +85,20 @@
               </video>
               <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ 播放" data-pause="❚❚ 暂停">❚❚ 暂停</button>
             </div>
-            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
-              <img src="./media/focus-model-picker.png" alt="9 引擎统一模型选择器聚焦特写" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-quota" role="tabpanel" hidden>
+              <img src="./media/focus-picker-quota.png" alt="Cursor 多引擎模型选择器与底部扇形套餐额度" data-zoomable loading="lazy">
             </div>
             <div class="stage-panel" id="panel-relay" role="tabpanel" hidden>
               <img src="./media/focus-handoff-relay.png" alt="Codex 与 DSH 多引擎无缝接力特写" data-zoomable loading="lazy">
             </div>
-            <div class="stage-panel" id="panel-engines" role="tabpanel" hidden>
-              <img src="./media/focus-settings-engines.png" alt="9 引擎可视化管理与排序设置特写" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-approve" role="tabpanel" hidden>
+              <img src="./media/focus-auto-approve.png" alt="AI 自动审批风险评估与批准理由特写" data-zoomable loading="lazy">
             </div>
-            <div class="stage-panel" id="panel-tools" role="tabpanel" hidden>
-              <img src="./media/focus-handoff-tools.png" alt="交接策略与 DSH 工具共享目录特写" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-team" role="tabpanel" hidden>
+              <img src="./media/focus-team-members.png" alt="跨引擎智能体团队成员配置特写" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-appearance" role="tabpanel" hidden>
+              <img src="./media/focus-appearance.png" alt="套餐额度样式、选择器布局与工作 Logo 动效设置特写" data-zoomable loading="lazy">
             </div>
           </div>
         </div>
@@ -156,17 +160,17 @@
         <div class="spotlights">
           <div class="spotlight">
             <div class="spot-copy">
-              <p class="eyebrow">01 / 模型选择器聚焦</p>
-              <h3>9 大引擎、模型与思考强度，一步到位。</h3>
-              <p>在输入框右下角直接展开全部已启用引擎，切模型、调思考深度、看额度状态，全程不打断写作与编程节奏。</p>
+              <p class="eyebrow">01 / 模型选择器与实时额度</p>
+              <h3>9 大引擎、思考深度与套餐额度，一步到位。</h3>
+              <p>在输入框右下角直接展开全部已启用引擎，切模型、调思考深度、看底部扇形套餐额度，全程不打断写作与编程节奏。</p>
               <ul class="spot-points">
-                <li>支持「Harness 在左 / 在上」两种布局切换</li>
-                <li>自由拖拽排序常用引擎，常用模型置顶直达</li>
-                <li>内置扇形 / 进度条套餐额度视图与工作动效</li>
+                <li>底部实时呈现套餐内 / Auto / API 扇形或进度条额度</li>
+                <li>支持「Harness 在左 / 在上」两种布局与引擎拖拽排序</li>
+                <li>内置跳动、旋转、呼吸三种工作中 Logo 动效</li>
               </ul>
             </div>
             <div class="spot-media">
-              <img src="./media/focus-model-picker.png" alt="聚焦展示：9 引擎统一模型选择器" data-zoomable loading="lazy">
+              <img src="./media/focus-picker-quota.png" alt="聚焦展示：Cursor 多模型列表与底部扇形套餐额度" data-zoomable loading="lazy">
             </div>
           </div>
 
@@ -186,11 +190,40 @@
             </div>
           </div>
 
+          <div class="spotlight">
+            <div class="spot-copy">
+              <p class="eyebrow">03 / AI 自动审批聚焦</p>
+              <h3>风险评估清晰可见，常规命令自动放行。</h3>
+              <p>内置 AI 审批审查员结合当前任务判断工具调用的实际影响：低风险只读或构建测试操作自动批准并附上理由，真正有风险的操作集中拦截。</p>
+              <ul class="spot-points">
+                <li>每条自动审批记录附带风险等级与完整判断理由</li>
+                <li>统一管住全部外部引擎，告别多端弹窗打断</li>
+                <li>支持自定义审查模型、工具白名单与沙盒策略</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/focus-auto-approve.png" alt="聚焦展示：AI 自动审批风险等级与放行理由" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spot-duo">
+            <article class="spot-duo-card">
+              <img src="./media/focus-team-members.png" alt="聚焦展示：跨引擎智能体团队成员配置" data-zoomable loading="lazy">
+              <h3>跨引擎团队成员编排</h3>
+              <p>自由组合 Claude Code 文案写手、DSH 低成本员工、Codex 代码测试员，按职务精细控制权限与最大并行数。</p>
+            </article>
+            <article class="spot-duo-card">
+              <img src="./media/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作动效定制" data-zoomable loading="lazy">
+              <h3>额度样式、布局与工作动效</h3>
+              <p>自定义扇形 / 进度条套餐额度、Harness 在上 / 在左布局、跳动 / 旋转 / 呼吸动效及指令调试开关。</p>
+            </article>
+          </div>
+
           <div class="spot-duo">
             <article class="spot-duo-card">
               <img src="./media/focus-settings-engines.png" alt="聚焦展示：引擎管理与拖拽排序设置" data-zoomable loading="lazy">
               <h3>可视化引擎管理与排序</h3>
-              <p>按需开关 9 大引擎、拖拽调整顺序，并定制工作中 Logo 动效（跳动 / 旋转 / 呼吸）。</p>
+              <p>一键启停 9 大原生引擎、拖拽调整顺序，常用引擎始终置顶。</p>
             </article>
             <article class="spot-duo-card">
               <img src="./media/focus-handoff-tools.png" alt="聚焦展示：交接策略与 DSH 工具共享" data-zoomable loading="lazy">

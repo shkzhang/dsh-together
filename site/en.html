@@ -64,10 +64,11 @@
       <div class="stage-wrap" id="demo">
         <div class="stage-tabs" role="tablist" aria-label="Product showcase">
           <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="Real recording: switch engines from the composer picker and continue seamlessly in the same thread.">Live Handoff</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="Spotlight on the 9-engine picker: switch agents, models, and reasoning effort in one click.">Model Picker</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-quota" data-caption="Spotlight on picker & quotas: browse models, adjust reasoning effort, and check live sector quotas.">Picker &amp; Quotas</button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-relay" data-caption="Spotlight on multi-agent relay: Codex edits code & passes tests, then DSH summarizes and updates docs.">Multi-Agent Relay</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-engines" data-caption="Spotlight on engine settings: toggle, drag-to-reorder all 9 engines, and pick animations.">Engine Settings</button>
-          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tools" data-caption="Spotlight on handoff & tools: choose handoff strategies and share DSH tools with one toggle.">Handoff &amp; Tools</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-approve" data-caption="Spotlight on AI auto approval: assesses command risk in context and auto-approves low-risk steps with clear reasoning.">AI Auto Approval</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-team" data-caption="Spotlight on cross-harness teams: combine Claude Code, DSH, and Codex specialist roles with custom permissions.">Agent Team</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-appearance" data-caption="Spotlight on native customization: switch quota styles, picker layouts, and working logo animations.">Look &amp; Motion</button>
         </div>
 
         <div class="window-frame">
@@ -84,17 +85,20 @@
               </video>
               <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ Play" data-pause="❚❚ Pause">❚❚ Pause</button>
             </div>
-            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
-              <img src="./media/focus-model-picker.png" alt="Spotlight on unified 9-engine model picker" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-quota" role="tabpanel" hidden>
+              <img src="./media/focus-picker-quota.png" alt="Spotlight on Cursor model picker and live sector quotas" data-zoomable loading="lazy">
             </div>
             <div class="stage-panel" id="panel-relay" role="tabpanel" hidden>
               <img src="./media/focus-handoff-relay.png" alt="Spotlight on Codex and DSH handoff relay" data-zoomable loading="lazy">
             </div>
-            <div class="stage-panel" id="panel-engines" role="tabpanel" hidden>
-              <img src="./media/focus-settings-engines.png" alt="Spotlight on 9-engine toggle and reorder settings" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-approve" role="tabpanel" hidden>
+              <img src="./media/focus-auto-approve.png" alt="Spotlight on AI auto approval risk evaluation" data-zoomable loading="lazy">
             </div>
-            <div class="stage-panel" id="panel-tools" role="tabpanel" hidden>
-              <img src="./media/focus-handoff-tools.png" alt="Spotlight on handoff strategies and DSH tool sharing" data-zoomable loading="lazy">
+            <div class="stage-panel" id="panel-team" role="tabpanel" hidden>
+              <img src="./media/focus-team-members.png" alt="Spotlight on cross-harness team member configuration" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-appearance" role="tabpanel" hidden>
+              <img src="./media/focus-appearance.png" alt="Spotlight on quota style, picker layout, and working animations" data-zoomable loading="lazy">
             </div>
           </div>
         </div>
@@ -156,17 +160,17 @@
         <div class="spotlights">
           <div class="spotlight">
             <div class="spot-copy">
-              <p class="eyebrow">01 / Model Picker Spotlight</p>
-              <h3>9 engines, models, and effort — one click away.</h3>
-              <p>Pop open the composer picker to switch engines, models, and reasoning depth without breaking your flow.</p>
+              <p class="eyebrow">01 / Picker &amp; Live Plan Quotas</p>
+              <h3>9 engines, reasoning effort, and plan quotas — one click away.</h3>
+              <p>Pop open the composer picker to switch engines, models, and reasoning depth while checking live Included, Auto, and API quotas in the footer.</p>
               <ul class="spot-points">
-                <li>Choose stacked or left-sidebar picker layouts</li>
-                <li>Drag to reorder your favorite engines in Settings</li>
-                <li>Live plan quota views &amp; custom working logo animations</li>
+                <li>Live sector or progress-bar plan quotas built right into the picker</li>
+                <li>Choose stacked or left-sidebar layouts and drag to reorder engines</li>
+                <li>Pick Bounce, Spin, or Breathe working logo animations</li>
               </ul>
             </div>
             <div class="spot-media">
-              <img src="./media/focus-model-picker.png" alt="Spotlight on unified 9-engine model picker" data-zoomable loading="lazy">
+              <img src="./media/focus-picker-quota.png" alt="Spotlight on Cursor model picker and live sector quotas" data-zoomable loading="lazy">
             </div>
           </div>
 
@@ -186,11 +190,40 @@
             </div>
           </div>
 
+          <div class="spotlight">
+            <div class="spot-copy">
+              <p class="eyebrow">03 / AI Auto Approval Spotlight</p>
+              <h3>Transparent risk assessment, zero confirmation fatigue.</h3>
+              <p>An AI reviewer evaluates each tool call in context — automatically approving low-risk reads, builds, and tests with clear written reasoning while gating risky operations.</p>
+              <ul class="spot-points">
+                <li>Every decision shows its risk level and transparent reasoning</li>
+                <li>One unified safety policy across all external harnesses</li>
+                <li>Customizable reviewer model, tool allowlists, and sandbox defaults</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/focus-auto-approve.png" alt="Spotlight on AI auto approval risk level and reasoning" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spot-duo">
+            <article class="spot-duo-card">
+              <img src="./media/focus-team-members.png" alt="Spotlight on cross-harness team member configuration" data-zoomable loading="lazy">
+              <h3>Cross-Harness Team Roles</h3>
+              <p>Combine Claude Code writers, fast DSH workers, and Codex testers with per-role permissions and concurrency caps.</p>
+            </article>
+            <article class="spot-duo-card">
+              <img src="./media/focus-appearance.png" alt="Spotlight on quota styles, picker layout, and working animations" data-zoomable loading="lazy">
+              <h3>Quotas, Layout &amp; Working Motion</h3>
+              <p>Customize sector or bar quotas, top or left harness layout, Bounce / Spin / Breathe logo animations, and instruction debugging.</p>
+            </article>
+          </div>
+
           <div class="spot-duo">
             <article class="spot-duo-card">
               <img src="./media/focus-settings-engines.png" alt="Spotlight on visual engine management" data-zoomable loading="lazy">
               <h3>Visual Engine Management</h3>
-              <p>Toggle and drag to reorder all 9 engines, and pick your favorite working animation (Bounce / Spin / Breathe).</p>
+              <p>Toggle and drag to reorder all 9 engines so your favorites are always on top.</p>
             </article>
             <article class="spot-duo-card">
               <img src="./media/focus-handoff-tools.png" alt="Spotlight on handoff and DSH tool sharing" data-zoomable loading="lazy">

@@ -83,12 +83,21 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
 
 ## Visual Spotlight
 
-### 1. Unified 9-Engine Model & Effort Picker
-Open the picker above the composer (or run `/harness`) to switch engines, models, and reasoning effort without leaving your conversation.
+### 1. Unified 9-Engine Picker & Live Plan Quotas
+Open the picker above the composer (or run `/harness`) to switch engines, models, and reasoning effort — with live sector or progress-bar plan quotas built right in.
 
-<p align="center">
-  <img src="assets/focus-model-picker.png" alt="Spotlight: Unified 9-engine model picker in DeepSeek Harness Desktop" width="76%" />
-</p>
+<table>
+  <tr>
+    <td width="56%" valign="top">
+      <img src="assets/focus-model-picker.png" alt="Spotlight: Unified 9-engine model picker with Codex models" width="100%" />
+      <p align="center"><strong>9-Engine Model Picker</strong><br /><sub>Switch engines, models, and reasoning effort without leaving your thread.</sub></p>
+    </td>
+    <td width="44%" valign="top">
+      <img src="assets/focus-picker-quota.png" alt="Spotlight: Cursor models with live sector plan quotas" width="100%" />
+      <p align="center"><strong>Live Plan Quota Rings</strong><br /><sub>Check Included, Auto, and API quotas right inside the picker footer.</sub></p>
+    </td>
+  </tr>
+</table>
 
 ### 2. True Multi-Agent Relay in One Thread
 Codex edits source files and passes `npm test`; DSH picks up the exact same thread to summarize changes and update docs — diff cards, tool traces, and engine badges all stay on one clean timeline.
@@ -97,13 +106,35 @@ Codex edits source files and passes `npm test`; DSH picks up the exact same thre
   <img src="assets/focus-handoff-relay.png" alt="Spotlight: Codex diff card and DSH handoff summary in one thread" width="80%" />
 </p>
 
-### 3. Visual Engine Management, Handoff & Tool Sharing
+### 3. AI Auto Approval with Transparent Risk Reasoning
+An AI reviewer evaluates tool calls in context — automatically approving low-risk commands with clear reasoning while keeping risky operations safely gated.
+
+<p align="center">
+  <img src="assets/focus-auto-approve.png" alt="Spotlight: AI auto-approval risk assessment and reasoning card" width="86%" />
+</p>
+
+### 4. Cross-Harness Team Roles & Native Appearance Customization
+
+<table>
+  <tr>
+    <td width="48%" valign="top">
+      <img src="assets/focus-team-members.png" alt="Spotlight: Cross-harness team member configuration" width="100%" />
+      <p align="center"><strong>Cross-Harness Team Roles</strong><br /><sub>Combine Claude Code, DSH, and Codex specialists with custom permissions &amp; concurrency.</sub></p>
+    </td>
+    <td width="52%" valign="top">
+      <img src="assets/focus-appearance.png" alt="Spotlight: Quota styles, picker layouts, and working logo animations" width="100%" />
+      <p align="center"><strong>Native Look &amp; Working Animations</strong><br /><sub>Choose sector/bar quotas, picker layouts, and Bounce/Spin/Breathe animations.</sub></p>
+    </td>
+  </tr>
+</table>
+
+### 5. Visual Engine Management, Handoff & Tool Sharing
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <img src="assets/focus-settings-engines.png" alt="Spotlight: Engine management and drag-to-reorder settings" width="100%" />
-      <p align="center"><strong>Visual Engine Management</strong><br /><sub>Toggle &amp; drag to reorder all 9 engines, customize picker layouts, quotas, and animations.</sub></p>
+      <p align="center"><strong>Visual Engine Management</strong><br /><sub>Toggle &amp; drag to reorder all 9 engines with one click.</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="assets/focus-handoff-tools.png" alt="Spotlight: Handoff strategies and DSH tool sharing catalog" width="100%" />
