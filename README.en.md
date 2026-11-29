@@ -149,6 +149,17 @@ An AI reviewer evaluates tool calls in context — automatically approving low-r
 ## Quick Start
 
 ### 1. Install the Plugin
+
+**Option A: Install via DSH CLI (Recommended)**
+
+```sh
+dsh plugin add dsh-harness-together
+# Or target a specific profile (e.g. web):
+dsh plugin --profile web add dsh-harness-together
+```
+
+**Option B: Install in Desktop UI**
+
 In **DeepSeek Harness Desktop**, open **Plugins → Add plugin**, enter `dsh-harness-together`, install and enable it (restart Desktop if prompted).
 
 ### 2. Connect Your Agents (Pick One Path)

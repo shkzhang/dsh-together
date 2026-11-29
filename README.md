@@ -149,6 +149,17 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
 ## 极简上手
 
 ### 第一步：安装插件
+
+**方式一：DSH 命令行一键安装（推荐）**
+
+```sh
+dsh plugin add dsh-harness-together
+# 如需指定 Profile（例如 web）：
+dsh plugin --profile web add dsh-harness-together
+```
+
+**方式二：桌面端图形界面安装**
+
 打开 **DeepSeek Harness Desktop → 插件 → 添加插件**，输入包名 `dsh-harness-together` 安装并启用（如提示重启，重新打开 Desktop 即可）。
 
 ### 第二步：准备你想用的引擎（二选一）

@@ -793,6 +793,19 @@ h2 {
   color: #dbe5ff;
 }
 
+.cmd-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 7, 12, 0.72);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: #cddbff;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
 .paths {
   margin-top: 20px;
   display: grid;
