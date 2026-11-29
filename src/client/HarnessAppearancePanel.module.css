@@ -61,3 +61,8 @@
 .layout[data-preview-layout='sidebar'] { flex-direction: row; }
 .layout[data-preview-layout='sidebar'] .layoutHarnesses { flex-direction: column; }
 .logo [data-federated-run-mark] { width: 27px; height: 27px; color: var(--dsw-alias-label-primary); }
+.insightPreview { display: block; }
+.previewFrame { fill: var(--dsw-alias-bg-layer-2); stroke: var(--dsw-alias-border-l2); }
+.previewInk { fill: none; stroke: var(--dsw-alias-label-caption); stroke-width: 1.5; stroke-linecap: round; }
+.previewDot { fill: var(--dsw-alias-label-caption); }
+.previewFocus { fill: var(--dsw-alias-state-business-primary); stroke: var(--dsw-alias-state-business-primary); stroke-width: 2.5; stroke-linecap: round; }

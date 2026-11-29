@@ -20,6 +20,8 @@ import { EXTERNAL_HARNESS_IDS, HARNESS_IDS } from '../src/harness-ids.ts'
 import { mergeAppearance } from '../src/appearance.ts'
 import { mergeModelAvailability } from '../src/selection-availability.ts'
 import { zh } from '../src/client/locales.ts'
+import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
+import publicSnapshot from '../src/data/model-insights-v1.json'
 
 interface TabItem {
   readonly value: string
@@ -185,6 +187,7 @@ describe('Harness settings interactions', () => {
         if (patch.team) teamRevision += '-next'
         return Response.json({ ...settings, ...(patch.team ? { teamRevision } : {}) })
       }
+      if (url === MODEL_INSIGHTS_ROUTE) return Response.json(publicSnapshot)
       if (url === SHARED_TOOLS_CATALOG_ROUTE) {
         catalogReads++
         return Response.json({ automaticallyShared: (settings.team?.members.length ?? 0) > 0
@@ -239,6 +242,13 @@ describe('Harness settings interactions', () => {
     await click(option('appearance.spin'))
     expect(settings.appearance).toEqual({ showQuota: false, quotaStyle: 'bar', pickerLayout: 'sidebar', runAnimation: 'spin' })
     expect(option('appearance.spin').getAttribute('aria-pressed')).toBe('true')
+    expect(option('insight.layout.scale').getAttribute('aria-pressed')).toBe('true')
+    expect(panel.querySelectorAll(`[aria-label="${zh['appearance.modelInsightLayout']}"] button svg`)).toHaveLength(3)
+    await click(option('insight.layout.table'))
+    expect(settings.appearance?.modelInsightLayout).toBe('table')
+    await click(panel.querySelector<HTMLInputElement>(`[aria-label="${zh['appearance.showModelInsights']}"]`)!)
+    expect(settings.appearance?.showModelInsights).toBe(false)
+    expect(option('insight.layout.table').disabled).toBe(true)
   })
 
   it('opens General with the engine configuration heading above appearance controls', async () => {
@@ -415,10 +425,10 @@ describe('Harness settings interactions', () => {
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
     const expectPickerOrder = () => {
-      const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button[title^="codex-"]')]
-      expect(buttons.map(button => button.title)).toEqual(codex.slice(0, 2))
+      const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button[data-model-id^="codex-"]')]
+      expect(buttons.map(button => button.dataset.modelId)).toEqual(codex.slice(0, 2))
       expect(buttons[1]?.closest('[data-active]')?.getAttribute('data-active')).toBe('true')
-      expect(document.body.querySelector('[role="dialog"] button[title="gpt-5.6-luna"]')).toBeNull()
+      expect(document.body.querySelector('[role="dialog"] button[data-model-id="gpt-5.6-luna"]')).toBeNull()
     }
     expectPickerOrder()
     await act(async () => { window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: {
@@ -727,7 +737,7 @@ describe('Harness settings interactions', () => {
     const trigger = find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`)
     const callsBeforeOpen = loadModels.mock.calls.length
     await click(trigger)
-    expect(document.body.querySelector('button[title="codex-native-model"]')).not.toBeNull()
+    expect(document.body.querySelector('button[data-model-id="codex-native-model"]')).not.toBeNull()
     await click(trigger)
     await click(trigger)
     expect(loadModels.mock.calls.length - callsBeforeOpen).toBe(1)
@@ -740,15 +750,15 @@ describe('Harness settings interactions', () => {
       await act(async () => { window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail })) })
     }
     await update({ modelAvailability: { codex: { 'codex-native-model': false } } })
-    expect(document.body.querySelector('button[title="codex-native-model"]')).toBeNull()
-    expect(document.body.querySelector('button[title="codex-no-reasoning"]')).not.toBeNull()
+    expect(document.body.querySelector('button[data-model-id="codex-native-model"]')).toBeNull()
+    expect(document.body.querySelector('button[data-model-id="codex-no-reasoning"]')).not.toBeNull()
     expect(trigger.textContent).toContain('codex native model')
     await update({ disabled: { codex: true } })
-    expect(document.body.querySelector('button[title="codex-no-reasoning"]')).toBeNull()
+    expect(document.body.querySelector('button[data-model-id="codex-no-reasoning"]')).toBeNull()
     expect(trigger.textContent).toContain('codex native model')
     expect(props.command).not.toHaveBeenCalled()
     await update({ disabled: { codex: false }, modelAvailability: { codex: { 'codex-native-model': true } } })
-    expect(document.body.querySelector('button[title="codex-native-model"]')).not.toBeNull()
+    expect(document.body.querySelector('button[data-model-id="codex-native-model"]')).not.toBeNull()
   })
 
   it('keeps provider names and routes separate when two DSH providers share a model id', async () => {
@@ -767,7 +777,7 @@ describe('Harness settings interactions', () => {
     } as HarnessSelectorProps
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
-    const rows = [...document.body.querySelectorAll<HTMLButtonElement>(`button[title="${duplicate.id}"]`)]
+    const rows = [...document.body.querySelectorAll<HTMLButtonElement>(`button[data-model-id="${duplicate.id}"]`)]
     expect(rows.map(row => row.lastElementChild?.textContent)).toEqual([duplicate.name + 'DeepSeek', duplicate.name + 'sub2api'])
     expect(rows.map(row => row.parentElement?.dataset.active)).toEqual(['true', 'false'])
     await click(rows[1]!)
@@ -813,6 +823,82 @@ describe('Harness settings interactions', () => {
     await change(slider, '1')
     await act(async () => { Simulate.pointerUp(slider) })
     expect(command).toHaveBeenCalledExactlyOnceWith('/harness codex codex-native-model budget-8')
+  })
+
+  it('dwells on a model, anchors its localized preview above the picker, and never consumes the selection', async () => {
+    const id = 'deepseek-v4.1-flash'
+    const modelState = { groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id, name: 'DeepSeek V4.1 Flash' }] }],
+      status: 'ready', failures: [], current: { provider: 'deepseek', model: id } }
+    const select = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const props = {
+      locked: false, sessionId: 'model-insight',
+      useProjection: () => ({ selected: { harness: 'dsh', mode: 'default' }, providers: [] }),
+      directory: { store: { getSnapshot: () => modelState, subscribe: () => () => {} }, load: async () => modelState, select },
+      command: vi.fn(async () => true), loadModels, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    const menu = document.body.querySelector<HTMLElement>('[data-picker-layout]')!
+    const menuBounds = vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(184, 312, 310, 245))
+    const model = menu.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!
+    const row = model.parentElement!
+    expect(model.title).toBe('')
+    const card = () => document.querySelector<HTMLElement>('[data-model-insight]')
+    const enter = async (pointerType = 'mouse') =>
+      act(async () => { Simulate.pointerEnter(row, { pointerType, buttons: 0 }) })
+    const tick = async (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+    vi.useFakeTimers()
+    try {
+      await enter('touch')
+      await tick(600)
+      expect(card()).toBeNull()
+      await enter()
+      await tick(549)
+      expect(card()).toBeNull()
+      await tick(1)
+      expect(card()?.parentElement).toBe(document.body)
+      expect(card()?.style.left).toBe('184px')
+      expect(card()?.style.bottom).toBe(`${window.innerHeight - 312 + 6}px`)
+      expect(card()?.style.width).toBe('310px')
+      expect(card()?.textContent).toContain('深度求索')
+      expect(card()?.textContent).toContain(zh['insight.epoch-eci'])
+      expect(card()?.textContent).toContain(zh['insight.noPrice'])
+      expect(model.getAttribute('aria-describedby')).toBe(card()?.id)
+      const preview = card()!
+      Object.defineProperties(preview, {
+        scrollHeight: { get: () => preview.dataset.density === 'small' ? 94 : 200 },
+        clientHeight: { get: () => Number.parseFloat(preview.style.maxHeight) },
+      })
+      expect(preview.dataset.density).toBe('full')
+      menuBounds.mockReturnValue(new DOMRect(184, 155, 280, 245))
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(preview.dataset.density).toBe('small')
+      menuBounds.mockReturnValue(new DOMRect(184, 312, 310, 245))
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(preview.dataset.density).toBe('full')
+      await act(async () => { Simulate.pointerLeave(row) })
+      expect(card()).toBeNull()
+      await enter()
+      await tick(200)
+      await act(async () => { Simulate.scroll(row.parentElement!) })
+      await tick(550)
+      expect(card()).toBeNull()
+      await enter()
+      await tick(550)
+      expect(card()).not.toBeNull()
+      await click(model)
+      expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'deepseek', model: id })
+      expect(card()).toBeNull()
+      await enter()
+      await tick(550)
+      expect(card()).not.toBeNull()
+      await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+      expect(card()).toBeNull()
+      expect(document.body.querySelector('[data-picker-layout]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('centers the picker above its trigger, clamps at the edges and balances compact tab rows', async () => {
@@ -911,7 +997,7 @@ describe('Harness settings interactions', () => {
     } as HarnessSelectorProps
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
-    expect(document.body.querySelector<HTMLButtonElement>('button[title="codex-native-model"]')?.disabled).toBe(false)
+    expect(document.body.querySelector<HTMLButtonElement>('button[data-model-id="codex-native-model"]')?.disabled).toBe(false)
     expect(loadQuota).toHaveBeenLastCalledWith('codex')
     const now = Date.UTC(2026, 10, 28, 8)
     await act(async () => resolveQuota({ status: 'ready', observedAt: now, windows: [
@@ -1027,7 +1113,7 @@ describe('Harness settings interactions', () => {
     } as HarnessSelectorProps
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
-    const row = (id: string) => document.body.querySelector<HTMLButtonElement>(`button[title="${id}"]`)
+    const row = (id: string) => document.body.querySelector<HTMLButtonElement>(`button[data-model-id="${id}"]`)
     const refreshButton = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${zh['menu.refresh']}"]`)
     expect(loader.mock.calls).toEqual([['codex', false], ['codex', 'if-stale']])
     expect(row('saved-model')?.disabled).toBe(false)
@@ -1061,7 +1147,7 @@ describe('Harness settings interactions', () => {
     } as HarnessSelectorProps
     await act(async () => { root.render(createElement(HarnessSelector, props)) })
     await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
-    const model = document.body.querySelector<HTMLButtonElement>('button[title="fixture-a"]')
+    const model = document.body.querySelector<HTMLButtonElement>('button[data-model-id="fixture-a"]')
     expect(model).not.toBeNull()
     await click(model!)
     expect(props.command).toHaveBeenCalledWith('/harness antigravity fixture-a low')

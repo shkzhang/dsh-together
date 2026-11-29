@@ -7,6 +7,7 @@ import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-appro
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
 import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL } from '../src/team-settings.ts'
 
@@ -89,6 +90,14 @@ describe('Harness settings routes', () => {
     })
     return { status, body: JSON.parse(text) }
   }
+
+  it('serves the offline snapshot and rejects writes to the public model information route', async () => {
+    const { status, body } = await call(MODEL_INSIGHTS_ROUTE, 'GET')
+    expect(status).toBe(200)
+    expect(body.version).toBe(1)
+    expect(body.models).toContainEqual(expect.objectContaining({ id: 'openai/gpt-5.6-luna' }))
+    expect((await call(MODEL_INSIGHTS_ROUTE, 'POST')).status).toBe(405)
+  })
 
   it('returns host discovery without allowing the client to change or store it', async () => {
     expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.settings.detectedHarnesses).toEqual(['cursor'])

@@ -35,6 +35,8 @@ import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
 import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
 import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
+import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
+import { createModelInsightStore } from './model-insight-store.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -110,6 +112,7 @@ interface ControlRouteOptions {
   readonly federatedRoot?: string
   readonly localHarnesses?: () => Promise<readonly HarnessId[]>
   readonly canSetRuntimePath?: (id: RuntimePathHarnessId) => boolean
+  readonly modelInsightsRefreshHours?: number | false
 }
 
 /** Runtime paths determine which code the Host launches later. */
@@ -208,6 +211,26 @@ export function registerControlRoutes(
     return detectedHarnesses === undefined ? settings : { ...settings, detectedHarnesses }
   }
   const disposers: Array<() => void> = []
+  const insights = createModelInsightStore({
+    root: options?.federatedRoot ?? federatedRoot(),
+    refreshHours: options?.modelInsightsRefreshHours ?? false,
+    onError: error => { ctx.logger.debug('federated-harness: model insight cache/update: %s', error) },
+  })
+  disposers.push(webServer.register({
+    kind: 'exact', path: MODEL_INSIGHTS_ROUTE,
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method === 'HEAD') {
+        response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        response.end()
+      } else if (method !== 'GET') {
+        json(response, 405, { error: 'method not allowed' })
+      } else {
+        json(response, 200, await insights.get())
+      }
+    },
+  }))
+
   disposers.push(webServer.register({
     kind: 'exact', path: APPROVAL_TOOL_CATALOG_ROUTE,
     handler: async (request, response) => {

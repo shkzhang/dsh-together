@@ -30,6 +30,7 @@ import { HarnessModelMark } from './HarnessModelMark.tsx'
 import type { NativeQuota } from '../native-quota.ts'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
+import { useModelInsightPreview } from './ModelInsightCard.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Services and Remote callbacks injected by the plugin's client half. */
@@ -227,7 +228,7 @@ export function HarnessSelector(
   const [dshRefreshing, setDshRefreshing] = useState(false)
   const [open, setOpen] = useState(false)
   const [availability, setAvailability] = useState<PickerPreferences>({})
-  const { pickerLayout, quotaStyle, showQuota } = resolveAppearance(availability.appearance)
+  const { pickerLayout, quotaStyle, showQuota, showModelInsights, modelInsightLayout } = resolveAppearance(availability.appearance)
   const [preferencesReady, setPreferencesReady] = useState(false)
   const [previewHarness, setPreviewHarness] = useState<HarnessId | undefined>(undefined)
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
@@ -250,6 +251,10 @@ export function HarnessSelector(
     ...(previewHarness === undefined ? {} : { harness: previewHarness }),
   })
   const activeHarness = open && !harnesses.includes(shown.harness) ? 'dsh' : shown.harness
+  const insight = useModelInsightPreview({
+    scope: JSON.stringify([sessionId, activeHarness]), enabled: open && preferencesReady && showModelInsights,
+    layout: modelInsightLayout, anchor: menuRef, t,
+  })
 
   const external = activeHarness === 'dsh'
     ? undefined
@@ -429,11 +434,21 @@ export function HarnessSelector(
         const columns = Math.ceil(harnesses.length / Math.ceil(harnesses.length / capacity))
         menu.style.setProperty('--harness-row-width', `${columns * 40 - 4}px`)
       }
+      // Reserve room without moving the picker once a user starts hovering.
+      const clearance = window.getComputedStyle(document.documentElement).getPropertyValue('--dsh-frame-top-clearance')
+      const safeTop = Math.max(8, Number.parseFloat(clearance) || 0)
+      const availableAbove = rect.top - safeTop - 8
+      if (showModelInsights && availableAbove >= 246) {
+        const reserved = Math.min(182, availableAbove - 174)
+        menu.style.setProperty('--picker-height-cap', `${availableAbove - reserved}px`)
+      } else {
+        menu.style.removeProperty('--picker-height-cap')
+      }
       const height = menu.offsetHeight
       const centered = rect.left + (rect.width - width) / 2
       const left = Math.min(Math.max(8, centered), Math.max(8, window.innerWidth - width - 8))
       const above = rect.top - height - 8
-      const top = above >= 8
+      const top = above >= safeTop
         ? above
         : Math.min(rect.bottom + 8, Math.max(8, window.innerHeight - height - 8))
       menu.style.left = `${left}px`
@@ -448,7 +463,7 @@ export function HarnessSelector(
       observer?.disconnect()
       window.removeEventListener('resize', position)
     }
-  }, [open, catalog, activeHarness, availability, directoryState, preferencesReady, harnesses.length, pickerLayout])
+  }, [open, catalog, activeHarness, availability, directoryState, preferencesReady, harnesses.length, pickerLayout, showModelInsights])
 
   useEffect(() => {
     if (!open) return
@@ -492,6 +507,7 @@ export function HarnessSelector(
   }
 
   const chooseModel = (model: PickerModel): void => {
+    insight.clear()
     // The row the user clicks is the row they see: the active row's displayed
     // level is the level to commit, not the model's default — otherwise
     // re-selecting a highlighted low row would silently become medium. For a
@@ -539,6 +555,7 @@ export function HarnessSelector(
   }
 
   const chooseEffort = (model: PickerModel, effort: string): void => {
+    insight.clear()
     if (activeHarness === 'dsh') {
       const provider = model.provider?.id
       void (async () => {
@@ -638,7 +655,7 @@ export function HarnessSelector(
               {catalog?.status !== 'error' ? null : (
                 <div className={css.error} role="status">{catalog.error ?? t('catalog.error')}</div>
               )}
-              <div className={css.list}>
+              <div className={css.list} onScroll={insight.clear}>
                 {!preferencesReady || (models.length === 0 && status === 'loading')
                   ? <div className={css.status} role="status">{t('catalog.loading')}</div>
                   : models.length === 0 && status !== 'error'
@@ -657,16 +674,30 @@ export function HarnessSelector(
                     const meta = candidate !== undefined && (providerLabel !== undefined || !sameLabel(candidate, model.name))
                       ? candidate
                       : undefined
+                    const key = model.provider === undefined ? model.id : JSON.stringify([model.provider.id, model.id])
+                    const effort = active ? previewEffort : modelEfforts[`${activeHarness}/${model.id}`] ?? model.defaultReasoningEffort
+                    const icon = modelIconFor(model, activeHarness)
+                    const preview = () => insight.preview(key, {
+                      id: model.id, name: model.name, icon, effort,
+                      // ZCode exposes a provider-qualified picker ID and the raw request ID as its label.
+                      resolvedModel: model.resolvedModel ?? (activeHarness === 'zcode' && model.providerId !== undefined ? model.name : undefined),
+                    })
                     return (
-                      <div key={model.provider === undefined ? model.id : JSON.stringify([model.provider.id, model.id])} className={css.modelRow} data-active={active}>
+                      <div key={key} className={css.modelRow} data-active={active}
+                        onPointerEnter={event => { if (event.pointerType === 'mouse' && event.buttons === 0 && !busy) preview() }}
+                        onPointerLeave={insight.clear} onPointerDown={insight.clear}>
                         <button
                           type="button"
                           className={css.modelButton}
-                          title={model.id}
+                          data-model-id={model.id}
+                          title={showModelInsights ? undefined : model.id}
+                          aria-describedby={insight.describedKey === key ? insight.id : undefined}
                           disabled={busy}
+                          onFocus={event => { if (event.currentTarget.matches(':focus-visible')) preview() }}
+                          onBlur={insight.clear}
                           onClick={() => chooseModel(model)}
                         >
-                          <Mark svg={modelIconFor(model, activeHarness)} className={css.modelMark} />
+                          <Mark svg={icon} className={css.modelMark} />
                           <span className={css.modelCopy}>
                             <span className={css.modelName}>{model.name}</span>
                             {meta === undefined ? null : <span className={css.modelMeta}>{meta}</span>}
@@ -702,7 +733,7 @@ export function HarnessSelector(
                   aria-description={quotaHint}
                   aria-busy={refreshing}
                   disabled={busy || refreshing}
-                  onClick={() => { void loadCatalog(activeHarness, true) }}
+                  onClick={() => { insight.clear(); void loadCatalog(activeHarness, true) }}
                 >
                   <IconRefreshOutlineRegular size={15} />
                 </button>
@@ -712,6 +743,7 @@ export function HarnessSelector(
         </div>,
         document.body,
       )}
+      {insight.card}
     </div>
   )
 }

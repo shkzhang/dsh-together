@@ -65,6 +65,10 @@ The composer model picker previews another Harness when you click its icon and s
 
 In **Settings → General**, the quota switch applies to every Harness. Choose circular sectors (default) or progress bars from centered visual previews. Compact labels and graphics share one footer line. Hover or focus to see each window as a card with its remaining percentage, reset date or time, and progress bar. Hover over a reset date for the exact time when reported. The picker can place Harnesses above the model list, balancing wrapped rows by window width, or beside it in a scrollable rail. In the side-by-side layout, the picker widens on larger windows and keeps a fixed height that shrinks to fit short windows. Both columns scroll independently above the footer. Harness names stay on one line; model names can wrap, with the reasoning slider below. It opens centered above the trigger when space allows and stays inside the viewport. Hover or focus an answer’s model badge for its recorded Harness, model and reasoning effort; an unrecorded effort is not inferred from the current selection.
 
+Hover over a model row for about half a second, or focus it with the keyboard, to show a read-only information card above the picker. In **Settings → General**, toggle **Show model information cards** or pick one of the three previews: two bar charts, score scale and cost bars (default), or comparison table. A short window shows a compact summary. The card follows the DSH locale (Chinese and English) and never changes the selection.
+
+The plugin ships a public model snapshot and reads a newer cached snapshot when available. On opening the picker with information cards enabled, the Host checks the project’s versioned GitHub release asset in the background at most once every seven days by default. Hovering never makes a network request. The check sends no model, conversation or account details. Set `modelInsightsRefreshHours: false` in the Host profile for offline-only use. Missing models, unmatched evaluation efforts and unavailable publisher prices are not inferred. See [data sources and cost methodology](model-insight-data-sources.md).
+
 In **Settings → General → Engine configuration**, drag a grip beside a Harness card or a model row, or focus the grip and press ↑ or ↓. Both picker layouts follow each Harness’s model catalog until you save a custom order. New models follow the saved rows in catalog order. ACP uses its model picker order, with legacy-only models appended. DSH shows provider names when several providers offer models, including rows that share a model name or ID. Reordering does not change the current selection or default model.
 
 When switching to another external Harness without an explicit model, the router selects that provider's `defaultModel`, or its first configured model when no default is set. `@native` clears the current external override.
@@ -112,6 +116,7 @@ The Bundle inserts row `dsh-together`. A later Profile patch can replace that ro
       mode: auto
       summaryBudgetTokens: 8192
     modelProbeWarmup: false
+    modelInsightsRefreshHours: 168
     codex:
       enabled: true
       launchMode: system
@@ -152,6 +157,7 @@ When Codex App Server omits a failed command or its result, the plugin reads the
 | `maxHistoryMessages` | `200` | Maximum prior DSH model-history messages copied into one handoff |
 | `modelProbeTtlMs` | — | Legacy key accepted for profile compatibility; catalogs no longer expire |
 | `modelProbeWarmup` | `false` | Probe enabled non-ACP catalogs during plugin load; ACP probes on demand |
+| `modelInsightsRefreshHours` | `168` | Hours between public model snapshot update attempts (24–720); `false` uses only bundled and cached data |
 | `team.maxDepth` | `3` | Maximum configured-member delegation depth; the root is depth zero |
 | `team.catalogPageSize` | `16` | Maximum role summaries per catalog page |
 | `team.outputPageChars` | `16000` | Maximum characters per member-output page |

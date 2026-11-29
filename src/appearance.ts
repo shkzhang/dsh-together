@@ -2,11 +2,16 @@
 import { z } from 'zod'
 import { HARNESS_IDS } from './harness-ids.ts'
 
+/** Layouts for the model information card and its settings previews. */
+export const MODEL_INSIGHT_LAYOUTS = ['columns', 'scale', 'table'] as const
+
 /** Optional fields let older settings documents retain the default appearance. */
 export const appearanceSchema = z.object({
   showQuota: z.boolean().optional(),
   quotaStyle: z.enum(['sector', 'bar']).optional(),
   pickerLayout: z.enum(['stacked', 'sidebar']).optional(),
+  showModelInsights: z.boolean().optional(),
+  modelInsightLayout: z.enum(MODEL_INSIGHT_LAYOUTS).optional(),
   runAnimation: z.enum(['bounce', 'spin', 'breathe']).optional(),
   harnessOrder: z.array(z.enum(HARNESS_IDS)).max(HARNESS_IDS.length).refine(ids => new Set(ids).size === ids.length).optional(),
   modelOrder: z.partialRecord(z.enum(HARNESS_IDS), z.array(z.string().min(1)).refine(ids => new Set(ids).size === ids.length)).optional(),
@@ -18,6 +23,7 @@ export type AppearanceSettings = z.infer<typeof appearanceSchema>
 /** Default appearance applied when a field has not been set. */
 export const DEFAULT_APPEARANCE = {
   showQuota: true, quotaStyle: 'sector', pickerLayout: 'stacked', runAnimation: 'breathe',
+  showModelInsights: true, modelInsightLayout: 'scale',
 } as const satisfies Required<Omit<AppearanceSettings, 'harnessOrder' | 'modelOrder'>>
 
 /** @param settings - Saved overrides, if any. @returns All choices with defaults applied. */
@@ -26,6 +32,8 @@ export function resolveAppearance(settings?: AppearanceSettings) {
     showQuota: settings?.showQuota ?? DEFAULT_APPEARANCE.showQuota,
     quotaStyle: settings?.quotaStyle ?? DEFAULT_APPEARANCE.quotaStyle,
     pickerLayout: settings?.pickerLayout ?? DEFAULT_APPEARANCE.pickerLayout,
+    showModelInsights: settings?.showModelInsights ?? DEFAULT_APPEARANCE.showModelInsights,
+    modelInsightLayout: settings?.modelInsightLayout ?? DEFAULT_APPEARANCE.modelInsightLayout,
     runAnimation: settings?.runAnimation ?? DEFAULT_APPEARANCE.runAnimation,
   }
 }

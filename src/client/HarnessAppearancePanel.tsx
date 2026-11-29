@@ -1,7 +1,7 @@
 /** Visual choices shared by all routed conversations. */
 import type { ReactNode } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import { resolveAppearance } from '../appearance.ts'
+import { MODEL_INSIGHT_LAYOUTS, resolveAppearance } from '../appearance.ts'
 import type { FederatedHarnessKey } from './locales.ts'
 import { QuotaGraphic, type QuotaStyle } from './HarnessQuota.tsx'
 import { harnessRunMark } from './RunMark.tsx'
@@ -41,6 +41,25 @@ function LayoutPreview({ layout }: { readonly layout: 'stacked' | 'sidebar' }) {
   </span>
 }
 
+function InsightLayoutPreview({ layout }: { readonly layout: typeof MODEL_INSIGHT_LAYOUTS[number] }) {
+  return <svg viewBox="0 0 56 36" width="56" height="36" aria-hidden="true" className={css.insightPreview}>
+    <rect x="0.5" y="0.5" width="55" height="35" rx="5" className={css.previewFrame} />
+    <path d="M7 7h17M7 11h11" className={css.previewInk} />
+    {layout === 'columns' ? <>
+      <path d="M7 30h18m6 0h18M9 28v-8m11 8V17m13 11v-9m12 9v-7" className={css.previewInk} />
+      <path d="M14 28V16m25 12V22" className={css.previewFocus} />
+    </> : layout === 'scale' ? <>
+      <path d="M8 18h40M9 25h31M9 29h21" className={css.previewInk} />
+      <circle cx="15" cy="18" r="1.5" className={css.previewDot} />
+      <circle cx="43" cy="18" r="1.5" className={css.previewDot} />
+      <circle cx="30" cy="18" r="2.25" className={css.previewFocus} />
+    </> : <>
+      <path d="M8 17h40M8 22h8m4 0h12m5 0h9M8 30h8m4 0h9m8 0h7" className={css.previewInk} />
+      <path d="M8 26h8m4 0h13m4 0h7" className={css.previewFocus} />
+    </>}
+  </svg>
+}
+
 /** @param props - Settings writer and labels. @returns The general appearance controls. */
 export function HarnessAppearancePanel({ model, t }: { readonly model: HarnessSettingsModel; readonly t: Translate }) {
   const value = resolveAppearance(model.settings.appearance)
@@ -57,6 +76,14 @@ export function HarnessAppearancePanel({ model, t }: { readonly model: HarnessSe
     <Options title={t('appearance.pickerLayout')} value={value.pickerLayout} disabled={disabled}
       options={(['stacked', 'sidebar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <LayoutPreview layout={id} /> }))}
       select={pickerLayout => { model.save({ appearance: { pickerLayout } }) }} />
+    <div className={rows.row}>
+      <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showModelInsights')}</span></span>
+      <Switch checked={value.showModelInsights} disabled={disabled} label={t('appearance.showModelInsights')}
+        onChange={showModelInsights => { model.save({ appearance: { showModelInsights } }) }} />
+    </div>
+    <Options title={t('appearance.modelInsightLayout')} value={value.modelInsightLayout} disabled={disabled || !value.showModelInsights}
+      options={MODEL_INSIGHT_LAYOUTS.map(id => ({ id, name: t(`insight.layout.${id}`), preview: <InsightLayoutPreview layout={id} /> }))}
+      select={modelInsightLayout => { model.save({ appearance: { modelInsightLayout } }) }} />
     <Options title={t('appearance.runAnimation')} value={value.runAnimation} disabled={disabled}
       options={(['bounce', 'spin', 'breathe'] as const).map(id => ({
         id, name: t(`appearance.${id}`), preview: <span className={css.logo} dangerouslySetInnerHTML={{ __html: harnessRunMark('codex', 'sibling', id) }} />,

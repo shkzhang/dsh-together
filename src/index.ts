@@ -47,6 +47,7 @@ import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink,
 } from './auto-approve.ts'
 import { registerControlRoutes } from './control-routes.ts'
+import { DEFAULT_MODEL_INSIGHTS_REFRESH_HOURS, MODEL_INSIGHTS_MIN_REFRESH_HOURS } from './model-insight-store.ts'
 import { DEFAULT_GATED_TOOL_PREFIXES, actionText, gatedTool, isEffectfulTool, requestReview, requiresHostToolReview } from './tool-gate.ts'
 import type {} from '@deepseek-ai/dsh-tools'
 import { registerWorkflowSkills } from './managed-skills.ts'
@@ -227,6 +228,8 @@ export interface Config {
   readonly modelProbeTtlMs?: number
   /** Probe enabled non-ACP catalogs during plugin load; ACP probes on demand. */
   readonly modelProbeWarmup?: boolean
+  /** Hours between model database update attempts, or false for bundled/local data only. */
+  readonly modelInsightsRefreshHours?: number | false
   /**
    * Permission presets whose approvals the plugin's own reviewer answers.
    * Defaults to `auto-approve`.
@@ -387,6 +390,8 @@ export const Config: z<Config> = z.object({
     .default(DEFAULT_MAX_HISTORY_MESSAGES),
   modelProbeTtlMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS),
   modelProbeWarmup: z.boolean().default(false),
+  modelInsightsRefreshHours: z.union([z.number().step(1).min(MODEL_INSIGHTS_MIN_REFRESH_HOURS)
+    .max(720), z.const(false)]),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   reviewNativeTools: z.boolean().default(true),
@@ -417,6 +422,7 @@ interface ResolvedConfig {
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
   readonly modelProbeWarmup: boolean
+  readonly modelInsightsRefreshHours: number | false
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
   readonly reviewNativeTools: boolean
@@ -447,6 +453,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
     modelProbeWarmup: config.modelProbeWarmup ?? false,
+    modelInsightsRefreshHours: config.modelInsightsRefreshHours ?? DEFAULT_MODEL_INSIGHTS_REFRESH_HOURS,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     reviewNativeTools: config.reviewNativeTools ?? true,
@@ -845,7 +852,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
   ctx.inject(['webServer'], (routeCtx) => {
-    const disposers = registerControlRoutes(routeCtx, autoApprove, { federatedRoot: notesRoot, localHarnesses, canSetRuntimePath })
+    const disposers = registerControlRoutes(routeCtx, autoApprove, {
+      federatedRoot: notesRoot, localHarnesses, canSetRuntimePath, modelInsightsRefreshHours: resolved.modelInsightsRefreshHours,
+    })
     routeCtx.effect(() => () => {
       for (const dispose of disposers) dispose()
     }, 'federated-harness: auto-approve control routes')

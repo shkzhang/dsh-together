@@ -1,0 +1,44 @@
+name: Publish model information snapshot
+
+on:
+  push:
+    paths:
+      - '.github/workflows/model-insights.yml'
+      - 'scripts/generate-model-insights.py'
+  schedule:
+    - cron: '43 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-insights-v1
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Generate model information
+        run: python3 scripts/generate-model-insights.py model-insights-v1.json
+      - name: Publish versioned data asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=model-insights-v1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" model-insights-v1.json --clobber
+          else
+            gh release create "$tag" model-insights-v1.json \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Model information data v1" --notes-file docs/model-insight-data-sources.md
+          fi

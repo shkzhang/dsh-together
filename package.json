@@ -52,6 +52,7 @@
     "docs/README.md",
     "docs/README.zh.md",
     "docs/README.i18n.yaml",
+    "docs/model-insight-data-sources.md",
     ".agents/notes/**/*.md",
     ".agents/notes/**/*.yaml",
     "LICENSE",
