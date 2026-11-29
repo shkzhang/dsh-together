@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080a10">
+  <meta name="description" content="在同一条 DeepSeek Harness 对话中无缝切换 9 大原生编程智能体：Claude Code、Codex、ZCode、Copilot、OpenCode、Antigravity、Cursor、Grok CLI 与 DSH。">
+  <meta property="og:title" content="DSH Together — 换引擎，不换对话。">
+  <meta property="og:description" content="把 9 大原生编程智能体聚合到同一条 DeepSeek Harness 对话里，随时无缝接力。">
+  <meta property="og:image" content="./media/model-picker.png">
+  <title>DSH Together — 换引擎，不换对话。</title>
+  <link rel="icon" href="./together.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./handoff.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="./zh.html">
+        <img src="./together.svg" width="30" height="30" alt="">
+        <span>DSH Together</span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#demo">实录演示</a>
+        <a href="#features">核心亮点</a>
+        <a href="#tour">界面一览</a>
+        <a href="#setup">极简上手</a>
+      </nav>
+      <div class="top-actions">
+        <a class="lang-btn" href="./index.html" lang="en">English</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell">
+      <div class="pill"><span class="pill-dot" aria-hidden="true"></span>DeepSeek Harness 插件 · 聚合 9 大原生引擎</div>
+      <h1>换引擎，<br><span class="grad">不换对话。</span></h1>
+      <p class="hero-lead">用 DeepSeek 做规划、让 Codex 写代码跑测试、交给 Claude Code 审查——在同一条对话里随时切换 9 大原生编程智能体，保留清晰时间线与各家完整原生能力。</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#setup">极简上手</a>
+        <a class="btn btn-ghost" href="#demo">观看实录演示</a>
+      </div>
+
+      <div class="agent-strip" aria-label="支持的原生编程智能体">
+        <span class="agent-chip"><span class="ico"><img src="./icons/dsh.svg" alt=""></span>DSH</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/codex.svg" alt=""></span>Codex</span>
+        <span class="agent-chip"><span class="ico"><img src="./icons/claude-color.svg" alt=""></span>Claude Code</span>
+        <span class="agent-chip"><span class="ico"><img src="./icons/zcode.svg" alt=""></span>ZCode</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/copilot.svg" alt=""></span>GitHub Copilot</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/opencode.svg" alt=""></span>OpenCode</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/antigravity.svg" alt=""></span>Antigravity</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/cursor.svg" alt=""></span>Cursor</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/grok.svg" alt=""></span>Grok CLI</span>
+      </div>
+
+      <div class="stage-wrap" id="demo">
+        <div class="stage-tabs" role="tablist" aria-label="产品实录展示">
+          <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="实录演示：在输入框直接切换引擎，无缝承接上一轮上下文继续在同一条对话里工作。">实时切换演示</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="9 大引擎统一模型选择器，支持模型切换、思考强度调节与实时状态展示。">9 引擎选择器</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-thread" data-caption="Codex 改完代码并跑通测试，DSH 紧接着在同一条对话中总结改动并更新文档。">多引擎接力对话</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-engines" data-caption="可视化启停与拖拽排序所有引擎，自由定制选择器布局与工作动效。">引擎管理设置</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tools" data-caption="灵活选择上下文交接策略，并一键将 DSH 生态工具共享给外部引擎。">交接与工具共享</button>
+        </div>
+
+        <div class="window-frame">
+          <div class="window-bar">
+            <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>DeepSeek Harness Desktop · DSH Together</span>
+            <span>todo-app</span>
+          </div>
+          <div class="window-body">
+            <div class="stage-panel" id="panel-demo" role="tabpanel">
+              <video id="hero-video" autoplay loop muted playsinline poster="./media/handoff-thread.png">
+                <source src="./media/demo-handoff.mp4" type="video/mp4">
+                <img src="./media/demo-handoff.gif" alt="DSH Together 实录演示：在同一条对话中切换智能体引擎">
+              </video>
+              <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ 播放" data-pause="❚❚ 暂停">❚❚ 暂停</button>
+            </div>
+            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
+              <img src="./media/model-picker.png" alt="DeepSeek Harness Desktop 中的 9 引擎统一模型选择器" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-thread" role="tabpanel" hidden>
+              <img src="./media/handoff-thread.png" alt="Codex 与 DSH 在同一条对话中接力协作" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-engines" role="tabpanel" hidden>
+              <img src="./media/engine-settings.png" alt="可视化引擎管理与排序设置" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-tools" role="tabpanel" hidden>
+              <img src="./media/handoff-tools.png" alt="交接策略与 DSH 工具共享目录" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+        <p class="stage-caption" id="stage-caption">实录演示：在输入框直接切换引擎，无缝承接上一轮上下文继续在同一条对话里工作。</p>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">为什么选择 DSH Together</p>
+          <h2>你最常用的编程智能体，终于在同一条战线协作。</h2>
+          <p class="section-sub">告别在多个终端和客户端之间来回复制粘贴上下文。在一个顺手的桌面界面里，发挥每个引擎的最强实力。</p>
+        </div>
+        <div class="feature-grid">
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">⇄</span>
+            <h3>对话中途无缝换引擎</h3>
+            <p>点开模型选择器或输入 <code>/harness</code> 即可随时切换。每轮回复都带有各自的引擎与模型徽标，整条时间线一目了然。</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">✦</span>
+            <h3>100% 保留原生能力</h3>
+            <p>直接调用各家原生运行时与原生会话续接，完整保留你原有的订阅账号、内置工具、Skills、Hooks 与 MCP 配置。</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">◎</span>
+            <h3>智能交接与共享笔记</h3>
+            <p>切换引擎时自动传递交接上下文，并支持对话笔记与项目笔记跨引擎共享，让目标、决策与进度始终同频。</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">⬡</span>
+            <h3>一键共享 DSH 工具</h3>
+            <p>在设置中按需勾选 DSH 工具开放给外部引擎，把 DSH 的工具生态与各家顶级编码能力合二为一。</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">◈</span>
+            <h3>跨 Harness 团队协作</h3>
+            <p>按职务配置跨引擎专家成员（如 Codex 审稿、Claude 架构、DeepSeek 极速调研），主代理可自动委派并行推进。</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">✓</span>
+            <h3>统一审批与额度视图</h3>
+            <p>沙盒权限、AI 自动审批、思考强度调节与套餐额度视图全部原生融入 DeepSeek Harness Desktop。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tour">
+      <div class="shell">
+        <div class="section-head">
+          <p class="eyebrow">界面一览</p>
+          <h2>为 DeepSeek Harness Desktop 量身打造的原生体验。</h2>
+        </div>
+
+        <div class="spotlights">
+          <div class="spotlight">
+            <div class="spot-copy">
+              <p class="eyebrow">01 / 统一选择器</p>
+              <h3>9 大引擎、模型与思考强度，一处直达。</h3>
+              <p>在输入框右下角直接展开全部已启用引擎，切换模型与思考档位，无需打断当前思路。</p>
+              <ul class="spot-points">
+                <li>支持在设置中自由启停与拖拽排序引擎</li>
+                <li>提供「Harness 在上 / 在左」两种选择器布局</li>
+                <li>内置套餐额度视图与工作中 Logo 动效</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/model-picker.png" alt="9 引擎统一模型选择器" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight reverse">
+            <div class="spot-copy">
+              <p class="eyebrow">02 / 真正接力</p>
+              <h3>编码、测试、文档与审查，在原对话里一气呵成。</h3>
+              <p>先让 Codex 修改源码并跑通测试，再切回 DSH 或 Claude Code 直接承接上下文写总结、做复核。</p>
+              <ul class="spot-points">
+                <li>每条回复独立标记回答引擎与模型徽标</li>
+                <li>文件改动卡片、工具调用与回复全部留在同一时间线</li>
+                <li>随时切回任意引擎，原生会话依然可续接</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/handoff-thread.png" alt="Codex 与 DSH 在同一条对话中接力" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="setup">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">极简上手</p>
+          <h2>几分钟内即可开始多引擎协作。</h2>
+          <p class="section-sub">不需要手写繁琐配置文件。复用你已经在用的 CLI，或用开源工具一键配好。</p>
+        </div>
+
+        <div class="setup-steps">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h3>安装插件</h3>
+            <p>打开 <strong>DeepSeek Harness Desktop</strong>，进入 <strong>插件 → 添加插件</strong>，选择 <code>dsh-together-*.tgz</code> 并启用。</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h3>准备好对应引擎</h3>
+            <p>保持你常用的引擎 CLI 或桌面端已安装登录，DSH Together 会自动发现并复用现有配置。</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h3>在对话里直接切换</h3>
+            <p>从输入框的模型选择器挑选目标引擎（或输入 <code>/harness</code>），在同一条对话里发下一轮消息即可。</p>
+          </div>
+        </div>
+
+        <div class="paths">
+          <article class="path-card">
+            <span class="path-tag">情况 A · 已经在用这些 Harness</span>
+            <h3>装好对应的 CLI 即可直接使用</h3>
+            <p>如果你本来就在用 Codex、Claude Code、Cursor、OpenCode、GitHub Copilot、ZCode、Antigravity 或 Grok CLI，只需要确保对应 CLI（或桌面端）已安装并完成登录，DSH Together 会自动检测并直接沿用你现有的配置。</p>
+          </article>
+          <article class="path-card alt">
+            <span class="path-tag">情况 B · 还没配置过第三方 Harness</span>
+            <h3>参考官方说明，或用 CC-Switch 一键搞定</h3>
+            <p>按各引擎官方指南完成配置，或直接使用高星开源桌面工具 <strong>CC-Switch</strong>——一键切换 API 供应商，统一管理 Claude Code、Codex、OpenCode、DeepSeek Harness 等工具的 MCP、Skills 与提示词，无需手改配置文件。</p>
+            <a class="path-link" href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener">前往 CC-Switch GitHub ↗</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <div class="footer-brand">
+        <img src="./together.svg" width="22" height="22" alt="">
+        <span>DSH Together</span>
+        <span style="color:var(--subtle);font-weight:400;">· MIT 开源许可</span>
+      </div>
+      <div class="footer-links">
+        <a href="./index.html" lang="en">English</a>
+        <!-- repository-links -->
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="放大预览">
+    <img src="" alt="">
+  </div>
+</body>
+</html>

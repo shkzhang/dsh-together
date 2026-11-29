@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080a10">
+  <meta name="description" content="Switch between 9 native coding agents — Claude Code, Codex, ZCode, Copilot, OpenCode, Antigravity, Cursor, Grok CLI, and DeepSeek Harness — in one conversation.">
+  <meta property="og:title" content="DSH Together — Switch agents. Keep the conversation.">
+  <meta property="og:description" content="Bring 9 native coding agents together in one unified DeepSeek Harness thread.">
+  <meta property="og:image" content="./media/model-picker.png">
+  <title>DSH Together — Switch agents. Keep the conversation.</title>
+  <link rel="icon" href="./together.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./handoff.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="./index.html">
+        <img src="./together.svg" width="30" height="30" alt="">
+        <span>DSH Together</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#demo">Live Demo</a>
+        <a href="#features">Features</a>
+        <a href="#tour">Tour</a>
+        <a href="#setup">Quick Start</a>
+      </nav>
+      <div class="top-actions">
+        <a class="lang-btn" href="./zh.html" lang="zh-CN">简体中文</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell">
+      <div class="pill"><span class="pill-dot" aria-hidden="true"></span>Plugin for DeepSeek Harness · 9 Native Agents</div>
+      <h1>Switch agents.<br><span class="grad">Keep the conversation.</span></h1>
+      <p class="hero-lead">Plan with DeepSeek, code with Codex, review with Claude Code — switch between 9 native coding agents mid-thread while keeping one clean timeline and every agent's native superpowers.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#setup">Quick Start</a>
+        <a class="btn btn-ghost" href="#demo">Watch Live Demo</a>
+      </div>
+
+      <div class="agent-strip" aria-label="Supported native coding agents">
+        <span class="agent-chip"><span class="ico"><img src="./icons/dsh.svg" alt=""></span>DSH</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/codex.svg" alt=""></span>Codex</span>
+        <span class="agent-chip"><span class="ico"><img src="./icons/claude-color.svg" alt=""></span>Claude Code</span>
+        <span class="agent-chip"><span class="ico"><img src="./icons/zcode.svg" alt=""></span>ZCode</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/copilot.svg" alt=""></span>GitHub Copilot</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/opencode.svg" alt=""></span>OpenCode</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/antigravity.svg" alt=""></span>Antigravity</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/cursor.svg" alt=""></span>Cursor</span>
+        <span class="agent-chip"><span class="ico ico-invert"><img src="./icons/grok.svg" alt=""></span>Grok CLI</span>
+      </div>
+
+      <div class="stage-wrap" id="demo">
+        <div class="stage-tabs" role="tablist" aria-label="Product showcase">
+          <button type="button" class="stage-tab" role="tab" aria-selected="true" aria-controls="panel-demo" data-caption="Real recording: switch agents from the composer picker and continue seamlessly in the same thread.">Live Handoff</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-picker" data-caption="Unified 9-engine picker with models, reasoning effort dots, and live status.">9-Engine Picker</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-thread" data-caption="Codex edits code & passes tests; DSH takes over the exact same thread to summarize and update docs.">Multi-Agent Thread</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-engines" data-caption="Toggle engines, drag to reorder, and customize picker layout and working animations.">Engine Settings</button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" aria-controls="panel-tools" data-caption="Choose how context hands off and expose DSH tools to external agents with one toggle.">Handoff &amp; Tools</button>
+        </div>
+
+        <div class="window-frame">
+          <div class="window-bar">
+            <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>DeepSeek Harness Desktop · DSH Together</span>
+            <span>todo-app</span>
+          </div>
+          <div class="window-body">
+            <div class="stage-panel" id="panel-demo" role="tabpanel">
+              <video id="hero-video" autoplay loop muted playsinline poster="./media/handoff-thread.png">
+                <source src="./media/demo-handoff.mp4" type="video/mp4">
+                <img src="./media/demo-handoff.gif" alt="Live demo switching coding agents in one DeepSeek Harness thread">
+              </video>
+              <button type="button" class="video-ctrl" id="video-toggle" data-play="▶ Play" data-pause="❚❚ Pause">❚❚ Pause</button>
+            </div>
+            <div class="stage-panel" id="panel-picker" role="tabpanel" hidden>
+              <img src="./media/model-picker.png" alt="Unified 9-engine model picker in DeepSeek Harness Desktop" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-thread" role="tabpanel" hidden>
+              <img src="./media/handoff-thread.png" alt="Codex and DSH collaborating in the same conversation" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-engines" role="tabpanel" hidden>
+              <img src="./media/engine-settings.png" alt="Engine toggle and drag-to-reorder settings" data-zoomable loading="lazy">
+            </div>
+            <div class="stage-panel" id="panel-tools" role="tabpanel" hidden>
+              <img src="./media/handoff-tools.png" alt="Handoff strategies and DSH tool sharing catalog" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+        <p class="stage-caption" id="stage-caption">Real recording: switch agents from the composer picker and continue seamlessly in the same thread.</p>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">Why DSH Together</p>
+          <h2>All your favorite coding agents, finally on the same team.</h2>
+          <p class="section-sub">Stop copy-pasting context across terminals and desktop apps. Use every agent at its best inside one familiar interface.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">⇄</span>
+            <h3>Switch Mid-Conversation</h3>
+            <p>Change engines or models anytime via the composer picker or <code>/harness</code>. Every reply keeps its own engine and model badge on one clean timeline.</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">✦</span>
+            <h3>Full Native Superpowers</h3>
+            <p>Drives each agent's native runtime and session resume directly — preserving your subscriptions, built-in tools, skills, hooks, and MCP servers.</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">◎</span>
+            <h3>Smart Handoff &amp; Shared Notes</h3>
+            <p>Automatic handoff context plus shared session and project notes keep goals, decisions, and progress aligned across every switch.</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">⬡</span>
+            <h3>1-Click DSH Tool Sharing</h3>
+            <p>Select which DSH tools to expose to external agents right from Settings — combine DSH's ecosystem with any agent's coding strength.</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">◈</span>
+            <h3>Cross-Harness Team Roles</h3>
+            <p>Configure reusable specialist roles across different engines so your lead agent can delegate reviews, research, and implementation automatically.</p>
+          </article>
+          <article class="card">
+            <span class="card-icon" aria-hidden="true">✓</span>
+            <h3>Unified Approvals &amp; Quotas</h3>
+            <p>Manage sandbox policies, AI-assisted auto approval, reasoning effort, and plan quotas in one cohesive DeepSeek Harness Desktop experience.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tour">
+      <div class="shell">
+        <div class="section-head">
+          <p class="eyebrow">Closer Look</p>
+          <h2>Designed to feel completely native inside Desktop.</h2>
+        </div>
+
+        <div class="spotlights">
+          <div class="spotlight">
+            <div class="spot-copy">
+              <p class="eyebrow">01 / Unified Picker</p>
+              <h3>9 engines, models, and effort — one click away.</h3>
+              <p>Open the picker right above the composer to browse all enabled engines, switch models, and adjust reasoning effort without leaving your thread.</p>
+              <ul class="spot-points">
+                <li>Drag to reorder your favorite engines in Settings</li>
+                <li>Choose stacked or left-sidebar picker layouts</li>
+                <li>View live plan quota rings and working animations</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/model-picker.png" alt="Unified 9-engine model picker" data-zoomable loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight reverse">
+            <div class="spot-copy">
+              <p class="eyebrow">02 / True Relay</p>
+              <h3>Hand off coding, testing, and review without starting over.</h3>
+              <p>Let Codex edit files and run your test suite, then hand the exact same thread to DSH or Claude Code for a quick review or doc update.</p>
+              <ul class="spot-points">
+                <li>Every turn displays its answering engine and model badge</li>
+                <li>Diff cards, tool runs, and replies live on one timeline</li>
+                <li>Switch back anytime — native sessions stay resumable</li>
+              </ul>
+            </div>
+            <div class="spot-media">
+              <img src="./media/handoff-thread.png" alt="Codex and DSH collaborating in one thread" data-zoomable loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="setup">
+      <div class="shell">
+        <div class="section-head center">
+          <p class="eyebrow">Quick Start</p>
+          <h2>Up and running in minutes.</h2>
+          <p class="section-sub">Zero config files to hand-edit. Bring the CLIs you already use, or set them up in one click.</p>
+        </div>
+
+        <div class="setup-steps">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h3>Install the plugin</h3>
+            <p>In <strong>DeepSeek Harness Desktop</strong>, open <strong>Plugins → Add plugin</strong>, pick the <code>dsh-together-*.tgz</code> package, and enable it.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h3>Have your agents ready</h3>
+            <p>Use any agent CLI or desktop app you've already signed in to — DSH Together automatically detects it.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h3>Switch mid-thread</h3>
+            <p>Pick another agent from the composer model picker (or type <code>/harness</code>) and send your next message in the same conversation.</p>
+          </div>
+        </div>
+
+        <div class="paths">
+          <article class="path-card">
+            <span class="path-tag">Path A · Already using those harnesses?</span>
+            <h3>Just install &amp; sign in to the CLI</h3>
+            <p>If you already use Codex, Claude Code, Cursor, OpenCode, GitHub Copilot, ZCode, Antigravity, or Grok CLI, you're all set. DSH Together automatically discovers your installed tools and reuses your existing authentication and settings.</p>
+          </article>
+          <article class="path-card alt">
+            <span class="path-tag">Path B · New to third-party harnesses?</span>
+            <h3>Follow official docs or use CC-Switch</h3>
+            <p>Set up any agent via its official quickstart, or use <strong>CC-Switch</strong> — the popular open-source desktop configurator for Claude Code, Codex, OpenCode, DeepSeek Harness, and more — to configure API providers, MCP, and Skills in one click.</p>
+            <a class="path-link" href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener">Explore CC-Switch on GitHub ↗</a>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <div class="footer-brand">
+        <img src="./together.svg" width="22" height="22" alt="">
+        <span>DSH Together</span>
+        <span style="color:var(--subtle);font-weight:400;">· MIT License</span>
+      </div>
+      <div class="footer-links">
+        <a href="./zh.html" lang="zh-CN">简体中文</a>
+        <!-- repository-links -->
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+    <img src="" alt="">
+  </div>
+</body>
+</html>

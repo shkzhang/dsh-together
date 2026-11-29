@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="356" viewBox="0 0 1120 356" role="img" aria-labelledby="title desc">
+  <title id="title">DSH Together · One thread</title>
+  <desc id="desc">Three turns run in DSH, Codex, and Claude Code. Their replies remain on the same DSH conversation timeline. Concept diagram, not a screenshot.</desc>
+  <defs>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.4" fill="#746faf" opacity=".22"/></pattern>
+    <linearGradient id="paper" x2="1" y2="1"><stop stop-color="#14132a"/><stop offset="1" stop-color="#1e1940"/></linearGradient>
+    <linearGradient id="rail"><stop stop-color="#a5a0ff"/><stop offset=".5" stop-color="#8ad9db"/><stop offset="1" stop-color="#ffb58d"/></linearGradient>
+  </defs>
+  <rect width="1120" height="356" rx="28" fill="url(#paper)"/>
+  <rect x="1" y="1" width="1118" height="354" rx="27" fill="url(#dots)" stroke="#4a426c"/>
+  <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="15" letter-spacing="2.6" fill="#c2bfd9">
+    <text x="64" y="63">DSH TOGETHER / HANDOFF</text><text x="1056" y="63" text-anchor="end">CONCEPT DIAGRAM</text>
+  </g>
+  <path d="M64 91 H1056" stroke="#4a426c"/>
+  <g font-family="system-ui, sans-serif" font-weight="650" font-size="32" fill="#fff" text-anchor="middle">
+    <text x="224" y="173">DSH</text><text x="560" y="173">Codex</text><text x="896" y="173">Claude Code</text>
+  </g>
+  <g stroke="#555070" stroke-width="1.5" stroke-dasharray="3 5"><path d="M224 191 V239 M560 191 V239 M896 191 V239"/></g>
+  <path d="M64 250 H1048" stroke="url(#rail)" stroke-width="3" stroke-linecap="round"/>
+  <path d="m1041 242 10 8-10 8" fill="none" stroke="#ffb58d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke="#1a1634" stroke-width="4"><circle cx="224" cy="250" r="11" fill="#a5a0ff"/><circle cx="560" cy="250" r="11" fill="#8ad9db"/><circle cx="896" cy="250" r="11" fill="#ffb58d"/></g>
+  <text x="64" y="310" fill="#e0ddf0" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="16" letter-spacing="2.8">ONE DSH CONVERSATION</text>
+</svg>
