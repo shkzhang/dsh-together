@@ -473,6 +473,24 @@ describe('managed ACP provider', () => {
     expect(f.child.waitForExit).toHaveBeenCalled()
   })
 
+  it('shows a call on the DSH card its input fits once a later update supplies the input', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'tool_call', { toolCallId: 'r1', title: 'read', kind: 'read', status: 'pending', rawInput: {} })
+        update(send, 'tool_call_update', { toolCallId: 'r1', status: 'in_progress', rawInput: { filePath: 'src/a.ts', offset: 4 } })
+        update(send, 'tool_call_update', { toolCallId: 'r1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'body' } }] })
+        send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+      }
+    })
+    await f.provider.runTurn(f.request)
+    expect(f.events.filter(event => event.type === 'tool-started')).toEqual([
+      { type: 'tool-started', id: 'acp:1:r1', name: 'read', arguments: { file_path: join(f.request.cwd, 'src/a.ts'), offset: 4 } },
+    ])
+    expect(f.events.filter(event => event.type === 'tool-completed')).toMatchObject([{ id: 'acp:1:r1', output: 'body', isError: false }])
+  })
+
   it.each([ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP, COPILOT_ACP, OPENCODE_ACP])(
     'runs $name under the workspace preset and sends native requests to DSH', async product => {
       const f = fixture((frame, send) => {

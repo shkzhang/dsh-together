@@ -495,7 +495,7 @@ Bundle 会恢复产品 Session，而不是把它重建为第三方 API 对话，
 - **文本与推理在逐消息 live attempt 上流式**——每条流式消息是独立的 live attempt，各自提交到自己的 assistant 行，与客户端折叠层对原生 DSH 请求的配对一致。只在落定时报告推理的产品（Codex 摘要）仍在落定时显示推理。
 - **未收尾的调用会扣住它之后的内容**——投影保证每个调用与其结果相邻，因此当更早的调用仍未拿到结果时，产品报告的叙述文本、后续调用或引导消息都会等该调用收尾后才进入对话记录。等待期间文本 delta 仍照常流式显示。
 - **图片路径不是持久 attachment**——Codex image item 会保留保存路径与元数据，但不会被接纳进 DSH attachment store。
-- **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片；仅产品自有的工具回退到通用卡片。
+- **工具映射到原生卡片**——原生工具会映射到 DSH 自身的 `bash`、`read`、`edit`、`write`、`grep`、`glob`、`web_search` 与 `web_fetch` 卡片，Codex 的文件改动渲染为 diff 卡片。ACP 类 Harness（Antigravity、Cursor、OpenCode、GitHub Copilot、Grok）按调用的 ACP 类型、文件位置、diff 和输入字段映射，读取的文件可从卡片直接打开；输入在后续更新中才到达的调用，会在输入齐全后再显示。MCP 调用和仅产品自有的工具回退到通用卡片。
 - **同轮输入需要活跃的原生轮次**——只有当产品仍接受同轮输入时，引导提示词才会进入活跃轮次；在该轮结束时抵达的消息会作为独立轮次运行。
 - **共享会话的轮次由 owner 执行**——当其他 Codex 客户端持有该会话时，由该客户端执行本轮，DSH 跟随 app-server 仍可读取的轮次记录，因此这类轮次以 item 粒度到达，其审批与原生对话框仍留在该客户端。
 - **卡片装饰跟随官方 DOM**——工具卡片内的审批结论与预设 chip 上的自动审批图标，是画在 DSH 已渲染出来的行里，锚点用官方发布的 `data-chat-call-id`、`data-state`、`bodyWrap` 与预设标签。官方某天改了这些锚点，只会失去装饰，其余部分（路由、审查、门控）照常工作。

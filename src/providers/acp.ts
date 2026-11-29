@@ -18,6 +18,7 @@ import { resolveHostExecutable } from './codex-launch.ts'
 import { resolveCursorLaunch, type CursorLaunch } from './cursor-launch.ts'
 import { readCursorCliQuota } from './cursor-quota.ts'
 import { readStandaloneCliQuota } from './quota-cli.ts'
+import { acpToolDisplay, acpToolReady, mergeAcpTool, type AcpToolState } from './acp-tools.ts'
 
 const require = createRequire(import.meta.url)
 const pluginManifest = z.object({ version: z.string().min(1) })
@@ -435,7 +436,18 @@ export class AcpManagedProvider implements HarnessProvider {
     request.signal.addEventListener('abort', cancel, { once: true })
     try {
       if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
-      const tools = new Map<string, boolean>()
+      // Calls are shown once their input is known; some agents send it in a later update.
+      const tools = new Map<string, { state: AcpToolState; started: boolean; done: boolean }>()
+      const showTool = (id: string, update: Record<string, unknown>, force: boolean): void => {
+        const known = tools.get(id) ?? { state: {}, started: false, done: false }
+        known.state = mergeAcpTool(known.state, update)
+        tools.set(id, known)
+        if (known.started || !(force || acpToolReady(known.state))) return
+        known.started = true
+        flush('commentary')
+        const display = acpToolDisplay(known.state, request.cwd)
+        request.emit({ type: 'tool-started', id, name: display.name, arguments: display.arguments })
+      }
       let ordinal = 0
       let formOrdinal = 0
       let text = ''
@@ -459,6 +471,8 @@ export class AcpManagedProvider implements HarnessProvider {
           const allow = frame.options.map(acpObject).find(option => option?.kind === 'allow_once' && typeof option.optionId === 'string')
           const reject = frame.options.map(acpObject).find(option => option?.kind === 'reject_once' && typeof option.optionId === 'string')
           if (typeof call?.toolCallId !== 'string' || allow === undefined) return cancelled
+          // The approval attaches to a visible call.
+          showTool(`${prefix}:${call.toolCallId}`, call, true)
           try {
             const approved = await request.interaction.approve({
               nativeCallId: `${prefix}:${call.toolCallId}`, toolName: typeof call.title === 'string' ? call.title : 'ACP tool',
@@ -493,13 +507,11 @@ export class AcpManagedProvider implements HarnessProvider {
           request.emit({ type: 'assistant-delta', id: `${prefix}:${ordinal}`, text: delta, ...(reasoning ? { channel: 'reasoning' as const } : {}) })
         } else if ((kind === 'tool_call' || kind === 'tool_call_update') && typeof update?.toolCallId === 'string') {
           const id = `${prefix}:${update.toolCallId}`
-          if (!tools.has(id)) {
-            flush('commentary')
-            tools.set(id, false)
-            request.emit({ type: 'tool-started', id, name: typeof update.title === 'string' ? update.title : 'ACP tool', arguments: update.rawInput ?? {} })
-          }
-          if (!tools.get(id) && (update.status === 'completed' || update.status === 'failed')) {
-            tools.set(id, true)
+          const settled = update.status === 'completed' || update.status === 'failed'
+          showTool(id, update, settled)
+          const known = tools.get(id)!
+          if (!known.done && settled) {
+            known.done = true
             const blocks = Array.isArray(update.content) ? update.content.map(item => contentText(acpObject(item)?.content)).filter(Boolean) : []
             const output = blocks.join('\n') || (typeof update.rawOutput === 'string' ? update.rawOutput : '')
             request.emit({ type: 'tool-completed', id, output, isError: update.status === 'failed' })
@@ -657,8 +669,10 @@ export class AcpManagedProvider implements HarnessProvider {
       while (pendingSteers.length > 0) {
         request.signal.throwIfAborted()
         flush('commentary')
-        for (const [id, settled] of tools) {
-          if (!settled) request.emit({ type: 'tool-completed', id, output: 'ACP prompt stopped before the tool settled.', isError: true })
+        for (const [id, known] of tools) {
+          if (known.done) continue
+          showTool(id, {}, true)
+          request.emit({ type: 'tool-completed', id, output: 'ACP prompt stopped before the tool settled.', isError: true })
         }
         tools.clear()
         request.emit({ type: 'run-settled', phase: 'commentary' })
