@@ -318,18 +318,21 @@ interface AcpConfig {
   readonly models?: HarnessModelInfo[]
   readonly env?: Record<string, string>
   readonly startupTimeoutMs?: number
+  readonly steerCancelTimeoutMs?: number
   readonly quotaWarmupMs?: number
   readonly disposeGraceMs?: number
 }
 
 const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP, ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP] as const
 const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 15_000
+const DEFAULT_ACP_STEER_CANCEL_TIMEOUT_MS = 10_000
 const DEFAULT_CURSOR_QUOTA_WARMUP_MS = 5_000
 
 function resolveAcpConfig(config: AcpConfig | undefined, profileDefault = false): { readonly enabled: boolean; readonly provider: AcpProviderConfig } {
   return { enabled: config?.enabled ?? profileDefault, provider: {
     models: config?.models ?? [], env: config?.env ?? {},
     startupTimeoutMs: config?.startupTimeoutMs ?? DEFAULT_ACP_STARTUP_TIMEOUT_MS,
+    steerCancelTimeoutMs: config?.steerCancelTimeoutMs ?? DEFAULT_ACP_STEER_CANCEL_TIMEOUT_MS,
     quotaWarmupMs: config?.quotaWarmupMs ?? DEFAULT_CURSOR_QUOTA_WARMUP_MS,
     disposeGraceMs: config?.disposeGraceMs ?? DEFAULT_DISPOSE_GRACE_MS,
     ...(config?.binaryPath === undefined ? {} : { binaryPath: config.binaryPath }),
@@ -344,6 +347,7 @@ const acpSchema = (profileDefault: boolean, cursorQuota = false): z<AcpConfig> =
   models: z.array(z.object({ id: z.string().min(1), name: z.string().min(1), description: z.string().min(1) })).default([]),
   env: z.dict(z.string()).default({}),
   startupTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ACP_STARTUP_TIMEOUT_MS),
+  steerCancelTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ACP_STEER_CANCEL_TIMEOUT_MS),
   ...(cursorQuota ? { quotaWarmupMs: z.number().step(1).min(0).max(MAX_TIMER_DELAY_MS).default(DEFAULT_CURSOR_QUOTA_WARMUP_MS) } : {}),
   disposeGraceMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_DISPOSE_GRACE_MS),
 })

@@ -22,7 +22,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { ReasoningEffortId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type FinishReason, type LlmFailure, type LlmRuntime, type RequestUserInput } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { readPermission, type PermissionPresetReader, type PermissionDefaults } from './permissions.ts'
 
@@ -229,6 +229,12 @@ export class AutoApproveSettingsStore {
 /** Lifetime of one review, as a client renders it. */
 export type AutoApproveReviewStatus = 'reviewing' | 'approved' | 'denied' | 'escalated' | 'failed'
 
+/** Diagnostic facts from a failed reviewer attempt, excluding model output. */
+export type AutoApproveAttemptFailure =
+  | { readonly kind: 'timeout' | 'exception' }
+  | { readonly kind: 'stream'; readonly code?: string; readonly status?: number; readonly requestId?: string }
+  | { readonly kind: 'verdict'; readonly finish?: FinishReason['kind']; readonly output: 'text' | 'reasoning-only' | 'empty' }
+
 /** One recorded review of one approval request. */
 export interface AutoApproveReview {
   readonly id: string
@@ -244,7 +250,10 @@ export interface AutoApproveReview {
   readonly source: 'list' | 'model' | 'human'
   readonly rationale?: string
   readonly risk?: string
+  readonly provider?: string
   readonly model?: string
+  /** Failed attempts in request order, including errors followed by a valid decision. */
+  readonly attemptFailures?: readonly AutoApproveAttemptFailure[]
   readonly startedAt: number
   readonly settledAt?: number
 }
@@ -427,35 +436,26 @@ export interface AutoApproveReviewerOptions {
   readonly now?: () => number
 }
 
-/** One streamed chunk the reviewer reads, narrowed to what it consumes. */
-interface ReviewChunk {
-  readonly type: string
-  readonly text?: string
-  readonly reason?: unknown
-}
-
-/** Minimal LLM face the reviewer uses, declared structurally for testability. */
-interface ReviewLlm {
-  stream(options: {
-    readonly provider: string
-    readonly model: string
-    readonly reasoningEffort?: GenerateOptions['reasoningEffort']
-    readonly messages: readonly unknown[]
-    readonly system: string
-    readonly temperature: number
-    readonly maxTokens: number
-    readonly signal: AbortSignal
-  }): AsyncIterable<ReviewChunk>
-}
-
-/** One `content` block a hand-built one-shot request carries. */
-interface ReviewMessage {
-  readonly role: 'user'
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
-}
+type ReviewLlm = Pick<LlmRuntime, 'stream'>
 
 /** The reviewer's own deadline, distinct from a provider error or caller cancellation. */
 class AutoApproveTimeoutError extends Error {}
+
+/** Keep host failure metadata separate from the human-facing error text. */
+class AutoApproveAttemptError extends Error {
+  constructor(message: string, readonly detail: AutoApproveAttemptFailure) {
+    super(message)
+  }
+}
+
+function streamFailure(kind: 'aborted' | 'error', failure?: LlmFailure): AutoApproveAttemptError {
+  return new AutoApproveAttemptError(failure?.message ?? kind, {
+    kind: 'stream',
+    ...(failure?.code === undefined ? {} : { code: failure.code }),
+    ...(failure?.status === undefined ? {} : { status: failure.status }),
+    ...(failure?.requestId === undefined ? {} : { requestId: failure.requestId }),
+  })
+}
 
 /**
  * The plugin's approval answerer: deny list, allow list, then a bounded model review,
@@ -622,6 +622,7 @@ export class AutoApproveReviewer {
 
     let reviewSettings = settings
     let verdict: AutoApproveVerdict
+    const attemptFailures: AutoApproveAttemptFailure[] = []
     try {
       if (settings.provider === '' && settings.model === '') {
         const controller = new AbortController()
@@ -637,11 +638,11 @@ export class AutoApproveReviewer {
           controller.abort()
         }
       }
-      this.record({ ...base, status: 'reviewing', source: 'model', model: reviewSettings.model })
+      this.record({ ...base, status: 'reviewing', source: 'model', provider: reviewSettings.provider, model: reviewSettings.model })
       verdict = await this.review(reviewSettings, request, {
         ...subject,
         evidence: reviewEvidence(request.session, this.reviews.get(String(request.session.id)) ?? []),
-      }, base.id, permission.sandbox)
+      }, base.id, permission.sandbox, attemptFailures)
       request.signal?.throwIfAborted()
     } catch (error: unknown) {
       // Cancellation withdraws the action; an error policy never grants it.
@@ -660,7 +661,9 @@ export class AutoApproveReviewer {
         ...base,
         status: fallback === 'ask' ? 'escalated' : fallback === 'deny' ? 'denied' : 'approved',
         source: fallback === 'ask' ? 'human' : 'model',
+        ...(reviewSettings.provider === '' ? {} : { provider: reviewSettings.provider }),
         model: reviewSettings.model,
+        ...(attemptFailures.length === 0 ? {} : { attemptFailures }),
         rationale: reason,
       })
       return { decision: fallback, reason }
@@ -669,7 +672,9 @@ export class AutoApproveReviewer {
       ...base,
       status: verdict.decision === 'allow' ? 'approved' : 'denied',
       source: 'model',
+      provider: reviewSettings.provider,
       model: reviewSettings.model,
+      ...(attemptFailures.length === 0 ? {} : { attemptFailures }),
       ...(verdict.reason === undefined ? {} : { rationale: verdict.reason }),
       ...(verdict.risk === undefined ? {} : { risk: verdict.risk }),
     })
@@ -726,8 +731,9 @@ export class AutoApproveReviewer {
     subject: ReviewSubject,
     reviewId: string,
     sandbox: string,
+    attemptFailures: AutoApproveAttemptFailure[],
   ): Promise<AutoApproveVerdict> {
-    const llm = (this.ctx as unknown as { get(key: string): unknown }).get('llm') as ReviewLlm | undefined
+    const llm: ReviewLlm | undefined = this.ctx.get('llm')
     if (llm === undefined) {
       throw new Error('the llm service is unavailable')
     }
@@ -749,7 +755,7 @@ export class AutoApproveReviewer {
       '',
       'Decide whether this action may run now. Answer with the JSON object only.',
     ].join('\n')
-    const message: ReviewMessage = {
+    const message: RequestUserInput = {
       role: 'user',
       content: [{ type: 'text', text: question }],
     }
@@ -759,6 +765,8 @@ export class AutoApproveReviewer {
         return await this.reviewAttempt(llm, settings, message, request.signal)
       } catch (error: unknown) {
         request.signal?.throwIfAborted()
+        attemptFailures.push(error instanceof AutoApproveAttemptError ? error.detail
+          : { kind: error instanceof AutoApproveTimeoutError ? 'timeout' : 'exception' })
         if (attempt >= settings.maxAttempts) throw error
       }
     }
@@ -767,7 +775,7 @@ export class AutoApproveReviewer {
   private async reviewAttempt(
     llm: ReviewLlm,
     settings: AutoApproveSettings,
-    message: ReviewMessage,
+    message: RequestUserInput,
     parentSignal: AbortSignal | undefined,
   ): Promise<AutoApproveVerdict> {
     const controller = new AbortController()
@@ -778,6 +786,8 @@ export class AutoApproveReviewer {
     )
     try {
       let text = ''
+      let reasoning = false
+      let finish: FinishReason['kind'] | undefined
       for await (const chunk of llm.stream({
         provider: settings.provider,
         model: settings.model,
@@ -789,17 +799,21 @@ export class AutoApproveReviewer {
         maxTokens: settings.maxTokens,
         signal,
       })) {
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+        if (chunk.type === 'text-delta') text += chunk.text
+        else if (chunk.type === 'reasoning-delta') reasoning ||= chunk.text.length > 0
         else if (chunk.type === 'finish') {
-          const reason = chunk.reason as { readonly kind?: string; readonly failure?: { readonly message?: string } } | undefined
-          if (reason?.kind === 'error' || reason?.kind === 'aborted') {
-            throw new Error(reason.failure?.message ?? reason.kind)
-          }
+          const reason = chunk.reason
+          finish = reason.kind
+          if (reason.kind === 'error' || reason.kind === 'aborted') throw streamFailure(reason.kind, reason.failure)
         }
       }
       signal.throwIfAborted()
       const verdict = parseAutoApproveVerdict(text)
-      if (verdict === undefined) throw new Error('the reviewer returned no usable decision')
+      if (verdict === undefined) throw new AutoApproveAttemptError('the reviewer returned no usable decision', {
+        kind: 'verdict',
+        ...(finish === undefined ? {} : { finish }),
+        output: text.trim() !== '' ? 'text' : reasoning ? 'reasoning-only' : 'empty',
+      })
       return verdict
     } catch (error: unknown) {
       signal.throwIfAborted()

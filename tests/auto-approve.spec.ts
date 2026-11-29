@@ -1,8 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
-import { ToolCallId, createAssistantMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { Context } from '@deepseek-ai/cordis'
+import type { AnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
+import LlmRuntime, { LlmAdapter, LlmError, ProviderRequestId, ToolCallId, createAssistantMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT,
@@ -558,12 +560,89 @@ describe('approval service failure policy', () => {
     const reviewer = reviewerFor(settingsStore({ onError: 'deny' }), {
       llm: { stream: async function* () {
         yield { type: 'reasoning-delta', text: '{"decision":"allow"}' }
-        yield { type: 'text-delta', text: 'No valid result' }
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
       } },
     })
-    expect(await reviewer.authorize({ session: testSession('/tmp/federated-review', 'reasoning'), toolName: 'codex.mcpToolCall' }))
+    const session = testSession('/tmp/federated-review', 'reasoning')
+    expect(await reviewer.authorize({ session, toolName: 'codex.mcpToolCall' }))
       .toEqual({ decision: 'deny', reason: `Auto-approval service error: the reviewer returned no usable decision\n${cases[0][2]}` })
+    expect(reviewer.list(String(session.id))).toMatchObject([{ attemptFailures: Array(2).fill({
+      kind: 'verdict', finish: 'max-tokens', output: 'reasoning-only',
+    }) }])
     expect(parseAutoApproveVerdict('I cannot allow this')).toBeUndefined()
+  })
+
+  it('records HTTP and pre-dispatch failures distinctly through the host LLM service', async () => {
+    const ctx = new Context()
+    const llm = new LlmRuntime(ctx)
+    let calls = 0
+    const sent = vi.fn()
+    class DiagnosticAdapter extends LlmAdapter {
+      override async prepareCall(provider: string, model: string) {
+        if (++calls === 1) throw new Error('Invalid input at thinking')
+        return await super.prepareCall(provider, model)
+      }
+      override async *stream() {
+        sent()
+        throw new LlmError('Invalid input at thinking', 'INVALID_REQUEST', {
+          status: 400, requestId: ProviderRequestId('diagnostic-req-2'),
+        })
+      }
+    }
+    try {
+      llm.registerAdapter(['deepseek'], new DiagnosticAdapter())
+      const session = testSession('/tmp/federated-review', 'request-diagnostics')
+      const audit = vi.fn()
+      const reviewer = reviewerFor(settingsStore(), { llm, audit })
+      await expect(reviewer.authorize({ session, toolName: 'bash' })).resolves.toMatchObject({ decision: 'ask' })
+      expect(sent).toHaveBeenCalledOnce()
+      expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({
+        provider: 'deepseek', model: 'deepseek-v4.1-flash', status: 'escalated', attemptFailures: [
+          { kind: 'stream', code: 'UNKNOWN' },
+          { kind: 'stream', code: 'INVALID_REQUEST', status: 400, requestId: 'diagnostic-req-2' },
+        ],
+      }))
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('preserves HTTP metadata from Messages and distinguishes an in-band error with no HTTP metadata', async () => {
+    const ctx = new Context()
+    const llm = new LlmRuntime(ctx)
+    const error = { type: 'error', error: { type: 'invalid_request_error', message: 'Invalid input at thinking' } }
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(error, { status: 400, headers: { 'request-id': 'fixture-http-id' } }))
+      .mockResolvedValueOnce(new Response(`event: error\ndata: ${JSON.stringify(error)}\n\n`))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      llm.registerAdapter(['deepseek-official'], new DeepSeekAdapter({
+        options: () => resolveAdapterOptions({ baseURL: 'https://review.invalid/v1', reasoningEffort: 'max' }),
+        resolveApiKey: async () => 'test-key',
+        resolveUserId: () => '00000000-0000-4000-8000-000000000001' as AnonymousUserId,
+        prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+      }))
+      const session = testSession('/tmp/federated-review', 'messages-diagnostics')
+      const audit = vi.fn()
+      const reviewer = reviewerFor(settingsStore({ provider: 'deepseek-official' }), { llm, audit })
+      await expect(reviewer.authorize({ session, toolName: 'bash' })).resolves.toMatchObject({ decision: 'ask' })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      for (const [url, options] of fetch.mock.calls) {
+        expect(url).toBe('https://review.invalid/v1/messages')
+        const body = JSON.parse(String(options?.body))
+        expect(body).toMatchObject({ model: 'deepseek-v4.1-flash', thinking: { type: 'disabled' } })
+        expect(body).not.toHaveProperty('output_config')
+      }
+      expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({
+        provider: 'deepseek-official', status: 'escalated', attemptFailures: [
+          { kind: 'stream', code: 'INVALID_REQUEST', status: 400, requestId: 'fixture-http-id' },
+          { kind: 'stream', code: 'INVALID_REQUEST' },
+        ],
+      }))
+    } finally {
+      vi.unstubAllGlobals()
+      await ctx.fiber.dispose()
+    }
   })
 
   it('never grants a withdrawn action under allow-on-error', async () => {

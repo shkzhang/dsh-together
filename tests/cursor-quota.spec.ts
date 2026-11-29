@@ -15,7 +15,7 @@ const report = [
   '   API       0% used          ░░░░░░░░░░░',
   ' On-Demand   Disabled',
 ].join('\r\n')
-const config = { models: [], env: {}, startupTimeoutMs: 5000, quotaWarmupMs: 0, disposeGraceMs: 50 }
+const config = { models: [], env: {}, startupTimeoutMs: 5000, steerCancelTimeoutMs: 100, quotaWarmupMs: 0, disposeGraceMs: 50 }
 
 function fixture(respond: (input: string) => string | undefined) {
   const output = new PassThrough()

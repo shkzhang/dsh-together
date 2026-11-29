@@ -175,6 +175,8 @@ export interface HarnessAccountingEvent {
 /** Completion of one native run, independent of whether its answer text repeats. */
 export interface HarnessRunSettledEvent {
   readonly type: 'run-settled'
+  /** Commentary when another native run will continue the same DSH turn; otherwise final. */
+  readonly phase?: 'commentary'
 }
 
 /** Native background input or task metadata retained verbatim in the shared transcript. */

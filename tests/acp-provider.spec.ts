@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubprocessHandle, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { HarnessCatalog } from '../src/catalog.ts'
-import type { HarnessEvent, HarnessTurnRequest } from '../src/contracts.ts'
+import type { HarnessEvent, HarnessSteerSink, HarnessTurnRequest } from '../src/contracts.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP } from '../src/providers/acp.ts'
 
 import { beginHandoffDelivery } from '../src/handoff-delivery.ts'
@@ -49,7 +49,9 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
   })
   const context = { subprocess: { spawnTerminal, spawn: (spec: Parameters<typeof spawn>[0]) => spec.argv[1] === '--server' || spec.argv[1] === '--settings' || spec.argv[1] === 'serve'
     ? spawnQuota(spec) : spawn(spec) } }
-  const provider = new AcpManagedProvider(context as never, product, { binaryPath, models: [], env, startupTimeoutMs: 5000, quotaWarmupMs: 0, disposeGraceMs: 50 })
+  const provider = new AcpManagedProvider(context as never, product, {
+    binaryPath, models: [], env, startupTimeoutMs: 5000, steerCancelTimeoutMs: 100, quotaWarmupMs: 0, disposeGraceMs: 50,
+  })
   const events: HarnessEvent[] = []
   const approve = vi.fn(async () => true)
   const persistBinding = vi.fn(async () => {})
@@ -562,6 +564,106 @@ describe('managed ACP provider', () => {
     expect(f.sent.map(item => item.method)).toEqual(['initialize', 'session/load', 'session/prompt', 'session/cancel'])
     expect(f.events).toEqual([])
     expect(f.child.terminate).toHaveBeenCalled()
+  })
+
+  it.each([ANTIGRAVITY_ACP, COPILOT_ACP, OPENCODE_ACP, CURSOR_ACP, GROK_ACP])(
+    '$name sends interjections only after the active prompt settles and keeps the native session',
+    async product => {
+      const started = Promise.withResolvers<Frame>()
+      const cancelling = Promise.withResolvers<void>()
+      const onMessage = vi.fn()
+      let prompts = 0
+      let steer: HarnessSteerSink | undefined
+      const f = fixture((frame, send) => {
+        if (frame.method === 'initialize') send({ id: frame.id!, result: {
+          ...initialize, agentCapabilities: { ...initialize.agentCapabilities, promptCapabilities: { image: true } },
+        } })
+        if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+        if (frame.method === 'session/cancel') cancelling.resolve()
+        if (frame.method !== 'session/prompt') return
+        if (++prompts === 1) {
+          update(send, 'tool_call', { toolCallId: 'tool-1', status: 'pending' })
+          started.resolve(frame)
+        } else {
+          update(send, 'tool_call', { toolCallId: 'tool-1', status: 'completed' })
+          update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Followed the interjection' } })
+          send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+        }
+      }, product)
+      const run = f.provider.runTurn({ ...f.request, onMessage, steering: sink => { steer = sink } })
+      const first = await started.promise
+      const image = { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' as const }
+      expect(steer).toBeTypeOf('function')
+      const firstDelivery = vi.fn()
+      const deliveries = Promise.all([
+        steer!({ text: 'Change direction', images: [image] }).then(firstDelivery),
+        steer!({ text: 'Keep this detail', images: [] }),
+      ])
+      await cancelling.promise
+      expect(firstDelivery).not.toHaveBeenCalled()
+      expect(f.sent.filter(frame => frame.method === 'session/prompt')).toEqual([first])
+      // Natural completion can win the cancellation race; the queued input still goes next.
+      f.send({ id: first.id!, result: { stopReason: product.id === 'cursor' ? 'end_turn' : 'cancelled' } })
+      const [result] = await Promise.all([run, deliveries])
+      expect(result).toMatchObject({ binding: { nativeSessionId: 'native-1', cursor: 1 }, status: 'completed' })
+      expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/prompt', 'session/cancel', 'session/prompt'])
+      expect(f.sent.at(-1)?.params).toEqual({ sessionId: 'native-1', prompt: [
+        { type: 'text', text: 'Change direction' }, { type: 'text', text: 'Keep this detail' },
+        { type: 'image', data: 'AQID', mimeType: 'image/png' },
+      ] })
+      expect(onMessage.mock.calls).toEqual([[['Verbatim request'], []], [['Change direction', 'Keep this detail'], [image]]])
+      expect(f.events.filter(event => event.type === 'tool-completed')).toMatchObject([
+        { id: 'acp:1:tool-1', isError: true }, { id: 'acp:1:redirect-1:tool-1', isError: false },
+      ])
+      expect(f.events.at(-1)).toMatchObject({ type: 'assistant', phase: 'final', content: [{ text: 'Followed the interjection' }] })
+      expect(f.spawn).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('cancels approval for the stopped ACP prompt before sending the interjection', async () => {
+    const approval = Promise.withResolvers<void>()
+    let steer: HarnessSteerSink | undefined
+    let first: Frame | undefined
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        if (first !== undefined) { send({ id: frame.id!, result: { stopReason: 'end_turn' } }); return }
+        first = frame
+        send({ id: 'approval', method: 'session/request_permission', params: {
+          sessionId: 'native-1', toolCall: { toolCallId: 'tool-1' }, options: [{ kind: 'allow_once', optionId: 'yes' }],
+        } })
+      }
+      if (frame.id === 'approval') send({ id: first!.id!, result: { stopReason: 'cancelled' } })
+    }, ANTIGRAVITY_ACP)
+    const run = f.provider.runTurn({ ...f.request, steering: sink => { steer = sink },
+      interaction: { ...f.request.interaction, approve: ({ signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        approval.resolve()
+      }) },
+    })
+    await approval.promise
+    await Promise.all([run, steer!({ text: 'Do not run this', images: [] })])
+    expect(f.sent.find(frame => frame.id === 'approval')?.result).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(f.sent.map(frame => frame.method ?? frame.id)).toEqual([
+      'initialize', 'session/new', 'session/prompt', 'session/cancel', 'approval', 'session/prompt',
+    ])
+  })
+
+  it('leaves the interjection undelivered and terminates the ACP child if cancellation never settles', async () => {
+    const started = Promise.withResolvers<void>()
+    let steer: HarnessSteerSink | undefined
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') started.resolve()
+    }, ANTIGRAVITY_ACP)
+    const run = expect(f.provider.runTurn({ ...f.request, steering: sink => { steer = sink } }))
+      .rejects.toThrow('the interjection was not sent')
+    await started.promise
+    await Promise.all([run, expect(steer!({ text: 'Undelivered', images: [] })).rejects.toThrow('before the interjection could be sent')])
+    expect(f.sent.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/prompt', 'session/cancel'])
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
   })
 
   it('launches OpenCode over stdio and records delivery before sending the handoff and user blocks separately from native rules', async () => {

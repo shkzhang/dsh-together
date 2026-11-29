@@ -621,7 +621,7 @@ export class DshTurnProjector {
         }), { surfaceOp: 'append' })
         return
       case 'run-settled':
-        this.stepPhase = 'final'
+        this.stepPhase = event.phase ?? 'final'
         this.publishStep()
         this.flushQueuedLive()
         this.closeLive()

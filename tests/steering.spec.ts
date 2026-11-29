@@ -1,12 +1,15 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent, Inbox } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session as SessionType } from '@deepseek-ai/dsh-session'
-import type { HarnessProvider } from '../src/contracts.ts'
+import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import type { HarnessId, HarnessProvider } from '../src/contracts.ts'
+import { AcpManagedProvider, ANTIGRAVITY_ACP } from '../src/providers/acp.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
 
@@ -24,7 +27,7 @@ async function workspace(): Promise<string> {
   return root
 }
 
-async function mount(): Promise<Context> {
+async function mount(detectedHarness?: HarnessId): Promise<Context> {
   const root = await workspace()
   const ctx = new Context()
   contexts.push(ctx)
@@ -33,6 +36,7 @@ async function mount(): Promise<Context> {
       handoffRoot: '.federated',
       newConversationDefaults: { harness: 'dsh', mode: 'default' },
       maxHistoryMessages: 20,
+      ...(detectedHarness === undefined ? {} : { localHarnesses: async () => [detectedHarness] }),
       // Selections recorded by tests stay inside the per-test workspace.
       remoteSettingsPath: join(root, 'settings.json'),
     })
@@ -183,6 +187,68 @@ function nextStepBefore(events: ReturnType<SessionType['snapshotEvents']>, upto:
 }
 
 describe('mid-turn steering', () => {
+  it('records the Antigravity interjection between the stopped ACP reply and its continuation', async () => {
+    const cwd = await workspace()
+    const ctx = await mount('antigravity')
+    const binaryPath = join(cwd, process.platform === 'win32' ? 'agy.exe' : 'agy')
+    await writeFile(binaryPath, '', { mode: 0o700 })
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const done = Promise.withResolvers<Awaited<SubprocessHandle['done']>>()
+    const child: SubprocessHandle = {
+      stdin, stdout, stderr: undefined, control: undefined, collected: {}, done: done.promise,
+      terminate: () => { stdin.end(); stdout.end(); done.resolve({ exitCode: 0, signal: null }) },
+      waitForExit: async () => { await done.promise; return true },
+    }
+    const acpContext = { subprocess: { spawn: () => child } }
+    const acp = new AcpManagedProvider(acpContext as never, ANTIGRAVITY_ACP, {
+      binaryPath, models: [], env: {}, startupTimeoutMs: 5000, steerCancelTimeoutMs: 1000, quotaWarmupMs: 0, disposeGraceMs: 50,
+    })
+    ctx.federatedHarness.register(acp)
+    const firstPrompt = Promise.withResolvers<void>()
+    const requests: { id?: number; method: string; params: { sessionId?: string; prompt?: { type: string; text?: string }[] } }[] = []
+    const send = (frame: object) => { stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`) }
+    const emitText = (text: string) => send({ method: 'session/update', params: {
+      sessionId: 'native-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    } })
+    let firstId: number | undefined
+    stdin.setEncoding('utf8').on('data', (line: string) => {
+      const frame: typeof requests[number] = JSON.parse(line)
+      requests.push(frame)
+      queueMicrotask(() => {
+        if (frame.method === 'initialize') send({ id: frame.id, result: { protocolVersion: 1 } })
+        else if (frame.method === 'session/new') send({ id: frame.id, result: { sessionId: 'native-1' } })
+        else if (frame.method === 'session/cancel') send({ id: firstId, result: { stopReason: 'cancelled' } })
+        else if (frame.method === 'session/prompt' && firstId === undefined) {
+          firstId = frame.id
+          emitText('Started original request.')
+          firstPrompt.resolve()
+        } else if (frame.method === 'session/prompt') {
+          emitText('Followed the new instruction.')
+          send({ id: frame.id, result: { stopReason: 'end_turn' } })
+        }
+      })
+    })
+
+    const session = testSession(cwd, 'runtime-acp-interjection')
+    const { agent, steer } = inboxAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'antigravity', 'default')
+    session.append('turn/start', { turn: 1 })
+    const running = runStep(ctx, agent, input('Start here.'))
+    await firstPrompt.promise
+    steer(input('Change direction.'))
+    await expect(running).resolves.toEqual({ kind: 'reject' })
+
+    expect(agent.inbox.nextStep).toEqual([])
+    expect(requests.slice(-2).map(frame => [frame.method, frame.params.sessionId])).toEqual([
+      ['session/cancel', 'native-1'], ['session/prompt', 'native-1'],
+    ])
+    expect(requests.at(-1)?.params.prompt?.[0]?.text).toContain('Change direction.')
+    expect(session.snapshotEvents().flatMap(event => event.type === 'user/message' ? [textOf(event.data)]
+      : event.type === 'assistant/message' ? event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+        : [])).toEqual(['Start here.', 'Started original request.', 'Change direction.', 'Followed the new instruction.'])
+  })
+
   it('hands a message sent mid-turn to the running provider turn', async () => {
     const cwd = await workspace()
     const ctx = await mount()

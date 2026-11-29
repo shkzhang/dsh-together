@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
-import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
+import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessSteerMessage, HarnessTurnImage, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
 import type { AcpHarnessId } from '../harness-ids.ts'
 import { NativeQuotaCache, grokQuota, type NativeQuota, type QuotaValues } from '../native-quota.ts'
 import { AcpConnection, AcpRequestError, acpObject } from './acp-connection.ts'
@@ -29,6 +29,8 @@ export interface AcpProviderConfig {
   readonly models: readonly HarnessModelInfo[]
   readonly env: Readonly<Record<string, string>>
   readonly startupTimeoutMs: number
+  /** How long an ACP prompt may take to settle after an interjection requests its cancellation. */
+  readonly steerCancelTimeoutMs: number
   /** Cursor TUI settling time before requesting the built-in usage completion. */
   readonly quotaWarmupMs: number
   readonly disposeGraceMs: number
@@ -65,6 +67,7 @@ export function acpProviderInfo(product: AcpProduct, config: AcpProviderConfig):
     ...(config.model === undefined ? {} : { defaultModel: config.model }),
     capabilities: [
       { id: 'native-session', availability: 'conditional', detail: 'Resumes only when ACP session/load or session/resume is advertised.' },
+      { id: 'mid-turn-steering', availability: 'conditional', detail: 'An interjection cancels the active ACP prompt and continues in the same session after it settles.' },
       { id: 'permissions', availability: 'conditional', detail: 'Native tools use the Harness permission policy. DSH handles requests the Harness sends; it does not sandbox the ACP process.' },
       { id: 'plan', availability: 'unavailable', detail: 'DSH plan-mode enforcement is not provided by this adapter.' },
     ],
@@ -73,6 +76,17 @@ export function acpProviderInfo(product: AcpProduct, config: AcpProviderConfig):
 
 const cancelled = { outcome: { outcome: 'cancelled' } } as const
 const stopReasons = new Set(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'])
+
+interface AcpPrompt {
+  readonly interactionSignal: AbortSignal
+  cancel(forSteering: boolean): void
+}
+
+interface QueuedSteer {
+  readonly message: HarnessSteerMessage
+  accept(): void
+  reject(error: Error): void
+}
 
 function mcpEntry(name: string, launch: RemoteMcpInjection) {
   return { name, command: launch.command, args: launch.args, env: Object.entries(launch.env ?? {}).map(([name, value]) => ({ name, value })) }
@@ -402,25 +416,25 @@ export class AcpManagedProvider implements HarnessProvider {
     this.active.set(key, active)
     void child.done.then(() => active.connection?.close(new Error('ACP process exited')), () => active.connection?.close(new Error('ACP process failed')))
     let sessionId: string | undefined
-    let prompting = false
+    let activePrompt: AcpPrompt | undefined
+    const pendingSteers: QueuedSteer[] = []
     const approvalLifetime = new AbortController()
     const httpBridges: Awaited<ReturnType<typeof openAcpMcpHttp>>[] = []
     const approvalSignal = AbortSignal.any([request.signal, approvalLifetime.signal])
     const cancel = () => {
-      if (prompting && sessionId !== undefined) {
-        try { active.connection?.notify('session/cancel', { sessionId }) }
-        catch { /* Termination in finally still stops the child when the pipe is closed. */ }
-      }
+      try { activePrompt?.cancel(false) }
+      catch { /* Termination in finally still stops the child when the pipe is closed. */ }
     }
     request.signal.addEventListener('abort', cancel, { once: true })
     try {
       if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
-      const tools = new Set<string>()
+      const tools = new Map<string, boolean>()
       let ordinal = 0
       let formOrdinal = 0
       let text = ''
       let thought = ''
-      const prefix = `acp:${(request.binding?.cursor ?? 0) + 1}`
+      const turnPrefix = `acp:${(request.binding?.cursor ?? 0) + 1}`
+      let prefix = turnPrefix
       const flush = (phase: 'commentary' | 'final') => {
         if (text === '' && thought === '') return
         request.emit({ type: 'assistant', id: `${prefix}:${ordinal}`, phase, content: [
@@ -431,30 +445,36 @@ export class AcpManagedProvider implements HarnessProvider {
       }
       const connection = new AcpConnection(child.stdin, child.stdout, async (method, params, isRequest) => {
         const frame = acpObject(params)
+        const interactionSignal = activePrompt?.interactionSignal
         if (isRequest && method === 'session/request_permission') {
-          if (!prompting || frame?.sessionId !== sessionId || approvalSignal.aborted || !Array.isArray(frame?.options)) return cancelled
+          if (interactionSignal === undefined || frame?.sessionId !== sessionId || interactionSignal.aborted || !Array.isArray(frame?.options)) return cancelled
           const call = acpObject(frame.toolCall)
           const allow = frame.options.map(acpObject).find(option => option?.kind === 'allow_once' && typeof option.optionId === 'string')
           const reject = frame.options.map(acpObject).find(option => option?.kind === 'reject_once' && typeof option.optionId === 'string')
           if (typeof call?.toolCallId !== 'string' || allow === undefined) return cancelled
-          const approved = await request.interaction.approve({
-            nativeCallId: `${prefix}:${call.toolCallId}`, toolName: typeof call.title === 'string' ? call.title : 'ACP tool',
-            arguments: call.rawInput, signal: approvalSignal,
-          })
-          const chosen = approved ? allow : reject
-          return approvalSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }
+          try {
+            const approved = await request.interaction.approve({
+              nativeCallId: `${prefix}:${call.toolCallId}`, toolName: typeof call.title === 'string' ? call.title : 'ACP tool',
+              arguments: call.rawInput, signal: interactionSignal,
+            })
+            const chosen = approved ? allow : reject
+            return interactionSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }
+          } catch (error) {
+            if (interactionSignal.aborted) return cancelled
+            throw error
+          }
         }
         if (isRequest && method === 'elicitation/create' && this.product.id === 'opencode') {
-          if (!prompting || frame === undefined || frame.sessionId !== sessionId || frame.requestId != null || approvalSignal.aborted) return { action: 'cancel' }
-          try { return await askAcpForm(frame, `${prefix}:form:${++formOrdinal}`, request.interaction.ask, approvalSignal) }
+          if (interactionSignal === undefined || frame === undefined || frame.sessionId !== sessionId || frame.requestId != null || interactionSignal.aborted) return { action: 'cancel' }
+          try { return await askAcpForm(frame, `${prefix}:form:${++formOrdinal}`, request.interaction.ask, interactionSignal) }
           catch (error) {
-            if (approvalSignal.aborted) return { action: 'cancel' }
+            if (interactionSignal.aborted) return { action: 'cancel' }
             this.ctx.logger?.warn('federated-harness: ACP form could not be shown: %s', error instanceof Error ? error.name : 'unknown')
             return { action: 'decline' }
           }
         }
         if (isRequest) throw new Error('Unsupported ACP client method')
-        if (method !== 'session/update' || !prompting || frame?.sessionId !== sessionId) return
+        if (method !== 'session/update' || activePrompt === undefined || frame?.sessionId !== sessionId) return
         const update = acpObject(frame?.update)
         const kind = update?.sessionUpdate
         if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
@@ -468,10 +488,11 @@ export class AcpManagedProvider implements HarnessProvider {
           const id = `${prefix}:${update.toolCallId}`
           if (!tools.has(id)) {
             flush('commentary')
-            tools.add(id)
+            tools.set(id, false)
             request.emit({ type: 'tool-started', id, name: typeof update.title === 'string' ? update.title : 'ACP tool', arguments: update.rawInput ?? {} })
           }
-          if (update.status === 'completed' || update.status === 'failed') {
+          if (!tools.get(id) && (update.status === 'completed' || update.status === 'failed')) {
+            tools.set(id, true)
             const blocks = Array.isArray(update.content) ? update.content.map(item => contentText(acpObject(item)?.content)).filter(Boolean) : []
             const output = blocks.join('\n') || (typeof update.rawOutput === 'string' ? update.rawOutput : '')
             request.emit({ type: 'tool-completed', id, output, isError: update.status === 'failed' })
@@ -485,7 +506,8 @@ export class AcpManagedProvider implements HarnessProvider {
       const cursorParameters = this.product.id === 'cursor' && !/\[[^\[\]]*\]$/u.test(model ?? '')
       const initialized = await initializeAcp(connection, startup, cursorParameters, this.product.id === 'opencode')
       const capabilities = acpObject(initialized.agentCapabilities)
-      if (request.images.length > 0 && acpObject(capabilities?.promptCapabilities)?.image !== true) {
+      const supportsImages = acpObject(capabilities?.promptCapabilities)?.image === true
+      if (request.images.length > 0 && !supportsImages) {
         throw new Error(`${this.product.name} did not advertise ACP image support`)
       }
       const mcpServers = []
@@ -572,29 +594,79 @@ export class AcpManagedProvider implements HarnessProvider {
         await selectAntigravityApprovalMode(connection, sessionId, sessionOptions, opened, startup)
       }
       const turnBlocks = [request.structuredHandoff?.context, request.structuredHandoff?.userText ?? request.prompt]
-        .filter((text): text is string => text !== undefined && text !== '').map(text => ({ type: 'text', text }))
+        .filter((text): text is string => text !== undefined && text !== '')
       request.signal.throwIfAborted()
       const receipt = await request.structuredHandoff?.recordAttempt(sessionId)
-      prompting = true
-      const promptBlocks = [...(nativeSystemPrompt ? [] : systemBlocks), ...turnBlocks]
-      const response = acpObject(await connection.request('session/prompt', { sessionId, prompt: [
-        ...promptBlocks,
-        ...request.images.map(image => ({ type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType })),
-      ] }, request.signal, request.onInstructions === undefined && request.onMessage === undefined ? undefined : () => {
-        request.onMessage?.(promptBlocks.map(block => block.text), request.images)
+      const runPrompt = async (blocks: readonly string[], images: readonly HarnessTurnImage[], onSubmitted?: () => void) => {
+        const interactions = new AbortController()
+        let cancelSent = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        activePrompt = {
+          interactionSignal: AbortSignal.any([approvalSignal, interactions.signal]),
+          cancel: forSteering => {
+            if (cancelSent) return
+            connection.notify('session/cancel', { sessionId })
+            cancelSent = true
+            interactions.abort()
+            if (forSteering) timer = setTimeout(() => connection.close(
+              new Error(`${this.product.name} did not finish stopping its ACP prompt; the interjection was not sent.`),
+            ), this.config.steerCancelTimeoutMs)
+          },
+        }
+        try {
+          const response = acpObject(await connection.request('session/prompt', { sessionId, prompt: [
+            ...blocks.map(text => ({ type: 'text', text })),
+            ...images.map(image => ({ type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType })),
+          ] }, request.signal, () => {
+            try { request.onMessage?.(blocks, images) }
+            finally { onSubmitted?.() }
+          }))
+          if (typeof response?.stopReason !== 'string' || !stopReasons.has(response.stopReason)) throw new Error('ACP returned an unknown turn stop reason')
+          return response.stopReason
+        } finally {
+          activePrompt = undefined
+          clearTimeout(timer)
+          interactions.abort()
+        }
+      }
+      request.steering(async message => {
+        if (request.signal.aborted || activePrompt === undefined) throw new Error('ACP has no active prompt to steer')
+        if (message.images.length > 0 && !supportsImages) throw new Error(`${this.product.name} did not advertise ACP image support`)
+        activePrompt.cancel(true)
+        const delivery = Promise.withResolvers<void>()
+        pendingSteers.push({ message, accept: delivery.resolve, reject: delivery.reject })
+        await delivery.promise
+      })
+      let stopReason = await runPrompt([...(nativeSystemPrompt ? [] : systemBlocks.map(block => block.text)), ...turnBlocks], request.images, () => {
         if (!nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('prefix', text)
         if (request.structuredHandoff !== undefined) {
           if (request.structuredHandoff.context) request.onInstructions?.('prefix', request.structuredHandoff.context)
         } else {
           for (const text of request.promptInstructions ?? []) request.onInstructions?.('prefix', text)
         }
-      }))
-      prompting = false
-      if (typeof response?.stopReason !== 'string' || !stopReasons.has(response.stopReason)) throw new Error('ACP returned an unknown turn stop reason')
-      await receipt?.acknowledge(response.stopReason)
+      })
+      await receipt?.acknowledge(stopReason)
+      let redirect = 0
+      while (pendingSteers.length > 0) {
+        request.signal.throwIfAborted()
+        flush('commentary')
+        for (const [id, settled] of tools) {
+          if (!settled) request.emit({ type: 'tool-completed', id, output: 'ACP prompt stopped before the tool settled.', isError: true })
+        }
+        tools.clear()
+        request.emit({ type: 'run-settled', phase: 'commentary' })
+        prefix = `${turnPrefix}:redirect-${++redirect}`
+        const batch = pendingSteers.slice()
+        stopReason = await runPrompt(
+          batch.map(({ message }) => message.text).filter(text => text !== ''),
+          batch.flatMap(({ message }) => message.images),
+          () => { for (const queued of pendingSteers.splice(0, batch.length)) queued.accept() },
+        )
+      }
       flush('final')
-      return { binding: { ...binding, cursor: binding.cursor + 1 }, status: response.stopReason === 'cancelled' ? 'interrupted' : 'completed' }
+      return { binding: { ...binding, cursor: binding.cursor + 1 }, status: stopReason === 'cancelled' ? 'interrupted' : 'completed' }
     } finally {
+      for (const queued of pendingSteers) queued.reject(new Error('ACP ended before the interjection could be sent'))
       request.signal.removeEventListener('abort', cancel)
       approvalLifetime.abort()
       active.connection?.close()

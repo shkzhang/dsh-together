@@ -77,7 +77,7 @@ dsh --profile web
 
 DSH 以 fork 方式派生出的 Session 会继承父会话的对话，但没有自己的 sidecar，因此初始不带原生绑定。只有继承前缀同时包含最后一个已投影的原生条目和绑定记录的事件位置时，才能继续父会话的原生线程；更早的截断、缺少事件位置的绑定均走交接。失败和取消的回合也会记录最终投影位置，因此编辑插话不会保留已经收到被删除指令的原生线程。
 
-用户在外部轮次仍在运行时发送的消息会进入产品自身的同轮输入，而不会等到下一个 step：Codex 通过活跃轮次的 `turn/steer` 接收，Claude Code 通过流式 query 输入接收。该消息会离开 DSH inbox，并出现在它被发送时刻的对话记录中，一轮仍然只是一轮。当产品拒绝时——轮次已先结束，该轮类型不接受同轮输入，或 Harness 是 ZCode（其协议拒绝在轮次运行期间注入第二个提示词）——消息会回到 inbox 并作为独立轮次运行，因此不会丢失输入。
+Codex 和 Claude Code 在当前请求中直接接收插话。ACP Harness（Antigravity、Copilot、OpenCode、Cursor 和 Grok）会先请求取消，等当前请求结束，再在同一原生会话和 DSH 回合中发送插话。Together 在提交插话后才将它写入对话记录。如果 ACP 请求未能在时限内停止，Together 会报错结束本轮，未发送的插话仍留在 DSH 收件箱。
 
 `/harness` 或 `/harness status` 会报告当前选择、已启用提供方、原生会话绑定、交接路径和公布的能力。计划模式在所有 Harness 间是同一个状态：计划选择——无论 DSH 还是外部产品——都会驱动 DSH 自带的计划 UI（composer 占位符、计划 chip），每个外部产品按轮次收到各自的原生计划行为（ZCode 的续接会话通过 `session/setMode` 重述模式，因此退出计划不会继续以计划运行），而原生 `/plan` 或计划评审也会同样反向移动座位与路由。DSH 自身的计划轮次仍要求 Profile 提供 plan-mode 插件。
 
@@ -186,6 +186,7 @@ Codex App Server 漏报失败命令或其结果时，插件读取当前轮次的
 | `zcode.home` | `~/.zcode` | ZCode 安装根目录（或 `ZCODE_HOME`），会话数据库与缓存的端点注册表都在其中 |
 | `zcode.dbPath` | `~/.zcode/cli/db/db.sqlite` | ZCode 会话数据库，安装位置不同时指定 |
 | `*.disposeGraceMs` | `3000` | 受管进程各终止层级之间的宽限 |
+| `<ACP 供应商>.steerCancelTimeoutMs` | `10000` | 插话请求取消后，等待当前 ACP 请求结束的时限（毫秒） |
 
 统一使用 `newConversation` 对象配置新对话默认值。如果两种形式同时提供值，对应的 `newConversation` 字段优先。
 
@@ -324,6 +325,8 @@ DSH 宿主启动时，如果权限预设中没有 `auto-approve`，Together 会�
 如果 Profile 或其他插件已定义 `auto-approve`，Together 原样保留名称和策略。该预设使用 `approval: ask` 且已启用模型审查时，Together 可以处理送达的审批请求；使用 `approval: never` 时不会触发 Together 的模型审查。显示名相同但 ID 不同的预设也会保留，Together 不按显示名识别；要接入审查，请将实际 ID 加入 Together 条目的 `config.autoApprovePresets`。如果其他审批处理器先结算请求，Together 不会再审一遍。
 
 在 **智能体引擎 → 权限与审批**中，可将**最多审查次数（含首次）**设为 1–5。默认 2 次，即首次请求加 1 次内部重试。每次尝试有独立超时。只有服务故障（包括返回无效决定或超时）才会重试；有效决定、取消或名单命中不会触发重试。次数耗尽后，DSH 执行已配置的失败策略。未分类的 DSH 工具不能因审核服务出错而执行：失败策略若设为放行，改为询问用户；没有审批答复时不执行。若失败策略拒绝请求，诊断会提示 Harness 将同一审批请求重试一次；如果仍失败，应向用户申请明确授权。
+
+本地审批审计位于 DSH 主目录下的 `federated-harness/auto-approve-audit.jsonl`，记录审查路由、模型及按顺序排列的失败尝试，包括后来重试成功的情况。流错误保留适配器提供的错误码、HTTP 状态和请求 ID。缺少 HTTP 状态不能证明请求没有发出，响应流内的错误也可能不带状态。若没有可解析的决定，审计记录结束类型和输出类别（最终文本、仅推理或无内容），不记录这些响应的正文。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
