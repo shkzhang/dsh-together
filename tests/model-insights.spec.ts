@@ -53,7 +53,7 @@ describe('model insight identity and comparisons', () => {
     expect(modelInsightMetrics({ ...scored, scores: [] })).toEqual([])
   })
 
-  it('ranks the entire same-date cohort, shows neighbors and limits extra Harness models', () => {
+  it('keeps full-snapshot ranks but shows only supported models, favoring picker neighbors', () => {
     const models: ModelInsight[] = Array.from({ length: 14 }, (_, i) => ({
       ...luna, id: `model-${i + 1}`,
       scores: [{ metric: 'arena-text', effort: i % 2 === 0 ? 'high' : 'xhigh', value: 1500 - i, date: '2026-11-20' }],
@@ -61,14 +61,19 @@ describe('model insight identity and comparisons', () => {
     models.push({ ...luna, id: 'other-date', scores: [
       { metric: 'arena-text', value: 3000, date: '2026-11-19' }, { metric: 'arena-agent', value: 3000, date: '2026-11-20' },
     ] })
-    const harness = new Set([2, 3, 4, 10, 11, 12, 13].map(rank => `model-${rank}`))
-    const ranking = rankModelScores({ ...baseline, models }, models[6]!, harness, 'arena-text')
+    const pick = (...ranks: number[]) => ranks.map(rank => models[rank - 1]!)
+    const snapshot = { ...baseline, models }
+    // Picker order puts model-12 and model-3 next to the hovered model-7.
+    const scope = { picker: pick(2, 12, 7, 3, 13), supported: pick(2, 12, 7, 3, 13, 5, 9, 10), limit: 5 }
+    const ranking = rankModelScores(snapshot, models[6]!, scope, 'arena-text')
     expect(ranking?.total).toBe(14)
     expect(ranking?.current).toMatchObject({ rank: 7, current: true, value: 1494 })
-    expect(ranking?.rows.map(row => row.rank)).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10])
-    expect(ranking?.rows.filter(row => row.gapBefore).map(row => row.rank)).toEqual([3])
-    expect(rankModelScores({ ...baseline, models }, models[6]!, harness, 'arena-agent')).toBeUndefined()
-    expect(rankModelScores({ ...baseline, models }, models[14]!, harness, 'arena-agent')?.total).toBe(1)
+    expect(ranking?.rows.map(row => row.rank)).toEqual([2, 3, 7, 12, 13])
+    expect(ranking?.rows.filter(row => row.gapBefore).map(row => row.rank)).toEqual([7, 12])
+    expect(rankModelScores(snapshot, models[6]!, { ...scope, limit: 7 }, 'arena-text')?.rows.map(row => row.rank))
+      .toEqual([2, 3, 5, 7, 9, 12, 13])
+    expect(rankModelScores(snapshot, models[6]!, scope, 'arena-agent')).toBeUndefined()
+    expect(rankModelScores(snapshot, models[14]!, scope, 'arena-agent')?.total).toBe(1)
   })
 
   it('uses each model’s best comparable score and preserves ties', () => {
@@ -81,28 +86,31 @@ describe('model insight identity and comparisons', () => {
       { ...tied, id: 'tie-peer', scores: [tied.scores[1]!] }, tied,
       { ...tied, id: 'after', scores: [tied.scores[0]!] },
     ]
-    const rank = rankModelScores({ ...baseline, models }, tied, new Set(), 'arena-text')
+    const rank = rankModelScores({ ...baseline, models }, tied, { picker: [], supported: models, limit: 9 }, 'arena-text')
     expect(rank?.rows.map(row => row.rank)).toEqual([1, 2, 2, 4])
     expect(rank?.current.value).toBe(1300)
   })
 
-  it('prices against the cheapest model of the active Harness and samples extremes and neighbors', () => {
+  it('prices against the cheapest model of the active Harness and keeps the baseline and extremes', () => {
     const priced = (id: string, cost: number | undefined): ModelInsight =>
       ({ ...luna, id, name: id, price: cost === undefined ? undefined : { input: cost, output: cost } })
-    const supported = Array.from({ length: 12 }, (_, i) => priced(`m${i + 1}`, i + 1))
-    const harness = [priced('m4', 4), priced('m7', 7), priced('free', 0), priced('unpriced', undefined)]
-    const cost = compareModelCosts(supported[6]!, harness, supported)!
+    const all = Array.from({ length: 12 }, (_, i) => priced(`m${i + 1}`, i + 1))
+    const snapshot = { ...baseline, models: [...all, priced('free', 0), priced('unpriced', undefined)] }
+    const at = (id: string) => snapshot.models.find(model => model.id === id)!
+    const picker = ['m7', 'm4', 'm11', 'free', 'unpriced'].map(at)
+    const supported = [...picker, ...['m2', 'm6', 'm9', 'm12'].map(at)]
+    const cost = compareModelCosts(snapshot, at('m7'), { picker, supported, limit: 6 })!
     expect(cost.baseline.id).toBe('m4')
     expect(cost.total).toBe(13)
     expect(cost.current).toMatchObject({ rank: 8, value: 1.75, current: true })
-    expect(cost.rows.map(row => row.model.id)).toEqual(['free', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm12'])
-    expect(cost.rows.find(row => row.model.id === 'm4')?.value).toBe(1)
-    expect(cost.rows.filter(row => row.gapBefore).map(row => row.model.id)).toEqual(['m4', 'm12'])
-    expect(compareModelCosts(priced('alone', 2), [], []))
-      .toMatchObject({ total: 1, baseline: { id: 'alone' }, current: { value: 1 } })
-    expect(compareModelCosts(priced('unpriced', undefined), harness, supported)).toBeUndefined()
-    expect(compareModelCosts(priced('free', 0), [priced('free', 0)], supported)).toBeUndefined()
-    expect(compareModelCosts(flash, [], [])).toBeUndefined()
+    expect(cost.rows.map(row => row.model.id)).toEqual(['free', 'm4', 'm6', 'm7', 'm11', 'm12'])
+    expect(cost.rows.find(row => row.model.id === 'm4')).toMatchObject({ value: 1, rank: 5 })
+    expect(cost.rows.filter(row => row.gapBefore).map(row => row.model.id)).toEqual(['m4', 'm11'])
+    expect(compareModelCosts(snapshot, at('m7'), { picker, supported, limit: 3 })?.rows.map(row => row.model.id))
+      .toEqual(['m4', 'm7', 'm11'])
+    expect(compareModelCosts(snapshot, at('unpriced'), { picker, supported, limit: 6 })).toBeUndefined()
+    expect(compareModelCosts(snapshot, at('free'), { picker: [at('free')], supported, limit: 6 })).toBeUndefined()
+    expect(compareModelCosts(baseline, flash, { picker: [], supported: [], limit: 6 })).toBeUndefined()
   })
 })
 

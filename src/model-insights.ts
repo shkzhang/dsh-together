@@ -116,21 +116,61 @@ function sortValued(models: Iterable<ModelInsight>, valueFor: (model: ModelInsig
     || a.model.id.localeCompare(b.model.id, 'en'))
 }
 
-function excerpt(ranked: readonly Valued[], at: number, include: ReadonlySet<number>): ModelInsightRanking {
+/** Ranks count every ranked model; gaps mark eligible models left out between two shown rows. */
+function excerpt(ranked: readonly Valued[], at: number, include: ReadonlySet<number>,
+  eligible: ReadonlySet<number>): ModelInsightRanking {
   let rank = 0
-  let previous = -1
+  let skipped = false
   const rows = ranked.flatMap((row, index) => {
     if (row.value !== ranked[index - 1]?.value) rank = index + 1
-    if (!include.has(index)) return []
-    const gapBefore = index > previous + 1
-    previous = index
+    if (!include.has(index)) {
+      if (eligible.has(index)) skipped = true
+      return []
+    }
+    const gapBefore = skipped
+    skipped = false
     return [{ ...row, rank, current: index === at, gapBefore }]
   })
   return { total: ranked.length, current: rows.find(row => row.current)!, rows }
 }
 
-function neighbors(include: Set<number>, at: number, length: number, radius: number): void {
-  for (let i = Math.max(0, at - radius); i <= Math.min(length - 1, at + radius); i++) include.add(i)
+/** Picker context shared by both comparisons. */
+export interface ModelInsightScope {
+  /** Canonical models of the active Harness in picker order. */
+  readonly picker: readonly ModelInsight[]
+  /** Canonical models of every Harness the picker offers; the only models shown. */
+  readonly supported: readonly ModelInsight[]
+  /** Most rows to show, at least one. */
+  readonly limit: number
+}
+
+function supportedIds(selected: ModelInsight, scope: ModelInsightScope): Set<string> {
+  return new Set([selected, ...scope.picker, ...scope.supported].map(model => model.id))
+}
+
+/**
+ * Show order among supported models: the hovered model, pinned rows, its neighbors in the picker
+ * list (nearest first), then context rows, then models nearest in rank.
+ */
+function choose(ranked: readonly Valued[], at: number, selected: ModelInsight, scope: ModelInsightScope,
+  pinned: (eligible: readonly number[]) => readonly number[],
+  context: (eligible: readonly number[]) => readonly number[]): { include: Set<number>; eligible: Set<number> } {
+  const allowed = supportedIds(selected, scope)
+  const eligibleList = ranked.flatMap((row, index) => allowed.has(row.model.id) ? [index] : [])
+  const position = new Map(ranked.map((row, index) => [row.model.id, index]))
+  const order = scope.picker.map(model => model.id)
+  const origin = order.indexOf(selected.id)
+  const nearby = order.map((id, index) => ({ id, index }))
+    .filter(entry => entry.id !== selected.id && position.has(entry.id))
+    .sort((a, b) => Math.abs(a.index - origin) - Math.abs(b.index - origin) || a.index - b.index)
+    .map(entry => position.get(entry.id)!)
+  const byRank = [...eligibleList].sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b)
+  const include = new Set<number>()
+  for (const index of [at, ...pinned(eligibleList), ...nearby, ...context(eligibleList), ...byRank]) {
+    if (include.size >= Math.max(1, scope.limit)) break
+    if (index >= 0) include.add(index)
+  }
+  return { include, eligible: new Set(eligibleList) }
 }
 
 /**
@@ -142,16 +182,16 @@ export function modelInsightMetrics(selected: ModelInsight): ModelInsightMetric[
 }
 
 /**
- * @param snapshot Validated model snapshot; every listed model with a comparable result is ranked.
  * @param selected Model under the user's pointer or focus.
- * @param harness Canonical IDs available in the picker’s current Harness.
+ * @param scope Picker models and row limit.
  * @param metric Score scale to rank on.
- * @returns The leader, the selected model with two neighbors per side and up to three nearby
- * models of the active Harness, keeping full-list ranks; undefined if the model has no result.
- * Arena uses each model's highest result on the selected model's latest leaderboard date;
- * ECI uses the published overall result. Neither represents the picker's effort.
+ * @param snapshot Validated snapshot; ranks count every model in it with a comparable result.
+ * @returns Full-snapshot ranks, shown only for supported models. Rows favor the hovered model's
+ * neighbors in the picker list, then the best supported model, then supported models nearest in
+ * rank; undefined if the model has no result. Arena uses each model's highest result on the selected model's latest
+ * leaderboard date; ECI uses the published overall result. Neither represents the picker's effort.
  */
-export function rankModelScores(snapshot: ModelInsights, selected: ModelInsight, harness: ReadonlySet<string>,
+export function rankModelScores(snapshot: ModelInsights, selected: ModelInsight, scope: ModelInsightScope,
   metric: ModelInsightMetric): ModelInsightRanking | undefined {
   const dated = selected.scores.filter(score => score.metric === metric).map(score => score.date).sort().at(-1)
   if (dated === undefined) return undefined
@@ -162,40 +202,35 @@ export function rankModelScores(snapshot: ModelInsights, selected: ModelInsight,
   }, 'desc')
   const at = ranked.findIndex(row => row.model.id === selected.id)
   if (at < 0) return undefined
-  const include = new Set([0, at])
-  neighbors(include, at, ranked.length, 2)
-  ranked.map((row, index) => ({ row, index }))
-    .filter(({ row, index }) => !include.has(index) && harness.has(row.model.id))
-    .sort((a, b) => Math.abs(a.index - at) - Math.abs(b.index - at) || a.index - b.index)
-    .slice(0, 3)
-    .forEach(({ index }) => include.add(index))
-  return excerpt(ranked, at, include)
+  const { include, eligible } = choose(ranked, at, selected, scope, () => [], eligible => eligible.slice(0, 1))
+  return excerpt(ranked, at, include, eligible)
 }
 
 /**
- * @param selected Model under the user's pointer or focus; it belongs to `harness`.
- * @param harness Models of the picker’s current Harness.
- * @param supported Models of every Harness the picker offers.
- * @returns Cost ratios against the cheapest positively priced model of the active Harness, ranked
- * cheapest first across all supported models. The excerpt keeps the cheapest and most expensive
- * supported models, the baseline, and the selected model with two neighbors per side; undefined
- * when the selected model has no publisher price or the Harness has no positive price.
+ * @param selected Model under the user's pointer or focus; it belongs to the picker list.
+ * @param scope Picker models and row limit.
+ * @param snapshot Validated snapshot; ranks count every priced model in it, cheapest first.
+ * @returns Cost ratios against the cheapest positively priced model of the active Harness, shown
+ * only for supported models. Rows keep the hovered model and the baseline, then favor the hovered
+ * model's neighbors in the picker list, then the cheapest and most expensive supported models, then
+ * supported models nearest in price; undefined when the selected model or the snapshot entry has
+ * no publisher price or the Harness has no positive price.
  */
-export function compareModelCosts(selected: ModelInsight, harness: Iterable<ModelInsight>,
-  supported: Iterable<ModelInsight>): ModelCostComparison | undefined {
-  const unique = new Map<string, ModelInsight>()
-  for (const model of [selected, ...harness, ...supported]) unique.set(model.id, model)
-  const baseline = sortValued([selected, ...harness], model => {
+export function compareModelCosts(snapshot: ModelInsights, selected: ModelInsight,
+  scope: ModelInsightScope): ModelCostComparison | undefined {
+  const baseline = sortValued([selected, ...scope.picker], model => {
     const cost = blendedPrice(model.price)
     return cost !== undefined && cost > 0 ? cost : undefined
   }, 'asc')[0]
   if (baseline === undefined || selected.price === undefined) return undefined
-  const ranked = sortValued(unique.values(), model => {
+  const ranked = sortValued(snapshot.models, model => {
     const cost = blendedPrice(model.price)
     return cost === undefined ? undefined : Number((cost / baseline.value).toPrecision(12))
   }, 'asc')
   const at = ranked.findIndex(row => row.model.id === selected.id)
-  const include = new Set([0, ranked.length - 1, at, ranked.findIndex(row => row.model.id === baseline.model.id)])
-  neighbors(include, at, ranked.length, 2)
-  return { ...excerpt(ranked, at, include), baseline: baseline.model }
+  if (at < 0) return undefined
+  const { include, eligible } = choose(ranked, at, selected, scope,
+    () => [ranked.findIndex(row => row.model.id === baseline.model.id)],
+    eligible => [eligible[0] ?? -1, eligible.at(-1) ?? -1])
+  return { ...excerpt(ranked, at, include, eligible), baseline: baseline.model }
 }

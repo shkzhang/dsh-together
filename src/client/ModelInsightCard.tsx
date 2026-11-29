@@ -18,8 +18,8 @@ type Placement = 'right' | 'left' | 'above'
 const GAP = 8
 const EDGE = 8
 /** Narrowest side placement; below this the card falls back above the picker. */
-const SIDE_MIN = 360
-const SIDE_MAX = 520
+const SIDE_MIN = 320
+const SIDE_MAX = 400
 /** Leaving a row keeps the card this long so the pointer can reach it. */
 const LEAVE_MS = 200
 /** A row entered on the way to the card waits this long before replacing it. */
@@ -77,29 +77,9 @@ function storeMetric(metric: ModelInsightMetric): void {
 }
 
 /** Narrowest column that keeps a two-line model name legible. */
-const COLUMN_MIN = 52
-
-/**
- * Keep the hovered row, the first row, and pinned rows, then fill with rows nearest the hovered one.
- * Rows dropped between two kept rows turn into a gap marker; ranks are unchanged.
- */
-function fitRows(rows: readonly ModelInsightRank[], limit: number, pinned: (row: ModelInsightRank, index: number) => boolean) {
-  if (rows.length <= limit) return rows
-  const at = rows.findIndex(row => row.current)
-  const order = rows.map((row, index) => ({ index, pin: index === at || index === 0 || pinned(row, index) }))
-    .sort((a, b) => Number(b.pin) - Number(a.pin) || Math.abs(a.index - at) - Math.abs(b.index - at) || a.index - b.index)
-  const keep = new Set(order.slice(0, Math.max(limit, 1)).map(entry => entry.index))
-  let dropped = false
-  return rows.flatMap((row, index) => {
-    if (!keep.has(index)) {
-      dropped = true
-      return []
-    }
-    const next = { ...row, gapBefore: row.gapBefore || (dropped && index > 0) }
-    dropped = false
-    return [next]
-  })
-}
+const COLUMN_MIN = 54
+/** Rows shown by the bars and list layouts. */
+const ROW_LIMIT = 6
 
 /** Bar extent in percent: scores share a floor below the lowest value; costs use a log scale. */
 function extents(rows: readonly ModelInsightRank[], measure: Measure): number[] {
@@ -127,13 +107,10 @@ function useFormatters(lang: string) {
   }, [lang])
 }
 
-function Chart({ rows: all, measure, layout, baseline, width, format, t }: {
+function Chart({ rows, measure, layout, baseline, format, t }: {
   readonly rows: readonly ModelInsightRank[]; readonly measure: Measure; readonly layout: Layout
-  readonly baseline?: string | undefined; readonly width: number
-  readonly format: ReturnType<typeof useFormatters>; readonly t: Translate
+  readonly baseline?: string | undefined; readonly format: ReturnType<typeof useFormatters>; readonly t: Translate
 }) {
-  const rows = layout !== 'columns' ? all : fitRows(all, Math.floor(width / COLUMN_MIN),
-    (row, index) => measure === 'cost' && (row.model.id === baseline || index === all.length - 1))
   const sizes = extents(rows, measure)
   const item = (row: ModelInsightRank, index: number, body: ReactNode) => <Fragment key={row.model.id}>
     {row.gapBefore && <span className={css.gap} aria-hidden>⋯</span>}
@@ -186,7 +163,7 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
         })
         return
       }
-      const width = Math.min(Math.max(rect.width, 560), viewport - EDGE * 2)
+      const width = Math.min(Math.max(rect.width, 520), viewport - EDGE * 2)
       const left = Math.min(Math.max(rect.left + (rect.width - width) / 2, EDGE), viewport - width - EDGE)
       setPosition({ placement: 'above', left, width, bottom: window.innerHeight - rect.top + GAP, room: rect.top - safeTop - GAP })
     }
@@ -205,18 +182,22 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
   }, [anchor])
   const metrics = useMemo(() => insight === undefined ? [] : modelInsightMetrics(insight), [insight])
   const shownMetric = metric !== undefined && metrics.includes(metric) ? metric : metrics[0]
-  const harnessIds = useMemo(() => new Set(harness.map(model => model.id)), [harness])
+  // Card and section paddings from the stylesheet; above the picker the two sections share a row.
+  const chartWidth = position === undefined ? 0
+    : position.placement === 'above' ? (position.width - 20 - 16) / 2 : position.width - 20
+  const limit = layout === 'columns' ? Math.max(3, Math.floor(chartWidth / COLUMN_MIN)) : ROW_LIMIT
+  const scope = useMemo(() => ({ picker: harness, supported, limit }), [harness, supported, limit])
   const score = useMemo(() => insight === undefined || snapshot === undefined || shownMetric === undefined ? undefined
-    : rankModelScores(snapshot, insight, harnessIds, shownMetric), [insight, snapshot, harnessIds, shownMetric])
-  const cost = useMemo(() => insight === undefined ? undefined : compareModelCosts(insight, harness, supported),
-    [insight, harness, supported])
+    : rankModelScores(snapshot, insight, scope, shownMetric), [snapshot, insight, scope, shownMetric])
+  const cost = useMemo(() => insight === undefined || snapshot === undefined ? undefined
+    : compareModelCosts(snapshot, insight, scope), [snapshot, insight, scope])
   const lang = t('insight.language') === 'zh' ? 'zh' : 'en'
   const format = useFormatters(lang)
   useLayoutEffect(() => {
     const card = cardRef.current
     if (card === null) return
     // Translations and chart labels wrap differently at the same height.
-    for (const density of ['full', 'medium', 'small', 'compact', 'identity']) {
+    for (const density of ['full', 'small', 'compact', 'identity']) {
       card.dataset.density = density
       if (card.scrollHeight <= card.clientHeight + 1) return
     }
@@ -224,13 +205,12 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
   }, [position, row, insight, score, cost, layout, t])
   if (position === undefined || position.room < 44 || position.width <= 0) return null
   const { room, placement, ...style } = position
-  // Card and section paddings from the stylesheet; above the picker the two sections share a row.
-  const chartWidth = placement === 'above' ? (style.width - 24 - 8) / 2 - 24 : style.width - 28 - 24
   const tokens = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 })
   const description = insight?.description?.[lang] ?? insight?.description?.en
-  const specs = [
-    { label: t('insight.context'), count: insight?.context },
-    { label: t('insight.output'), count: insight?.output },
+  const facts = insight === undefined ? [] : [
+    insight.publisher[lang],
+    ...insight.context === undefined ? [] : [`${t('insight.context')} ${tokens.format(insight.context)}`],
+    ...insight.output === undefined ? [] : [`${t('insight.output')} ${tokens.format(insight.output)}`],
   ]
   const strong = (text: string) => <strong>{text}</strong>
   return createPortal(<aside ref={cardRef} id={id} className={css.card} data-model-insight={row.id} data-placement={placement}
@@ -239,16 +219,13 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
       <Mark svg={row.icon} className={css.mark} />
       <div className={css.identity}>
         <strong className={css.title}>{row.name}</strong>
-        {insight !== undefined && <span className={css.publisher}>{insight.publisher[lang]}</span>}
+        {facts.length > 0 && <span className={css.facts}>{facts.join(' · ')}</span>}
       </div>
-      <dl className={css.specs}>{specs.map(({ label, count }) => count === undefined ? null :
-        <div key={label}><dt>{label}</dt><dd>{tokens.format(count)}</dd></div>)}</dl>
     </header>
     {insight === undefined
       ? <p className={css.summary}>{t('insight.unlisted')}</p>
       : <>
         {description !== undefined && <p className={css.summary}>{description}</p>}
-        {insight.tags.length > 0 && <div className={css.tags}>{insight.tags.map(tag => <span key={tag}>{t(`insight.${tag}`)}</span>)}</div>}
         <div className={css.sections}>
           <section className={css.section} data-measure="score">
             <div className={css.sectionHead}>
@@ -263,7 +240,7 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
                   onClick={() => onMetric(candidate)}>{t(`insight.${candidate}`)}</button>)}
               </div>}
             </div>
-            {score !== undefined && <Chart rows={score.rows} measure="score" layout={layout} width={chartWidth} format={format} t={t} />}
+            {score !== undefined && <Chart rows={score.rows} measure="score" layout={layout} format={format} t={t} />}
           </section>
           <section className={css.section} data-measure="cost">
             <div className={css.sectionHead}>
@@ -277,7 +254,7 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
               </div>
               {cost !== undefined && <span className={css.basis}>{fill(t('insight.costBasis'), { name: cost.baseline.name })}</span>}
             </div>
-            {cost !== undefined && <Chart rows={cost.rows} measure="cost" layout={layout} baseline={cost.baseline.id} width={chartWidth}
+            {cost !== undefined && <Chart rows={cost.rows} measure="cost" layout={layout} baseline={cost.baseline.id}
               format={format} t={t} />}
           </section>
         </div>

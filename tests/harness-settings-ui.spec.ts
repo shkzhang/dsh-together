@@ -864,7 +864,7 @@ describe('Harness settings interactions', () => {
       expect(card()?.parentElement).toBe(document.body)
       expect(card()?.dataset.placement).toBe('right')
       expect(card()?.style.left).toBe('502px')
-      expect(card()?.style.width).toBe('514px')
+      expect(card()?.style.width).toBe('400px')
       expect(card()?.style.bottom).toBe(`${window.innerHeight - 557}px`)
       expect(card()?.textContent).toContain('深度求索')
       expect(card()?.textContent).toContain('适合高效对话')
@@ -872,8 +872,12 @@ describe('Harness settings interactions', () => {
       expect(metricTab('epoch-eci').getAttribute('aria-selected')).toBe('true')
       expect(metricTab('arena-web').disabled).toBe(true)
       const scoreRows = [...card()!.querySelectorAll('[data-measure="score"] [data-rank]')]
-      expect(scoreRows[0]?.getAttribute('data-rank')).toBe('1')
-      expect(scoreRows.find(entry => entry.getAttribute('data-current') === 'true')?.getAttribute('data-rank')).not.toBe('1')
+      // Only the picker's models are drawn, but their ranks count the whole snapshot.
+      const ranks = scoreRows.map(entry => Number(entry.getAttribute('data-rank')))
+      expect(ranks).toEqual([...ranks].sort((a, b) => a - b))
+      expect(scoreRows.map(entry => entry.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('DeepSeek V4.1 Flash')]))
+      expect(scoreRows.every(entry => /DeepSeek|Qwen/u.test(entry.textContent ?? ''))).toBe(true)
+      expect(ranks.at(-1)).toBeGreaterThan(scoreRows.length)
       expect(card()?.textContent).toContain(zh['insight.noPrice'])
       expect(button(flash).getAttribute('aria-describedby')).toBe(card()?.id)
 
@@ -882,7 +886,7 @@ describe('Harness settings interactions', () => {
       expect(card()?.dataset.modelInsight).toBe(plus)
       expect(metricTab('arena-web').getAttribute('aria-selected')).toBe('true')
       expect(card()?.querySelector('[data-measure="cost"] [data-baseline="true"][data-current="true"]')).not.toBeNull()
-      expect(card()?.textContent).toContain('基准 Qwen3.6 Plus = 1×')
+      expect(card()?.textContent).toContain('Qwen3.6 Plus = 1×')
       await act(async () => { Simulate.pointerLeave(row(plus)) })
       await tick(150)
       await act(async () => { Simulate.pointerEnter(card()!) })
@@ -907,7 +911,7 @@ describe('Harness settings interactions', () => {
       expect(metricTab('arena-web').getAttribute('aria-selected')).toBe('true')
 
       // Rows crossed on the way to the card wait; rows entered while moving away replace it at once.
-      vi.spyOn(card()!, 'getBoundingClientRect').mockReturnValue(new DOMRect(502, 200, 460, 357))
+      vi.spyOn(card()!, 'getBoundingClientRect').mockReturnValue(new DOMRect(502, 200, 400, 357))
       await move(300, 400)
       await move(420, 398)
       await enter(max)
@@ -924,8 +928,8 @@ describe('Harness settings interactions', () => {
       await act(async () => window.dispatchEvent(new Event('resize')))
       const preview = card()!
       expect(preview.dataset.placement).toBe('above')
-      expect(preview.style.left).toBe('59px')
-      expect(preview.style.width).toBe('560px')
+      expect(preview.style.left).toBe('79px')
+      expect(preview.style.width).toBe('520px')
       expect(preview.style.bottom).toBe(`${window.innerHeight - 312 + 8}px`)
       Object.defineProperties(preview, {
         scrollHeight: { get: () => preview.dataset.density === 'small' ? 94 : 200 },
