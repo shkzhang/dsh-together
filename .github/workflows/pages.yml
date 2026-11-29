@@ -1,6 +1,13 @@
 name: Deploy project site
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/**'
+      - 'assets/together-color.svg'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
