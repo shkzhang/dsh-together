@@ -299,7 +299,10 @@ export class ConfiguredMembers {
     } else if (prepared !== undefined) applyMemberPermission(agent, prepared.member.permissionMode)
     const provider = member.harness === 'dsh' ? member.provider! : `${TEAM_PROVIDER}:${agent.id}`
     if (member.harness !== 'dsh') {
-      const adapter = new TeamHarnessAdapter((options, emit, recordRequest) => this.runtime.runMemberTurn(agent, snapshot, options, emit, recordRequest))
+      const adapter = new TeamHarnessAdapter(
+        (options, emit, recordRequest) => this.runtime.runMemberTurn(agent, snapshot, options, emit, recordRequest),
+        activity => this.runtime.observeMemberActivity(agent, activity),
+      )
       agent.ctx.effect(() => agent.ctx.llm.registerAdapter([provider], adapter))
     }
     // Native Harnesses consume the snapshot's effort, not the DSH bridge's request controls.

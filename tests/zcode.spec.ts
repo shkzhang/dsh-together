@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   attachTurnUsage,
@@ -232,6 +233,19 @@ afterEach(async () => {
 })
 
 describe('probeZcodeLaunch', () => {
+  it('launches the bundled core from a chosen application, not the application path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-'))
+    roots.push(root)
+    const app = join(root, 'ZCode Preview.app')
+    const resources = join(app, 'Contents', 'Resources', 'glm')
+    await mkdir(resources, { recursive: true })
+    await writeFile(join(app, 'Contents', 'Info.plist'), '')
+    expect(() => probeZcodeLaunch({ binary: app }, {}, [])).toThrow(/readable core/u)
+    const core = join(resources, 'zcode.cjs')
+    await writeFile(core, '')
+    expect(probeZcodeLaunch({ binary: app }, {}, [])).toEqual({ executable: core, source: 'explicit' })
+  })
+
   it('fails loud on an explicitly configured core that does not exist', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-federated-zcode-'))
     roots.push(root)
@@ -313,7 +327,8 @@ describe('zcode sidecar state', () => {
 })
 
 /** File that exists, so the provider's binary probe resolves it. */
-const existingFile = import.meta.url.startsWith('file:') ? new URL('.', import.meta.url).pathname : '.'
+// The fake subprocess does not read the file, but launch validation requires one.
+const existingFile = fileURLToPath(import.meta.url)
 
 /**
  * Scripted ZCode app server: a PassThrough pair the test drives like the real

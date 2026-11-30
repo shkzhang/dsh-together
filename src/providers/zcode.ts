@@ -36,7 +36,8 @@ import {
   type ZcodeTimelineToolState,
 } from './zcode-protocol.ts'
 import { zcodeToolDisplay } from './zcode-tools.ts'
-import { findWindowsZcodeCore } from './zcode-discovery.ts'
+import { findMacZcodeCore, findWindowsZcodeCore } from './zcode-discovery.ts'
+import { runtimePathExists, zcodeCorePath } from '../runtime-paths.ts'
 import {
   readZcodeUserProviderConfig,
   writeZcodeManagedProviderConfig,
@@ -224,10 +225,10 @@ export function probeZcodeLaunch(
   probes?: readonly string[],
 ): ZcodeLaunch | undefined {
   if (config.binary !== undefined) {
-    if (!existsSync(config.binary)) {
-      throw new Error(`federated-harness: zcode.binary ${JSON.stringify(config.binary)} does not exist`)
+    if (!runtimePathExists('zcode', config.binary)) {
+      throw new Error(`federated-harness: zcode.binary ${JSON.stringify(config.binary)} does not contain a readable core`)
     }
-    return { executable: config.binary, source: 'explicit' }
+    return { executable: zcodeCorePath(config.binary), source: 'explicit' }
   }
   const inherited = env[BINARY_ENV]
   if (inherited && existsSync(inherited)) return { executable: inherited, source: 'env' }
@@ -235,6 +236,7 @@ export function probeZcodeLaunch(
     ? probes.map(expand).find(candidate => existsSync(candidate))
     : process.platform === 'win32'
       ? findWindowsZcodeCore(env)
+      : process.platform === 'darwin' ? findMacZcodeCore(homedir())
       : BINARY_PROBES.map(expand).find(candidate => existsSync(candidate))
   return executable === undefined ? undefined : { executable, source: 'app' }
 }

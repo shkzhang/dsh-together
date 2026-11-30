@@ -152,6 +152,7 @@ export class ClaudeMessageMapper {
   private pendingRetry: number | undefined
   private chainUuidValue: string | undefined
   private assistantText = ''
+  private streamMessage: { readonly id: string; settledBlocks: number } | undefined
   private readonly startedTools = new Set<string>()
   /**
    * API message ids whose per-request usage this mapper already projected.
@@ -282,22 +283,33 @@ export class ClaudeMessageMapper {
    */
   private streamEvent(message: JsonObject): HarnessEvent[] {
     const event = object(message.event)
+    if (event?.type === 'message_start') {
+      const id = object(event.message)?.id
+      this.streamMessage = typeof id === 'string' ? { id, settledBlocks: 0 } : undefined
+      return []
+    }
     if (event === undefined || event.type !== 'content_block_delta') return []
     const delta = object(event.delta)
     if (delta === undefined) return []
     const index = typeof event.index === 'number' ? event.index : 0
+    const id = this.streamMessage === undefined
+      ? `claude-block-${String(index)}` : this.blockId(this.streamMessage.id, index)
     if (delta.type === 'text_delta' && typeof delta.text === 'string') {
-      return [{ type: 'assistant-delta', id: `claude-block-${String(index)}`, text: delta.text }]
+      return [{ type: 'assistant-delta', id, text: delta.text }]
     }
     if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
       return [{
         type: 'assistant-delta',
-        id: `claude-block-${String(index)}`,
+        id,
         text: delta.thinking,
         channel: 'reasoning',
       }]
     }
     return []
+  }
+
+  private blockId(messageId: string, index: number): string {
+    return `claude:${messageId}:block:${index}`
   }
 
   private assistant(message: JsonObject): HarnessEvent[] {
@@ -307,17 +319,24 @@ export class ClaudeMessageMapper {
       this.modelValue = productModel(apiMessage.model) ?? this.modelValue
     }
     const blocks: ContentBlock[] = []
+    const blockIds: string[] = []
     const toolStarts: HarnessEvent[] = []
+    const apiId = typeof apiMessage.id === 'string' ? apiMessage.id : undefined
+    const active = this.streamMessage
+    const streamed = active !== undefined && active.id === apiId ? active : undefined
     for (const raw of apiMessage.content) {
+      const blockId = streamed === undefined ? undefined : this.blockId(streamed.id, streamed.settledBlocks++)
       const block = object(raw)
       if (block === undefined) continue
       if (block.type === 'text' && typeof block.text === 'string') {
         blocks.push({ type: 'text', text: block.text })
+        if (blockId !== undefined) blockIds.push(blockId)
         this.assistantText += block.text
         continue
       }
       if (block.type === 'thinking' && typeof block.thinking === 'string') {
         blocks.push({ type: 'reasoning', text: block.thinking })
+        if (blockId !== undefined) blockIds.push(blockId)
         continue
       }
       if (block.type === 'tool_use'
@@ -337,6 +356,7 @@ export class ClaudeMessageMapper {
           name: display.name,
           arguments: compactJson(display.arguments),
         })
+        if (blockId !== undefined) blockIds.push(blockId)
         if (!this.startedTools.has(block.id)) {
           this.startedTools.add(block.id)
           toolStarts.push({
@@ -355,7 +375,6 @@ export class ClaudeMessageMapper {
       // and is therefore dropped as a duplicate of what already streamed. One
       // response may stream as several messages sharing one API id, and that
       // request is billed once, so only its first appearance reports usage.
-      const apiId = typeof apiMessage.id === 'string' ? apiMessage.id : undefined
       const messageUsage = apiId !== undefined && this.billedMessages.has(apiId)
         ? undefined
         : apiMessageUsage(apiMessage)
@@ -365,6 +384,7 @@ export class ClaudeMessageMapper {
         id: typeof message.uuid === 'string' ? message.uuid : `claude-message-${this.cursorValue}`,
         phase: 'unknown',
         content: blocks,
+        ...(streamed === undefined ? {} : { blockIds }),
         ...(this.modelValue === undefined ? {} : { model: this.modelValue }),
         ...(messageUsage === undefined ? {} : { usage: messageUsage }),
       })

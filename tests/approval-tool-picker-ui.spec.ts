@@ -4,10 +4,63 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AutoApprovePanel } from '../src/client/AutoApprovePanel.tsx'
 import { zh } from '../src/client/locales.ts'
-import { APPROVAL_TOOL_CATALOG_ROUTE } from '../src/invocations.ts'
+import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE } from '../src/invocations.ts'
 import { isDshToolApproval, productApproval } from '../src/approval-origin.ts'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('refreshes review model options without resetting an unsaved rule', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  const settings = { enabled: true, provider: 'p', model: 'm', denyList: ['saved rule'], allowList: [],
+    allowedDshTools: [], trigger: 'native-request', timeoutMs: 500, maxTokens: 512, systemPrompt: '', onError: 'ask' }
+  let providers = [{ id: 'p', name: 'Existing', models: [{ id: 'm', name: 'Existing model' }] }]
+  let catalogChanged: (() => void) | undefined
+  const unsubscribe = vi.fn(() => { catalogChanged = undefined })
+  const subscribeCatalog = (listener: () => void) => { catalogChanged = listener; return unsubscribe }
+  const get = vi.fn(async (url: string, init?: RequestInit) => {
+    expect(url).toBe(AUTO_APPROVE_SETTINGS_ROUTE)
+    if (init?.method === 'POST') return { ok: true, json: async () => settings }
+    const body = { settings, defaults: settings, providers }
+    return { ok: true, json: async () => body }
+  })
+  vi.stubGlobal('fetch', get)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const t = (key: keyof typeof zh) => zh[key]
+  try {
+    await act(async () => root.render(createElement(AutoApprovePanel, { t, subscribeCatalog } as ComponentProps<typeof AutoApprovePanel>)))
+    const provider = host.querySelector<HTMLSelectElement>(`select[aria-label="${t('autoApprove.provider')}"]`)!
+    const model = host.querySelector<HTMLSelectElement>(`select[aria-label="${t('autoApprove.model')}"]`)!
+    const deny = host.querySelector<HTMLTextAreaElement>('#federated-auto-deny')!
+    expect(provider.value).toBe('provider:p')
+    expect(model.value).toBe('m')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(deny, 'unsaved rule')
+      deny.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    providers = [
+      { id: 'p', name: 'Existing', models: [{ id: 'm', name: 'Renamed model' }, { id: 'm2', name: 'New model' }] },
+      { id: 'q', name: 'New provider', models: [{ id: 'n', name: 'Another model' }] },
+    ]
+    await act(async () => catalogChanged?.())
+    expect(provider.querySelector('option[value="provider:q"]')?.textContent).toBe('New provider')
+    expect(model.querySelector('option[value="m2"]')?.textContent).toBe('New model')
+    expect(model.selectedOptions[0]?.textContent).toBe('Renamed model')
+    expect(deny.value).toBe('unsaved rule')
+    expect(get.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+    const writes = get.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(String(writes[0]?.[1]?.body))).toMatchObject({ denyList: ['unsaved rule'], provider: 'p', model: 'm' })
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    vi.useRealTimers()
+  }
+  expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(catalogChanged).toBeUndefined()
+})
 
 it('distinguishes a product ask with no call id from a DSH tool of the same name', () => {
   expect(isDshToolApproval(productApproval({ toolName: 'read' }))).toBe(false)

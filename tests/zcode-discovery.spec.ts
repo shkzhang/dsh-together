@@ -1,6 +1,28 @@
 import { win32 } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { findWindowsZcodeCore } from '../src/providers/zcode-discovery.ts'
+import { findMacZcodeCore, findWindowsZcodeCore } from '../src/providers/zcode-discovery.ts'
+
+describe('macOS ZCode discovery', () => {
+  it('prefers standard locations to Spotlight without starting a query', () => {
+    const indexed = vi.fn()
+    const homeApp = '/Users/test/Applications/ZCode.app'
+    expect(findMacZcodeCore('/Users/test', indexed, path => path === homeApp))
+      .toBe(`${homeApp}/Contents/Resources/glm/zcode.cjs`)
+    expect(indexed).not.toHaveBeenCalled()
+  })
+
+  it('uses a signed app at a nonstandard path and skips unverifiable indexed matches', () => {
+    const custom = '/Volumes/Apps With Spaces/ZCode Preview.app'
+    const unverified = '/Downloads/ZCode.app'
+    const usable = vi.fn((path: string) => path === custom || path === unverified)
+    const signed = vi.fn((path: string) => path === custom)
+    expect(findMacZcodeCore('/Users/test', () => ['ZCode.app', '/unmounted/ZCode.app', unverified, custom], usable, signed))
+      .toBe(`${custom}/Contents/Resources/glm/zcode.cjs`)
+    expect(usable).not.toHaveBeenCalledWith('ZCode.app')
+    expect(signed.mock.calls).toEqual([[unverified, expect.any(Number)], [custom, expect.any(Number)]])
+    expect(findMacZcodeCore('/Users/test', () => [unverified], usable, signed)).toBeUndefined()
+  })
+})
 
 const env = { LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local', ProgramFiles: 'C:\\Program Files' }
 const userInstall = win32.join(env.LOCALAPPDATA, 'Programs', 'ZCode')

@@ -153,6 +153,8 @@ export interface HarnessAssistantEvent {
   readonly id: string
   readonly phase: 'commentary' | 'final' | 'unknown'
   readonly content: readonly ContentBlock[]
+  /** Optional streamed identities, aligned with content blocks in their native order. */
+  readonly blockIds?: readonly string[]
   readonly model?: string
   readonly usage?: TokenUsage
 }
@@ -553,7 +555,7 @@ export interface HarnessTurnResult {
 /** Local runtime facts, distinct from model access or account authentication. */
 export interface HarnessRuntimeDetails {
   readonly status: 'resolved' | 'verified' | 'unavailable' | 'probe-failed'
-  readonly source?: 'explicit' | 'env' | 'path' | 'bundled' | 'sdk' | 'app'
+  readonly source?: 'managed' | 'explicit' | 'env' | 'path' | 'bundled' | 'sdk' | 'app'
   readonly executable?: string
   readonly version?: string
 }

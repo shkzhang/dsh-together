@@ -98,7 +98,7 @@ function contentText(value: unknown): string {
   return content?.type === 'text' && typeof content.text === 'string' ? content.text : ''
 }
 
-async function initializeAcp(connection: AcpConnection, signal: AbortSignal, cursorParameters = false, formElicitation = false): Promise<Record<string, unknown>> {
+export async function initializeAcp(connection: AcpConnection, signal: AbortSignal, cursorParameters = false, formElicitation = false): Promise<Record<string, unknown>> {
   const initialized = acpObject(await connection.request('initialize', {
     protocolVersion: 1, clientCapabilities: {
       ...(cursorParameters ? { _meta: { parameterizedModelPicker: true } } : {}),
@@ -257,7 +257,8 @@ export class AcpManagedProvider implements HarnessProvider {
   private readonly quota = new NativeQuotaCache()
   private quotaWork: Promise<void> | undefined
 
-  constructor(private readonly ctx: Context, private readonly product: AcpProduct, private readonly config: AcpProviderConfig) {
+  constructor(private readonly ctx: Context, private readonly product: AcpProduct, private readonly config: AcpProviderConfig,
+    private readonly managedPath?: () => Promise<string | undefined>) {
     this.info = acpProviderInfo(product, config)
   }
 
@@ -298,9 +299,15 @@ export class AcpManagedProvider implements HarnessProvider {
   }
 
   private async resolveLaunch(): Promise<CursorLaunch> {
-    if (this.product.id === 'cursor') return resolveCursorLaunch(this.config.binaryPath, this.config.env)
-    const launch = await resolveHostExecutable(this.product.command, this.config.binaryPath, this.config.env)
-    return { ...launch, argv: [launch.executable], env: this.config.env }
+    const configured = this.config.binaryPath
+    const managed = configured === undefined ? await this.managedPath?.() : undefined
+    let launch: CursorLaunch
+    if (this.product.id === 'cursor') launch = await resolveCursorLaunch(configured ?? managed, this.config.env)
+    else {
+      const executable = await resolveHostExecutable(this.product.command, configured ?? managed, this.config.env)
+      launch = { ...executable, argv: [executable.executable], env: this.config.env }
+    }
+    return managed === undefined ? launch : { ...launch, source: 'managed' }
   }
 
   private async probeModels(): Promise<readonly HarnessModelInfo[]> {

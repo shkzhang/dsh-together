@@ -14,90 +14,37 @@ Your lifecycle is managed as an official DSH child, while execution uses the Har
 Do not edit files."
 `;
 
-exports[`member native adapter > deduplicates deltas and final text and records native tools without emitting executable calls 1`] = `
-[
-  {
-    "blockType": "text",
-    "index": 0,
-    "type": "block-start",
-  },
-  {
-    "index": 0,
-    "text": "hel",
-    "type": "text-delta",
-  },
-  {
-    "index": 0,
-    "text": "lo",
-    "type": "text-delta",
-  },
-  {
-    "block": {
-      "text": "hello",
+exports[`member native adapter > interleaves Claude split frames and parallel tool cards without executing or repeating either 1`] = `
+{
+  "blocks": [
+    {
+      "text": "Found the cause.",
       "type": "text",
     },
-    "index": 0,
-    "type": "block-end",
-  },
-  {
-    "reason": {
-      "kind": "stop",
+  ],
+  "process": [
+    {
+      "kind": "reasoning",
+      "text": "plan",
     },
-    "replayState": {
-      "response": {
-        "binding": {
-          "cursor": 1,
-          "nativeSessionId": "native-fixture",
-          "updatedAt": "2026-11-18T00:00:00Z",
-        },
-        "events": [
-          {
-            "id": "answer",
-            "text": "hel",
-            "type": "assistant-delta",
-          },
-          {
-            "arguments": {
-              "path": "src/example.ts",
-            },
-            "id": "read",
-            "name": "Read",
-            "type": "tool-started",
-          },
-          {
-            "id": "read",
-            "isError": false,
-            "output": "file contents",
-            "type": "tool-completed",
-          },
-          {
-            "content": [
-              {
-                "text": "hello",
-                "type": "text",
-              },
-              {
-                "arguments": "{}",
-                "id": "read",
-                "name": "Read",
-                "type": "tool-call",
-              },
-            ],
-            "id": "answer",
-            "phase": "final",
-            "type": "assistant",
-          },
-        ],
-        "request": {
-          "model": "gpt-5.6-luna",
-          "prompt": "review",
-          "sharedTools": [],
-          "systemPrompt": "Do not edit files.",
-        },
-        "schema": "dsh.team-native-turn.v1",
-      },
+    {
+      "kind": "text",
+      "text": "Check both files.",
     },
-    "type": "finish",
-  },
-]
+    {
+      "args": "{"file_path":"first"}",
+      "isError": false,
+      "kind": "tool",
+      "name": "read",
+      "output": "a",
+    },
+    {
+      "args": "{"file_path":"second"}",
+      "isError": true,
+      "kind": "tool",
+      "name": "read",
+      "output": "b",
+    },
+  ],
+}
 `;

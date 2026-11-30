@@ -5,7 +5,7 @@ kind: "package-bundle"
 
 # DSH Together：完整使用与技术参考
 
-[English](README.md) | **简体中文**
+[English](README.md) | 中文
 
 <p>
   <img src="../assets/together-color.svg" width="56" height="56" alt="DSH Together 图标" />
@@ -35,13 +35,8 @@ kind: "package-bundle"
 ### 1.1 DSH 命令行安装（推荐）
 
 ```sh
-# 安装到默认桌面/本地 Profile
 dsh plugin add dsh-harness-together
-
-# 安装到指定 Profile（例如 web）
 dsh plugin --profile web add dsh-harness-together
-
-# 卸载插件
 dsh plugin remove dsh-harness-together
 ```
 
@@ -84,6 +79,10 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
 
 ### 2.2 各引擎安装与平台细则
 
+在「设置 → 智能体引擎 → 常规」展开对应引擎，系统模式的 Codex、Copilot、OpenCode、Antigravity、Cursor 和 Grok CLI 都可在「运行组件」中点击「查询官方版本」。确认页面显示的官方渠道和目标版本后，Together 下载独立副本，仅在版本与 ACP 或 app-server 握手都通过后启用。Together 不在后台安装或更新，不改 PATH，不覆盖指定路径，也不代为登录。验证失败则继续使用当前运行组件；验证通过后无需重启即可切换。登录状态另见模型列表。
+
+托管安装支持 macOS、Linux 和 Windows 上厂商发布的 x64、ARM64 构建。没有支持的包或缺少系统解包工具时，界面提供官方安装说明。Linux 支持取决于厂商发布的 libc 版本；Windows Cursor 可能还需要 Git for Windows。内置模式的 Codex 和 Claude Code 使用随插件分发的依赖；ZCode 仍需安装桌面应用。
+
 #### DSH (`dsh`)
 - 直接复用当前 DeepSeek Harness 宿主的模型、技能与工具链。
 - 当新建会话或从外部引擎切回 `dsh` 时，插件会自动核验已保存的思考强度（`effort`）是否受当前选定的 DSH 原生模型支持；若不支持或为空，会自动回退到该模型声明的默认档位。
@@ -101,12 +100,13 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
 
 #### ZCode (`zcode`)
 - **无需也无独立 CLI**：ZCode 不提供单独的命令行安装包，请直接下载安装并登录 **ZCode 桌面客户端**。
-- **自动探测机制**：插件启动时会自动在 `~/.zcode`（或 `ZCODE_HOME`）、macOS `/Applications` 及 Windows 标准安装路径与卸载注册表中查找内置核心脚本 `zcode.cjs`，并通过单个共享的 `app-server --stdio` 长驻进程驱动会话；若安装在非标准位置，可在设置或 `zcode.binary`（或环境变量 `GLM_BINARY_PATH`）中指定路径。
+- **自动发现**：macOS 先查找 `/Applications` 和 `~/Applications`，再通过 Spotlight 查找且校验 ZCode 的发行方签名；Windows 查找标准路径和卸载注册表。Together 启动的是内置 `zcode.cjs` 核心，而不是桌面应用。
+- **自定义应用路径**：在 **设置 → 智能体引擎 → 常规 → ZCode**，macOS 桌面端可点 **选择应用**，也可直接输入 `.app` 或 `zcode.cjs` 的完整路径。保存并重启 DSH 生效。Spotlight 未索引该应用或应用未通过签名校验时，请手动指定路径。
 - **模型与套餐发现**：自动读取桌面端已配置的个人供应商模型（`provider/model`）以及已认证的官方个人 GLM Coding Plan 套餐模型（体验套餐因静态密钥限制仍仅限原桌面端使用）。
 
 #### 五大 ACP 引擎 (`copilot` / `opencode` / `antigravity` / `cursor` / `grok`)
 - **必须安装官方 CLI**：即使你平时已经在用 **Cursor** 或 **Antigravity** 的桌面 IDE，也必须安装并登录其对应的官方命令行工具（`agent` / `agy`），因为插件通过标准 ACP 协议与本地 CLI 二进制通信。
-- **自动发现与手动指定路径**：启动时，插件会自动将 `PATH` 中检测到可执行文件的 ACP 引擎加入模型选择器。若可执行文件不在默认 `PATH` 中，请前往 **设置 → 智能体引擎 → 常规**，展开对应引擎填写**运行组件路径（Runtime Path）**，点击**检测并刷新**确认版本，随后**重启 DSH** 使新路径全面生效。
+- **自动发现与手动指定路径**：启动时，插件会自动将 `PATH` 中检测到可执行文件的 ACP 引擎加入模型选择器。若可执行文件不在默认 `PATH` 中，请前往 **设置 → 智能体引擎 → 常规**，展开对应引擎，打开**运行组件 → 手动指定路径**。填写绝对路径并保存，**重启 DSH** 后应用。检测找不到可用组件或已有保存路径时，编辑区会自动展开。
 - **各 ACP 引擎专属细节**：
   - **Cursor (`agent acp`)**：在 Windows 上除原生 `.exe` 外，还专门支持官方安装器生成的 `agent.cmd` 与 `cursor-agent.cmd`——插件会自动定位并直接调用安装包内的 `node.exe` 与 `index.js`，无需手工拆解脚本。
   - **GitHub Copilot (`copilot --acp --stdio`)**：每轮自动分配带随机鉴权令牌的本地回环 HTTP 端点来桥接共享的 DSH MCP 工具，轮次结束立即销毁。
@@ -131,14 +131,14 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
 
 ### 3.2 `/harness` 斜杠命令参考
 
-除图形选择器外，也可在输入框直接使用 `/harness` 命令精确控制下一轮路由：
+用 `/harness` 查看当前绑定、模式、模型与可用列表。可以直接在输入框切换这些选项，也可用 `@native` 让外部引擎自行决定模型或思考强度。
 
 ```text
-/harness                                              # 查看当前会话绑定的引擎、模式、模型与可用列表
-/harness <id> [default|plan] [model=<id>|@native] [effort=<档位>|@native]
-/harness mode <default|plan>                          # 切换执行模式或规划模式
-/harness model <id|@native>                           # 指定模型，或传 @native 交回外部引擎自身配置决定
-/harness effort <档位|@native>                        # 指定思考强度，或传 @native 沿用外部引擎默认档位
+/harness
+/harness <id> [default|plan] [model=<id>|@native] [effort=<level>|@native]
+/harness mode <default|plan>
+/harness model <id|@native>
+/harness effort <level|@native>
 ```
 
 - **可用引擎 `<id>`**：`dsh`、`codex`、`claude`、`zcode`、`copilot`、`opencode`、`antigravity`、`cursor`、`grok`。
@@ -238,6 +238,8 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
 
 > **触发范围说明**：在 **设置 → 权限与审批** 中，「仅原生请求」（新安装默认）仅审查各外部引擎主动发起的权限请求与受门控的跨界工具（默认含 `mcp__` 前缀工具及禁网状态下的 `web_fetch` / `web_search`）；切换为「主动审查」（`reviewNativeTools: true`）后，还会对宿主原本允许的有副作用原生工具（如 `bash`、`write`）进行前置审查。
 
+DSH 应用供应商或模型目录变更后，**审查模型**下拉框随即刷新，无需等待目录缓存到期。刷新保留已选模型和尚未保存的规则。
+
 ### 5.3 AI 自动审批容错与自定义 Profile 接入
 
 - **重试与故障策略**：可在设置中将**最多审查次数（含首次）**设为 `1–5`（默认 `2` 次，仅针对网络超时或无效响应重试）。若重试耗尽，按所选故障策略执行（**转交人工询问** / **直接拒绝** / **允许范围内的原生请求放行**；未分类的插件工具绝不会因审查服务故障而静默放行）。
@@ -260,6 +262,8 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
   - `get_team_member_output` / `send_message` / `interrupt_team_member`：分页读取成员输出、多轮追问续跑或中断正在运行的子回合。
   - `team_task_create` / `list` / `get` / `update`：通过带 CAS 修订号保护的共享任务看板协调多成员依赖与写入目录范围（`write_scopes`）。
 - **盲审隔离模式（`contextMode: "task-only"`）**：调用 `spawn_team_member` 时传入 `contextMode: "task-only"`，子代理将在无项目文件、无工具权限的纯净隔离路由中仅凭任务内联材料独立作答，非常适合双盲代码审稿或方案匿名打分。
+
+原生成员的会话按顺序显示文字说明和工具调用，可展开查看参数和结果预览。重开已完成的回合仍可查看过程。工具由原生引擎执行，DSH 只展示，不重复执行。
 
 ### 6.2 外部 Harness 原生子代理与后台任务自动映射
 
@@ -286,6 +290,7 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
 | `lightweightSessionReferences` | `boolean` | `true` | 将 `@会话` 引用转写为轻量 `@sessionId` + `dsh_session_query` 查阅提示。 |
 | `modelProbeWarmup` | `boolean` | `false` | 插件加载时是否预热探测非 ACP 引擎的模型目录。 |
 | `modelInsightsRefreshHours` | `number \| false` | `168` | 模型信息卡快照后台更新间隔（小时，范围 `1–720`）；设为 `false` 仅用内置离线快照。 |
+| `cliInstallTimeoutMs` | `number \| false` | `300000` | 暂存和验证 CLI 安装的超时（毫秒）。设为 `false` 禁止新安装，不改变已选运行组件。 |
 | `autoApprovePresets` | `string[]` | `['auto-approve']` | 触发插件 AI 自动审批审查员的权限预设 ID 列表。 |
 | `gatedToolPrefixes` | `string[]` | `['mcp__']` | 强制纳入 DSH 审批门控的工具名前缀列表。 |
 | `reviewNativeTools` | `boolean` | `true` | 主动审查模式开关（图形界面可随时切换为仅审查原生权限请求）。 |

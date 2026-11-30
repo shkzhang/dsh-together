@@ -1,10 +1,15 @@
 /** Local runtime paths entered by the user, independent of Host Profile pins. */
 import { constants, accessSync, statSync } from 'node:fs'
-import { posix, win32 } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { isRuntimePathHarness, type RuntimePathHarnessId } from './harness-ids.ts'
 
 /** Saved path overrides. A write patch can use an empty string to clear an entry. */
 export type RuntimePaths = Readonly<Partial<Record<RuntimePathHarnessId, string>>>
+
+/** @param path - A selected ZCode application or core. @returns The core file path. */
+export function zcodeCorePath(path: string): string {
+  return posix.extname(path).toLowerCase() === '.app' ? join(path, 'Contents', 'Resources', 'glm', 'zcode.cjs') : path
+}
 
 /** Accept only full local paths of the kind the adapter can launch. */
 export function isRuntimePath(id: RuntimePathHarnessId, path: string, platform: NodeJS.Platform = process.platform): boolean {
@@ -14,7 +19,8 @@ export function isRuntimePath(id: RuntimePathHarnessId, path: string, platform: 
     return win32.extname(path).toLowerCase() === (id === 'zcode' ? '.cjs' : '.exe')
       || (id === 'cursor' && isWindowsCursorShim(path))
   }
-  return posix.isAbsolute(path) && (id !== 'zcode' || posix.extname(path) === '.cjs')
+  return posix.isAbsolute(path) && (id !== 'zcode' || posix.extname(path) === '.cjs'
+    || (platform === 'darwin' && posix.extname(path).toLowerCase() === '.app'))
 }
 
 /** Identify the official Cursor launcher filenames accepted by the local runtime path editor. */
@@ -35,8 +41,10 @@ export function parseStoredRuntimePaths(value: unknown): RuntimePaths {
 /** Validate the targeted local file without running it. */
 export function runtimePathExists(id: RuntimePathHarnessId, path: string): boolean {
   try {
-    if (!statSync(path).isFile()) return false
-    accessSync(path, id === 'zcode' ? constants.R_OK : constants.X_OK)
+    const file = id === 'zcode' ? zcodeCorePath(path) : path
+    if (file !== path && !statSync(join(path, 'Contents', 'Info.plist')).isFile()) return false
+    if (!statSync(file).isFile()) return false
+    accessSync(file, id === 'zcode' ? constants.R_OK : constants.X_OK)
     return true
   } catch (error) {
     // Missing and unreadable files are both unsuitable as configured runtimes.

@@ -1,3 +1,6 @@
+import { isCliHarness } from '../cli-install-contract.ts'
+import { CliInstallControl } from './CliInstallControl.tsx'
+import { RuntimeComponentSection, RuntimePathEntry, runtimePathNeedsAttention } from './RuntimeComponentSection.tsx'
 import { EXTERNAL_HARNESS_IDS, isAcpHarness, isRuntimePathHarness } from '../harness-ids.ts'
 /** Per-Harness enablement, native model defaults, and new-conversation memory. */
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react'
@@ -5,7 +8,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import type { ExternalHarnessId, HarnessId, HarnessModelInfo } from '../contracts.ts'
-import { isLocalRuntimeEditorHost, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh } from '../invocations.ts'
+import { isDesktopRuntimeEditor, isLocalRuntimeEditorHost, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh } from '../invocations.ts'
 import { harnessAvailable, modelAvailable } from '../selection-availability.ts'
 import type { NativeQuota } from '../native-quota.ts'
 import { HarnessQuota, type HarnessQuotaLoader, type QuotaStyle } from './HarnessQuota.tsx'
@@ -141,45 +144,6 @@ function ModelRows({ id, models, t, model, disabled }: ModelRowsProps) {
           onChange={value => model.save({ modelAvailability: { [id]: { [item.id]: value } } })} />
       </div>
     ))}
-  </div>
-}
-
-function RuntimePathEditor({ t, label, saved, applied, kind, disabled, failed, save }: {
-  readonly t: Props['t']
-  readonly label: string
-  readonly saved: string
-  readonly applied: string
-  readonly kind: 'zcode' | 'cursor' | 'cli'
-  readonly disabled: boolean
-  readonly failed: boolean
-  readonly save: (path: string) => void
-}) {
-  const inputId = useId()
-  const [draft, setDraft] = useState(saved)
-  const [submitted, setSubmitted] = useState(false)
-  const value = draft.trim()
-  const invalid = failed && submitted && value !== saved
-  const canSave = !disabled && value !== saved
-  const submit = () => {
-    if (!canSave) return
-    setSubmitted(true)
-    save(value)
-  }
-  return <div className={`${css.row} ${css.runtimePathRow}`}>
-    <label className={css.rowTitle} htmlFor={inputId}>{t('manage.runtimePath')}</label>
-    <div className={css.runtimePathControls}>
-      <input id={inputId} type="text" className={`${css.plate} ${css.runtimePathInput}`} value={draft}
-        autoComplete="off" spellCheck={false} aria-label={label} aria-describedby={`${inputId}-hint`}
-        placeholder={t('manage.runtimePathAuto')} disabled={disabled} aria-invalid={invalid || undefined}
-        onChange={event => { setDraft(event.currentTarget.value); setSubmitted(false) }}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submit() }
-        }} />
-      <button type="button" className={css.textButton} disabled={!canSave} onClick={submit}>{t('manage.runtimePathSave')}</button>
-    </div>
-    <p id={`${inputId}-hint`} className={css.rowDesc}>{t(kind === 'zcode' ? 'manage.runtimePathCoreHint' : kind === 'cursor' ? 'manage.runtimePathCursorHint' : 'manage.runtimePathCliHint')}</p>
-    {invalid ? <p className={css.rowDesc} role="alert">{t('manage.runtimePathError')}</p> : null}
-    {saved !== applied ? <p className={css.rowDesc} role="status">{t('manage.runtimePathRestart')}</p> : null}
   </div>
 }
 
@@ -358,33 +322,32 @@ export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, lo
                 onChange={value => { void model.save({ disabled: { [id]: !value } }) }} />
             </div>
             {expanded !== id ? null : <div id={`${detailsId}-${id}`} className={css.manageDetails}>
-              <div className={css.row} aria-busy={inspection?.loading === true || catalog?.loading === true}>
-                <div className={css.rowText} role="status">
-                  <span className={css.rowTitle}>
-                    {t('manage.runtime')}
-                  </span>
-                  {isAcpHarness(id) ? <p className={css.rowDesc}>{t('manage.acpPermissions')}</p> : null}
-                  {inspection?.failed === true ? <p className={css.rowDesc}>{t('manage.runtimeError')}</p> : null}
-                  {applied?.transport === undefined ? null : <p className={css.rowDesc}>{t(`manage.transport.${applied.transport}`)}</p>}
-                  {facts === undefined ? null : <p className={css.rowDesc}>
-                    {t(`manage.runtime.${facts.status}`)}
-                    {facts.source === undefined ? null : <> · {t(`manage.source.${facts.source}`)}</>}
-                    {facts.version === undefined ? null : <> · <code className={css.mono}>{facts.version}</code></>}
-                  </p>}
-                  {facts?.executable === undefined ? null : <span className={`${css.rowDesc} ${css.mono}`}>{facts.executable}</span>}
-                </div>
-                <button type="button" className={css.textButton}
-                  aria-label={`${t(`harness.${id}`)} ${t('manage.check')}`}
-                  disabled={applied?.profileEnabled === false || lifetime === undefined || inspection?.loading === true || catalog?.loading === true}
-                  onClick={() => { if (lifetime !== undefined) void load(id, true, lifetime) }}>{t('manage.check')}</button>
-              </div>
-              {isRuntimePathHarness(id) && applied?.runtimePathEditable === true && isLocalRuntimeEditorHost(window.location.hostname) ? (
-                <RuntimePathEditor key={settings.runtimePaths?.[id] ?? ''} t={t}
-                  label={`${t(`harness.${id}`)} ${t('manage.runtimePath')}`}
-                  saved={settings.runtimePaths?.[id] ?? ''} applied={applied.appliedRuntimePath ?? ''}
-                  kind={id === 'zcode' || id === 'cursor' ? id : 'cli'} disabled={disabled} failed={model.error === 'save'}
-                  save={path => model.save({ runtimePaths: { [id]: path } })} />
-              ) : null}
+              <RuntimeComponentSection t={t} harness={t(`harness.${id}`)} status={applied}
+                loading={inspection?.loading === true || catalog?.loading === true} failed={inspection?.failed === true}
+                nativePermissions={isAcpHarness(id)}
+                checkDisabled={applied?.profileEnabled === false || lifetime === undefined || inspection?.loading === true || catalog?.loading === true}
+                onCheck={() => { if (lifetime !== undefined) void load(id, true, lifetime) }}>
+                {isCliHarness(id) && applied?.cliInstallEnabled === true && settings.runtimePaths?.[id] === undefined
+                  && (isLocalRuntimeEditorHost(window.location.hostname) || isDesktopRuntimeEditor(window.location)) ? (
+                  <CliInstallControl id={id} t={t}
+                    disabled={disabled || lifetime === undefined || inspection?.loading === true || catalog?.loading === true}
+                    onReady={() => {
+                      if (lifetime !== undefined && !lifetime.aborted) {
+                        void load(id, true, lifetime)
+                        void model.refreshDiscovery()
+                      }
+                    }} />
+                ) : null}
+                {isRuntimePathHarness(id) && applied?.runtimePathEditable === true
+                  && (isLocalRuntimeEditorHost(window.location.hostname) || isDesktopRuntimeEditor(window.location)) ? (
+                  <RuntimePathEntry t={t}
+                    label={`${t(`harness.${id}`)} ${t('manage.runtimePath')}`}
+                    saved={settings.runtimePaths?.[id] ?? ''} applied={applied.appliedRuntimePath ?? ''}
+                    attention={runtimePathNeedsAttention(settings.runtimePaths?.[id] ?? '', facts?.status)}
+                    kind={id === 'zcode' || id === 'cursor' ? id : 'cli'} disabled={disabled} failed={model.error === 'save'}
+                    save={path => model.save({ runtimePaths: { [id]: path } })} />
+                ) : null}
+              </RuntimeComponentSection>
               <div className={css.row}>
                 <div className={css.rowText}>
                   <span className={css.rowTitle}>{t('manage.defaultModel')}</span>

@@ -8,7 +8,7 @@ import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
-import { AutoApprovePanel } from './AutoApprovePanel.tsx'
+import { AutoApprovePanel, type AutoApprovePanelProps } from './AutoApprovePanel.tsx'
 import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
 import { GLYPH_MEMBER, GLYPH_RELAY, GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
@@ -22,6 +22,7 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadQuota: HarnessQuotaLoader
   readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
+  readonly subscribeReviewCatalog?: AutoApprovePanelProps['subscribeCatalog']
 }
 
 const TABS = ['general', 'prompts', 'tools', 'team', 'approvals'] as const
@@ -65,7 +66,7 @@ function useStableScroller(active: Tab) {
  * @param props Locale and the same catalog and quota loaders used by the conversation selector.
  * @returns The tab strip and the open tab's settings panel.
  */
-export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loadDshModels }: Props) {
+export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loadDshModels, subscribeReviewCatalog }: Props) {
   const id = useId()
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
@@ -127,7 +128,7 @@ export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loa
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'approvals'}
             id={`${id}-approvals-panel`} aria-labelledby={`${id}-approvals-tab`}>
-            <AutoApprovePanel t={t} />
+            <AutoApprovePanel t={t} subscribeCatalog={subscribeReviewCatalog} />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'team'}
             id={`${id}-team-panel`} aria-labelledby={`${id}-team-tab`}>

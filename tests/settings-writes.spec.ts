@@ -63,7 +63,7 @@ describe('system prompt editor', () => {
     const model = (text?: string): HarnessSettingsModel => ({
       settings: { systemPromptAppend: text === undefined ? {} : { text } } as RemoteBridgeSettings,
       loading: false, saving: false, saved: false, error: undefined,
-      reload: () => {}, save: () => {}, saveSoon, flush: () => {}, retry: () => {},
+      refreshDiscovery: async () => {}, reload: () => {}, save: () => {}, saveSoon, flush: () => {}, retry: () => {},
     })
     const t = (key: keyof typeof zh) => zh[key]
     await act(async () => { root.render(createElement(SystemPromptsPanel, { t, model: model('') })) })

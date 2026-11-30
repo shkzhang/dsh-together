@@ -13,6 +13,7 @@ import { AcpRequestError } from './providers/acp-connection.ts'
 import type { ExternalHarnessId, HarnessRuntimeDetails } from './contracts.ts'
 import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh, type InstructionTrace } from './invocations.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
+import type { MemberActivitySnapshot } from './team-activity.ts'
 
 export { MODEL_INVOCATIONS as INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult }
 
@@ -31,6 +32,7 @@ export const TYPERT_MANIFEST = {
         { kind: 'method' as const, name: 'nativeQuota', signature: 'nativeQuota(harness: string): Promise<NativeQuota>' },
         { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
         { kind: 'method' as const, name: 'instructionTraces', signature: 'instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]>' },
+        { kind: 'method' as const, name: 'memberActivity', signature: 'memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null' },
         { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult>' },
       ],
       types: [],
@@ -42,13 +44,18 @@ export const TYPERT_MANIFEST = {
 }
 
 /** Profile values captured at plugin load, before adapters are registered. */
-export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' | 'enabledAtLoad' | 'profileModel' | 'runtimePathEditable' | 'appliedRuntimePath'>
+export type LoadedHarnessPolicy = Pick<FederatedRuntimeStatus, 'profileEnabled' | 'enabledAtLoad' | 'profileModel' | 'cliInstallEnabled' | 'runtimePathEditable' | 'appliedRuntimePath'>
 
 /** Expose the plugin's native model catalogs to the connected clients. */
 export class FederatedHarnessCatalogService extends TypertRemoteService {
   /** @returns Local diagnostics for a single Session turn, independent of model history. */
   instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]> {
     return this.runtime.instructionTraces(sessionId, turn)
+  }
+
+  /** @returns Display-only activity for the live configured child step. */
+  memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null {
+    return this.runtime.memberActivity(sessionId, turn, step, after)
   }
 
   /** @returns Quota from a registered adapter's existing native model probe. */

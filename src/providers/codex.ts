@@ -306,8 +306,17 @@ export class CodexManagedProvider implements HarnessProvider {
   constructor(
     private readonly ctx: Context,
     private readonly config: CodexProviderConfig,
+    private readonly managedPath?: () => Promise<string | undefined>,
   ) {
     this.info = codexProviderInfo(config.models, config.model)
+  }
+
+  private async resolveLaunch(): Promise<CodexLaunch> {
+    const binaryPath = this.config.launchMode === 'system' && this.config.binaryPath === undefined
+      ? await this.managedPath?.() : undefined
+    if (binaryPath === undefined) return resolveCodexLaunch(this.config)
+    const launch = await resolveCodexLaunch({ ...this.config, binaryPath })
+    return { ...launch, source: 'managed' }
   }
 
   /**
@@ -317,7 +326,7 @@ export class CodexManagedProvider implements HarnessProvider {
   async inspectRuntime(probe: boolean): Promise<HarnessRuntimeDetails> {
     let launch: CodexLaunch
     try {
-      launch = await resolveCodexLaunch(this.config)
+      launch = await this.resolveLaunch()
     } catch (error) {
       // Do not forward filesystem errors or environment data to the settings client.
       this.ctx.logger.debug('Codex launch resolution failed: %s', error)
@@ -340,7 +349,7 @@ export class CodexManagedProvider implements HarnessProvider {
    * @returns The version reported by the selected CLI without starting the app-server.
    */
   async probeVersion(): Promise<{ readonly source: CodexLaunch['source']; readonly executable: string; readonly version: string }> {
-    const launch = await resolveCodexLaunch(this.config)
+    const launch = await this.resolveLaunch()
     return { source: launch.source, executable: launch.executable, version: await this.readVersion(launch) }
   }
 
@@ -377,7 +386,7 @@ export class CodexManagedProvider implements HarnessProvider {
   }
 
   private async resolveAppServerLaunch(signal?: AbortSignal): Promise<CodexAppServerLaunch> {
-    const launch = await resolveCodexLaunch(this.config)
+    const launch = await this.resolveLaunch()
     const clientVersion = launch.source === 'bundled' ? launch.version : await this.readVersion(launch, signal)
     return { ...launch, clientVersion }
   }

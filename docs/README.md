@@ -5,7 +5,7 @@ kind: "package-bundle"
 
 # DSH Together: Full Usage & Technical Reference
 
-**English** | [简体中文](README.zh.md)
+English | [中文](README.zh.md)
 
 <p>
   <img src="../assets/together-color.svg" width="56" height="56" alt="DSH Together icon" />
@@ -35,13 +35,8 @@ kind: "package-bundle"
 ### 1.1 Install via DSH CLI (Recommended)
 
 ```sh
-# Install into the default local/desktop profile
 dsh plugin add dsh-harness-together
-
-# Install into a specific profile (e.g. web)
 dsh plugin --profile web add dsh-harness-together
-
-# Uninstall the plugin
 dsh plugin remove dsh-harness-together
 ```
 
@@ -84,12 +79,16 @@ Loading the plugin does not pre-spawn external agent processes in the background
 
 ### 2.2 Per-Engine Setup & Platform Details
 
+In **Settings → Agent Engine → General**, expand the Harness and choose **Check official release** under **Runtime component** for system-mode Codex, Copilot, OpenCode, Antigravity, Cursor, or Grok CLI. Confirm the displayed official source and version. Together downloads a private copy and selects it only after the exact version and ACP or app-server handshake pass. It never installs or updates a CLI in the background, changes PATH, overrides a configured path, or signs in for you. If verification fails, the current runtime stays selected; restart is not required to activate a verified install. Check the model list separately for sign-in.
+
+The managed installer supports published x64 and ARM64 builds on macOS, Linux, and Windows. Platforms without a supported package or system archive extractor show the official instructions instead. Linux support depends on the publisher's libc builds. Cursor on Windows may also require Git for Windows. Bundled Codex and Claude Code use plugin dependencies; ZCode still requires its desktop app.
+
 #### DSH (`dsh`)
 - Uses the host DeepSeek Harness loop, models, skills, and tools directly.
 - When starting a new session or switching back to `dsh` from an external harness, DSH Together validates any persisted reasoning `effort` against the active native DSH model's advertised capabilities and automatically falls back to that model's advertised default when unsupported.
 
 #### Codex (`codex`)
-- **System CLI mode (`codex.launchMode: "system"`, default)**: Resolves `codex.binaryPath` or `codex` on Host `PATH` and verifies `codex --version` before starting `codex app-server`.
+- **System CLI mode (`codex.launchMode: "system"`, default)**: Resolves an explicit path, a Together-managed install, or `codex` on Host `PATH` and verifies `codex --version` before starting `codex app-server`.
 - **Bundled mode (`codex.launchMode: "bundled"`)**: Uses the plugin's bundled `@openai/codex` distribution without requiring a global CLI install.
 - **Windows specifics**: System mode requires a native `codex.exe` binary (legacy `.cmd` / `.bat` npm shims are rejected to prevent shell-quoting corruption). If the GUI process inherited a stale `PATH`, the plugin automatically re-reads Machine and User `PATH` from the Windows Registry. Do not point `binaryPath` at WSL-only Linux paths.
 - **Shared thread ownership**: When another desktop Codex client already owns the active thread, `codex.attachedOwner: true` (default) delegates the turn through the local IPC router; set a dedicated `codex.home` if you prefer complete isolation (requires signing in once inside that isolated home).
@@ -101,12 +100,13 @@ Loading the plugin does not pre-spawn external agent processes in the background
 
 #### ZCode (`zcode`)
 - **Desktop App runtime (no standalone CLI)**: ZCode does not ship a separate CLI installer. Install and sign in to **ZCode Desktop** directly.
-- **Automatic discovery**: DSH Together probes `~/.zcode` (`ZCODE_HOME`), macOS `/Applications`, and standard Windows install locations plus Uninstall Registry entries to locate the bundled `zcode.cjs` core, driving all sessions over a shared `app-server --stdio` process. Override non-standard locations in Settings or via `zcode.binary` / `GLM_BINARY_PATH`.
+- **Automatic discovery**: On macOS, Together checks `/Applications` and `~/Applications` first, then looks for publisher-signed ZCode bundles in the Spotlight index; on Windows, it checks standard paths and the uninstall registry. Together launches the bundled `zcode.cjs` core, not the desktop app.
+- **Custom app path**: In **Settings → Agent Engine → General → ZCode**, use **Choose App** on macOS Desktop or enter the full path to the `.app` or `zcode.cjs`. Save and restart DSH to apply the override. Enter a path manually if Spotlight cannot find or verify the bundle.
 - **Models & Coding Plans**: Exposes personal provider models (`provider/model`) alongside authenticated official personal GLM Coding Plan models (trial gateway plans that reject static keys remain desktop-only).
 
 #### Five ACP Harnesses (`copilot` / `opencode` / `antigravity` / `cursor` / `grok`)
 - **Official CLI required**: Even if you already use the **Cursor** or **Antigravity** desktop IDE, you must install and sign in to its official CLI (`agent` / `agy`) so DSH Together can connect over standard ACP `stdio`.
-- **Auto-discovery & custom Runtime Path**: On startup, any ACP engine whose binary is found on `PATH` automatically appears in the model picker. For custom install locations, open **Settings → Agent Engine → General**, expand the target engine, fill in **Runtime Path**, click **Check & Refresh**, and **restart DSH** to apply the new binary path.
+- **Auto-discovery & custom Runtime Path**: On startup, any ACP engine whose binary is found on `PATH` automatically appears in the model picker. For custom install locations, open **Settings → Agent Engine → General**, expand the target engine and open **Runtime component → Set path manually**. Save the absolute path and **restart DSH** to apply it. The path editor opens automatically when detection finds no usable runtime or a path is already saved.
 - **Engine-specific behavior**:
   - **Cursor (`agent acp`)**: On Windows, in addition to native `.exe` binaries, official `agent.cmd` and `cursor-agent.cmd` wrappers are supported directly — DSH Together resolves and launches the co-located bundled `node.exe` and `index.js` without invoking `cmd.exe`.
   - **GitHub Copilot (`copilot --acp --stdio`)**: Bridges shared DSH MCP tools over a per-turn authenticated loopback HTTP endpoint that closes immediately when the turn finishes.
@@ -131,14 +131,14 @@ Open the model picker at the bottom-right of the chat composer to:
 
 ### 3.2 `/harness` Slash Command Reference
 
-You can also switch engines, modes, models, or reasoning effort from the composer via `/harness`:
+Run `/harness` to see the current binding, mode, model and available catalogs. Switch these values from the composer, or use `@native` to let the external engine choose its own model or reasoning effort.
 
 ```text
-/harness                                              # Inspect active binding, mode, model, and available catalogs
+/harness
 /harness <id> [default|plan] [model=<id>|@native] [effort=<level>|@native]
-/harness mode <default|plan>                          # Switch between execution and read-only planning modes
-/harness model <id|@native>                           # Pin a model ID, or pass @native to defer to native settings
-/harness effort <level|@native>                       # Pin reasoning effort, or pass @native to use native defaults
+/harness mode <default|plan>
+/harness model <id|@native>
+/harness effort <level|@native>
 ```
 
 - **Supported `<id>` values**: `dsh`, `codex`, `claude`, `zcode`, `copilot`, `opencode`, `antigravity`, `cursor`, `grok`.
@@ -238,6 +238,8 @@ Every gated action — whether a native permission prompt from an external harne
 
 > **Trigger scope**: In **Settings → Permissions & Approvals**, **Native requests only** (default for new installs) reviews permission prompts raised by external harnesses plus gated cross-boundary calls (`mcp__` prefixes and `web_fetch` / `web_search` when `network: false`). Switching to **Proactive review** (`reviewNativeTools: true`) also screens effectful native DSH tools such as `bash` and `write`.
 
+The **Review model** selectors refresh when DSH applies a provider or model catalog change. A refresh keeps the selected model and unsaved rules; the list does not wait for the catalog cache to expire.
+
 ### 5.3 Fault Tolerance, Audit Log & Custom Profile Wiring
 
 - **Retries & fallback policy**: Configure **Max review attempts** from `1–5` (default `2`, retrying only on transient timeouts or malformed model responses). If attempts are exhausted, DSH applies your chosen fallback (**Ask user**, **Reject**, or **Allow eligible native requests** — unclassified plugin tools never fail open).
@@ -260,6 +262,8 @@ In **Settings → Agent Engine → Team Members**, create reusable specialist te
   - `get_team_member_output` / `send_message` / `interrupt_team_member`: Read paged output, send follow-up instructions, or interrupt an active child turn.
   - `team_task_create` / `list` / `get` / `update`: Coordinate task dependencies and advisory `write_scopes` on the CAS-protected shared Team task board.
 - **Blind-review isolation (`contextMode: "task-only"`)**: Passing `contextMode: "task-only"` to `spawn_team_member` runs the child on an isolated text-only route with zero workspace file access or tools — ideal for blind manuscript/code review or unbiased ranking.
+
+A native member’s chat shows its narration and tool calls in order, with expandable argument and result previews. The process stays visible when reopening a completed turn. DSH displays calls the native Harness already handled; it does not run them again.
 
 ### 6.2 Automatic Projection of External Native Subagents & Background Jobs
 
@@ -286,6 +290,7 @@ Most everyday settings can be configured live in **Settings → Agent Engine**. 
 | `lightweightSessionReferences` | `boolean` | `true` | Rewrite `@session` mentions into compact `@sessionId` pointers + `dsh_session_query` hints. |
 | `modelProbeWarmup` | `boolean` | `false` | Probe enabled non-ACP model catalogs during plugin startup. |
 | `modelInsightsRefreshHours` | `number \| false` | `168` | Hours between background model-insight snapshot updates (`1–720`), or `false` for bundled-only. |
+| `cliInstallTimeoutMs` | `number \| false` | `300000` | Deadline in milliseconds for staging and verifying a CLI install. Set to `false` to disable new installs without changing a selected runtime. |
 | `autoApprovePresets` | `string[]` | `['auto-approve']` | Permission preset IDs answered by the AI auto-approve reviewer. |
 | `gatedToolPrefixes` | `string[]` | `['mcp__']` | Tool-name prefixes routed through DSH's approval chain. |
 | `reviewNativeTools` | `boolean` | `true` | Enable proactive review of effectful native DSH tools (toggleable in Settings UI). |

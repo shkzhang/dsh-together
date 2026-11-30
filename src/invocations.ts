@@ -9,6 +9,7 @@ import { parseNativeQuota } from './native-quota.ts'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo, InstructionDeliveryChannel } from './contracts.ts'
 import { isExternalHarness } from './harness-ids.ts'
+import { parseMemberActivityRows, type MemberActivitySnapshot } from './team-activity.ts'
 
 /** A local diagnostic for a submitted message, native instruction, or rule file. */
 export type InstructionTrace = {
@@ -97,6 +98,7 @@ export interface FederatedRuntimeStatus {
   readonly transport?: HarnessProviderInfo['transport']
   readonly profileModel?: string
   readonly runtime?: HarnessRuntimeDetails
+  readonly cliInstallEnabled?: boolean
   readonly runtimePathEditable?: boolean
   readonly appliedRuntimePath?: string
 }
@@ -115,7 +117,7 @@ function parseRuntimeStatus(value: unknown): FederatedRuntimeStatus {
     if (status !== 'resolved' && status !== 'verified' && status !== 'unavailable' && status !== 'probe-failed') {
       throw new TypeError('unknown local runtime status')
     }
-    if (source !== undefined && source !== 'explicit' && source !== 'env' && source !== 'path' && source !== 'bundled' && source !== 'sdk' && source !== 'app') {
+    if (source !== undefined && source !== 'managed' && source !== 'explicit' && source !== 'env' && source !== 'path' && source !== 'bundled' && source !== 'sdk' && source !== 'app') {
       throw new TypeError('unknown local runtime source')
     }
     details = {
@@ -129,6 +131,7 @@ function parseRuntimeStatus(value: unknown): FederatedRuntimeStatus {
     profileEnabled: parseBoolean(row.profileEnabled),
     enabledAtLoad: parseBoolean(row.enabledAtLoad),
     registered: parseBoolean(row.registered),
+    ...(row.cliInstallEnabled === undefined ? {} : { cliInstallEnabled: parseBoolean(row.cliInstallEnabled) }),
     ...(row.runtimePathEditable === undefined ? {} : { runtimePathEditable: parseBoolean(row.runtimePathEditable) }),
     ...(row.appliedRuntimePath === undefined ? {} : { appliedRuntimePath: parseString(row.appliedRuntimePath) }),
     ...(transport === undefined ? {} : { transport }),
@@ -222,6 +225,25 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('RuntimeStatus', parseRuntimeStatus),
 }, {
+  id: 'dsh-harness-together#federatedHarnessModels/memberActivity',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'memberActivity',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'sessionId', wire: 'sessionId', source: 'json', codec: codec('SessionId', parseString) },
+    { name: 'turn', wire: 'turn', source: 'json', codec: codec('Turn', parseTraceTurn) },
+    { name: 'step', wire: 'step', source: 'json', codec: codec('Step', parseTraceTurn) },
+    { name: 'after', wire: 'after', source: 'json', codec: codec('Revision', parseTraceTurn) },
+  ],
+  result: codec('MemberActivity', (value): MemberActivitySnapshot | null => {
+    if (value === null) return null
+    if (typeof value !== 'object' || !('revision' in value) || !('rows' in value) || !Array.isArray(value.rows)) {
+      throw new TypeError('Invalid member activity')
+    }
+    return { revision: parseTraceTurn(value.revision), rows: parseMemberActivityRows(value.rows) }
+  }),
+}, {
   id: 'dsh-harness-together#federatedHarnessModels/instructionTraces',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,
@@ -237,4 +259,12 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
 /** Runtime executable settings can be edited only from the local Host's browser origin. */
 export function isLocalRuntimeEditorHost(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+}
+
+/** Marker set by the local Desktop renderer; authentication is still required on the Host. */
+export const DESKTOP_RUNTIME_PATH_HEADER = 'x-dsh-together-desktop'
+
+/** @param location - The renderer's URL. @returns Whether it is the official Desktop app renderer. */
+export function isDesktopRuntimeEditor(location: Pick<Location, 'protocol' | 'hostname'>): boolean {
+  return location.protocol === 'dsh-app:' && location.hostname === 'app'
 }

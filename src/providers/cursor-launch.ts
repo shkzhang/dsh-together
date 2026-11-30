@@ -6,7 +6,7 @@ import { resolveHostExecutable } from './codex-launch.ts'
 
 /** Executable identity for settings, plus the absolute argv prefix for launch. */
 export interface CursorLaunch {
-  readonly source: 'explicit' | 'path'
+  readonly source: 'explicit' | 'path' | 'managed'
   readonly executable: string
   readonly argv: readonly [string, ...string[]]
   readonly env: Readonly<Record<string, string>>

@@ -24,15 +24,22 @@ const PROVIDER_CATALOG_TTL_MS = 60_000
 /**
  * Build the reviewer's provider select from the composed LLM service.
  * @param ctx - Context owning the optional `llm` service.
- * @returns a loader that caches one discovery for {@link PROVIDER_CATALOG_TTL_MS}.
+ * @returns A loader whose cache is invalidated when the DSH provider registry changes.
  */
 export function providerCatalog(ctx: Context): () => Promise<readonly ProviderCatalogEntry[]> {
   let cached: { readonly at: number; readonly value: readonly ProviderCatalogEntry[] } | undefined
   let pending: Promise<readonly ProviderCatalogEntry[]> | undefined
-  return async () => {
+  let generation = 0
+  ctx.on('llm/adapters-updated', () => {
+    generation += 1
+    cached = undefined
+    pending = undefined
+  })
+  const load = async (): Promise<readonly ProviderCatalogEntry[]> => {
     const llm: LlmCatalogService | undefined = ctx.get('llm')
     if (typeof llm?.listProviders !== 'function' || typeof llm.listModels !== 'function') return []
     if (cached !== undefined && Date.now() - cached.at < PROVIDER_CATALOG_TTL_MS) return cached.value
+    const started = generation
     pending ??= Promise.all(llm.listProviders().map(async (provider): Promise<ProviderCatalogEntry> => {
       let models: readonly { readonly id: string; readonly name: string }[] = []
       try {
@@ -45,11 +52,13 @@ export function providerCatalog(ctx: Context): () => Promise<readonly ProviderCa
       }
       return { id: provider.id, name: provider.name, models }
     })).then(value => {
+      if (started !== generation) return load()
       cached = { at: Date.now(), value }
       return value
-    }).finally(() => { pending = undefined })
+    }).finally(() => { if (started === generation) pending = undefined })
     return pending
   }
+  return load
 }
 
 /** Provider and model IDs suitable for a DSH text review call. */

@@ -1,0 +1,38 @@
+.timeline {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin-block: 6px;
+}
+
+.narration {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+}
+
+.status, .details {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+.status {
+  margin-inline-start: 8px;
+}
+
+.details {
+  margin-inline-start: 22px;
+}
+
+.details pre {
+  max-height: 14rem;
+  overflow: auto;
+  margin-block: 4px 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--ds-font-family-code);
+}

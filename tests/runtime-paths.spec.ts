@@ -1,5 +1,6 @@
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { isRuntimePath } from '../src/runtime-paths.ts'
+import { isRuntimePath, zcodeCorePath } from '../src/runtime-paths.ts'
 
 describe('manual runtime paths', () => {
   it('accepts Windows drive paths with spaces and rejects wrappers and device or network paths', () => {
@@ -19,10 +20,15 @@ describe('manual runtime paths', () => {
     expect(isRuntimePath('opencode', 'D:\\Cursor CLI\\agent.cmd', 'win32')).toBe(false)
   })
 
-  it('requires an absolute POSIX path and a CJS core for ZCode', () => {
+  it('accepts a macOS ZCode app bundle or core, but requires a core on other platforms', () => {
     expect(isRuntimePath('cursor', '/opt/Cursor CLI/agent', 'linux')).toBe(true)
     expect(isRuntimePath('zcode', '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs', 'darwin')).toBe(true)
-    expect(isRuntimePath('zcode', '/Applications/ZCode.app', 'darwin')).toBe(false)
+    expect(isRuntimePath('zcode', '/My Apps/ZCode Preview.app', 'darwin')).toBe(true)
+    expect(isRuntimePath('zcode', '/My Apps/ZCode Preview.app/', 'darwin')).toBe(true)
+    expect(zcodeCorePath('/My Apps/ZCode Preview.app/'))
+      .toBe(join('/My Apps/ZCode Preview.app', 'Contents', 'Resources', 'glm', 'zcode.cjs'))
+    expect(isRuntimePath('zcode', '/Applications/ZCode.app', 'linux')).toBe(false)
+    expect(isRuntimePath('zcode', 'ZCode.app', 'darwin')).toBe(false)
     expect(isRuntimePath('grok', './bin/grok', 'linux')).toBe(false)
     expect(isRuntimePath('grok', '/bin/grok\u0000ignored', 'linux')).toBe(false)
   })

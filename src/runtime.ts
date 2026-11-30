@@ -15,6 +15,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
 import { ToolCallId, type UserMessage, type GenerateOptions, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
@@ -77,6 +78,7 @@ import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
 import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
 import { isFederatedMember } from './team-launch-log.ts'
 import type { MemberTurnResult } from './team-adapter.ts'
+import type { MemberActivity, MemberActivitySnapshot } from './team-activity.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -426,6 +428,7 @@ export class FederatedHarnessRuntime extends Service {
    * requests against and the handoff directory carrying the request files.
    */
   private readonly turnAgents = new Map<string, SharedToolTurn>()
+  private readonly memberActivities = new WeakMap<Agent, { turn: number; step: number; activity: MemberActivity }>()
   private toolRequestPoller: ReturnType<typeof setInterval> | undefined
   /** Shared-tool requests already dispatched (dedup while the poller runs). */
   private readonly inFlightToolRequests = new Set<string>()
@@ -446,6 +449,25 @@ export class FederatedHarnessRuntime extends Service {
   /** @returns Display-only outgoing diagnostics for the requested Session turn. */
   instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]> {
     return readInstructionTraces(federatedRoot(this.config.handoffRoot), sessionId, turn)
+  }
+
+  /** @param agent - Official child. @param activity - Live projection owned by its adapter. */
+  observeMemberActivity(agent: Agent, activity: MemberActivity): void {
+    const step = agent.session.snapshotEvents().findLast(event => event.type === 'step/start')
+    if (step !== undefined) this.memberActivities.set(agent, { ...step.data, activity })
+  }
+
+  /**
+   * @param sessionId - Live configured child.
+   * @param turn - Requested turn.
+   * @param step - Requested model step.
+   * @param after - Last received display revision.
+   * @returns The changed live projection, or null for any other step.
+   */
+  memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null {
+    const agent = this.ctx.agents.get(SessionId(sessionId))
+    const active = agent === undefined ? undefined : this.memberActivities.get(agent)
+    return active?.turn === turn && active.step === step ? active.activity.snapshot(after) : null
   }
 
   private outgoingTrace(agent: Agent, turn: number, harness: ExternalHarnessId, enabled?: boolean): Pick<HarnessTurnRequest, 'onInstructions' | 'onMessage'> {

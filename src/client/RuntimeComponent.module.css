@@ -1,0 +1,302 @@
+/*
+ * The runtime group inside one expanded Harness card, in three levels:
+ * the detection result (title, status line, path), the CLI install row, and
+ * the manual path entry. Level one owns the refresh action; level two owns the
+ * official-release lookup; level three is a quiet disclosure. Colors, radii and
+ * type sizes are the host's tokens and the scale SettingsRows.module.css uses.
+ * Every class has its own rule so the plugin's CSS-module rewrite scopes it.
+ */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 6px 0 8px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.transport {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* The refresh action sits at the title row's end; its icon sets it apart from
+ * the text-only release lookup below. */
+.refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+/* The detection result: the dot shares the first text line's height. */
+.status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 2px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.statusMark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 19.5px;
+}
+
+.statusText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.statusMeta {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.status[data-tone='error'] .statusText {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* The executable path lines up under the status text and wraps instead of clipping. */
+.path {
+  margin: 1px 0 0 22px;
+  font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.note[data-tone='error'] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sectionNote {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* A level-two or level-three row under the result, split by a hairline. */
+.subrow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-height: 22px;
+}
+
+.subtitle {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The release preview the user confirms or cancels. */
+.plan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 8px 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.planInfo {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.planRelease {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.planActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+
+.link {
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* The outcome of an install attempt: a dot and one sentence. */
+.result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.result[data-tone='error'] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.resultMark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 18px;
+}
+
+/* The manual path entry: a quiet disclosure whose editor opens under it. */
+.pathToggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.pathToggle:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.pathToggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.pathChevron {
+  flex: none;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+}
+
+.pathChevron > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pathToggle[aria-expanded='true'] .pathChevron {
+  transform: rotate(90deg);
+}
+
+.pathEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pathControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.pathInput {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-family: var(--dsh-font-mono, ui-monospace, SFMono-Regular, monospace);
+}
+
+.pathInput[aria-invalid='true'] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+/* A narrow settings page: actions take their own line, aligned to the end. */
+@container (max-width: 420px) {
+  .planActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .pathControls {
+    justify-content: flex-end;
+  }
+
+  .pathInput {
+    flex-basis: 100%;
+  }
+}

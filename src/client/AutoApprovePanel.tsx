@@ -139,14 +139,16 @@ function optionRows(
 }
 
 /** Props the settings section supplies to its panel. */
-export type AutoApprovePanelProps = PropsLocale<'federatedHarness'>
+export interface AutoApprovePanelProps extends PropsLocale<'federatedHarness'> {
+  readonly subscribeCatalog?: ((listener: () => void) => () => void) | undefined
+}
 
 /**
  * Render the auto-approval settings panel.
  * @param props - locale dictionary bound by the settings shell.
  * @returns the panel, its loading state, or its failure state.
  */
-export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
+export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
   const written = useRef<WrittenNumbers | undefined>(undefined)
   const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
@@ -168,11 +170,17 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
   const queue = useQueuedWrite(send, () => {})
 
   useEffect(() => {
-    let live = true
-    setLoadFailed(false)
-    void (async () => {
+    let initialized = false
+    let request: AbortController | undefined
+    const load = async () => {
+      request?.abort()
+      const controller = new AbortController()
+      request = controller
+      if (!initialized) setLoadFailed(false)
       try {
-        const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, { headers: { accept: 'application/json' } })
+        const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, {
+          headers: { accept: 'application/json' }, signal: controller.signal,
+        })
         if (!response.ok) throw new Error(String(response.status))
         const body = await response.json() as {
           settings: AutoApproveSettings
@@ -180,18 +188,23 @@ export function AutoApprovePanel({ t }: AutoApprovePanelProps) {
           providers?: readonly ProviderOption[]
           automaticModel?: ReviewModel
         }
-        if (!live) return
-        written.current = { timeoutMs: body.settings.timeoutMs, maxTokens: body.settings.maxTokens }
-        setDraft(draftOf(body.settings))
-        setDefaults(body.defaults)
+        if (controller.signal.aborted) return
+        if (!initialized) {
+          initialized = true
+          written.current = { timeoutMs: body.settings.timeoutMs, maxTokens: body.settings.maxTokens }
+          setDraft(draftOf(body.settings))
+          setDefaults(body.defaults)
+        }
         setProviders(body.providers ?? [])
         setAutomaticModel(body.automaticModel)
-      } catch {
-        if (live) setLoadFailed(true)
+      } catch (error) {
+        if (!initialized && !controller.signal.aborted) setLoadFailed(true)
       }
-    })()
-    return () => { live = false }
-  }, [revision])
+    }
+    const unsubscribe = subscribeCatalog?.(() => { void load() })
+    void load()
+    return () => { request?.abort(); unsubscribe?.() }
+  }, [revision, subscribeCatalog])
 
   if (draft === undefined) {
     return <div className={css.rows}>

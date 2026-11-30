@@ -1,5 +1,6 @@
 import type { NativeQuota } from '../src/native-quota.ts'
 // @vitest-environment jsdom
+import { CLI_INSTALL_ROUTE } from '../src/cli-install-contract.ts'
 import { act, createElement } from 'react'
 import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -34,8 +35,10 @@ vi.mock('../src/client/icons/codex.svg', () => vi.importActual('../src/client/ic
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { createElement } = await import('react')
+  const { Button } = await import('../../../packages/client/ui-primitives/src/Button.tsx')
   const { HoverCard } = await import('../../../packages/client/ui-primitives/src/HoverCard.tsx')
   return {
+    Button,
     HoverCard,
     IconChevronDownOutlineRegular: () => null,
     IconAgentPresetOutlineRegular: () => null,
@@ -56,6 +59,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
     IconSendOutlineRegular: () => null,
     IconShareOutlineRegular: () => null,
     IconRefreshOutlineRegular: () => createElement('svg'),
+    StateDot: () => createElement('span'),
     Tooltip: ({ children }: { children: ReactNode }) => children,
     IconSkillOutlineRegular: () => createElement('svg'),
     IconSettingsOutlineRegular: () => createElement('svg'),
@@ -1266,6 +1270,48 @@ describe('Harness settings interactions', () => {
     expect(props.command).toHaveBeenCalledWith('/harness antigravity fixture-a low')
   })
 
+  it('offers the exact CLI build for confirmation before installing and rechecking models', async () => {
+    policyOverrides.codex = { profileEnabled: true, enabledAtLoad: true, registered: true, runtimePathEditable: true, cliInstallEnabled: true }
+    const ticket = '2fc31df7-1878-4f96-af04-6821f36ee189'
+    const requests: unknown[] = []
+    const original = fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url !== CLI_INSTALL_ROUTE) return original(url, init)
+      const data = JSON.parse(String(init?.body))
+      requests.push(data)
+      return data.action === 'plan' ? Response.json({ kind: 'install', url: 'https://developers.openai.com/codex/cli/',
+        channel: 'npm · @openai/codex', version: '1.2.3', ticket })
+        : Response.json({ status: 'ready', version: '1.2.3' })
+    }))
+    await render()
+    await openHarness('Codex')
+    const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent === label)!
+    await click(button(zh['manage.cliCheck']))
+    expect(requests).toEqual([{ action: 'plan', harness: 'codex' }])
+    expect(container.textContent).toContain('1.2.3')
+    expect(container.textContent).toContain('npm · @openai/codex')
+    await click(button(zh['manage.cliCancel']))
+    expect(button(zh['manage.cliConfirm'])).toBeUndefined()
+    expect(requests).toHaveLength(1)
+    await click(button(zh['manage.cliCheck']))
+    expect(requests.at(-1)).toEqual({ action: 'plan', harness: 'codex' })
+    expect(requests).toHaveLength(2)
+    await click(button(zh['manage.cliConfirm']))
+    expect(requests.at(-1)).toEqual({ action: 'install', harness: 'codex', ticket })
+    expect(container.textContent).toContain(zh['manage.cliResult.ready'])
+    expect(loadRuntime).toHaveBeenLastCalledWith('codex', true)
+    expect(loadModels).toHaveBeenLastCalledWith('codex', true)
+  })
+
+  it('does not offer CLI installation when an explicit path is saved', async () => {
+    policyOverrides.codex = { profileEnabled: true, enabledAtLoad: true, registered: true, runtimePathEditable: true, cliInstallEnabled: true }
+    settings = { ...settings, runtimePaths: { codex: '/pinned/codex' } }
+    await render()
+    await openHarness('Codex')
+    expect(container.textContent).not.toContain(zh['manage.cliCheck'])
+  })
+
   it('shows Codex version only after a check and keeps usable models when refreshing them fails', async () => {
     await render()
     expect(container.textContent).not.toContain('/host/bin/codex')
@@ -1296,6 +1342,12 @@ describe('Harness settings interactions', () => {
   it('writes a manual component path only on Save and clears it to follow discovery', async () => {
     await render()
     await openHarness('Codex')
+    const disclosure = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent === zh['manage.runtimePathAdvanced'])!
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('input[aria-label="Codex 运行组件路径"]')).toBeNull()
+    await click(disclosure)
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true')
     const field = () => find<HTMLInputElement>('input[aria-label="Codex 运行组件路径"]')
     const save = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '保存路径')!
     expect(field().value).toBe('')
@@ -1311,6 +1363,37 @@ describe('Harness settings interactions', () => {
     expect(patches.at(-1)).toEqual({ runtimePaths: { codex: '' } })
     expect(settings.runtimePaths).toEqual({})
     expect(container.textContent).not.toContain('重启 DSH 后应用此更改')
+  })
+
+  it('lets a macOS Desktop user choose a ZCode app and save its absolute path', async () => {
+    policyOverrides.zcode = { profileEnabled: true, enabledAtLoad: true, registered: false,
+      runtimePathEditable: true, runtime: { status: 'unavailable' } }
+    document.documentElement.dataset.platform = 'darwin'
+    const path = '/Volumes/My Apps/ZCode Preview.app'
+    const pathFor = vi.fn(() => path)
+    vi.stubGlobal('__DSH_HOST_PATHS__', { pathFor })
+    try {
+      await render()
+      await openHarness('ZCode')
+      const disclosure = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(item => item.textContent === zh['manage.runtimePathAdvanced'])!
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+      const picker = find<HTMLInputElement>('input[type=file][accept=".app,.cjs"]')
+      const clickPicker = vi.spyOn(picker, 'click').mockImplementation(() => {})
+      const choose = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '选择应用')!
+      await click(choose)
+      expect(clickPicker).toHaveBeenCalledOnce()
+      const selected = new File([], 'ZCode Preview.app')
+      Object.defineProperty(picker, 'files', { value: [selected] })
+      await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })) })
+      expect(pathFor).toHaveBeenCalledWith(selected)
+      expect(find<HTMLInputElement>('[aria-label="ZCode 运行组件路径"]').value).toBe(path)
+      expect(patches).toEqual([])
+      await click([...container.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '保存路径')!)
+      expect(patches).toEqual([{ runtimePaths: { zcode: path } }])
+    } finally {
+      delete document.documentElement.dataset.platform
+    }
   })
 
   it('rechecks an unregistered Harness from its runtime row without saving a switch', async () => {

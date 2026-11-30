@@ -21,7 +21,7 @@ export type CodexLaunch = {
   readonly executable: string
   readonly argv: readonly [string, ...string[]]
   readonly env: Readonly<Record<string, string>>
-} & ({ readonly source: 'explicit' | 'path' } | { readonly source: 'bundled'; readonly version: string })
+} & ({ readonly source: 'explicit' | 'path' | 'managed' } | { readonly source: 'bundled'; readonly version: string })
 
 const require = createRequire(import.meta.url)
 const shimManifest = z.object({ version: z.string().min(1), bin: z.object({ codex: z.string().min(1) }) })

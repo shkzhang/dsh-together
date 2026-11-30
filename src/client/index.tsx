@@ -23,6 +23,9 @@ import { registeredToolIds } from './toolDisplay.ts'
 import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
 import { InstructionTraceRows } from './InstructionTraceRows.tsx'
 import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instruction-trace-node.ts'
+import { MemberActivityRows } from './MemberActivityRows.tsx'
+import { MEMBER_ACTIVITY_NODE, memberActivityDefinition, memberRouteDefinition } from './member-activity-node.ts'
+import type { MemberActivitySnapshot } from '../team-activity.ts'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
@@ -59,6 +62,7 @@ type RemoteAnswer<T> =
 interface RemoteModelsHandle {
   nativeQuota(harness: string): Promise<RemoteAnswer<NativeQuota>>
   instructionTraces(sessionId: string, turn: number): Promise<RemoteAnswer<readonly InstructionTrace[]>>
+  memberActivity(sessionId: string, turn: number, step: number, after: number): Promise<RemoteAnswer<MemberActivitySnapshot | null>>
   models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
   runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
 }
@@ -257,6 +261,18 @@ export function apply(ctx: ClientContext): void {
     return result.value
   }
   ctx.inject(['slots', 'locale', 'uiConversation'], scope => {
+    scope.effect(() => scope.uiConversation.events.register(memberRouteDefinition), 'federated-harness: member route')
+    scope.effect(() => scope.uiConversation.events.register(memberActivityDefinition), 'federated-harness: member activity node')
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node', key: MEMBER_ACTIVITY_NODE, locale: NS,
+      inject: (sessionId: SessionId) => ({
+        load: async (turn: number, step: number, after: number) => {
+          const result = await (await mountModels()).memberActivity(sessionId, turn, step, after)
+          if (!result.ok) throw new Error(result.error.message)
+          return result.value
+        },
+      }),
+    }, ({ node, load, t }) => <MemberActivityRows {...node.data} load={load} t={t} />))
     scope.effect(() => scope.uiConversation.events.register(instructionTraceDefinition), 'federated-harness: instruction trace node')
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
       name: 'conversation.chat.node', key: INSTRUCTION_TRACE_NODE, locale: NS,
@@ -304,13 +320,18 @@ export function apply(ctx: ClientContext): void {
   // The reviewer's settings join the settings sections beside Models.
   ctx.inject(['slots', 'locale'], scope => {
     const t = scope.locale.bind(NS)
+    const subscribeReviewCatalog = (listener: () => void) => {
+      const unsubscribe = scope.remote.$on('llm/adapters-updated', listener)
+      const reset = scope.on('connection/reset', listener)
+      return () => { unsubscribe(); reset() }
+    }
     scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section',
       id: 'federated-harness',
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-      inject: () => ({ loadModels, loadQuota, loadRuntime, loadDshModels: async () => {
+      inject: () => ({ loadModels, loadQuota, loadRuntime, subscribeReviewCatalog, loadDshModels: async () => {
         const result = await scope.remote.session.modelCatalog()
         if (!result.ok) throw new Error(result.error.message)
         return result.value

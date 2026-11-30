@@ -1,3 +1,6 @@
+import { CliInstaller } from './cli-install.ts'
+import { verifyCli } from './cli-verify.ts'
+import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
 /**
  * Installable DSH Bundle that routes complete turns through Codex or Claude Code.
@@ -7,7 +10,7 @@ import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 
@@ -231,6 +234,8 @@ export interface Config {
   readonly modelProbeWarmup?: boolean
   /** Hours between model database update attempts, or false for bundled/local data only. */
   readonly modelInsightsRefreshHours?: number | false
+  /** Deadline for staging and verifying a requested CLI install, or false to disable installation. */
+  readonly cliInstallTimeoutMs?: number | false
   /**
    * Permission presets whose approvals the plugin's own reviewer answers.
    * Defaults to `auto-approve`.
@@ -327,7 +332,8 @@ interface AcpConfig {
   readonly disposeGraceMs?: number
 }
 
-const ACP_PRODUCTS = [COPILOT_ACP, OPENCODE_ACP, ANTIGRAVITY_ACP, CURSOR_ACP, GROK_ACP] as const
+const ACP_BY_ID = { copilot: COPILOT_ACP, opencode: OPENCODE_ACP, antigravity: ANTIGRAVITY_ACP, cursor: CURSOR_ACP, grok: GROK_ACP } as const
+const ACP_PRODUCTS = Object.values(ACP_BY_ID)
 const DEFAULT_ACP_STARTUP_TIMEOUT_MS = 15_000
 const DEFAULT_ACP_STEER_CANCEL_TIMEOUT_MS = 10_000
 const DEFAULT_CURSOR_QUOTA_WARMUP_MS = 5_000
@@ -393,6 +399,7 @@ export const Config: z<Config> = z.object({
   modelProbeWarmup: z.boolean().default(false),
   modelInsightsRefreshHours: z.union([z.number().step(1).min(MODEL_INSIGHTS_MIN_REFRESH_HOURS)
     .max(720), z.const(false)]),
+  cliInstallTimeoutMs: z.union([z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS), z.const(false)]),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   reviewNativeTools: z.boolean().default(true),
@@ -424,6 +431,7 @@ interface ResolvedConfig {
   readonly maxHistoryMessages: number
   readonly modelProbeWarmup: boolean
   readonly modelInsightsRefreshHours: number | false
+  readonly cliInstallTimeoutMs: number | false
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
   readonly reviewNativeTools: boolean
@@ -455,6 +463,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
     modelProbeWarmup: config.modelProbeWarmup ?? false,
     modelInsightsRefreshHours: config.modelInsightsRefreshHours ?? DEFAULT_MODEL_INSIGHTS_REFRESH_HOURS,
+    cliInstallTimeoutMs: config.cliInstallTimeoutMs ?? 5 * 60_000,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     reviewNativeTools: config.reviewNativeTools ?? true,
@@ -542,9 +551,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   const savedPaths = readSavedRuntimePaths()
   const userPath = (id: RuntimePathHarnessId) => canSetRuntimePath(id) ? savedPaths[id] : undefined
-  const pathPolicy = (id: RuntimePathHarnessId): Pick<LoadedHarnessPolicy, 'runtimePathEditable' | 'appliedRuntimePath'> => {
+  const pathPolicy = (id: RuntimePathHarnessId): Pick<LoadedHarnessPolicy, 'runtimePathEditable' | 'appliedRuntimePath' | 'cliInstallEnabled'> => {
     const path = userPath(id)
-    return { runtimePathEditable: canSetRuntimePath(id), ...(path === undefined ? {} : { appliedRuntimePath: path }) }
+    return { runtimePathEditable: canSetRuntimePath(id),
+      cliInstallEnabled: profile.cliInstallTimeoutMs !== false && id !== 'zcode' && canSetRuntimePath(id) && path === undefined, ...(path === undefined ? {} : { appliedRuntimePath: path }) }
   }
   const codexPath = userPath('codex')
   const zcodePath = userPath('zcode')
@@ -627,6 +637,26 @@ export function apply(ctx: Context, config: Config = {}): void {
     return detectedHarnesses ?? []
   }
   let retryZcodeRegistration: (() => void) | undefined
+  const probeConfig = (id: CliHarnessId) => id === 'codex'
+    ? { kind: 'codex' as const, config: resolved.codex.provider }
+    : { kind: 'acp' as const, config: resolved.acp[id].provider, product: ACP_BY_ID[id] }
+  let probeContext: Context | undefined
+  const cliInstaller = new CliInstaller({
+    root: resolve(federatedRoot(), 'managed-cli'),
+    timeoutMs: resolved.cliInstallTimeoutMs,
+    allowed: id => resolved.cliInstallTimeoutMs !== false && probeContext !== undefined && canSetRuntimePath(id) && savedPaths[id] === undefined
+      && readSavedRuntimePaths()[id] === undefined,
+    async verify(id, executable, version, signal) {
+      const owner = probeContext
+      return owner === undefined ? 'protocol-failed' : verifyCli(owner, probeConfig(id), executable, version, signal)
+    },
+    logger: (id, error) => { ctx.logger.debug('federated-harness: %s CLI installation: %s', id, error) },
+    async onActivated(id) {
+      await localDiscovery
+      detectedHarnesses = [...new Set([...detectedHarnesses ?? [], id])]
+    },
+  })
+  ctx.effect(() => () => cliInstaller.dispose(), 'federated-harness: CLI installation lifetime')
   const seedSelection = () => seedSelectionFrom({
     ...readRemoteBridgeSettings(),
     ...(detectedHarnesses === undefined ? {} : { detectedHarnesses }),
@@ -858,6 +888,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['webServer'], (routeCtx) => {
     const disposers = registerControlRoutes(routeCtx, autoApprove, {
       federatedRoot: notesRoot, localHarnesses, canSetRuntimePath, modelInsightsRefreshHours: resolved.modelInsightsRefreshHours,
+      ...(resolved.cliInstallTimeoutMs === false ? {} : { cliInstaller }),
     })
     routeCtx.effect(() => () => {
       for (const dispose of disposers) dispose()
@@ -919,11 +950,16 @@ export function apply(ctx: Context, config: Config = {}): void {
       : readPersistedSelection(header.cwd, notesRoot, header.id))
   if (!codexEnabled && !claudeEnabled && !zcodeEnabled && enabledAcp.length === 0) return
   ctx.inject(['subprocess'], (providerCtx) => {
+    providerCtx.effect(() => {
+      probeContext = providerCtx
+      return () => { if (probeContext === providerCtx) probeContext = undefined }
+    }, 'federated-harness: CLI probe service')
     const providers: HarnessProvider[] = []
     if (codexEnabled) {
       const provider = new CodexManagedProvider(
         providerCtx,
         resolved.codex.provider,
+        () => cliInstaller.selected('codex'),
       )
       provider.persistQuota(quotaStore.slot(provider.info.id))
       providerCtx.federatedHarness.register(provider)
@@ -962,7 +998,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       }, 'federated-harness: ZCode local discovery retry')
     }
     for (const product of enabledAcp) {
-      const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider)
+      const provider = new AcpManagedProvider(providerCtx, product, resolved.acp[product.id].provider,
+        () => cliInstaller.selected(product.id))
       provider.persistQuota(quotaStore.slot(provider.info.id))
       providerCtx.federatedHarness.register(provider)
       providers.push(provider)

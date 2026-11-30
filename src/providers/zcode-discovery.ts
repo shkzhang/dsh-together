@@ -1,7 +1,68 @@
 /** Resolve the installed ZCode app without starting it or reading account data. */
 import { execFileSync } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { posix, win32 } from 'node:path'
+import { runtimePathExists, zcodeCorePath } from '../runtime-paths.ts'
+
+const ZCODE_BUNDLE_ID = 'dev.zcode.app'
+const ZCODE_SIGNING_REQUIREMENT =
+  `anchor apple generic and identifier "${ZCODE_BUNDLE_ID}" and certificate leaf[subject.OU] = "8A5X4JJ39T"`
+
+function indexedMacApps(): readonly string[] {
+  try {
+    return execFileSync('/usr/bin/mdfind', ['-0', `kMDItemCFBundleIdentifier == "${ZCODE_BUNDLE_ID}"`], {
+      encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    }).split('\0')
+  } catch (error) {
+    // Spotlight can be off or exclude a volume; the manual path still works.
+    if (error instanceof Error) return []
+    throw error
+  }
+}
+
+function signedMacApp(path: string, timeout: number): boolean {
+  try {
+    const bundle = realpathSync(path)
+    const core = zcodeCorePath(bundle)
+    if (core === bundle || realpathSync(core) !== core) return false
+    execFileSync('/usr/bin/codesign', ['--verify', '--strict', `-R=${ZCODE_SIGNING_REQUIREMENT}`, bundle], {
+      timeout, stdio: 'ignore',
+    })
+    return true
+  } catch (error) {
+    // Unverifiable indexed matches require an explicit path selection.
+    if (error instanceof Error) return false
+    throw error
+  }
+}
+
+/**
+ * @param home - The Host user's home directory.
+ * @param indexed - Spotlight matches by bundle identifier, read only if standard locations fail.
+ * @param usable - Validate the app structure and readable core.
+ * @param signed - Validate the publisher signature of an indexed app.
+ * @returns The first usable standard installation or publisher-signed indexed ZCode core.
+ */
+export function findMacZcodeCore(
+  home: string,
+  indexed: () => readonly string[] = indexedMacApps,
+  usable = (path: string) => runtimePathExists('zcode', path),
+  signed = signedMacApp,
+): string | undefined {
+  const standard = ['/Applications/ZCode.app', posix.join(home, 'Applications', 'ZCode.app')]
+  const found = standard.find(usable)
+  if (found !== undefined) return zcodeCorePath(found)
+  const candidates = indexed()
+  const deadline = performance.now() + 2_000
+  for (const path of candidates) {
+    if (!posix.isAbsolute(path) || !/\.app$/iu.test(path)
+      || /[\u0000-\u001f\u007f]/u.test(path) || !usable(path)) continue
+    const remaining = Math.floor(deadline - performance.now())
+    if (remaining <= 0) break
+    if (signed(path, remaining)) return zcodeCorePath(path)
+  }
+  return undefined
+}
 
 // Uninstall rows expose custom install locations, including non-system drives.
 const installLocationQuery = String.raw`

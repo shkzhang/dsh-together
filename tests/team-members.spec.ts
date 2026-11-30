@@ -8,6 +8,8 @@ import type { ToolDefinition, ToolGuard } from '@deepseek-ai/dsh-tools'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfiguredMembers, DEFAULT_TEAM_LIMITS } from '../src/team-runtime.ts'
+import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
+import { memberActivityFromReplay } from '../src/team-activity.ts'
 import { TeamHarnessAdapter, type MemberTurnResult } from '../src/team-adapter.ts'
 import { memberInstructions, memberSnapshotFromTask, resolveTeamMember, memberTask, parseTeamSettings, stripMemberSnapshot, type TeamMemberSnapshot } from '../src/team-settings.ts'
 import { loggedMemberSnapshot } from '../src/team-launch-log.ts'
@@ -127,18 +129,41 @@ describe('configured member settings', () => {
 })
 
 describe('member native adapter', () => {
-  it('deduplicates deltas and final text and records native tools without emitting executable calls', async () => {
+  it('interleaves Claude split frames and parallel tool cards without executing or repeating either', async () => {
+    const mapper = new ClaudeMessageMapper()
+    const chunksInput = (value: object) => mapper.accept(value as never)
     const adapter = new TeamHarnessAdapter(async (_options, emit) => {
-      emit({ type: 'assistant-delta', id: 'answer', text: 'hel' })
-      emit({ type: 'tool-started', id: 'read', name: 'Read', arguments: { path: 'src/example.ts' } })
-      emit({ type: 'tool-completed', id: 'read', output: 'file contents', isError: false })
-      emit({ type: 'assistant', id: 'answer', phase: 'final', content: [{ type: 'text', text: 'hello' }, { type: 'tool-call', id: 'read' as never, name: 'Read', arguments: '{}' }] })
+      const frame = (event: object) => chunksInput({ type: 'stream_event', event }).forEach(emit)
+      const assistant = (id: string, uuid: string, content: object[]) =>
+        chunksInput({ type: 'assistant', uuid, message: { id, content } }).forEach(emit)
+      frame({ type: 'message_start', message: { id: 'msg-1' } })
+      frame({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } })
+      assistant('msg-1', 'uuid-1', [{ type: 'thinking', thinking: 'plan' }])
+      frame({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Check' } })
+      assistant('msg-1', 'uuid-2', [{ type: 'text', text: 'Check both files.' }])
+      assistant('msg-1', 'uuid-3', [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'first' } }])
+      assistant('msg-1', 'uuid-4', [{ type: 'tool_use', id: 'b', name: 'Read', input: { file_path: 'second' } }])
+      for (const id of ['b', 'a', 'a']) emit({ type: 'tool-completed', id, output: id, isError: id === 'b' })
+      frame({ type: 'message_start', message: { id: 'msg-2' } })
+      frame({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Found' } })
+      assistant('msg-2', 'uuid-5', [{ type: 'text', text: 'Found the cause.' }])
+      chunksInput({ type: 'result', subtype: 'success', uuid: 'result', result: 'Found the cause.' }).forEach(emit)
       return result
     })
     const chunks = await Array.fromAsync(adapter.stream({ provider: 'fixture', model: role.model, messages: [] }))
     expect(chunks.some(chunk => chunk.type === 'tool-call-delta')).toBe(false)
-    expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')).toBe('hello')
-    expect(chunks).toMatchSnapshot()
+    const blocks = chunks.flatMap(chunk => chunk.type === 'block-end' ? [chunk.block] : [])
+    expect(blocks).toEqual([{ type: 'text', text: 'Found the cause.' }])
+    const terminal = chunks.at(-1)
+    expect(terminal?.type).toBe('finish')
+    const process = terminal?.type === 'finish' && memberActivityFromReplay(terminal.replayState?.response)
+    expect(process).toMatchObject([
+      { kind: 'reasoning', text: 'plan' },
+      { kind: 'text', text: 'Check both files.' },
+      { kind: 'tool', output: 'a', isError: false },
+      { kind: 'tool', output: 'b', isError: true },
+    ])
+    expect({ blocks, process }).toMatchSnapshot()
     expect(adapter.providerRetryPolicy().maxRetries).toBe(0)
   })
 

@@ -1,3 +1,5 @@
+import { CLI_INSTALL_ROUTE, isCliHarness } from './cli-install-contract.ts'
+import type { CliInstaller } from './cli-install.ts'
 import { appearanceSchema, mergeAppearance } from './appearance.ts'
 import { mergeModelAvailability, parseModelAvailability } from './selection-availability.ts'
 /**
@@ -23,7 +25,7 @@ import {
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CONTROL_ROUTE_PREFIX, SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
+  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
 } from './invocations.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
@@ -113,17 +115,30 @@ interface ControlRouteOptions {
   readonly localHarnesses?: () => Promise<readonly HarnessId[]>
   readonly canSetRuntimePath?: (id: RuntimePathHarnessId) => boolean
   readonly modelInsightsRefreshHours?: number | false
+  readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install'>
+}
+
+function admittedBrowser(ctx: Context, request: RouteRequest): boolean {
+  const connection: { admit?(request: { headers: IncomingHttpHeaders }): { peer: object } | { rejection: number } } | undefined = ctx.get('connection')
+  const admission = connection?.admit?.({ headers: request.headers ?? {} })
+  return admission !== undefined && 'peer' in admission
 }
 
 /** Runtime paths determine which code the Host launches later. */
-function isLocalRuntimePathWrite(request: RouteRequest): boolean {
+function isLocalRuntimePathWrite(ctx: Context, request: RouteRequest): boolean {
   const address = request.socket?.remoteAddress
   if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
   const { host, origin, 'content-type': contentType, 'sec-fetch-site': fetchSite } = request.headers ?? {}
-  if (typeof host !== 'string' || typeof origin !== 'string' || typeof contentType !== 'string'
+  if (typeof host !== 'string' || typeof contentType !== 'string'
     || contentType.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json'
     || (fetchSite !== undefined && fetchSite !== 'same-origin')) return false
-  const url = URL.parse(origin)
+  if (origin === undefined && request.headers?.[DESKTOP_RUNTIME_PATH_HEADER] === '1') {
+    const url = URL.parse(`http://${host}`)
+    if (url === null || url.host !== host || !isLocalRuntimeEditorHost(url.hostname)) return false
+    // Desktop's authenticated proxy strips Origin and Sec-Fetch-Site.
+    return admittedBrowser(ctx, request)
+  }
+  const url = typeof origin === 'string' ? URL.parse(origin) : null
   return url !== null && (url.protocol === 'http:' || url.protocol === 'https:')
     && url.origin === origin && url.host === host && isLocalRuntimeEditorHost(url.hostname)
 }
@@ -136,10 +151,16 @@ function json(response: RouteResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value))
 }
 
-async function readBody(request: RouteRequest): Promise<unknown> {
+async function readBody(request: RouteRequest, maxBytes = Infinity): Promise<unknown> {
   const chunks: string[] = []
+  let bytes = 0
   await new Promise<void>((resolve, reject) => {
-    request.on('data', (chunk) => { chunks.push(String(chunk)) })
+    request.on('data', chunk => {
+      const text = String(chunk)
+      bytes += Buffer.byteLength(text)
+      if (bytes <= maxBytes) chunks.push(text)
+      else reject(new Error('Control request body exceeds limit'))
+    })
     request.on('end', () => { resolve() })
     request.on('error', reject)
   })
@@ -211,6 +232,40 @@ export function registerControlRoutes(
     return detectedHarnesses === undefined ? settings : { ...settings, detectedHarnesses }
   }
   const disposers: Array<() => void> = []
+  const cliInstaller = options?.cliInstaller
+  if (cliInstaller !== undefined) disposers.push(webServer.register({
+    kind: 'exact', path: CLI_INSTALL_ROUTE,
+    handler: async (request, response) => {
+      if (request.method !== 'POST') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!isLocalRuntimePathWrite(ctx, request)
+        || (request.headers?.origin !== undefined && !admittedBrowser(ctx, request))) {
+        json(response, 403, { error: 'CLI installation requires authenticated local Host settings' })
+        return
+      }
+      let input: unknown
+      try { input = await readBody(request, 1024) }
+      catch (error) { void error; json(response, 400, { error: 'Invalid install request' }); return }
+      if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        json(response, 400, { error: 'Invalid install request' })
+        return
+      }
+      const row: Record<string, unknown> = Object.fromEntries(Object.entries(input))
+      if (!isCliHarness(row.harness)
+        || Object.keys(row).some(key => key !== 'harness' && key !== 'action' && key !== 'ticket')
+        || !(row.action === 'plan' && row.ticket === undefined
+          || row.action === 'install' && typeof row.ticket === 'string' && /^[\da-f-]{36}$/u.test(row.ticket))) {
+        json(response, 400, { error: 'Invalid install request' })
+        return
+      }
+      try {
+        if (row.action === 'plan') json(response, 200, await cliInstaller.plan(row.harness))
+        else if (typeof row.ticket === 'string') json(response, 200, await cliInstaller.install(row.harness, row.ticket))
+      } catch (error) {
+        ctx.logger.debug('federated-harness: CLI install plan failed for %s: %s', row.harness, error)
+        json(response, 503, { error: 'Official CLI release could not be verified' })
+      }
+    },
+  }))
   const insights = createModelInsightStore({
     root: options?.federatedRoot ?? federatedRoot(),
     refreshHours: options?.modelInsightsRefreshHours ?? false,
@@ -308,7 +363,7 @@ export function registerControlRoutes(
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
         }
-        if (body.runtimePaths !== undefined && !isLocalRuntimePathWrite(request)) {
+        if (body.runtimePaths !== undefined && !isLocalRuntimePathWrite(ctx, request)) {
           json(response, 403, { error: 'Runtime paths must be edited in the local Host settings page' })
           return
         }

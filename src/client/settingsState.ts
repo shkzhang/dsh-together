@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeAppearance } from '../appearance.ts'
 import { mergeModelAvailability } from '../selection-availability.ts'
-import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
+import { BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, isDesktopRuntimeEditor } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
 
@@ -25,6 +25,8 @@ export interface HarnessSettingsModel {
   readonly error: 'load' | 'save' | 'team-conflict' | undefined
   /** Retry the settings read; the prior request is aborted. */
   reload(): void
+  /** Publish current Host discovery without reloading drafts. */
+  refreshDiscovery(): Promise<void>
   /** Write a switch or a pick now. */
   save(patch: SettingsPatch): void
   /** Write typed text after a pause. */
@@ -76,7 +78,9 @@ class TeamConflict extends Error {}
 async function writeSettings(patch: SettingsPatch, signal: AbortSignal, expectedTeamRevision?: string): Promise<RemoteBridgeSettings & { teamRevision?: string }> {
   const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json',
+      ...(patch.runtimePaths !== undefined && isDesktopRuntimeEditor(window.location) ? { [DESKTOP_RUNTIME_PATH_HEADER]: '1' } : {}),
+    },
     body: JSON.stringify(patch.team === undefined ? patch : { ...patch, expectedTeamRevision }),
     signal,
   })
@@ -160,6 +164,23 @@ export function useHarnessSettings(): HarnessSettingsModel {
     return () => { controller.abort() }
   }, [revision])
 
+  const refreshDiscovery = useCallback(async () => {
+    const signal = lifecycle.current?.signal
+    if (signal === undefined || signal.aborted) return
+    try {
+      const response = await fetch(BRIDGE_SETTINGS_ROUTE, { signal })
+      if (!response.ok) return
+      const { settings: confirmed } = await response.json() as { settings: RemoteBridgeSettings }
+      if (signal.aborted || confirmed.detectedHarnesses === undefined) return
+      const detectedHarnesses = confirmed.detectedHarnesses
+      setSettings(current => ({ ...current, detectedHarnesses }))
+      window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: confirmed }))
+    } catch (error) {
+      // An install can succeed before a settings refresh becomes reachable.
+      void error
+    }
+  }, [])
+
   const save = useCallback((patch: SettingsPatch): void => { queue.push(patch) }, [queue.push])
   const saveSoon = useCallback((patch: SettingsPatch): void => {
     queue.push(patch, TEXT_SAVE_DELAY_MS)
@@ -177,6 +198,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
     saveSoon,
     flush,
     retry,
+    refreshDiscovery,
     reload: () => { setRevision(value => value + 1) },
   }
 }

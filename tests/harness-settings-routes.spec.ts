@@ -1,3 +1,4 @@
+import { CLI_INSTALL_ROUTE, type CliInstallPlan, type CliInstallResult } from '../src/cli-install-contract.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,7 +6,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
-import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
+import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
@@ -19,6 +20,13 @@ class WebHost extends Service {
   register(route: Route): () => void {
     this.routes.set(route.path, route)
     return () => { this.routes.delete(route.path) }
+  }
+}
+
+class Connection extends Service {
+  constructor(ctx: Context) { super(ctx, 'connection') }
+  admit(request: RouteRequest) {
+    return request.headers?.cookie === 'session=allowed' ? { peer: {} } : { rejection: 401 }
   }
 }
 
@@ -58,11 +66,15 @@ describe('Harness settings routes', () => {
   let host: WebHost
   let catalog: CatalogTools
   let dispose: readonly (() => void)[]
+  const cliPlan = vi.fn(async (): Promise<CliInstallPlan> => ({ kind: 'manual', reason: 'platform', url: 'https://cursor.com' }))
+  const cliInstall = vi.fn(async (): Promise<CliInstallResult> => ({ status: 'ready', version: '1.2.3' }))
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'fh-settings-routes-'))
     vi.stubEnv('DSH_HOME', root)
     ctx = new Context()
+    cliPlan.mockClear()
+    cliInstall.mockClear()
     host = new WebHost(ctx)
     catalog = new CatalogTools(ctx)
     const reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(root, 'approvals.json')), {
@@ -70,6 +82,7 @@ describe('Harness settings routes', () => {
       presets: () => undefined,
     })
     dispose = registerControlRoutes(ctx, reviewer, { federatedRoot: join(root, 'federated-harness'), localHarnesses: async () => ['cursor'],
+      cliInstaller: { plan: cliPlan, install: cliInstall },
       canSetRuntimePath: id => id === 'codex' || id === 'zcode' })
   })
 
@@ -108,6 +121,28 @@ describe('Harness settings routes', () => {
     expect(stored).not.toHaveProperty('detectedHarnesses')
   })
 
+  it('protects the CLI route and admits only a fixed Harness and confirmation token', async () => {
+    new Connection(ctx)
+    const local = { ...localBrowser, headers: { ...localBrowser.headers, cookie: 'session=allowed' } }
+    const plan = { action: 'plan', harness: 'codex' }
+    expect((await call(CLI_INSTALL_ROUTE, 'GET')).status).toBe(405)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', plan, localBrowser)).status).toBe(403)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', plan, { ...local, headers: { ...local.headers, origin: 'https://example.test' } })).status).toBe(403)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', plan, { ...local, socket: { remoteAddress: '192.0.2.1' } })).status).toBe(403)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', { ...plan, command: 'custom' }, local)).status).toBe(400)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', { ...plan, harness: 'zcode' }, local)).status).toBe(400)
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', { ...plan, action: 'install' }, local)).status).toBe(400)
+    expect(cliPlan).not.toHaveBeenCalled()
+    expect(cliInstall).not.toHaveBeenCalled()
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', plan, local)).status).toBe(200)
+    expect(cliPlan).toHaveBeenCalledWith('codex')
+    const ticket = '2fc31df7-1878-4f96-af04-6821f36ee189'
+    const desktop = { socket: local.socket, headers: { host: local.headers.host, 'content-type': 'application/json',
+      cookie: local.headers.cookie, [DESKTOP_RUNTIME_PATH_HEADER]: '1' } }
+    expect((await call(CLI_INSTALL_ROUTE, 'POST', { action: 'install', harness: 'codex', ticket }, desktop)).status).toBe(200)
+    expect(cliInstall).toHaveBeenCalledWith('codex', ticket)
+  })
+
   it('stores only existing local runtime paths and clears one without dropping others', async () => {
     const cli = join(root, 'local Codex.exe')
     const core = join(root, 'zcode.cjs')
@@ -126,6 +161,26 @@ describe('Harness settings routes', () => {
     expect((await save({ codex: ' ' })).body.runtimePaths).toEqual({ zcode: core })
     expect((await save({ zcode: '' })).body.runtimePaths).toEqual({})
     expect(readRemoteBridgeSettings().runtimePaths).toBeUndefined()
+  })
+
+  it('admits Desktop proxy path writes only with local Host authentication', async () => {
+    const core = join(root, 'zcode.cjs')
+    await writeFile(core, '')
+    const payload = { runtimePaths: { zcode: core } }
+    const headers = { host: '127.0.0.1:1234', 'content-type': 'application/json', [DESKTOP_RUNTIME_PATH_HEADER]: '1' }
+    const callDesktop = (requestHeaders: RouteRequest['headers'], remoteAddress = '127.0.0.1') =>
+      call(BRIDGE_SETTINGS_ROUTE, 'POST', payload, { headers: requestHeaders, socket: { remoteAddress } })
+    expect((await callDesktop(headers)).status).toBe(403)
+    const admit = vi.fn(({ headers: requestHeaders }: { headers: RouteRequest['headers'] }) =>
+      requestHeaders?.cookie === 'fixture=session' ? { peer: {} } : { rejection: 401 })
+    ctx.provide('connection', { admit })
+    expect((await callDesktop(headers)).status).toBe(403)
+    const authenticated = { ...headers, cookie: 'fixture=session' }
+    expect((await callDesktop({ ...authenticated, origin: 'https://example.test' })).status).toBe(403)
+    expect((await callDesktop({ ...authenticated, host: 'example.test' })).status).toBe(403)
+    expect((await callDesktop(authenticated, '192.0.2.1')).status).toBe(403)
+    expect((await callDesktop(authenticated)).body.runtimePaths).toEqual(payload.runtimePaths)
+    expect(admit).toHaveBeenCalledTimes(2)
   })
 
   it('persists partial per-Harness model changes, and rejects invalid patches without discarding confirmed choices', async () => {
