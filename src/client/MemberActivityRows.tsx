@@ -4,6 +4,7 @@ import { DisclosureRow, IconContextInjectionOutlineRegular, StateDot } from '@de
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { MemberActivityRow, MemberActivitySnapshot } from '../team-activity.ts'
 import css from './MemberActivityRows.module.css'
+import { OfficialToolCard, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
 
 type Locale = PropsLocale<'federatedHarness'>
 const REFRESH_MS = 500
@@ -31,12 +32,16 @@ function ActivityRow({ row, live, t }: Locale & { readonly row: MemberActivityRo
 }
 
 /** @param props - Member step coordinates and live or saved read-only rows. @returns Ordered progress rows. */
-export function MemberActivityRows({ turn, step, live, rows, load, t }: Locale & {
+export function MemberActivityRows({ turn, step, live, rows, load, t, cards, chat = {} }: Locale & {
   readonly turn: number
   readonly step: number
   readonly live: boolean
   readonly rows: readonly MemberActivityRow[] | null
   readonly load: (turn: number, step: number, after: number) => Promise<MemberActivitySnapshot | null>
+  /** The Desktop's registered Tool cards; absent keeps the plain rows. */
+  readonly cards?: OfficialToolCards | undefined
+  /** Chat-node owner props the cards share with the official Tool tree. */
+  readonly chat?: ToolCardChatProps
 }) {
   const [current, setCurrent] = useState<{ turn: number; step: number; snapshot: MemberActivitySnapshot }>()
   useEffect(() => {
@@ -63,6 +68,15 @@ export function MemberActivityRows({ turn, step, live, rows, load, t }: Locale &
   const shown = rows ?? (current?.turn === turn && current.step === step ? current.snapshot.rows : [])
   if (shown.length === 0) return null
   return <section className={css.timeline} aria-label={t('card.member.activity')}>
-    {shown.map((row, index) => <ActivityRow key={index} row={row} live={live} t={t} />)}
+    {shown.map((row, index) => {
+      const plain = <ActivityRow key={index} row={row} live={live} t={t} />
+      if (row.kind !== 'tool') return plain
+      // A live call without a result stays on the plain row once the step stopped.
+      if (row.output === undefined && !live) return plain
+      return <OfficialToolCard key={index} cards={cards} chat={chat} fallback={plain} call={{
+        callId: `federated-member:${String(turn)}:${String(step)}:${row.id ?? String(index)}`,
+        name: row.name, args: row.args, output: row.output, isError: row.isError, meta: row.meta, turn, step,
+      }} />
+    })}
   </section>
 }

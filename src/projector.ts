@@ -14,7 +14,7 @@ import {
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { genuiReceipt } from './mcp-result.ts'
 import { sharedDshToolName } from './shared-tool-catalog.ts'
-import { deriveResultMeta } from './tool-cards.ts'
+import { toolResultMeta } from './tool-cards.ts'
 import type { Session, RequestContext, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -939,10 +939,7 @@ export class DshTurnProjector {
     const content = [{ type: 'text' as const, text: event.output }]
     // Native cards key on persisted metadata; a provider without a presenter
     // gets the metadata derived from the result text instead of a generic row.
-    const derived = event.meta === undefined && !event.isError
-      ? deriveResultMeta(tool.name, tool.arguments, event.output)
-      : undefined
-    let meta: JsonValue | undefined = (event.meta ?? derived) as JsonValue | undefined
+    let meta = toolResultMeta(tool.name, tool.arguments, event.output, event.isError, event.meta) as JsonValue | undefined
     if (tool.sharedRenderName !== undefined) {
       const receipt = event.isError ? undefined : genuiReceipt(event.output)
       let presentation: JsonValue | undefined

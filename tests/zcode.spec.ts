@@ -346,6 +346,10 @@ function scriptedAppServer(script: {
   readonly silentStream?: boolean
   /** Fail the turn instead of completing it. */
   readonly turnFailed?: boolean
+  readonly registry?: {
+    readonly initialModelIds: readonly string[]
+    readonly refresh: () => Promise<readonly string[]>
+  }
   /** Re-ask the permission once, the way the server does after a slow answer. */
   readonly duplicateAsk?: boolean
   /** Exit the app-server process right after session/send, with this stderr. */
@@ -374,21 +378,10 @@ function scriptedAppServer(script: {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const frames: Record<string, unknown>[] = []
-  const doneHandle: {
-    done: Promise<{ exitCode: number | null; signal: string | null }>
-    collected?: { stderr?: { readFrom(offset: number): { nextOffset: number; text: string } } }
-  } = { done: new Promise(() => {}) }
-  let crash: (() => void) | undefined
+  const done = Promise.withResolvers<{ exitCode: number | null; signal: string | null }>()
+  const crash = () => done.resolve({ exitCode: 1, signal: null })
   const crashStderr = script.crashAfterSend ?? script.crashMidLeg
-  if (crashStderr !== undefined) {
-    const stderrText = crashStderr
-    doneHandle.done = new Promise(resolve => {
-      crash = () => resolve({ exitCode: 1, signal: null })
-    })
-    doneHandle.collected = {
-      stderr: { readFrom: () => ({ nextOffset: stderrText.length, text: stderrText }) },
-    }
-  }
+  let registeredModels = script.registry?.initialModelIds
   const send = (frame: Record<string, unknown>): void => {
     stdout.write(`${JSON.stringify(frame)}\n`)
   }
@@ -406,6 +399,13 @@ function scriptedAppServer(script: {
       }
       frames.push(frame)
       const method = frame.method
+      if (method === 'provider/refreshRegistry' && script.registry !== undefined) {
+        void script.registry.refresh().then(models => {
+          registeredModels = models
+          reply(frame.id, { refreshed: true })
+        })
+        return
+      }
       if (method === 'session/create') {
         send({
           id: 'server-1',
@@ -427,6 +427,12 @@ function scriptedAppServer(script: {
         return
       }
       if (method === 'session/send') {
+        const params = frame.params as { modelSelection?: { providerId: string; modelId: string } }
+        const selected = params.modelSelection
+        if (selected !== undefined && registeredModels !== undefined && !registeredModels.includes(selected.modelId)) {
+          send({ id: frame.id, error: { code: -32000, message: `Provider Registry 中不存在 Model: ${selected.providerId}/${selected.modelId}` } })
+          return
+        }
         // 回显真实 id：多腿回合（steering 重定向）的第二腿请求 id 不同。
         reply(frame.id as number, { accepted: true, sessionId: script.sessionId ?? 'sess_turn_1', stateRevision: 1 })
         const firstSend = frames.filter(earlier => earlier.method === 'session/send').length === 1
@@ -622,9 +628,11 @@ function scriptedAppServer(script: {
       stdout,
       stderr: undefined,
       control: undefined,
-      collected: doneHandle.collected ?? {},
-      done: doneHandle.done,
-      terminate: () => {},
+      collected: crashStderr === undefined ? {} : {
+        stderr: { readFrom: () => ({ nextOffset: crashStderr.length, text: crashStderr }) },
+      },
+      done: done.promise,
+      terminate: () => done.resolve({ exitCode: null, signal: 'SIGTERM' }),
       waitForExit: () => Promise.resolve(true),
     } as unknown as SubprocessHandle,
     written: () => frames,
@@ -945,6 +953,18 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   }, 12000)
 
+  it('removes ZCode subagent tools from a member session that may not delegate', async () => {
+    for (const allowSubagents of [false, undefined] as const) {
+      const server = scriptedAppServer({ liveTools: true })
+      const provider = providerWith(server.handle)
+      await provider.runTurn(turnRequest(allowSubagents === undefined ? {} : { allowSubagents }))
+      const params = server.written().find(frame => frame.method === 'session/create')?.params as Record<string, unknown>
+      if (allowSubagents === false) expect(params.toolDenylist).toEqual(['Agent', 'Task'])
+      else expect(params).not.toHaveProperty('toolDenylist')
+      await provider.dispose()
+    }
+  })
+
   it('drives one app-server turn from its live events: stream, tool cards, settle', async () => {
     const events: HarnessEvent[] = []
     const server = scriptedAppServer({ liveTools: true })
@@ -1260,20 +1280,26 @@ describe('ZcodeManagedProvider.runTurn', () => {
     delete process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
     process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = join(home, 'v2', 'provider_config.json')
     process.env.DSH_HOME = dshHome
-    const server = scriptedAppServer({})
+    const managedPath = join(dshHome, 'federated-harness', 'zcode-provider-config.json')
+    const server = scriptedAppServer({ registry: {
+      initialModelIds: ['m1', 'GLM-5.4', 'GLM-5.3'],
+      refresh: async () => {
+        const managed: unknown = JSON.parse(await readFile(managedPath, 'utf8'))
+        return zcodePersonalProviders(managed).flatMap(provider => provider.models)
+      },
+    } })
     let spec: SubprocessSpawnSpec | undefined
     const provider = new ZcodeManagedProvider(
       { logger: { warn: () => {}, info: () => {} }, subprocess: { spawn: s => { spec = s; return server.handle } } } as never,
-      { models: [], env: {}, disposeGraceMs: 3000, binary, dbPath: '/nonexistent/zcode-db.sqlite', home },
+      { models: [], env: {}, disposeGraceMs: 3000, binary, dbPath: '/nonexistent/zcode-db.sqlite', home, codingPlanQuota: false },
     )
     try {
       expect((await provider.listModels()).map(row => row.id)).toEqual([
         'mine/m1', 'bigmodel-coding-plan/GLM-5.4', 'bigmodel-coding-plan/GLM-5.3',
       ])
-      await provider.runTurn(turnRequest({ model: 'bigmodel-coding-plan/GLM-5.3' }))
+      const original = await provider.runTurn(turnRequest({ model: 'bigmodel-coding-plan/GLM-5.3' }))
       expect(spec?.env?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE).toBe(registryPath)
       expect(spec?.env?.ZCODE_APP_VERSION).toBe('4.0.0')
-      const managedPath = join(dshHome, 'federated-harness', 'zcode-provider-config.json')
       expect(spec?.env?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE).toBe(managedPath)
       const managed = JSON.parse(await readFile(managedPath, 'utf8'))
       expect(managed.config.providerConfigRules.providerRules).toMatchObject([
@@ -1282,6 +1308,17 @@ describe('ZcodeManagedProvider.runTurn', () => {
           personalModelIds: ['GLM-5.4', 'GLM-5.3'], modelOrder: ['GLM-5.4', 'GLM-5.3'],
         } },
       ])
+      await writeFile(registryPath, JSON.stringify({
+        config: { providerConfigRules: { providerRules: [{
+          providerId: 'account:bigmodel-individual-coding-plan',
+          config: { builtinModelIds: ['GLM-5.3', 'GLM-5.3-Flash'] },
+        }] } },
+      }))
+      expect((await provider.listModels()).map(row => row.id)).toEqual([
+        'mine/m1', 'bigmodel-coding-plan/GLM-5.3', 'bigmodel-coding-plan/GLM-5.3-Flash',
+      ])
+      await provider.runTurn(turnRequest({ binding: original.binding, model: 'bigmodel-coding-plan/GLM-5.3-Flash' }))
+      expect(server.written().filter(frame => frame.method === 'provider/refreshRegistry')).toHaveLength(1)
     } finally {
       if (inheritedAppVersion === undefined) delete process.env.ZCODE_APP_VERSION
       else process.env.ZCODE_APP_VERSION = inheritedAppVersion
@@ -1335,6 +1372,65 @@ describe('ZcodeManagedProvider.runTurn', () => {
       },
     })
     await provider.dispose()
+  })
+
+  it.each([true, false])('admits a newly configured API model on the same process (picker refresh: %s)', async refreshPicker => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-together-zcode-refresh-'))
+    roots.push(home)
+    const endpoint = join(home, 'v2', 'runtime', 'provider', 'darwin-arm64', '1.0.0', 'endpoint-x')
+    await mkdir(endpoint, { recursive: true })
+    await writeFile(join(endpoint, 'zcode-builtin.json'), JSON.stringify(REGISTRY))
+    const personalPath = join(home, 'v2', 'provider_config.json')
+    const personal = (personalModelIds: readonly string[]) => ({
+      schemaVersion: 1,
+      config: { providerConfigRules: { providerRules: [{
+        providerId: 'new-provider',
+        providerName: 'iBrain',
+        config: { personalModelIds },
+      }] } },
+    })
+    await writeFile(personalPath, JSON.stringify(personal([])))
+    const refreshStarted = Promise.withResolvers<void>()
+    const ack = Promise.withResolvers<void>()
+    const server = scriptedAppServer({ registry: {
+      initialModelIds: [],
+      refresh: async () => {
+        refreshStarted.resolve()
+        await ack.promise
+        const parsed: ReturnType<typeof personal> = JSON.parse(await readFile(personalPath, 'utf8'))
+        return parsed.config.providerConfigRules.providerRules[0]!.config.personalModelIds
+      },
+    } })
+    const spawn = vi.fn(() => server.handle)
+    const provider = new ZcodeManagedProvider(
+      { logger: { warn: () => {}, info: () => {} }, subprocess: { spawn } } as never,
+      { models: [], env: {}, disposeGraceMs: 3000, binary: existingFile, dbPath: '/nonexistent/zcode-db.sqlite', home, codingPlanQuota: false },
+    )
+    try {
+      expect(await provider.listModels()).toEqual([])
+      expect(spawn).not.toHaveBeenCalled()
+      const original = await provider.runTurn(turnRequest())
+      await writeFile(personalPath, JSON.stringify(personal(['glm-5.3'])))
+      const catalog = refreshPicker ? provider.listModels() : undefined
+      const request = turnRequest({ binding: original.binding, model: 'ibrain/glm-5.3', effort: 'high' })
+      const turn = provider.runTurn(request)
+      await refreshStarted.promise
+      expect(server.written().filter(frame => frame.method === 'session/send')).toHaveLength(1)
+      ack.resolve()
+      if (catalog !== undefined) {
+        expect(await catalog).toMatchObject([{ id: 'ibrain/glm-5.3', providerId: 'new-provider' }])
+      }
+      expect((await turn).binding.nativeSessionId).toBe(original.binding.nativeSessionId)
+      expect(await provider.listModels()).toMatchObject([{ id: 'ibrain/glm-5.3' }])
+      expect(server.written().filter(frame => frame.method === 'session/send').at(-1)).toMatchObject({
+        params: { modelSelection: { providerId: 'new-provider', modelId: 'glm-5.3', options: { reasoningLevel: 'high' } } },
+      })
+      expect(server.written().filter(frame => frame.method === 'provider/refreshRegistry')).toHaveLength(1)
+      expect(spawn).toHaveBeenCalledTimes(1)
+    } finally {
+      ack.resolve()
+      await provider.dispose()
+    }
   })
 })
 /** Endpoint-registry fixture trimmed from a real installation, credentials removed. */

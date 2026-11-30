@@ -27,7 +27,9 @@ Bridge qualifying plans into the personal-provider space. On every spawn and cat
 
 ZCode 4.0 can leave the legacy plan entry’s `models` unchanged after the built-in registry adds a model. The selector and app-server use the same registry path and plan resolver. The current bundle version’s endpoint cache takes precedence over its bundled seed unless an explicit registry path is inherited. For an eligible legacy personal or start plan, the resolver takes the exact account provider’s ordered `builtinModelIds` and excludes models it explicitly disables. It uses the legacy model keys only when no usable matching list exists. Registry entries never authorize a plan or supply its credentials; a personal plan cannot inherit a team plan’s model list. The reasoning slider reads the enum from the same built-in registry: endpoint rules that only replace the request mapping do not remove the inherited model-family enum.
 
-The catalog then lists `bigmodel-coding-plan/<model>` rows (the entry the ZCode picker points at sorts first) alongside the personal rows; selecting one consumes that plan's quota. No ZCode-owned file is written, and a plan the user switches to in ZCode is picked up on the next DSH spawn.
+The catalog lists `bigmodel-coding-plan/<model>` rows (the entry the ZCode picker points at sorts first) alongside the personal rows; selecting one consumes that plan's quota. Together does not write ZCode-owned configuration.
+
+The model catalog and turn preparation read the running app-server's registry paths. When their contents change, Together updates the managed merge if present and awaits the core's `provider/refreshRegistry` before publishing the new catalog or admitting a turn. A file read alone cannot guarantee that a newly added personal API model is present in the running core. The RPC reloads the registry for existing sessions without restarting the core or replaying a turn. A process that started without a plan bridge keeps reading the personal file until its next launch; the RPC cannot switch configuration paths. Older cores without the RPC retain their native reload behavior.
 
 The child also receives `ZCODE_APP_VERSION` from the installed app's Info.plist when the environment does not carry it — factual provenance (the runtime is extracted from that app), which makes `User-Agent: ZCode/3.12.3` and `X-ZCode-App-Version` match the desktop. The `X-Title` host marker stays `Z Code@cli`: it is the one header that honestly says the host is not the desktop app, and fabricating it would misrepresent the client.
 
@@ -46,5 +48,5 @@ Gateway plans (start/体验, off-peak) are not bridged: their endpoints reject s
 ## Risks
 
 - **File-format dependence.** `config.json`/`setting.json`/`coding-plan-cache.json` are internal product state; an update that reshapes them degrades the bridge to personal rows only (every read is individually guarded), never to a failed turn.
-- **Key rotation.** Keys are re-read on every spawn, so a re-login that rotates them is picked up automatically; a mid-turn rotation affects only the next turn.
+- **Key rotation.** Refreshes and new turns check for changes to the registry inputs, including any bridged plan keys.
 - **Non-signing plan credentials** are filtered by the runtime's own separator requirement; if a future plan ships a different valid shape, the filter needs revisiting — the failure mode is absence from the catalog, not a broken turn.

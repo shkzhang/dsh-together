@@ -99,9 +99,10 @@ The managed installer supports published x64 and ARM64 builds on macOS, Linux, a
 - **Strict-role gateway compatibility**: For third-party Anthropic-compatible gateways that accept only strict `user` / `assistant` message roles (and reject newer Opus 4.7+ control frames), map capability profiles to concrete gateway model IDs via `claude.modelOverrides`.
 
 #### ZCode (`zcode`)
-- **Desktop App runtime (no standalone CLI)**: ZCode does not ship a separate CLI installer. Install and sign in to **ZCode Desktop** directly.
+- **Desktop App runtime (no standalone CLI)**: Install **ZCode Desktop**, then sign in or configure a personal API provider. Personal providers do not require a ZCode account.
 - **Automatic discovery**: On macOS, Together checks `/Applications` and `~/Applications` first, then looks for publisher-signed ZCode bundles in the Spotlight index; on Windows, it checks standard paths and the uninstall registry. Together launches the bundled `zcode.cjs` core, not the desktop app.
 - **Custom app path**: In **Settings → Agent Engine → General → ZCode**, use **Choose App** on macOS Desktop or enter the full path to the `.app` or `zcode.cjs`. Save and restart DSH to apply the override. Enter a path manually if Spotlight cannot find or verify the bundle.
+- **Model changes**: Together reads the personal providers configured in ZCode and adds metadata from ZCode's built-in registry. After adding a model to an existing API provider, refresh the model picker. ZCode 4.0's running core reloads the registry without restarting DSH.
 - **Models & Coding Plans**: Exposes personal provider models (`provider/model`) alongside authenticated official personal GLM Coding Plan models (trial gateway plans that reject static keys remain desktop-only).
 
 #### Five ACP Harnesses (`copilot` / `opencode` / `antigravity` / `cursor` / `grok`)
@@ -157,7 +158,7 @@ Hovering or keyboard-focusing any model row in the picker opens a **Model Inform
 
 Both the picker footer and collapsed engine rows in **Settings → General** display native subscription plan quotas (separate from DSH token metering):
 
-- **Ring / Bar styles & hover popover**: Choose **Sector Rings** or **Progress Bars**; hover the footer quota strip to inspect multi-window (`5h`, `7d`, monthly) and multi-pool (e.g., side-by-side Gemini and Claude pools) remaining percentages and exact reset dates.
+- **Ring / Bar styles & hover popover**: Choose **Sector Rings** or **Progress Bars**; hover the quota labels or charts to see remaining percentages and exact reset dates for each time window (`5h`, `7d`, monthly) and model pool (e.g., Gemini and Claude). Blank space to the right does not open the popover.
 - **Quota sources per engine**:
   - **Codex / Grok CLI**: Piggybacks on the model-probe connection.
   - **Claude Code**: Queries the Agent SDK `/usage` control method.
@@ -253,7 +254,7 @@ The **Review model** selectors refresh when DSH applies a provider or model cata
 
 ### 6.1 Configured Cross-Harness Specialist Roles
 
-In **Settings → Agent Engine → Team Members**, create reusable specialist templates backed by **DSH**, **Codex**, or **Claude Code**:
+In **Settings → Agent Engine → Team Members**, create reusable specialist templates backed by **DSH**, **Codex**, **Claude Code**, **ZCode**, or an ACP Harness (**GitHub Copilot**, **OpenCode**, **Antigravity**, **Cursor**, **Grok CLI**). A member may not launch the product's own subagents: Codex and Claude Code have them turned off, ZCode sessions are created without its `Agent` and `Task` tools, and an ACP member's launch is refused when the product asks permission for it. An ACP product that starts a subagent without asking cannot be stopped this way.
 
 - **Per-role configuration**: Set display name, role description, backing harness, model, reasoning effort, allowed tools, concurrency cap, and system instructions.
 - **Lead-agent delegation tools**: When authorized to delegate, any lead agent can call:
@@ -263,13 +264,14 @@ In **Settings → Agent Engine → Team Members**, create reusable specialist te
   - `team_task_create` / `list` / `get` / `update`: Coordinate task dependencies and advisory `write_scopes` on the CAS-protected shared Team task board.
 - **Blind-review isolation (`contextMode: "task-only"`)**: Passing `contextMode: "task-only"` to `spawn_team_member` runs the child on an isolated text-only route with zero workspace file access or tools — ideal for blind manuscript/code review or unbiased ranking.
 
-A native member’s chat shows its narration and tool calls in order, with expandable argument and result previews. The process stays visible when reopening a completed turn. DSH displays calls the native Harness already handled; it does not run them again.
+A native member’s chat shows narration and tool calls in order. Each call uses the card the Desktop registered for that tool, the same card a root-session call gets, so a read file opens from its card and edits show their diff; a tool without a registered card, or a card that cannot render a recorded call, keeps a plain row with expandable argument and result previews. Card metadata is derived the same way for root sessions, members and projected subagents. Opening a running turn shows its current progress without waiting for another assistant message. Reopening a completed turn shows the recorded process. DSH displays calls the native Harness already handled; it does not run them again.
 
 ### 6.2 Automatic Projection of External Native Subagents & Background Jobs
 
 Even without configured team templates, whenever an external harness spawns its **own native subagents**, DSH Together automatically projects them into DSH's native workspace UI:
 
 - **Visual Task Management Tree**: Native subagents spawned by Claude Code (`Agent` / `Task` calls) and Codex appear live as child nodes inside DSH's right-sidebar **Task Management Tree**, displaying parent-child topology, active tool status, and summaries.
+- **Per-product coverage**: Claude Code subagents stream into their child session. Codex subagent threads are read from the rollout store while the parent turn runs (every 1.5 seconds) and their calls use the same DSH cards as live Codex items. ZCode relays a subagent's calls into the parent session, where they appear inline. ACP Harnesses (Antigravity, Cursor, OpenCode, GitHub Copilot, Grok) report only the launching call and its result, so a recognized launch is shown as a `subagent_task` card in the subagent group without the subagent's own steps.
 - **Background Jobs bar**: Claude Code background tasks and `Monitor` jobs synchronize live into DSH's **Background Jobs** panel with elapsed runtime and one-click cancellation.
 
 ---
@@ -383,7 +385,7 @@ DSH Together preserves the standard DSH Session JSONL format without custom brea
 - **Q: I installed the Cursor / Antigravity desktop IDE — why doesn't it show up as ready?**
   - **A**: Both engines connect over ACP via their official CLIs (`agent` for Cursor, `agy` for Antigravity), which are installed separately from the GUI editor. Install the CLI, sign in once in your terminal, and click **Check & Refresh**.
 - **Q: Why can't I find a ZCode CLI installer?**
-  - **A**: ZCode has no standalone CLI; DSH Together drives the agent core bundled inside **ZCode Desktop**. Install and sign in to ZCode Desktop directly.
+  - **A**: ZCode has no standalone CLI; DSH Together drives the agent core bundled inside **ZCode Desktop**. See [ZCode configuration](#zcode-zcode).
 - **Q: `codex` fails to launch on Windows even though `codex` works in my terminal?**
   - **A**: Ensure `codex` resolves to a native Windows `codex.exe` (not a `.cmd` wrapper or a WSL Linux binary). After installing a new CLI, click **Check & Refresh** or restart DSH Desktop once so updated Registry `PATH` entries are picked up.
 - **Q: A third-party Claude gateway rejects requests on newer Claude models with a message-role error?**

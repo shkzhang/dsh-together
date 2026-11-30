@@ -47,6 +47,16 @@ describe('ACP tool cards', () => {
       .toEqual({ name: 'web_fetch', arguments: { url: 'https://example.com' } })
   })
 
+  it('shows product subagent launches in the DSH subagent group', () => {
+    expect(show({ kind: 'think', title: 'task', rawInput: { description: 'Scan docs', prompt: 'List the docs', subagent_type: 'general' } }))
+      .toEqual({ name: 'subagent_task', arguments: { description: 'Scan docs', prompt: 'List the docs', subagent_type: 'general' } })
+    expect(show({ title: 'Agent: review', rawInput: { prompt: 'Review the diff' } }))
+      .toEqual({ name: 'subagent_task', arguments: { prompt: 'Review the diff' } })
+    // A read whose input happens to carry an `agent` field stays a read.
+    expect(show({ kind: 'read', title: 'read', rawInput: { filePath: '/w/a.ts', agent: 'x' } }).name).toBe('read')
+    expect(show({ title: 'Run mcp_x_task', rawInput: { subagent_type: 'x' } }).name).toBe('Run mcp_x_task')
+  })
+
   it('keeps MCP and other product calls as they are', () => {
     const open = { title: 'Run mcp_dsh-federated_dsh_open_file', rawInput: { path: 'a.ts', toolSummary: 'open' } }
     expect(show(open)).toEqual({ name: open.title, arguments: open.rawInput })

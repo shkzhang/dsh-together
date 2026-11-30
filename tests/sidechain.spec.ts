@@ -293,6 +293,36 @@ describe('Codex orchestrator children (rollout replay)', () => {
     expect(final.data.message.content[0]?.text).toContain('顶层共 33 个条目')
   })
 
+  it('projects a running thread while the parent turn runs, on the DSH cards, without repeating rows', { timeout: 30_000 }, async () => {
+    let release: ((agent: Agent) => void) | undefined
+    const root = await mkdtemp(join(tmpdir(), 'fh-codex-rollout-live-'))
+    const dayDir = join(root, '2026', '09', '23')
+    await mkdir(dayDir, { recursive: true })
+    const file = join(dayDir, `rollout-2026-09-23T12-31-21-${THREAD}.jsonl`)
+    const lines = ROLLOUT.split('\n')
+    // The thread so far, ending in a half-written line.
+    await writeFile(file, `${lines.slice(0, 6).join('\n')}\n{"type":"response_item","pay`, 'utf8')
+    const registry = { create: async () => ({ agent: await new Promise<Agent>((resolve) => { release = resolve }) }) }
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parentAgent(), {
+      harness: 'codex', codexSessionsRoot: root, rolloutPollMs: 10,
+    })
+    sink.opened('codex-call-1', 'subagent_codex_activity', JSON.stringify({ kind: 'started', agentPath: '/root/list_dirs', agentThreadId: THREAD }))
+    const child = releaseChildStatic(release)
+    await waitFor(() => child.snapshotEvents().some(event => event.type === 'tool/result'), 10_000)
+    const call = child.snapshotEvents().find(event => event.type === 'tool/call') as unknown as { data: { name: string; arguments: string } }
+    expect(call.data).toMatchObject({ name: 'bash', arguments: JSON.stringify({ command: 'ls' }) })
+    expect(child.snapshotEvents().some(event => event.type === 'assistant/message')).toBe(false)
+    // Codex appends: the half-written line completes and the rest follows.
+    await writeFile(file, `${lines.slice(0, 6).join('\n')}\n${lines.slice(6).join('\n')}\n`, 'utf8')
+    await waitFor(() => child.snapshotEvents().some(event => event.type === 'assistant/message'), 10_000)
+    sink.dispose()
+    await waitFor(() => child.snapshotEvents().at(-1)?.type === 'step/end', 10_000)
+    expect(child.snapshotEvents().map(event => event.type)).toEqual([
+      'turn/start', 'step/start', 'user/message', 'subagent/descriptor',
+      'user/message', 'tool/call', 'tool/result', 'assistant/message', 'step/end',
+    ])
+  })
+
   it('marks a child whose rollout thread the store does not have', async () => {
     const created: CreatedRequest[] = []
     let release: ((agent: Agent) => void) | undefined

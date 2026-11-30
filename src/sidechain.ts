@@ -19,7 +19,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { deriveResultMeta } from './tool-cards.ts'
+import { toolResultMeta } from './tool-cards.ts'
+import { codexRolloutTool } from './providers/codex-protocol.ts'
 import { readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -91,6 +92,10 @@ interface ChildState {
   lastText?: string
   /** Codex subagent thread id; set only for Codex orchestrator children. */
   rolloutThread?: string
+  /** The thread's rollout file once found, so polling does not walk the store again. */
+  rolloutFile?: string | undefined
+  /** Rollout items already projected; later reads append only what follows. */
+  rolloutRead: number
   /** Whether the child's step is durably closed. */
   closed?: boolean
 }
@@ -115,7 +120,17 @@ export interface ExternalSubagentProjectorOptions {
    * that file into the projected child.
    */
   readonly codexSessionsRoot?: string
+  /**
+   * Interval between reads of a running Codex subagent's rollout file, so its
+   * child shows the work while the parent turn runs. Defaults to
+   * {@link DEFAULT_ROLLOUT_POLL_MS}; 0 replays only at turn end. The runtime
+   * keeps the default; tests shorten it.
+   */
+  readonly rolloutPollMs?: number
 }
+
+/** Default interval between reads of a running Codex subagent thread. */
+export const DEFAULT_ROLLOUT_POLL_MS = 1_500
 
 /** Construction options of one projected Codex subagent activity call. */
 interface CodexActivitySpec {
@@ -134,6 +149,7 @@ interface CodexActivitySpec {
  */
 export class ExternalSubagentProjector implements HarnessSidechainSink {
   private readonly children = new Map<string, ChildState>()
+  private rolloutTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(
     private readonly ctx: Context,
@@ -174,10 +190,27 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       accepting: true,
       stepOpen: false,
       failed: false,
+      rolloutRead: 0,
       ...(rolloutThread === undefined ? {} : { rolloutThread }),
     }
     this.children.set(nativeId, state)
     state.chain = this.createChild(nativeId, state)
+    if (rolloutThread !== undefined) this.pollRollouts()
+  }
+
+  /** Start projecting running Codex threads while the parent turn runs. */
+  private pollRollouts(): void {
+    const interval = this.options.rolloutPollMs ?? DEFAULT_ROLLOUT_POLL_MS
+    if (this.rolloutTimer !== undefined || interval <= 0 || this.options.codexSessionsRoot === undefined) return
+    this.rolloutTimer = setInterval(() => {
+      for (const [id, state] of this.children) {
+        if (state.rolloutThread === undefined || !state.accepting || state.failed || state.closed) continue
+        state.chain = state.chain.then(async () => {
+          if (state.session !== undefined && state.accepting && !state.failed && !state.closed) await this.replayRollout(state, false)
+        }).catch(error => this.logWriteFailure(id, error))
+      }
+    }, interval)
+    this.rolloutTimer.unref?.()
   }
 
   frame(event: HarnessSidechainEvent): void {
@@ -245,6 +278,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
 
   /** Replay Codex rollouts at turn end and stop any remaining non-Codex projections. */
   dispose(): void {
+    if (this.rolloutTimer !== undefined) clearInterval(this.rolloutTimer)
+    this.rolloutTimer = undefined
     for (const [id, state] of this.children) {
       if (state.rolloutThread !== undefined) {
         state.accepting = false
@@ -291,7 +326,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   /** Replay the Codex rollout thread and close the child's step. */
   private async replayAndClose(state: ChildState): Promise<void> {
     try {
-      await this.replayRollout(state)
+      await this.replayRollout(state, true)
     } catch (error: unknown) {
       this.ctx.logger.warn(
         'federated-harness: could not replay the Codex subagent thread %s: %s',
@@ -423,7 +458,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       ? `${output.slice(0, MAX_RESULT_ROW_CHARS)}… [projected sidechain result truncated]`
       : output
     const name = state.callNames.get(nativeId) ?? 'unknown'
-    const derived = !isError ? deriveResultMeta(name, argsText, output) : undefined
+    const derived = toolResultMeta(name, argsText, output, isError)
     session.append('tool/result', {
       turn: 1,
       step: 1,
@@ -452,21 +487,33 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
    * skipped, and the plaintext messages plus tool pairs are projected in
    * order. A thread the store does not have (still unwritten, or a foreign
    * home) yields nothing and the closing note marks the child instead.
+   * Running threads are read again on an interval and only the items that
+   * follow the projected ones are appended; a partly written last line is
+   * picked up by the next read.
    * @param state - child carrying the Codex thread id.
+   * @param final - whether this is the turn-end read, which reports a missing thread.
    */
-  private async replayRollout(state: ChildState): Promise<void> {
+  private async replayRollout(state: ChildState, final: boolean): Promise<void> {
     const root = this.options.codexSessionsRoot
     const thread = state.rolloutThread
     if (root === undefined || thread === undefined) return
-    const file = await findRolloutFile(root, thread)
+    state.rolloutFile ??= await findRolloutFile(root, thread)
+    const file = state.rolloutFile
     if (file === undefined) {
-      this.writeAssistant(state, [{
-        type: 'text',
-        text: `（未在 Codex 线程存储中找到线程 ${thread} 的转录；此记录为只读投影的收尾标记。）`,
-      }])
+      if (final && state.rolloutRead === 0) {
+        this.writeAssistant(state, [{
+          type: 'text',
+          text: `（未在 Codex 线程存储中找到线程 ${thread} 的转录；此记录为只读投影的收尾标记。）`,
+        }])
+      }
       return
     }
-    for (const item of readRolloutItems(file)) {
+    const items = readRolloutItems(file)
+    // Rollouts only grow; a shorter read (a file caught mid-rewrite) adds nothing and keeps the position.
+    if (items.length <= state.rolloutRead) return
+    const fresh = items.slice(state.rolloutRead)
+    state.rolloutRead = items.length
+    for (const item of fresh) {
       if (state.frames >= MAX_FRAMES_PER_CHILD) break
       if (item.kind === 'assistant') {
         this.writeAssistant(state, [{ type: 'text', text: item.text }], item.model)
@@ -490,7 +537,8 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
           source: { kind: 'user' },
         }), { surfaceOp: 'append' })
       } else if (item.kind === 'tool-call') {
-        this.writeToolCall(state, item.callId, item.name, item.arguments)
+        const shown = codexRolloutTool(item.name, item.arguments)
+        this.writeToolCall(state, item.callId, shown.name, JSON.stringify(shown.arguments))
       } else if (item.kind === 'tool-result') {
         this.writeToolResult(state, item.callId, item.text, false)
       }

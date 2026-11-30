@@ -1,5 +1,6 @@
 /** Persisted member templates and immutable per-child instructions. */
 import { z } from 'zod'
+import { HARNESS_IDS } from './harness-ids.ts'
 
 /** Official continuable backend used only by configured member launches. */
 export const TEAM_PROVIDER = 'federated-member'
@@ -34,7 +35,7 @@ export const DEFAULT_MEMBER_MAX_PARALLEL = 1
 export const teamMemberSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/u),
   name: z.string().trim().min(1).max(100),
-  harness: z.enum(['dsh', 'codex', 'claude', 'zcode']),
+  harness: z.enum(HARNESS_IDS),
   provider: z.string().trim().min(1).max(200).optional(),
   model: z.string().trim().min(1).max(200),
   effort: z.string().trim().min(1).max(100).optional(),

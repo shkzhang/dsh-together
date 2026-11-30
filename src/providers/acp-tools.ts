@@ -117,6 +117,25 @@ function readRange(input: Fields | undefined, line: number | undefined): Fields 
   return { ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) }
 }
 
+/** Titles of calls that hand work to the product's own subagent. */
+const DELEGATION_TITLE = /^(?:task|agent|subagent|delegate)\b|\bsub-?agent\b/iu
+
+/**
+ * A product subagent launch, shown in DSH's subagent group. ACP reports only
+ * the launching call and its final result, not the subagent's own steps.
+ */
+function delegationOf(state: AcpToolState, input: Fields | undefined): AcpToolDisplay | undefined {
+  const agent = text(first(input, ['subagent_type', 'subagentType', 'agent_type', 'agentType', 'agent']))
+  const prompt = text(first(input, ['prompt', 'Prompt', 'task', 'instructions']))
+  const description = text(first(input, ['description', 'Description', 'toolSummary']))
+  if (agent === undefined && !(DELEGATION_TITLE.test(state.title ?? '') && (prompt !== undefined || description !== undefined))) return undefined
+  return { name: 'subagent_task', arguments: {
+    ...(description === undefined ? {} : { description }),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(agent === undefined ? {} : { subagent_type: agent }),
+  } }
+}
+
 type Card = 'read' | 'edit' | 'execute' | 'search' | 'fetch'
 
 function cardOf(state: AcpToolState, input: Fields | undefined, path: string | undefined): Card | undefined {
@@ -146,6 +165,9 @@ export function acpToolDisplay(state: AcpToolState, cwd: string): AcpToolDisplay
     ?? text(first(input, ['Path', 'path', 'file_path', 'filePath', 'target_file', 'TargetFile', 'AbsolutePath', 'file', 'filename']))
   const path = rawPath === undefined ? undefined : absolute(rawPath, cwd)
   const fallback = { name: state.title ?? 'ACP tool', arguments: state.rawInput ?? {} }
+  const delegated = state.kind === 'read' || state.kind === 'edit' || state.kind === 'execute' || state.kind === 'search'
+    || state.kind === 'fetch' || OPAQUE_TITLE.test(state.title ?? '') ? undefined : delegationOf(state, input)
+  if (delegated !== undefined) return delegated
   switch (cardOf(state, input, path)) {
     case 'read':
       return path === undefined ? fallback : { name: 'read', arguments: { file_path: path, ...readRange(input, location?.line) } }

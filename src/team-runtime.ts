@@ -239,7 +239,6 @@ export class ConfiguredMembers {
         await this.ctx.llm.resolveModelInfo(provider, model, signal)
         signal.throwIfAborted()
       }
-      if (member.harness === 'zcode') throw new Error('ZCode account-level models and native delegation controls cannot yet enforce per-member settings. Choose DSH, Codex, or Claude.')
       if (member.harness !== 'dsh' && this.runtime.provider(member.harness) === undefined) throw new Error(`Harness is disabled or unavailable: ${member.harness}`)
       const inherited = this.snapshot(agent)
       const snapshot: TeamMemberSnapshot = {

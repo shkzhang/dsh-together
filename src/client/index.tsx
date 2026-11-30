@@ -25,6 +25,7 @@ import { InstructionTraceRows } from './InstructionTraceRows.tsx'
 import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instruction-trace-node.ts'
 import { MemberActivityRows } from './MemberActivityRows.tsx'
 import { MEMBER_ACTIVITY_NODE, memberActivityDefinition, memberRouteDefinition } from './member-activity-node.ts'
+import { toolviewLookup, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
 import type { MemberActivitySnapshot } from '../team-activity.ts'
 import { createElement } from 'react'
 import { NotesPanel } from './NotesPanel.tsx'
@@ -263,6 +264,13 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(['slots', 'locale', 'uiConversation'], scope => {
     scope.effect(() => scope.uiConversation.events.register(memberRouteDefinition), 'federated-harness: member route')
     scope.effect(() => scope.uiConversation.events.register(memberActivityDefinition), 'federated-harness: member activity node')
+    // Recorded member calls render on the Desktop's own registered Tool cards.
+    const entryFor = toolviewLookup(scope.slots)
+    const cards: OfficialToolCards | undefined = entryFor === undefined ? undefined : {
+      entryFor,
+      translate: namespace => scope.locale.bind(namespace as never),
+      home: () => (ctx.remote as { readonly $host?: { readonly home?: string } }).$host?.home,
+    }
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
       name: 'conversation.chat.node', key: MEMBER_ACTIVITY_NODE, locale: NS,
       inject: (sessionId: SessionId) => ({
@@ -272,7 +280,10 @@ export function apply(ctx: ClientContext): void {
           return result.value
         },
       }),
-    }, ({ node, load, t }) => <MemberActivityRows {...node.data} load={load} t={t} />))
+    }, props => {
+      const { node, load, t, ...owner } = props
+      return <MemberActivityRows {...node.data} load={load} t={t} cards={cards} chat={owner as ToolCardChatProps} />
+    }))
     scope.effect(() => scope.uiConversation.events.register(instructionTraceDefinition), 'federated-harness: instruction trace node')
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
       name: 'conversation.chat.node', key: INSTRUCTION_TRACE_NODE, locale: NS,

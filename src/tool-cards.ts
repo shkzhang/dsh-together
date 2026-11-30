@@ -113,3 +113,19 @@ export function deriveResultMeta(name: string, argumentsText: string, output: st
   }
   return undefined
 }
+
+/**
+ * The card metadata one settled external tool row carries, shared by the root
+ * transcript, projected subagent sessions and configured-member activity so a
+ * call renders on the same card wherever it appears.
+ * @param name - card-facing tool name.
+ * @param argumentsText - JSON text of the call arguments.
+ * @param output - result text the product reported.
+ * @param isError - whether the call failed; failed rows keep only provider metadata.
+ * @param provided - metadata the provider reported, which wins over derivation.
+ * @returns the metadata to persist, or undefined for the generic card.
+ */
+export function toolResultMeta(name: string, argumentsText: string, output: string, isError: boolean, provided?: unknown): unknown {
+  if (provided !== undefined) return provided
+  return isError ? undefined : deriveResultMeta(name, argumentsText, output)
+}

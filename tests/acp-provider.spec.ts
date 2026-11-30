@@ -734,6 +734,25 @@ describe('managed ACP provider', () => {
     expect(f.sent.find(frame => frame.id === 'once')?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'r' } })
   })
 
+  it('refuses a member\'s subagent launch without asking and still bridges its other approvals', async () => {
+    const options = [{ kind: 'allow_once', optionId: 'a' }, { kind: 'reject_once', optionId: 'r' }]
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: 'task', method: 'session/request_permission', params: { sessionId: 'native-1', options,
+        toolCall: { toolCallId: 'task', title: 'task', kind: 'think', rawInput: { description: 'Scan', prompt: 'List docs', subagent_type: 'general' } } } })
+      if (frame.id === 'task') send({ id: 'read', method: 'session/request_permission', params: { sessionId: 'native-1', options,
+        toolCall: { toolCallId: 'read', title: 'read', kind: 'read', rawInput: { filePath: '/w/a.ts' } } } })
+      if (frame.id === 'read') send({ id: f.sent.find(item => item.method === 'session/prompt')!.id!, result: { stopReason: 'end_turn' } })
+    })
+    await f.provider.runTurn({ ...f.request, allowSubagents: false })
+    expect(f.sent.find(frame => frame.id === 'task')?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'r' } })
+    expect(f.sent.find(frame => frame.id === 'read')?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'a' } })
+    expect(f.approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nativeCallId: 'acp:1:read' }))
+    expect(f.events.filter(event => event.type === 'tool-started').map(event => event.type === 'tool-started' && event.name))
+      .toEqual(['subagent_task', 'read'])
+  })
+
   it('leaves a disconnected handoff unconfirmed and does not overwrite its receipt or send it twice', async () => {
     const sessionFixture = (frame: Frame, send: (frame: Frame) => void) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })

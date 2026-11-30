@@ -243,6 +243,61 @@ function fileChangeTool(item: JsonObject): { name: string; arguments: unknown } 
       }
 }
 
+/** Shell invocations whose last argument is the script the model wrote. */
+const SHELL_SCRIPT_FLAGS = new Set(['-c', '-lc', '-ic', '/c', '-Command'])
+
+function shellCommandText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (!Array.isArray(value) || !value.every(part => typeof part === 'string')) return undefined
+  const parts = value as string[]
+  const flag = parts.at(-2)
+  return parts.length >= 3 && flag !== undefined && SHELL_SCRIPT_FLAGS.has(flag) ? parts.at(-1) : parts.join(' ')
+}
+
+/**
+ * Present one tool call recorded in a Codex rollout thread through the DSH
+ * card its arguments fit, the way live Codex items are presented.
+ * @param name - function or custom tool name the rollout recorded.
+ * @param argumentsText - the recorded arguments: JSON text, or for a custom
+ * tool the JSON encoding of its raw input.
+ * @returns card-facing name and arguments; unknown tools keep a `codex.` name and their arguments.
+ */
+export function codexRolloutTool(name: string, argumentsText: string): { name: string; arguments: unknown } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(argumentsText)
+  } catch {
+    parsed = argumentsText
+  }
+  const args = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as JsonObject : {}
+  const text = (key: string): string | undefined => typeof args[key] === 'string' && args[key] !== '' ? args[key] as string : undefined
+  switch (name) {
+    case 'exec_command':
+    case 'shell':
+    case 'local_shell':
+    case 'shell_command':
+    case 'container.exec': {
+      const command = shellCommandText(args.cmd ?? args.command)
+      if (command === undefined) break
+      const description = text('justification') ?? text('description')
+      const workdir = text('workdir') ?? text('cwd')
+      return { name: 'bash', arguments: { command,
+        ...(description === undefined ? {} : { description: fitDescription(description) }),
+        ...(workdir === undefined ? {} : { workdir }) } }
+    }
+    case 'apply_patch': {
+      const input = typeof parsed === 'string' ? parsed : text('input') ?? text('patch')
+      if (input !== undefined) return { name: 'apply_patch', arguments: { input } }
+      break
+    }
+    case 'web_search':
+      if (text('query') !== undefined) return { name: 'web_search', arguments: { queries: [text('query')] } }
+      break
+    default:
+  }
+  return { name: `codex.${name}`, arguments: typeof parsed === 'object' && parsed !== null ? parsed : { input: parsed } }
+}
+
 /** Longest command description one DSH card title carries. */
 const MAX_COMMAND_DESCRIPTION_CHARS = 120
 

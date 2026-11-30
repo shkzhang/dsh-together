@@ -1,10 +1,21 @@
 /** Display-only projection of an external team member's native events. */
 import type { HarnessEvent } from './contracts.ts'
+import { toolResultMeta } from './tool-cards.ts'
 
 /** One entry in the order it first appeared in the native turn. */
 export type MemberActivityRow =
   | { readonly kind: 'text' | 'reasoning'; readonly text: string }
-  | { readonly kind: 'tool'; readonly name: string; readonly args: string; readonly output?: string; readonly isError?: boolean }
+  | {
+    readonly kind: 'tool'
+    /** Native call id, stable while the row is live; absent on rows saved by older versions. */
+    readonly id?: string
+    readonly name: string
+    readonly args: string
+    readonly output?: string
+    readonly isError?: boolean
+    /** Card metadata, derived the way the root transcript derives it. */
+    readonly meta?: unknown
+  }
 
 const PREVIEW_CHARS = 4096
 
@@ -63,8 +74,12 @@ export class MemberActivity {
       case 'tool-completed': {
         const previous = this.tool(event.id)
         if (previous?.output !== undefined) return
-        this.write(this.tools, event.id, { kind: 'tool', name: previous?.name ?? '', args: previous?.args ?? '',
-          output: preview(event.output), isError: event.isError })
+        const name = previous?.name ?? ''
+        const args = previous?.args ?? ''
+        const output = preview(event.output)
+        const meta = toolResultMeta(name, args, output, event.isError, event.meta)
+        this.write(this.tools, event.id, { kind: 'tool', id: event.id, name, args, output, isError: event.isError,
+          ...(meta === undefined ? {} : { meta }) })
         if (previous === undefined) this.processEnd = this.rows.length
         return
       }
@@ -81,7 +96,7 @@ export class MemberActivity {
   private startTool(id: string, name: string, args: string): void {
     const previous = this.tool(id)
     if (previous?.name) return
-    this.write(this.tools, id, { ...previous, kind: 'tool', name, args: preview(args) })
+    this.write(this.tools, id, { ...previous, kind: 'tool', id, name, args: preview(args) })
     if (previous === undefined) this.processEnd = this.rows.length
   }
 
@@ -123,8 +138,10 @@ export function parseMemberActivityRows(value: unknown): MemberActivityRow[] {
     if (row.kind !== 'tool' || !('name' in row) || typeof row.name !== 'string'
       || !('args' in row) || typeof row.args !== 'string') return []
     return [{ kind: 'tool', name: row.name, args: row.args,
+      ...('id' in row && typeof row.id === 'string' ? { id: row.id } : {}),
       ...('output' in row && typeof row.output === 'string' ? { output: row.output } : {}),
       ...('isError' in row && typeof row.isError === 'boolean' ? { isError: row.isError } : {}),
+      ...('meta' in row && row.meta !== undefined && row.meta !== null ? { meta: row.meta } : {}),
     }]
   })
 }

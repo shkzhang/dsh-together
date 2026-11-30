@@ -424,8 +424,12 @@ describe('configured member official integration seam', () => {
     controller.abort()
     await expect(f.members.spawn(f.parent, role.id, 'review', controller.signal)).rejects.toThrow()
     await expect(f.members.spawn(f.parent, 'missing', 'review', new AbortController().signal)).rejects.toThrow('Unknown')
-    writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [{ ...role, harness: 'zcode' }], allowSubagents: false } })
-    await expect(f.members.spawn(f.parent, role.id, 'review', new AbortController().signal)).rejects.toThrow('ZCode')
+    // ZCode and ACP members launch like the others; an unregistered Harness is refused by name.
+    for (const harness of ['zcode', 'opencode'] as const) {
+      writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [{ ...role, harness }], allowSubagents: false } })
+      await expect(f.members.spawn(f.parent, role.id, 'review', new AbortController().signal))
+        .rejects.toThrow(`Harness is disabled or unavailable: ${harness}`)
+    }
     expect(f.subagents.requests).toHaveLength(0)
   })
 

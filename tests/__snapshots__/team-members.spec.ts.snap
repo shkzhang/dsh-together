@@ -33,6 +33,7 @@ exports[`member native adapter > interleaves Claude split frames and parallel to
     },
     {
       "args": "{"file_path":"first"}",
+      "id": "a",
       "isError": false,
       "kind": "tool",
       "name": "read",
@@ -40,6 +41,7 @@ exports[`member native adapter > interleaves Claude split frames and parallel to
     },
     {
       "args": "{"file_path":"second"}",
+      "id": "b",
       "isError": true,
       "kind": "tool",
       "name": "read",

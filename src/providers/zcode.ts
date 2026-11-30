@@ -1,6 +1,7 @@
 import { NativeQuotaCache, type NativeQuota, type NativeQuotaSlot } from '../native-quota.ts'
 import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, readZcodeActivePlanQuota, readZcodeCodingPlanQuota, readZcodePersonalQuota, type ZcodeQuotaConfig } from './zcode-quota.ts'
 import { bridgeReadRule } from '../readonly-approval.ts'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -295,6 +296,9 @@ export async function writeZcodeWorkspaceMcp(cwd: string, mcp: RemoteMcpInjectio
   await mkdir(dir, { recursive: true })
   await writeFile(path, text, 'utf8')
 }
+
+/** ZCode's own subagent tools, removed from a member session that may not delegate. */
+export const ZCODE_DELEGATION_TOOLS: readonly string[] = ['Agent', 'Task']
 
 export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessProviderInfo {
   return {
@@ -666,11 +670,19 @@ export class ZcodeManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
   private readonly binary: string
   private readonly binarySource: ZcodeLaunch['source']
-  private client: ZcodeAppServerClient | undefined
-  private clientChild: SubprocessHandle | undefined
+  private server: {
+    readonly client: ZcodeAppServerClient
+    readonly child: SubprocessHandle
+    readonly builtinPath: string | undefined
+    readonly personalPath: string
+    readonly managedPath: string | undefined
+    registryRevision: string
+    canRefreshRegistry: boolean
+  } | undefined
+  private registryWork = Promise.resolve()
   private readonly active = new Map<string, ActiveZcodeTurn>()
   private readonly quota = new NativeQuotaCache()
-  private readonly quotaLifetime = new AbortController()
+  private readonly lifetime = new AbortController()
   private quotaAttempt: Promise<void> | undefined
 
   /** @returns The latest quota attempt, without issuing a new query. */
@@ -685,8 +697,8 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   private startQuotaProbe(): void {
     const config = this.config.codingPlanQuota
-    if (config === false || this.quotaAttempt !== undefined || this.quotaLifetime.signal.aborted) return
-    const signal = AbortSignal.any([this.quotaLifetime.signal, AbortSignal.timeout(config?.timeoutMs ?? DEFAULT_ZCODE_QUOTA_TIMEOUT_MS)])
+    if (config === false || this.quotaAttempt !== undefined || this.lifetime.signal.aborted) return
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(config?.timeoutMs ?? DEFAULT_ZCODE_QUOTA_TIMEOUT_MS)])
     const work = config === undefined
       ? this.readDesktopPlanQuota(signal)
       : readZcodeCodingPlanQuota(config, signal)
@@ -736,17 +748,41 @@ export class ZcodeManagedProvider implements HarnessProvider {
       ?? (version === undefined ? undefined : await newestZcodeRuntimeConfig(home))
   }
 
-  /** Resolve personal providers without writing to either product's config. */
-  private async personalConfigs(builtin: unknown): Promise<{ userConfig: unknown; managed: ReturnType<typeof zcodeManagedProviderConfig> }> {
+  /** Read the registry sources the current process uses, or choose them for its first turn. */
+  private async readRegistry() {
     const home = this.home()
+    const server = this.server
+    const builtinPath = server === undefined ? await this.builtinProviderConfigPath() : server.builtinPath
+    const builtin = builtinPath === undefined ? undefined : await readJsonOptional(builtinPath)
+    const personalPath = server?.personalPath
+      ?? (process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() || join(home, 'v2', 'provider_config.json'))
     const [userConfig, activeConfig, planCache, setting] = await Promise.all([
-      readZcodeUserProviderConfig(home),
+      readJsonOptional(personalPath),
       readJsonOptional(join(home, 'v2', 'config.json')),
       readJsonOptional(join(home, 'v2', 'coding-plan-cache.json')),
       readJsonOptional(join(home, 'v2', 'setting.json')),
     ])
     const planRules = zcodePlanRules(activeConfig, planCache, object(setting)?.modelProviderFamilySelectedKeys, builtin)
-    return { userConfig, managed: planRules.length === 0 ? undefined : zcodeManagedProviderConfig(userConfig, planRules) }
+    // The child cannot switch files over stdio. Keep its source until it exits;
+    // a child already using the managed merge must also see plans being removed.
+    const managedPath = server === undefined
+      ? (planRules.length === 0 ? undefined : zcodeManagedProviderConfigPath(zcodeDshHome()))
+      : server.managedPath
+    const managed = managedPath === undefined ? undefined : zcodeManagedProviderConfig(userConfig, planRules)
+    const personal = managed ?? userConfig
+    const models = zcodeModelsFromEndpointRegistry({ builtin, personal: zcodePersonalProviders(personal, builtin) })
+    const revision = createHash('sha256').update(JSON.stringify([builtin, personal])).digest('hex')
+    return { server, builtinPath, builtin, personalPath, managedPath, managed, models, revision }
+  }
+
+  /** Serialize config writes, registry acknowledgments and startup, not turns on the shared server. */
+  private withRegistry<T>(work: () => Promise<T>): Promise<T> {
+    const pending = this.registryWork.then(() => {
+      this.lifetime.signal.throwIfAborted()
+      return work()
+    })
+    this.registryWork = pending.then(() => undefined, () => undefined)
+    return pending
   }
 
   /** @returns The registered ZCode core path and the installed app version, when known. */
@@ -764,19 +800,17 @@ export class ZcodeManagedProvider implements HarnessProvider {
    */
   listModels(): Promise<readonly HarnessModelInfo[]> {
     this.startQuotaProbe()
-    return this.readModelRegistry()
-  }
-
-  private async readModelRegistry(): Promise<readonly HarnessModelInfo[]> {
-    const path = await this.builtinProviderConfigPath()
-    const builtin = path === undefined ? undefined : await readJsonOptional(path)
-    if (builtin === undefined) {
-      throw new Error(path === undefined
-        ? `federated-harness: no ZCode endpoint registry under ${JSON.stringify(join(this.home(), 'v2', 'runtime', 'provider'))} — open the ZCode desktop app once so it caches its registry`
-        : `federated-harness: cannot read ZCode endpoint registry ${JSON.stringify(path)}`)
-    }
-    const { userConfig, managed } = await this.personalConfigs(builtin)
-    return zcodeModelsFromEndpointRegistry({ builtin, personal: zcodePersonalProviders(managed ?? userConfig, builtin) })
+    return this.withRegistry(async () => {
+      const registry = await this.readRegistry()
+      const path = registry.builtinPath
+      if (registry.builtin === undefined) {
+        throw new Error(path === undefined
+          ? `federated-harness: no ZCode endpoint registry under ${JSON.stringify(join(this.home(), 'v2', 'runtime', 'provider'))} — open the ZCode desktop app once so it caches its registry`
+          : `federated-harness: cannot read ZCode endpoint registry ${JSON.stringify(path)}`)
+      }
+      await this.syncRegistry(registry)
+      return registry.models
+    })
   }
 
   private readonly clientEvents: ZcodeAppServerEvents = {
@@ -840,6 +874,10 @@ export class ZcodeManagedProvider implements HarnessProvider {
       if (turn.request.signal.aborted) resolve(false)
       else turn.request.signal.addEventListener('abort', () => resolve(false), { once: true })
     })
+    // Should a delegation still ask, the member policy answers it without the approval UI.
+    if (turn.request.allowSubagents === false && ZCODE_DELEGATION_TOOLS.includes(request.toolName)) {
+      return { decision: 'deny', reason: 'This DeepSeek Harness team member may not launch its own subagents.' }
+    }
     const allowed = await Promise.race([
       turn.request.interaction.approve({
         nativeCallId: request.toolCallId ?? request.requestId,
@@ -901,33 +939,34 @@ export class ZcodeManagedProvider implements HarnessProvider {
     }
   }
 
-  /** The managed personal merge takes precedence over an inherited user-only path. */
-  private async providerConfigEnv(): Promise<Record<string, string>> {
-    const builtinPath = await this.builtinProviderConfigPath()
-    const builtin = builtinPath === undefined ? undefined : await readJsonOptional(builtinPath)
-    const { managed } = await this.personalConfigs(builtin)
-    let managedPath: string | undefined
-    if (managed !== undefined) {
-      managedPath = zcodeManagedProviderConfigPath(zcodeDshHome())
-      await writeZcodeManagedProviderConfig(managedPath, managed)
+  /** Refresh the running registry and await its acknowledgment before admitting a turn. */
+  private async syncRegistry(registry: Awaited<ReturnType<ZcodeManagedProvider['readRegistry']>>): Promise<void> {
+    const { server, managedPath, managed, revision } = registry
+    if (server === undefined || server.registryRevision === revision) return
+    if (managedPath !== undefined && managed !== undefined) await writeZcodeManagedProviderConfig(managedPath, managed)
+    if (server.canRefreshRegistry) {
+      try {
+        await server.client.request('provider/refreshRegistry', { reason: 'dsh-together-provider-config-changed' })
+      } catch (error: unknown) {
+        const code = object(error)?.code
+        if (code !== -32601 && code !== -32019) throw error
+        // Older cores without the RPC retain their native config-loading behavior.
+        server.canRefreshRegistry = false
+        this.ctx.logger.warn('federated-harness: this ZCode core does not support explicit provider registry refresh')
+      }
     }
-    return {
-      ...(builtinPath === undefined ? {} : { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinPath }),
-      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: managedPath
-        ?? process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
-        ?? join(this.home(), 'v2', 'provider_config.json'),
-    }
+    server.registryRevision = revision
   }
 
-  private async ensureClient(cwd: string): Promise<ZcodeAppServerClient> {
-    if (this.client !== undefined) return this.client
-    // A DSH Desktop host runs inside Electron, whose execPath only executes
-    // a plain Node script in Node mode.
-    const configEnv = await this.providerConfigEnv()
+  private async startClient(cwd: string, registry: Awaited<ReturnType<ZcodeManagedProvider['readRegistry']>>): Promise<ZcodeAppServerClient> {
+    const { builtinPath, personalPath, managedPath, managed, revision } = registry
+    if (managedPath !== undefined && managed !== undefined) await writeZcodeManagedProviderConfig(managedPath, managed)
+    this.lifetime.signal.throwIfAborted()
     const appVersion = this.config.env.ZCODE_APP_VERSION ?? zcodeDesktopAppVersion(this.binary) ?? process.env.ZCODE_APP_VERSION
     const env: Record<string, string> = {
       ...this.config.env,
-      ...configEnv,
+      ...(builtinPath === undefined ? {} : { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinPath }),
+      ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: managedPath ?? personalPath,
       ...(appVersion === undefined ? {} : { ZCODE_APP_VERSION: appVersion }),
       ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
     }
@@ -943,22 +982,19 @@ export class ZcodeManagedProvider implements HarnessProvider {
       env,
     })
     const client = new ZcodeAppServerClient(child, this.clientEvents)
-    this.client = client
-    this.clientChild = child
+    this.server = { client, child, builtinPath, personalPath, managedPath, registryRevision: revision, canRefreshRegistry: true }
     // When the server process dies, in-flight and later turns must learn why:
     // the close reason carries the exit facts and the product's own stderr.
     void child.done.then(
       outcome => {
-        if (this.client !== client) return
+        if (this.server?.client !== client) return
         client.close(new Error(describeServerExit(outcome, readCollectedStderr(child))))
-        this.client = undefined
-        this.clientChild = undefined
+        this.server = undefined
       },
       () => {
-        if (this.client !== client) return
+        if (this.server?.client !== client) return
         client.close(new Error('federated-harness: ZCode app server failed before it could run'))
-        this.client = undefined
-        this.clientChild = undefined
+        this.server = undefined
       },
     )
     return client
@@ -966,17 +1002,18 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   /**
    * Resolve the model selection one turn asked for into the protocol's
-   * provider/model pair, using the same catalog the selector reads.
+   * provider/model pair, using the registry read before opening the turn.
    * @param model - selected model row id, when one was chosen.
    * @param effort - selected reasoning level, when one was chosen.
+   * @param rows - rows built from the current registry sources.
    * @returns the modelSelection params, or undefined to keep the product's own default.
    */
-  private async modelSelection(
+  private modelSelection(
     model: string | undefined,
     effort: string | undefined,
-  ): Promise<Record<string, unknown> | undefined> {
+    rows: readonly HarnessModelInfo[],
+  ): Record<string, unknown> | undefined {
     if (model === undefined) return undefined
-    const rows = await this.readModelRegistry().catch(() => [] as readonly HarnessModelInfo[])
     const row = rows.find(candidate => candidate.id === model)
     if (row?.providerId === undefined) {
       this.ctx.logger.warn(
@@ -1007,7 +1044,16 @@ export class ZcodeManagedProvider implements HarnessProvider {
     if (request.remoteMcp !== undefined) {
       await writeZcodeWorkspaceMcp(request.cwd, request.remoteMcp)
     }
-    const client = await this.ensureClient(request.cwd)
+    const { client, models } = await this.withRegistry(async () => {
+      request.signal.throwIfAborted()
+      const registry = await this.readRegistry()
+      await this.syncRegistry(registry)
+      this.lifetime.signal.throwIfAborted()
+      request.signal.throwIfAborted()
+      const client = registry.server?.client ?? await this.startClient(request.cwd, registry)
+      return { client, models: registry.builtin === undefined ? [] : registry.models }
+    })
+    const selection = this.modelSelection(request.model, request.effort, models)
     const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
     // Session-scoped federated MCP server (context read, notes, shared DSH
     // tools): the create/resume params accept stdio servers with `isolation:
@@ -1020,12 +1066,17 @@ export class ZcodeManagedProvider implements HarnessProvider {
       env: Object.entries(request.federatedMcp.env ?? {}).map(([name, value]) => ({ name, value })),
       isolation: 'session',
     }]
+    // A configured member must not delegate on its own: ZCode drops its
+    // subagent tools from a session given them in `toolDenylist`, on create
+    // and on every resume.
+    const toolPolicy = request.allowSubagents === false ? { toolDenylist: [...ZCODE_DELEGATION_TOOLS] } : {}
     let sessionId = request.binding?.nativeSessionId
     if (sessionId !== undefined) {
       await client.request('session/resume', {
         sessionId,
         workspace,
         ...(federatedServers.length === 0 ? {} : { mcpServers: federatedServers }),
+        ...toolPolicy,
       })
       // The permission mode only rides session/create: a resumed session kept
       // the one it was created with, so a seat that left plan mode still ran
@@ -1040,6 +1091,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
       const created = await client.request('session/create', {
         workspace,
         mode: zcodePermissionModeFor(request.permission, request.mode),
+        ...toolPolicy,
         ...(federatedServers.length === 0 ? {} : { mcpServers: federatedServers }),
         // ZCode has no system-prompt seam: the unified rules and the bounded
         // handoff brief ride the session's imported history instead, which the
@@ -1118,8 +1170,7 @@ export class ZcodeManagedProvider implements HarnessProvider {
     // context-meter denominator is published from the catalog here. Without it
     // every ZCode turn leaves the composer meter hidden.
     if (request.model !== undefined) {
-      const capacity = (await this.readModelRegistry().catch(() => [] as readonly HarnessModelInfo[]))
-        .find(row => row.id === request.model)?.contextWindow
+      const capacity = models.find(row => row.id === request.model)?.contextWindow
       if (capacity !== undefined) request.emit({ type: 'accounting', model: request.model, contextWindow: capacity })
     }
     const live = new ZcodeLiveTurn(request.emit)
@@ -1167,7 +1218,6 @@ export class ZcodeManagedProvider implements HarnessProvider {
         settle: settleCompletion,
         fail: failCompletion,
       })
-      const selection = await this.modelSelection(request.model, request.effort)
       const sendResponse = await client.request('session/send', {
         sessionId,
         content,
@@ -1268,11 +1318,11 @@ export class ZcodeManagedProvider implements HarnessProvider {
 
   /** Stop the app server and every turn it still drives, called on disposal. */
   async dispose(): Promise<void> {
-    this.quotaLifetime.abort()
-    this.client?.close(new Error('federated-harness: ZCode provider disposed while a turn may still run'))
-    this.client = undefined
-    this.clientChild?.terminate()
-    this.clientChild = undefined
-    await this.quotaAttempt
+    this.lifetime.abort()
+    const server = this.server
+    this.server = undefined
+    server?.client.close(new Error('federated-harness: ZCode provider disposed while a turn may still run'))
+    server?.child.terminate()
+    await Promise.allSettled([this.registryWork, this.quotaAttempt, server?.child.done])
   }
 }

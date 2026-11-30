@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemberActivityRows } from '../src/client/MemberActivityRows.tsx'
+import { toolviewLookup, type ToolviewEntry } from '../src/client/OfficialToolCard.tsx'
 import { zh, type FederatedHarnessKey } from '../src/client/locales.ts'
 import type { MemberActivitySnapshot } from '../src/team-activity.ts'
 
@@ -43,6 +44,53 @@ describe('member activity rows', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(500) })
       expect(load).toHaveBeenCalledTimes(2)
       expect(host.textContent).toContain('read失败')
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+  })
+
+  it('renders recorded calls on the Desktop card registered for their name and falls back when none fits', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const seen: Record<string, unknown>[] = []
+    const ReadCard = (props: Record<string, unknown>) => {
+      seen.push(props)
+      const block = props.block as { args: { text(key: string): string | undefined }; meta?: unknown; content?: { text: string }[] }
+      return createElement('button', { 'data-card': 'read', onClick: () => (props.openFile as (path: string) => void)(block.args.text('file_path') ?? '') },
+        `${String(props.phase)}:${block.args.text('file_path') ?? ''}:${(props.t as (key: string) => string)('card')}:${String(props.resolved)}`)
+    }
+    const Broken = () => { throw new Error('card failed') }
+    const entries: ToolviewEntry[] = [
+      { component: ReadCard, options: { key: 'read' }, locale: 'conversation', inject: ((sessionId: string) => ({ resolved: `r:${sessionId}` })) as never },
+      { component: Broken, options: { key: 'bash' } },
+      { component: ReadCard, options: { key: 'read_image' }, children: { 'tool.call.images': {} } },
+    ]
+    const openFile = vi.fn()
+    const cards = { entryFor: toolviewLookup({ entriesOfSlot: () => entries })!, translate: (ns: string) => (key: string) => `${ns}.${key}`, home: () => '/home/u' }
+    const chat = { sessionId: 's1', cwd: '/w', openFile, loadImage: () => undefined, useDisclosure: () => ({ open: false }), useContextMenu: () => ({}) }
+    const rows = [
+      { kind: 'tool' as const, id: 'c1', name: 'read', args: '{"file_path":"/w/a.ts"}', output: '1→x', isError: false, meta: { path: '/w/a.ts' } },
+      { kind: 'tool' as const, id: 'c2', name: 'bash', args: '{"command":"ls"}', output: 'ok' },
+      { kind: 'tool' as const, id: 'c3', name: 'read_image', args: '{}', output: 'img' },
+      { kind: 'tool' as const, id: 'c4', name: 'mcp__x', args: '{}', output: 'done' },
+    ]
+    try {
+      await act(async () => {
+        root.render(createElement(MemberActivityRows, { turn: 2, step: 3, live: false, rows, load: vi.fn(),
+          t: (key: FederatedHarnessKey) => zh[key], cards, chat }))
+      })
+      const card = host.querySelector<HTMLButtonElement>('[data-card="read"]')!
+      expect(card.textContent).toBe('result:/w/a.ts:conversation.card:r:s1')
+      expect(seen[0]).toMatchObject({ callId: 'federated-member:2:3:c1', toolName: 'read', cwd: '/w', home: '/home/u',
+        block: { kind: 'tool-result', isError: false, meta: { path: '/w/a.ts' }, content: [{ type: 'text', text: '1→x' }] } })
+      await act(async () => { card.click() })
+      expect(openFile).toHaveBeenCalledWith('/w/a.ts')
+      // The failing card, the card needing its own slot and the unregistered tool keep the plain rows.
+      expect(host.querySelectorAll('[data-card]')).toHaveLength(1)
+      expect(host.textContent).toContain('bash')
+      expect(host.textContent).toContain('read_image')
+      expect(host.textContent).toContain('mcp__x')
     } finally {
       await act(async () => { root.unmount() })
     }

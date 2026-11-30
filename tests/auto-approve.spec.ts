@@ -20,10 +20,11 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-/** Minimal host face the reviewer reads: the LLM route and a logger. */
+/** Minimal host face the reviewer reads: the LLM route, its adapter-change event, and a logger. */
 function host(llm?: unknown): Context {
   return {
     get: (name: string) => (name === 'llm' ? llm : undefined),
+    on: () => () => {},
     logger: { warn: () => {}, debug: () => {}, info: () => {} },
   } as unknown as Context
 }

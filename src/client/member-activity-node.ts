@@ -14,6 +14,10 @@ interface MemberActivityPosition {
   readonly rows: readonly MemberActivityRow[] | null
 }
 
+interface MemberActivityState extends Omit<MemberActivityPosition, 'live'> {
+  readonly settledAt?: number
+}
+
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     [MEMBER_ACTIVITY_NODE]: MemberActivityPosition
@@ -45,35 +49,42 @@ function savedRows({ event }: ConversationMatch): readonly MemberActivityRow[] |
 }
 
 /** A read-only timeline for native members, in the same step as their model reply. */
-export const memberActivityDefinition: ConversationNodeDefinition<MemberActivityPosition | null> = {
+export const memberActivityDefinition: ConversationNodeDefinition<MemberActivityState | null> = {
   kind: MEMBER_ACTIVITY_NODE,
   target: 'chat',
   match: event => {
-    if (event.type === 'assistant/live-chunk' && (event.data.chunk.type !== 'block-start' || event.data.chunk.index !== 0)) return null
-    if (event.type !== 'assistant/live-chunk' && event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return null
+    if (event.type !== 'step/start' && event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return null
     return { id: `${event.data.turn}/${event.data.step}`, role: 'start' }
   },
   start: (_, match, reader) => {
     if (match.location.kind !== 'step') return null
     const { turn, step } = match.location.step
     const rows = savedRows(match)
-    if (rows === null && reader.previous<boolean>(MEMBER_ROUTE_NODE)?.state !== true) return null
-    return { turn, step, live: match.location.step.status === 'open', rows }
+    if (rows !== null) return { turn, step, rows, settledAt: match.event.seq }
+    if (match.event.type !== 'step/start' || reader.previous<boolean>(MEMBER_ROUTE_NODE)?.state !== true) return null
+    return { turn, step, rows: null }
   },
   update: ({ state }, match) => {
     if (match.location.kind !== 'step') return state
     const rows = savedRows(match)
     if (rows === null) return state
-    return { turn: match.location.step.turn, step: match.location.step.step, live: false, rows }
+    return { turn: match.location.step.turn, step: match.location.step.step, rows, settledAt: match.event.seq }
   },
-  buildViewNode: ({ key, id, start, state }) => {
-    if (state == null || start?.location.kind !== 'step' || state.rows?.length === 0) return null
+  buildViewNode: ({ key, id, start, state, current }) => {
+    const visibleNode = current.get('chat')
+    if (state == null || start?.location.kind !== 'step') return visibleNode == null ? null : { ...visibleNode, visibility: 'hidden' }
+    const { turn, step, rows, settledAt } = state
+    const live = rows === null && start.location.step.status === 'open' && start.location.turn.status === 'open'
+    const visible = live || (rows !== null && rows.length > 0)
+    if (!visible && visibleNode == null) return null
     const node: ChatNode<typeof MEMBER_ACTIVITY_NODE> = {
       key, id, target: 'chat', kind: MEMBER_ACTIVITY_NODE,
-      anchorSeq: start.event.seq - 0.01,
+      // DSH opens the step before admitting its input. Keep the active process
+      // at the chat tail until the durable answer gives it a final position.
+      anchorSeq: settledAt === undefined ? Number.MAX_SAFE_INTEGER : settledAt - 0.01,
       location: { kind: 'session' },
-      visibility: 'visible',
-      data: { ...state, live: start.location.step.status === 'open' && state.rows === null },
+      visibility: visible ? 'visible' : 'hidden',
+      data: { turn, step, live, rows },
     }
     return node
   },

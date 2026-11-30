@@ -11,6 +11,7 @@ import { harnessIcon } from './icons.ts'
 import { Mark } from './Mark.tsx'
 import type { HarnessSettingsModel } from './settingsState.ts'
 import css from './SettingsRows.module.css'
+import { HARNESS_IDS } from '../harness-ids.ts'
 
 /** Official Host catalog, also used by the native conversation model selector. */
 export type DshModelCatalogLoader = () => Promise<ModelCatalog>
@@ -102,7 +103,6 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
   const efforts = selectedModel?.reasoningEfforts ?? []
   const defaultEffort = efforts.find(item => item.id === selectedModel?.defaultReasoningEffort)?.name
     ?? selectedModel?.defaultReasoningEffort
-  const unsupported = member.harness === 'zcode'
   const summary = [t(`harness.${member.harness}`), member.model === '' ? t('team.noModel') : member.model].join(' · ')
   return <div className={css.member} data-open={open}>
     <button type="button" className={css.memberHead} aria-expanded={open} onClick={toggle}>
@@ -133,7 +133,7 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
               const harness = event.target.value as TeamMemberConfig['harness']
               update(current => ({ ...current, harness, provider: undefined, model: '', effort: undefined }))
             }}>
-            {(['dsh', 'codex', 'claude', 'zcode'] as const).map(harness =>
+            {HARNESS_IDS.map(harness =>
               <option key={harness} value={harness}>{t(`harness.${harness}`)}</option>)}
           </select>
         </div>
@@ -159,7 +159,7 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
               : null}
           </span>
           <select className={`${css.plate} ${css.fill}`} aria-label={t('team.model')}
-            value={member.model} disabled={disabled || unsupported} onChange={event => {
+            value={member.model} disabled={disabled} onChange={event => {
               const model = event.target.value
               const next = models.find(item => item.id === model)
               update(current => ({
@@ -175,7 +175,7 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
         <div className={css.field}>
           <label className={css.fieldLabel} htmlFor={`${id}-effort`}>{t('team.effort')}</label>
           <select id={`${id}-effort`} className={`${css.plate} ${css.fill}`}
-            value={member.effort ?? ''} disabled={disabled || unsupported || (efforts.length === 0 && member.effort === undefined)}
+            value={member.effort ?? ''} disabled={disabled || (efforts.length === 0 && member.effort === undefined)}
             onChange={event => {
               const effort = event.target.value === '' ? undefined : event.target.value
               update(current => ({ ...current, effort }))
@@ -189,13 +189,13 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
             ? <span className={css.fieldNote}>{t('team.noEfforts')}</span> : null}
         </div>
       </div>
-      <MemberPermissionSelect id={`${id}-permission`} value={member.permissionMode} disabled={disabled || unsupported} t={t}
+      <MemberPermissionSelect id={`${id}-permission`} value={member.permissionMode} disabled={disabled} t={t}
         select={permissionMode => { update(current => ({ ...current, permissionMode })) }} />
       <div className={css.field}>
         <label className={css.fieldLabel} htmlFor={`${id}-max-parallel`}>{t('team.maxParallel')}</label>
         <input id={`${id}-max-parallel`} className={`${css.plate} ${css.fill}`} type="number" min={1} step={1}
           key={member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL} defaultValue={member.maxParallel ?? DEFAULT_MEMBER_MAX_PARALLEL}
-          disabled={disabled || unsupported} aria-describedby={`${id}-max-parallel-note`}
+          disabled={disabled} aria-describedby={`${id}-max-parallel-note`}
           onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
           onBlur={event => {
             const field = event.currentTarget
@@ -208,7 +208,6 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
           }} />
         <span id={`${id}-max-parallel-note`} className={css.fieldNote}>{t('team.maxParallelNote')}</span>
       </div>
-      {unsupported ? <p className={css.fieldNote}>{t('team.zcodeUnavailable')}</p> : null}
       <div className={css.field}>
         <label className={css.fieldLabel} htmlFor={`${id}-description`}>{t('team.description')}</label>
         <input className={css.plate} id={`${id}-description`} value={member.description} disabled={disabled} maxLength={200}
@@ -266,7 +265,7 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
     if (!localOnly.current && (sent.current === undefined || text === sent.current)) setValue(confirmed)
   }, [model.settings.team])
   const load = useCallback(async (harness: HarnessId, refresh: boolean) => {
-    if (harness === 'zcode' || pending.current.has(harness)) return
+    if (pending.current.has(harness)) return
     pending.current.add(harness)
     setCatalogs(current => ({ ...current, [harness]: { models: current[harness]?.models ?? [], loading: true, failed: false } }))
     try {

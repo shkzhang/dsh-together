@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-11-18-configured-harness-members.md
-2026-11-18-configured-harness-members.md: e2ec06100d112f628963ecfe17690f04cc6d1d33
-2026-11-18-configured-harness-members.zh.md: 5a16a285244fa93b92802143c38b8e6b0809651e
+2026-11-18-configured-harness-members.md: 3982a7dda3d53137685480b9006a6bd1fef1e962
+2026-11-18-configured-harness-members.zh.md: d204814e5aabe945b4d2ec62e8cd5f4a6c96a06d

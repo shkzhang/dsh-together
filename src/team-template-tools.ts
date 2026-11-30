@@ -42,7 +42,6 @@ export function changeTemplate(args: z.infer<typeof templateMutation>, persist: 
   }
   const values = { ...current, ...args.fields, id: args.id }
   const next = args.action === 'delete' ? undefined : teamMemberSchema.parse({ ...values, provider: values.provider ?? undefined, effort: values.effort ?? undefined })
-  if (next?.harness === 'zcode') throw new Error('ZCode does not support configured member launches.')
   const members = !next ? team.members.filter(member => member.id !== args.id) : !current ? [...team.members, next] : team.members.map(member => member.id === args.id ? next : member)
   const validated = parseTeamSettings({ ...team, members })
   if (persist) writeRemoteBridgeSettings({ dshRemoteMode: settings.dshRemoteMode, team: validated })

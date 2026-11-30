@@ -13,7 +13,7 @@ import {
   CodexAppServerProtocol,
   codexToolCompleted,
   codexToolStarted,
-  fileChangesOutsideWorkspace,
+  fileChangesOutsideWorkspace, codexRolloutTool,
 } from '../src/providers/codex-protocol.ts'
 
 describe('Codex item mapping', () => {
@@ -1088,5 +1088,20 @@ describe('Codex command titles', () => {
       commandActions: [],
     })
     expect(plain).toMatchObject({ arguments: { description: 'Run rg -n freeze' } })
+  })
+})
+
+describe('Codex rollout tool cards', () => {
+  it('presents recorded subagent calls on the cards live Codex items use', () => {
+    expect(codexRolloutTool('exec_command', JSON.stringify({ cmd: 'git status', workdir: '/w', justification: 'Check state' })))
+      .toEqual({ name: 'bash', arguments: { command: 'git status', description: 'Check state', workdir: '/w' } })
+    expect(codexRolloutTool('shell', JSON.stringify({ command: ['bash', '-lc', 'ls -la'], workdir: '/w' })))
+      .toEqual({ name: 'bash', arguments: { command: 'ls -la', workdir: '/w' } })
+    expect(codexRolloutTool('shell', JSON.stringify({ command: ['ls'] }))).toEqual({ name: 'bash', arguments: { command: 'ls' } })
+    expect(codexRolloutTool('apply_patch', JSON.stringify('*** Begin Patch\n*** End Patch')))
+      .toEqual({ name: 'apply_patch', arguments: { input: '*** Begin Patch\n*** End Patch' } })
+    expect(codexRolloutTool('web_search', JSON.stringify({ query: 'dsh' }))).toEqual({ name: 'web_search', arguments: { queries: ['dsh'] } })
+    expect(codexRolloutTool('update_plan', JSON.stringify({ plan: [] }))).toEqual({ name: 'codex.update_plan', arguments: { plan: [] } })
+    expect(codexRolloutTool('shell', '{not json')).toEqual({ name: 'codex.shell', arguments: { input: '{not json' } })
   })
 })
