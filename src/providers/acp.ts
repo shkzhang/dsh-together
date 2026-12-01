@@ -481,16 +481,18 @@ export class AcpManagedProvider implements HarnessProvider {
           // The approval attaches to a visible call.
           const callId = `${prefix}:${call.toolCallId}`
           showTool(callId, call, true)
+          const state = tools.get(callId)!.state
+          const display = acpToolDisplay(state, request.cwd)
           // ACP cannot remove a product's own subagent tool, so a member that
           // may not delegate refuses the launch when the product asks for it.
-          if (request.allowSubagents === false && acpToolDisplay(tools.get(callId)!.state, request.cwd).name === 'subagent_task') {
+          if (request.allowSubagents === false && display.name === 'subagent_task') {
             this.ctx.logger?.info('federated-harness: %s member subagent launch refused by the delegation policy', this.product.name)
             return reject === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: reject.optionId } }
           }
           try {
             const approved = await request.interaction.approve({
               nativeCallId: callId, toolName: typeof call.title === 'string' ? call.title : 'ACP tool',
-              arguments: call.rawInput, signal: interactionSignal,
+              arguments: state.rawInput ?? display.arguments, signal: interactionSignal,
             })
             const chosen = approved ? allow : reject
             return interactionSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }

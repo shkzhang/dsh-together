@@ -31,7 +31,7 @@ if (process.argv[3] === '--read') {
 }
 const { Context } = await import('@deepseek-ai/cordis')
 const { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
-const { createUserMessage, createSystemMessage } = await import('@deepseek-ai/dsh-llm')
+const { createUserMessage, createSystemMessage, LlmError } = await import('@deepseek-ai/dsh-llm')
 const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
 const { default: TokenMeter } = await import('@deepseek-ai/dsh-token-meter')
 const { FederatedHarnessRuntime, DshTurnProjector } = await import('../lib/index.js')
@@ -103,11 +103,18 @@ try {
         agent.session.append('turn/start', { turn })
         const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
         const run = ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn, step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [message] }))
-        if (outcome === 'completed') await run
-        else await assert.rejects(run, outcome === 'interrupted' ? /interrupted the turn/ : /fixture/)
-        const reason = outcome === 'error' ? { kind: 'error', error: { message: 'fixture provider failure', code: 'UNKNOWN' } }
-          : outcome === 'interrupted' ? { kind: 'error', error: { message: `federated-harness: Fake ${harness} interrupted the turn`, code: 'UNKNOWN' } }
-          : outcome === 'aborted' ? { kind: 'aborted', reason: { kind: 'user' } } : { kind: 'completed' }
+        let reason
+        if (outcome === 'interrupted') {
+          const failure = await run.catch(error => error)
+          assert(failure instanceof LlmError)
+          assert.equal(failure.failure.code, 'FEDERATED_HARNESS_INTERRUPTED')
+          reason = { kind: 'error', error: failure.failure }
+        } else {
+          if (outcome === 'completed') await run
+          else await assert.rejects(run, /fixture/)
+          reason = outcome === 'error' ? { kind: 'error', error: { message: 'fixture provider failure', code: 'UNKNOWN' } }
+            : outcome === 'aborted' ? { kind: 'aborted', reason: { kind: 'user' } } : { kind: 'completed' }
+        }
         agent.session.append('turn/end', { turn, reason })
         agent.session = await coldReopen(agent.session, `${harness}-${turn}`)
         assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'system/message').length, 1)
@@ -119,6 +126,7 @@ try {
           assert.match(result.data.message.content[0].text, /interrupted the turn/)
           assert.equal(events.filter(event => event.type === 'step/start').length, events.filter(event => event.type === 'step/end').length)
           assert.equal(events.at(-1).type, 'turn/end')
+          assert.deepEqual(events.at(-1).data.reason, reason)
         }
       }
       // A native prompt on the next turn must retain the protected surface head.

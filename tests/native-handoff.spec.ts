@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter, LlmRuntime, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -38,12 +38,34 @@ function reopen(session: Session): Session {
     SessionLogOffset(artifact.inheritedEventCount), 'detached')
 }
 
+const nativeModel = 'deepseek-v4.1-flash'
+const oldRoute = { provider: 'sub2api', model: nativeModel }
+const smallRoute = { provider: 'small-window', model: nativeModel }
+
+class MeteredModel extends LlmAdapter {
+  readonly call = vi.fn<(options: GenerateOptions) => void>()
+  constructor(private readonly window: number, private readonly output: number) { super() }
+
+  override async resolveModel(provider: string, model: string) {
+    return { provider, id: model, name: model, context: { contextWindow: this.window }, defaultMaxTokens: this.output }
+  }
+
+  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.call(options)
+    const block = { type: 'text' as const, text: 'Native DSH pressure summary.' }
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
 async function fixture(mode: HandoffMode = 'summary', options: {
   small?: boolean
   header?: boolean
   run?: HarnessProvider['runTurn']
   timeout?: number
   assistantText?: string
+  auto?: boolean
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-native-handoff-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
@@ -51,8 +73,17 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   cleanups.push(() => ctx.fiber.dispose())
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(TokenMeter)
+  const llm = new LlmRuntime(ctx)
+  const old = new MeteredModel(128_000, 1024)
+  const small = new MeteredModel(880, 128)
+  ctx.effect(() => llm.registerAdapter([oldRoute.provider], old))
+  ctx.effect(() => llm.registerAdapter([smallRoute.provider], small))
   let original: BasicCompactionEngine | undefined
-  await ctx.plugin((scope) => { original = new BasicCompactionEngine(scope, { auto: false }) })
+  await ctx.plugin(Object.assign((scope: Context) => {
+    original = new BasicCompactionEngine(scope, {
+      auto: options.auto ?? false, headroomTokens: 0, retainTokens: 0, maxTokens: 128,
+    })
+  }, { inject: ['llm', 'tokenMeter'] }))
   const settingsPath = join(root, 'settings.json')
   const limits = { ...DEFAULT_HANDOFF_LIMITS, summaryBudgetTokens: 512, summaryTurnTimeoutMs: options.timeout ?? 2000 }
   await ctx.plugin((scope) => {
@@ -84,7 +115,7 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   const projector = new DshTurnProjector(session, 1, 1, 'claude', 'deepseek-v4.1-flash')
   projector.begin([user('Keep the existing work and finish the pending fix.')], 'Retain these system constraints.')
   if (options.header) session.append('request/header', {
-    header: { config: { provider: 'sub2api', model: 'deepseek-v4.1-flash' } }, reason: 'initial',
+    header: { config: oldRoute }, reason: 'initial',
   })
   if (!options.small) {
     // Legacy Claude image results are plain JSON text, not typed image blocks.
@@ -98,6 +129,12 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   projector.accept({ type: 'assistant', id: 'source-final', phase: 'final',
     content: [{ type: 'text', text: options.assistantText ?? 'The pending fix is not finished.' }], model: 'deepseek-v4.1-flash' })
   projector.finish()
+  if (options.auto) {
+    const step = (session.snapshotEvents().findLast(row => row.type === 'step/end')?.data.step ?? 0) + 1
+    session.append('step/start', { turn: 1, step })
+    session.append('user/message', user('Carry the latest result forward.'), { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step })
+  }
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   await ctx.federatedHarness['state'].bind(session, 'claude', {
     nativeSessionId: 'native-source', model: 'deepseek-v4.1-flash', updatedAt: new Date().toISOString(),
@@ -124,7 +161,7 @@ async function fixture(mode: HandoffMode = 'summary', options: {
     session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   }
   const envelope = async (): Promise<HandoffEnvelope> => JSON.parse(await readFile(join(directory, 'dsh.handoff.v2.json'), 'utf8'))
-  return { ctx, session, agent, root, directory, settingsPath, limits, run, order, message, payload, controller, next, invoke, finish, envelope, original, unregister }
+  return { ctx, session, agent, root, directory, settingsPath, limits, run, order, message, payload, controller, next, invoke, finish, envelope, original, unregister, old, small }
 }
 
 describe('external-to-DSH handoff', () => {
@@ -253,6 +290,90 @@ describe('external-to-DSH handoff', () => {
     expect(f.run).toHaveBeenCalledOnce()
     f.finish()
     reopen(f.session)
+  })
+
+  it('does not send the official pressure summary while an external Harness continues', async () => {
+    const f = await fixture('summary', { header: true, auto: true })
+    await f.ctx.federatedHarness.select(f.agent, 'claude', 'default')
+    const compact = vi.spyOn(f.original!, 'compactIfNeeded')
+    expect(f.ctx.tokenMeter.measure(f.session).totalTokens).toBeGreaterThan(128_000 * 0.8)
+    expect(await f.invoke()).toEqual({ kind: 'reject' })
+    expect(f.next).toHaveBeenCalledOnce()
+    expect(f.run).toHaveBeenCalledOnce()
+    expect(f.run.mock.calls[0]![0].currentMessages).toEqual([f.message])
+    expect(f.old.call).not.toHaveBeenCalled()
+    expect(compact).toHaveBeenCalledOnce()
+    expect(f.session.snapshotEvents().some(row => row.type === 'compaction/summary')).toBe(false)
+    expect(f.session.snapshotEvents().find(row => row.type === 'compaction/end')?.data.error)
+      .toContain('the selected Harness owns context for this turn')
+    f.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    reopen(f.session)
+    // A subsequent native request (or another session using the same signal)
+    // still reaches the adapter for a regular DSH compaction.
+    const session = testSession(f.root, 'ordinary-dsh-pressure')
+    const agent = testAgent(f.ctx, session)
+    session.append('request/header', { header: { config: oldRoute }, reason: 'initial' })
+    session.append('user/message', user('history '.repeat(63_000)), { surfaceOp: 'append' })
+    session.append('user/message', user('continue'), { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 1 })
+    await f.ctx.waterfall(f.ctx, 'agent/pre-step', { ...f.payload, agent, turn: 1 }, f.next)
+    expect(f.old.call).toHaveBeenCalledOnce()
+    expect(session.snapshotEvents().some(row => row.type === 'compaction/summary')).toBe(true)
+  })
+
+  it('uses the selected smaller model, not the previous request window, to budget the handoff', async () => {
+    const f = await fixture('notes', { header: true, auto: true })
+    await writeFile(join(f.directory, 'notes.md'), 'Finish the pending fix. ' + 'evidence '.repeat(350))
+    f.session.append('turn/start', { turn: 2 })
+    const decision = await f.ctx.waterfall(f.ctx, 'agent/pre-step',
+      { ...f.payload, modelSelection: smallRoute }, f.next)
+    expect(decision).toEqual({ kind: 'enter', messages: [f.message] })
+    expect((await f.envelope()).handoff.mode).toBe('notes')
+    expect(f.run).not.toHaveBeenCalled()
+    expect(f.old.call).not.toHaveBeenCalled()
+    const summary = f.session.snapshotEvents().find(row => row.type === 'compaction/summary')
+    expect(summary?.data.maxTokens).toBeLessThan(f.limits.summaryBudgetTokens)
+    const estimate = f.ctx.tokenMeter.measure(f.session, { config: smallRoute }).totalTokens
+    expect(estimate + f.ctx.tokenMeter.estimateMessage(f.message) + 128).toBeLessThan(880)
+    expect(JSON.stringify(f.session.deriveMessages())).toContain('Finish the pending fix.')
+    f.finish()
+    reopen(f.session)
+  })
+
+  it('rejects input that leaves no room before spending tokens or replacing history', async () => {
+    const f = await fixture('summary', { header: true })
+    const before = f.session.deriveMessages()
+    f.session.append('turn/start', { turn: 2 })
+    await expect(f.ctx.waterfall(f.ctx, 'agent/pre-step', {
+      ...f.payload, modelSelection: smallRoute, messages: [user('current input '.repeat(260))],
+    }, f.next)).rejects.toThrow('leave no room in its context window')
+    expect(f.run).not.toHaveBeenCalled()
+    expect(f.old.call).not.toHaveBeenCalled()
+    expect(f.next).not.toHaveBeenCalled()
+    expect(f.session.deriveMessages()).toEqual(before)
+  })
+
+  it('does not reassign an unavailable external source summary to the old DSH model', async () => {
+    const f = await fixture('summary', { header: true })
+    f.unregister()
+    f.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        request.emit({ type: 'assistant', id: 'target-answer', phase: 'final',
+          content: [{ type: 'text', text: 'The target received the handoff.' }], model: 'gpt-5.6-luna' })
+        return { status: 'completed', binding: {
+          nativeSessionId: 'native-target', updatedAt: new Date().toISOString(),
+        } }
+      },
+    })
+    await f.ctx.federatedHarness.select(f.agent, 'codex', 'default')
+    expect(await f.invoke()).toEqual({ kind: 'reject' })
+    expect(f.run).not.toHaveBeenCalled()
+    expect(f.old.call).not.toHaveBeenCalled()
+    expect(await f.envelope()).toMatchObject({
+      route: { from: 'claude', to: 'codex' },
+      handoff: { fellBackFrom: 'summary' }, briefSource: 'deterministic',
+    })
   })
 
   it('uses the deterministic floor if the source provider is no longer registered', async () => {

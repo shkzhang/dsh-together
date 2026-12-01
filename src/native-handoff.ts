@@ -8,10 +8,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import type { Message, ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { Message, ContentBlock, LlmCallConfig, UserMessage } from '@deepseek-ai/dsh-llm'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
-import type { HandoffEnvelope, HandoffLimits } from './handoff-v2.ts'
+import type { HandoffEnvelope } from './handoff-v2.ts'
 
 type PrepareEnvelope = () => Promise<HandoffEnvelope>
 
@@ -21,7 +21,7 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
 
   private readonly pending = new WeakMap<Agent, {
     readonly prepare: PrepareEnvelope
-    readonly limits: HandoffLimits
+    readonly budget: number
   }>()
 
   constructor(ctx: Context) {
@@ -29,27 +29,76 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
   }
 
   /**
+   * Clamp the checkpoint to the destination, not the last committed request.
+   * Reserve output, the offered input, and known system/tools. Leave at least
+   * as much remaining room as the checkpoint for the loop's upcoming prompt
+   * and tool refresh (their final request is not assembled at this hook).
+   * @param agent - incoming DSH agent.
+   * @param selection - route fixed for the pending step.
+   * @param messages - new inputs outside the history being replaced.
+   * @param cap - configured handoff budget in tokens.
+   * @param signal - cancellation for metadata lookup.
+   * @returns the checkpoint text budget; the configured cap is used when no window is declared.
+   */
+  async checkpointBudget(
+    agent: Agent,
+    selection: Pick<LlmCallConfig, 'provider' | 'model'> | undefined,
+    messages: readonly UserMessage[],
+    cap: number,
+    signal: AbortSignal,
+  ): Promise<number> {
+    signal.throwIfAborted()
+    const llm = agent.ctx.get('llm') ?? this.ctx.get('llm')
+    const provider = selection?.provider ?? agent.options.provider
+    const model = selection?.model ?? agent.options.model
+    if (llm === undefined || !provider || !model) return cap
+    const info = await llm.resolveModelInfo(provider, model, signal)
+    signal.throwIfAborted()
+    if (info.context === undefined) return cap
+
+    const meter = this.ctx.tokenMeter
+    const previous = agent.session.requestHeader()
+    const target = { ...previous, config: { provider, model } }
+    const measured = meter.measure(agent.session, target)
+    let system = 0
+    for (const node of measured.nodes) {
+      if (agent.session.eventAt(node.seq)?.type !== 'system/message') break
+      system += node.tokens
+    }
+    // The prior request estimates currently known tool schemas but its output
+    // default only applies to that adapter. Agent options are explicit.
+    const tools = Math.max(0, measured.totalTokens - measured.surfaceTokens)
+    const output = agent.options.maxTokens ?? info.defaultMaxTokens ?? 0
+    const incoming = messages.reduce((sum, message) => sum + meter.estimateMessage(message), 0)
+    const available = info.context.contextWindow - output - incoming - system - tools
+    const budget = Math.min(cap, Math.floor(available / 2))
+    if (budget <= 0) {
+      throw new Error(`Together: cannot hand off to ${provider}/${model}: the current input, system prompt, tools and output reserve leave no room in its context window. Shorten the input or select a larger-context model.`)
+    }
+    return budget
+  }
+
+  /**
    * Bound history before the first native request, including sessions without
    * a request header. Small histories already within the brief budget are a
    * no-op. The current admitted input is not on the surface yet.
    * @param agent - owner of the open turn and original history.
-   * @param limits - existing handoff budget and source-summary limits.
+   * @param budget - maximum tokens for the model-visible handoff text.
    * @param prepare - existing strategy resolver and envelope exporter, without synthetic steps.
    * @param signal - live turn cancellation; cancellation never admits the original oversized history.
    * @returns the official compaction result, or null for history already within budget.
    * @throws On cancellation or a rejected compaction transaction; callers must stop native admission.
    */
-  async handoff(agent: Agent, limits: HandoffLimits, prepare: PrepareEnvelope, signal: AbortSignal) {
+  async handoff(agent: Agent, budget: number, prepare: PrepareEnvelope, signal: AbortSignal) {
     signal.throwIfAborted()
-    const events = new Map(agent.session.snapshotEvents().map(event => [event.seq, event]))
     const nodes = this.ctx.tokenMeter.measure(agent.session).nodes
-    const first = nodes.findIndex(node => events.get(node.seq)?.type !== 'system/message')
+    const first = nodes.findIndex(node => agent.session.eventAt(node.seq)?.type !== 'system/message')
     if (first < 0) return null
     const selected = nodes.slice(first)
-    if (selected.reduce((sum, node) => sum + node.tokens, 0) <= limits.summaryBudgetTokens) return null
+    if (selected.reduce((sum, node) => sum + node.tokens, 0) <= budget) return null
     const start = selected[0]!.seq
     const end = selected.at(-1)!.seq
-    this.pending.set(agent, { prepare, limits })
+    this.pending.set(agent, { prepare, budget })
     try {
       return await this.compactRegion(start, end, agent, signal)
     } finally {
@@ -99,15 +148,15 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
     }))
     const suffix = '\n[Handoff excerpt truncated to its configured budget; details remain in the transcript.]'
     let text = `${prefix}\n\n${details}`
-    if (estimate(text) > pending.limits.summaryBudgetTokens) {
-      if (estimate(prefix + suffix) > pending.limits.summaryBudgetTokens) {
+    if (estimate(text) > pending.budget) {
+      if (estimate(prefix + suffix) > pending.budget) {
         throw new Error('native handoff: the transcript reference exceeds the configured summary budget')
       }
       let low = 0
       let high = details.length
       while (low < high) {
         const middle = Math.ceil((low + high) / 2)
-        if (estimate(`${prefix}\n\n${details.slice(0, middle)}${suffix}`) <= pending.limits.summaryBudgetTokens) low = middle
+        if (estimate(`${prefix}\n\n${details.slice(0, middle)}${suffix}`) <= pending.budget) low = middle
         else high = middle - 1
       }
       text = `${prefix}\n\n${details.slice(0, low)}${suffix}`
@@ -119,7 +168,7 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
       model: envelope.briefSource === 'harness-summary'
         ? (envelope.route.from === 'dsh' ? undefined : envelope.bindings[envelope.route.from]?.model) ?? `${envelope.route.from}:native`
         : envelope.handoff.mode,
-      maxTokens: pending.limits.summaryBudgetTokens,
+      maxTokens: pending.budget,
     }
   }
 }

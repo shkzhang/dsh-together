@@ -1,10 +1,14 @@
 /** Product permission asks share the DSH approval waterfall but not the DSH tool registry. */
 import type { ReadRule } from './readonly-approval.ts'
-const productRequests = new WeakMap<object, ReadRule | undefined>()
+interface ProductReviewFields {
+  readonly bridgeRead?: ReadRule | undefined
+  readonly action?: string | undefined
+}
+const productRequests = new WeakMap<object, ProductReviewFields>()
 
-/** Mark an external product's own permission request before passing it to the waterfall. */
-export function productApproval<T extends object>(request: T, readRule?: ReadRule): T {
-  productRequests.set(request, readRule)
+/** @param request - Host approval request. @param fields - Adapter-supplied review data. @returns The same request. */
+export function productApproval<T extends object>(request: T, fields: ProductReviewFields = {}): T {
+  productRequests.set(request, fields)
   return request
 }
 
@@ -13,8 +17,11 @@ export function isDshToolApproval(request: object): boolean {
   return !productRequests.has(request)
 }
 
-/** Only the product adapter can identify a DSH bridge read in a product approval. */
-export function productReadFields(request: object): { bridgeRead?: ReadRule } {
-  const id = productRequests.get(request)
-  return id === undefined ? {} : { bridgeRead: id }
+/** @param request - Host approval request. @returns Arguments and exact bridge-read identity supplied by the adapter. */
+export function productReviewFields(request: object): { bridgeRead?: ReadRule; action?: string } {
+  const fields = productRequests.get(request)
+  return {
+    ...(fields?.bridgeRead === undefined ? {} : { bridgeRead: fields.bridgeRead }),
+    ...(fields?.action === undefined ? {} : { action: fields.action }),
+  }
 }

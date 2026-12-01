@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemberActivityRows } from '../src/client/MemberActivityRows.tsx'
 import { toolviewLookup, type ToolviewEntry } from '../src/client/OfficialToolCard.tsx'
 import { zh, type FederatedHarnessKey } from '../src/client/locales.ts'
-import type { MemberActivitySnapshot } from '../src/team-activity.ts'
+import { memberToolCallId, type MemberActivitySnapshot } from '../src/team-activity.ts'
+import { AUTO_APPROVE_REVIEWS_ROUTE } from '../src/invocations.ts'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -13,6 +14,37 @@ afterEach(() => {
 })
 
 describe('member activity rows', () => {
+  it('shows live and settled approvals only beside the matching member call', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const callId = memberToolCallId(1, 2, 'native')
+    let status = 'reviewing'
+    const request = vi.fn(async () => Response.json({ reviews: [{ callId, status, source: 'model' }] }))
+    vi.stubGlobal('fetch', request)
+    const rows = [{ kind: 'tool' as const, id: 'native', name: 'read', args: '{}' }]
+    const props = { sessionId: 'child-id', turn: 1, rows, live: true, load: vi.fn(), t: (key: FederatedHarnessKey) => zh[key] }
+    try {
+      await act(async () => {
+        root.render([createElement(MemberActivityRows, { ...props, key: 'older', step: 1 }),
+          createElement(MemberActivityRows, { ...props, key: 'current', step: 2 })])
+      })
+      expect(request).toHaveBeenCalledOnce()
+      expect(request).toHaveBeenCalledWith(`${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=child-id`, expect.anything())
+      const timelines = host.querySelectorAll('section')
+      expect(timelines[0]?.querySelector('[data-federated-review-inline]')).toBeNull()
+      expect(timelines[1]?.querySelector('[data-federated-review-inline]')?.getAttribute('data-status')).toBe('reviewing')
+      status = 'approved'
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      expect(timelines[1]?.querySelector('[data-federated-review-inline]')?.getAttribute('data-status')).toBe('approved')
+    } finally {
+      await act(async () => { root.unmount() })
+    }
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('shows running tools, unfolds the settled details and keeps the saved row without polling', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.useFakeTimers()

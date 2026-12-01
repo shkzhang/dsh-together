@@ -18,7 +18,7 @@ import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { ToolCallId, type UserMessage, type GenerateOptions, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import { LlmError, ToolCallId, type UserMessage, type GenerateOptions, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -78,7 +78,8 @@ import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
 import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
 import { isFederatedMember } from './team-launch-log.ts'
 import type { MemberTurnResult } from './team-adapter.ts'
-import type { MemberActivity, MemberActivitySnapshot } from './team-activity.ts'
+import { memberToolCallId, type MemberActivity, type MemberActivitySnapshot } from './team-activity.ts'
+import { actionText } from './tool-gate.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -99,9 +100,8 @@ export interface FederatedHarnessRuntimeConfig {
   /** Deployment handoff limits; the settings document may tighten them. */
   readonly handoffLimits?: HandoffLimits
   /**
-   * Provider/model the DSH-authored handoff summary runs on — the DSH model,
-   * shared with the auto-approval reviewer's configuration. Undefined
-   * disables the DSH summary and hands the brief to the deterministic digest.
+   * Fallback route for a DSH-authored handoff when no DSH request has been
+   * recorded. It is independent of the approval reviewer.
    */
   readonly handoffLlm?: () => { readonly provider: string; readonly model: string } | undefined
   /** Preset keys whose approvals the plugin's own reviewer answers. */
@@ -138,6 +138,8 @@ interface PreStepPayload {
   readonly turn: number
   readonly step: number
   readonly signal: AbortSignal
+  /** Fixed selection exposed by the official Desktop loop before request admission. */
+  readonly modelSelection?: Pick<LlmCallConfig, 'provider' | 'model'>
 }
 
 /**
@@ -419,6 +421,8 @@ export class FederatedHarnessRuntime extends Service {
   private readonly state: FederatedStateStore
   private readonly catalog: HarnessCatalog | undefined
   private nativeCompaction: NativeHandoffCompaction | undefined
+  /** Signals of admitted turn proposals that must not dispatch a native pressure summary. */
+  private readonly handoffCompactionGuards = new Map<Agent['id'], AbortSignal>()
   /** Next frame revision per Agent: the stream contract counts across the lifecycle. */
   private readonly streamFrameRevisions = new WeakMap<Agent, number>()
   /** Sessions whose remembered permission preset this host lifetime already applied. */
@@ -513,6 +517,19 @@ export class FederatedHarnessRuntime extends Service {
     // projector's steps corrupted the stored log (session-bb8b8cb2,
     // 2026-11-08, repaired by renumbering).
     this.rearmPreStepListener()
+    ctx.on('llm/stream', (options, next) => {
+      if (options.purpose !== 'compaction' || options.sessionId === undefined
+        || options.signal === undefined || this.handoffCompactionGuards.get(options.sessionId) !== options.signal) return next()
+      // No per-turn policy hook exists on the official compactor. Reject this
+      // auxiliary request before it reaches a provider; keep the other pre-step
+      // listeners and the official compactor's transaction/error handling.
+      return (async function* () {
+        throw new LlmError('Together: the selected Harness owns context for this turn', 'TOGETHER_COMPACTION_SKIPPED')
+      })()
+    }, { global: true, prepend: true })
+    ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/end') this.handoffCompactionGuards.delete(session.id)
+    })
     ctx.effect(() => () => {
       if (this.toolRequestPoller !== undefined) clearInterval(this.toolRequestPoller)
       this.toolRequestPoller = undefined
@@ -938,7 +955,7 @@ export class FederatedHarnessRuntime extends Service {
       this.config.autoApprovePresets,
     )
   }
-  private interaction(agent: Agent, projector?: DshTurnProjector, memberWithoutApproval = false): HarnessInteractionBridge {
+  private interaction(agent: Agent, callIdFor: (nativeId: string) => ToolCallId | undefined, memberWithoutApproval = false): HarnessInteractionBridge {
     return {
       approve: async (input) => {
         if (memberWithoutApproval) return false
@@ -948,13 +965,14 @@ export class FederatedHarnessRuntime extends Service {
         // settled held every later fact back.
         const approval = this.ctx.get('approval')
         if (approval === undefined) return false
+        const callId = callIdFor(input.nativeCallId)
         const outcome = await approval.request(productApproval({
           agent,
           toolName: input.toolName,
-          ...(projector === undefined ? {} : { callId: projector.callIdFor(input.nativeCallId) }),
+          ...(callId === undefined ? {} : { callId }),
           ...(input.reason === undefined ? {} : { reason: input.reason }),
           signal: input.signal,
-        }, input.bridgeRead))
+        }, { bridgeRead: input.bridgeRead, action: actionText(input.arguments, Infinity) }))
         return outcome === 'allowed-once'
       },
       ask: async (input) => {
@@ -1113,11 +1131,25 @@ export class FederatedHarnessRuntime extends Service {
     }
     // A previous native header can make downstream pressure listeners try a
     // full-prefix summary. Bound the external history before delegating.
-    const prepareNative = harness === 'dsh' && state.lastRunHarness !== undefined
-      && payload.messages.length > 0 && !payload.signal.aborted
+    const returningNative = harness === 'dsh' && state.lastRunHarness !== undefined
+    const prepareNative = returningNative && payload.messages.length > 0 && !payload.signal.aborted
       && !payload.messages.some(message => message.source.kind === 'federated-background')
-    if (prepareNative) await this.prepareNativeHandoff(payload, state, payload.messages)
-    const decision = await next()
+    // External turns still run DSH's pre-step policies. An incoming native
+    // handoff owns the first request's historical context instead of charging
+    // a second model for the same transition.
+    const guard = harness !== 'dsh' || returningNative
+    if (guard) this.handoffCompactionGuards.set(payload.agent.session.id, payload.signal)
+    else this.handoffCompactionGuards.delete(payload.agent.session.id)
+    let decision: PreStepDecision | undefined
+    try {
+      if (prepareNative) await this.prepareNativeHandoff(payload, state, payload.messages)
+      decision = await next()
+    } finally {
+      // External turns never enter the native request loop.
+      if (harness !== 'dsh' || decision?.kind !== 'enter' || payload.signal.aborted) {
+        this.handoffCompactionGuards.delete(payload.agent.session.id)
+      }
+    }
     this.ctx.logger.info(
       'federated-harness: pre-step session %s turn %s step %s: downstream decision kind=%s messages=%s',
       String(payload.agent.session.id), String(payload.turn), String(payload.step),
@@ -1537,7 +1569,7 @@ export class FederatedHarnessRuntime extends Service {
         },
         ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
         signal: payload.signal,
-        interaction: this.interaction(payload.agent, projector),
+        interaction: this.interaction(payload.agent, id => projector.callIdFor(id)),
         emit: event => {
           // A successful native plan-exit call is the product's own way out of
           // plan mode: log the official inactive event once, and the existing
@@ -1598,7 +1630,7 @@ export class FederatedHarnessRuntime extends Service {
       await Promise.all(pendingSteers)
       payload.signal.throwIfAborted()
       if (result.status === 'interrupted') {
-        throw new Error(`federated-harness: ${provider.info.name} interrupted the turn`)
+        throw new LlmError(`federated-harness: ${provider.info.name} interrupted the turn`, 'FEDERATED_HARNESS_INTERRUPTED')
       }
       projector.finish()
       // The log position is what a later rewind is measured against: a log
@@ -1733,6 +1765,7 @@ export class FederatedHarnessRuntime extends Service {
     if (harness === 'dsh') throw new Error('DSH members use their selected DSH adapter directly.')
     const provider = this.provider(harness)
     if (provider === undefined) throw new Error(`Member Harness is unavailable: ${harness}`)
+    const position = this.memberActivities.get(agent)
     const signal = options.signal ?? new AbortController().signal
     signal.throwIfAborted()
     const cwd = agent.session.header.cwd
@@ -1786,7 +1819,10 @@ export class FederatedHarnessRuntime extends Service {
           // The final await propagates failure; handle rejection while native work is still running.
           void bindingWrite.catch((error: unknown) => { this.ctx.logger.warn('federated-harness: member binding write failed: %s', String(error)) })
         },
-        signal, interaction: this.interaction(agent, undefined, snapshot.member.permissionMode !== undefined && permission.approval === 'never'), emit, steering: () => {},
+        signal, interaction: this.interaction(agent,
+          id => position === undefined ? undefined : ToolCallId(memberToolCallId(position.turn, position.step, id)),
+          snapshot.member.permissionMode !== undefined && permission.approval === 'never'),
+        emit, steering: () => {},
       })
       await bindingWrite
       await this.state.bind(agent.session, harness, result.binding)
@@ -2151,11 +2187,13 @@ export class FederatedHarnessRuntime extends Service {
         state = { ...await this.state.dropBinding(payload.agent.session, source), lastRunHarness: source }
       }
       const limits = this.resolveHandoffLimits()
-      await this.nativeCompaction.handoff(payload.agent, limits, async () => {
+      const budget = await this.nativeCompaction.checkpointBudget(payload.agent, payload.modelSelection, messages, limits.summaryBudgetTokens, payload.signal)
+      await this.nativeCompaction.handoff(payload.agent, budget, async () => {
         const handoff = await this.prepareHandoff({
           agent: payload.agent, turn: payload.turn, firstStep: payload.step,
           parentSignal: payload.signal, state, target: 'dsh', currentMessages: messages.map(message => this.modelInput(message)),
-          limits, requestedMode: this.resolveHandoffMode(),
+          limits: { ...limits, summaryBudgetTokens: Math.min(limits.summaryBudgetTokens, budget) },
+          requestedMode: this.resolveHandoffMode(),
           directory: this.state.handoffDirectoryFor(cwd, payload.agent.session.id),
           workspaceCwd: cwd, emitFrame: () => {}, nextRevision: () => 0,
           contextTool: false, recordCard: false,
@@ -2206,6 +2244,7 @@ export class FederatedHarnessRuntime extends Service {
     const memoKey = [
       input.target,
       input.requestedMode,
+      String(input.limits.summaryBudgetTokens),
       userMessageText(input.currentMessages),
       // Conversation-progress fingerprint: the same user text at two different
       // transcript positions is two different handoffs, and reusing the earlier
@@ -2247,7 +2286,7 @@ export class FederatedHarnessRuntime extends Service {
         fellBackFrom = 'summary'
         fallbackReason = attempt.reason
       }
-    } else if (strategy === 'summary' && source === undefined && input.target !== 'dsh') {
+    } else if (strategy === 'summary' && input.state.lastRunHarness === undefined && input.target !== 'dsh') {
       // The conversation's latest turns were served by DSH itself: the DSH
       // model authors the brief from a bounded transcript excerpt through the
       // llm service — the same short-prompt shape the external sources get,
@@ -2465,7 +2504,7 @@ export class FederatedHarnessRuntime extends Service {
               callId: ToolCallId(`${input.source.harness}:${ask.nativeCallId}`),
               ...(ask.reason === undefined ? {} : { reason: ask.reason }),
               signal: ask.signal,
-            }, ask.bridgeRead))
+            }, { bridgeRead: ask.bridgeRead, action: actionText(ask.arguments, Infinity) }))
             return outcome === 'allowed-once'
           },
           ask: async () => ({ selected: [] }),

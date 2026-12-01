@@ -16,6 +16,7 @@ import type { HarnessModelLoader, HarnessRuntimeLoader } from '../src/client/Har
 import type { FederatedModelsResult, FederatedRuntimeStatus, ModelCatalogRefresh } from '../src/invocations.ts'
 import type { ExternalHarnessId } from '../src/contracts.ts'
 import type { DshModelCatalogLoader } from '../src/client/TeamMembersPanel.tsx'
+import { createNativeCatalogEvents } from '../src/client/model-catalog-events.ts'
 import { HARNESS_SETTINGS_CHANGED } from '../src/client/settingsState.ts'
 import { EXTERNAL_HARNESS_IDS, HARNESS_IDS } from '../src/harness-ids.ts'
 import { mergeAppearance } from '../src/appearance.ts'
@@ -224,9 +225,9 @@ describe('Harness settings interactions', () => {
     return element
   }
 
-  async function render() {
+  async function render(catalogs: Pick<Parameters<typeof HarnessSettingsPage>[0], 'subscribeReviewCatalog' | 'subscribeNativeCatalog'> = {}) {
     await act(async () => { root.render(createElement(HarnessSettingsPage, {
-      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadQuota: readQuota, loadRuntime, loadDshModels,
+      t: (key: string) => zh[key as keyof typeof zh] ?? key, loadModels, loadQuota: readQuota, loadRuntime, loadDshModels, ...catalogs,
     })) })
   }
 
@@ -548,6 +549,42 @@ describe('Harness settings interactions', () => {
     await act(async () => { Simulate.change(harness, { target: { value: 'claude' } }) })
     expect(model.textContent).toContain('claude native model')
     expect(model.value).toBe('')
+  })
+
+  it('applies native catalog updates in place and disables the missing saved model without saving', async () => {
+    const events = createNativeCatalogEvents()
+    settings.team = { allowSubagents: false, members: [{ id: 'review', name: '专家', harness: 'antigravity',
+      model: 'antigravity-native-model', description: '复杂任务', instructions: '' }] }
+    await render({ subscribeNativeCatalog: events.subscribe })
+    await tab('团队成员')
+    await openMember()
+    const model = find<HTMLSelectElement>('[id$="-team-panel"] [aria-label="模型"]')
+    expect(model.selectedOptions[0]?.disabled).toBe(false)
+    await act(async () => { events.publish({ harness: 'antigravity', result: { ok: true, source: 'native', models: [
+      { id: 'replacement', name: 'Replacement' },
+    ] } }) })
+    expect(model.value).toBe('antigravity-native-model')
+    expect(model.selectedOptions[0]?.disabled).toBe(true)
+    expect(model.selectedOptions[0]?.textContent).toContain(zh['team.modelUnavailable'])
+    expect(model.textContent).toContain('Replacement')
+    expect(patches).toEqual([])
+  })
+
+  it('reloads DSH model options when the host reports a directory change', async () => {
+    let notify: (() => void) | undefined
+    settings.team = { allowSubagents: false, members: [{ id: 'dsh', name: '专家', harness: 'dsh', provider: 'deepseek',
+      model: 'deepseek-v4.1-flash', description: '复杂任务', instructions: '' }] }
+    await render({ subscribeReviewCatalog: listener => { notify = listener; return () => { notify = undefined } } })
+    await tab('团队成员')
+    await openMember()
+    const model = find<HTMLSelectElement>('[id$="-team-panel"] [aria-label="模型"]')
+    const prior = await loadDshModels.mock.results[0]!.value
+    loadDshModels.mockResolvedValueOnce({ ...prior, groups: prior.groups.map(group => group.id === 'deepseek'
+      ? { ...group, models: [...group.models, { id: 'new-model', name: 'New model' }] } : group) })
+    await act(async () => { notify?.() })
+    expect(model.querySelector('option[value="new-model"]')).not.toBeNull()
+    expect(model.value).toBe('deepseek-v4.1-flash')
+    expect(patches).toEqual([])
   })
 
   it('uses native effort metadata, clears an incompatible level on model changes, and stores the selection', async () => {

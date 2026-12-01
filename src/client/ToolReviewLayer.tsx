@@ -11,23 +11,17 @@
  * @module dsh-federated-harness/client/ToolReviewLayer
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { AUTO_APPROVE_REVIEWS_ROUTE } from '../invocations.ts'
-import { ReviewStrip, type ReviewRecord } from './ReviewStrip.tsx'
+import { ReviewStrip } from './ReviewStrip.tsx'
+import { useSessionReviews } from './use-session-reviews.ts'
 
 /** Props of the transcript layer: the composer seat's Session share and the dictionary. */
 export type ToolReviewLayerProps =
   PropsRuntime<'conversation.input.left'>
   & PropsLocale<'federatedHarness'>
-
-/** Delay between polls while a call or a verdict is still open. */
-const POLL_INTERVAL_MS = 1_500
-
-/** Delay between polls once nothing is running, so a late verdict still lands. */
-const IDLE_POLL_INTERVAL_MS = 5_000
 
 /** Attribute the shipped call row carries for every Tool call. */
 const CALL_ROW_ATTRIBUTE = 'data-chat-call-id'
@@ -84,9 +78,7 @@ function sameBodies(left: readonly CardBody[], right: readonly CardBody[]): bool
  */
 export function ToolReviewLayer({ sessionId, t }: ToolReviewLayerProps) {
   const [bodies, setBodies] = useState<readonly CardBody[]>([])
-  const [reviews, setReviews] = useState<readonly ReviewRecord[]>([])
-  const reviewsRef = useRef(reviews)
-  reviewsRef.current = reviews
+  const reviews = useSessionReviews(String(sessionId), hasRunningCall)
 
   // The transcript owns the call rows, so the layer follows the document: rows
   // mount as turns stream in, and a card body exists only while it is open.
@@ -107,40 +99,10 @@ export function ToolReviewLayer({ sessionId, t }: ToolReviewLayerProps) {
     return () => { observer.disconnect() }
   }, [])
 
-  // One request per tick carries every review of this Session, so an idle
-  // transcript costs one slow poll and a running turn costs the fast one.
-  useEffect(() => {
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const tick = async (): Promise<void> => {
-      let next: readonly ReviewRecord[] | undefined
-      try {
-        const url = `${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=${encodeURIComponent(String(sessionId))}`
-        const response = await fetch(url, { headers: { accept: 'application/json' } })
-        if (response.ok) {
-          const body = await response.json() as { reviews?: readonly ReviewRecord[] }
-          next = body.reviews ?? []
-        }
-      } catch {
-        // A failed poll is not a verdict; the next tick asks again.
-      }
-      if (cancelled) return
-      if (next !== undefined) setReviews(next)
-      const current = next ?? reviewsRef.current
-      const open = hasRunningCall() || current.some(review => review.status === 'reviewing')
-      timer = setTimeout(() => { void tick() }, open ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS)
-    }
-    void tick()
-    return () => {
-      cancelled = true
-      if (timer !== undefined) clearTimeout(timer)
-    }
-  }, [sessionId])
-
   return (
     <>
       {bodies.flatMap((body) => {
-        const review = reviews.find(candidate => candidate.callId === body.callId)
+        const review = reviews.findLast(candidate => candidate.callId === body.callId)
         if (review === undefined) return []
         return [createPortal(
           <ReviewStrip review={review} t={t} />,

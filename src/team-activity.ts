@@ -19,6 +19,11 @@ export type MemberActivityRow =
 
 const PREVIEW_CHARS = 4096
 
+/** @param turn - DSH turn. @param step - DSH step. @param nativeId - Adapter call ID. @returns The member's session-local card ID. */
+export function memberToolCallId(turn: number, step: number, nativeId: string): string {
+  return `federated-member:${turn}:${step}:${nativeId}`
+}
+
 function preview(text: string): string {
   return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS)}…`
 }

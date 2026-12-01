@@ -243,7 +243,7 @@ export interface AutoApproveReview {
   readonly callId?: string
   /** The asker's own explanation of why it is asking. */
   readonly reason?: string
-  /** Attempted action the plugin recovered from the Session log. */
+  /** Attempted action supplied by the adapter or recovered from the Session log. */
   readonly action?: string
   readonly status: AutoApproveReviewStatus
   /** Which pipeline stage decided, or is deciding. */
@@ -317,9 +317,8 @@ export interface AutoApproveRequest {
   readonly toolName: string
   readonly callId?: string
   /**
-   * Attempted action as the asker knows it. A gate that decides before its tool
-   * runs passes the arguments here; an ask that arrives through the approval
-   * chain leaves this unset and the Session log supplies the text.
+   * Attempted action supplied by a native tool gate or the external adapter.
+   * A Host approval with no attached action can recover it by call id.
    */
   readonly action?: string
   readonly reason?: string
@@ -370,9 +369,8 @@ function matches(patterns: readonly string[], haystack: string): string | undefi
 
 /**
  * Recover the attempted action from the Session log. The projector appends the
- * tool call before the product asks for approval, and the approval request
- * itself carries no arguments, so the log is the only place the command line
- * or file path is available to the reviewer.
+ * tool call before the product asks for approval. This supplies the fallback
+ * when the approval request does not include a command line or file path.
  * @param session - Session holding the tool call.
  * @param callId - native call id the ask names.
  * @returns the recorded action text, when the log holds one.

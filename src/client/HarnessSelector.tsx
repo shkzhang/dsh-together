@@ -28,6 +28,7 @@ import { seatRoute } from './decisions.ts'
 import { Mark } from './Mark.tsx'
 import { HarnessModelMark } from './HarnessModelMark.tsx'
 import type { NativeQuota } from '../native-quota.ts'
+import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { modelInsightFitsBeside, useModelInsightPreview } from './ModelInsightCard.tsx'
@@ -56,6 +57,7 @@ export interface HarnessSelectorInjected {
   }
   readonly loadQuota?: HarnessQuotaLoader
   readonly peekModels?: (harness: string) => FederatedModelsResult | undefined
+  readonly subscribeNativeCatalog?: SubscribeNativeCatalog
   readonly refreshDshModels?: () => Promise<ModelDirectoryState['groups']>
   readonly command: (line: string) => Promise<boolean>
   readonly loadModels: (harness: string, refresh: ModelCatalogRefresh) => Promise<FederatedModelsResult>
@@ -234,7 +236,7 @@ function levelAvailable(settings: SelectionAvailability, harness: HarnessId, mod
  * @returns the trigger chip and, while open, the model card.
  */
 export function HarnessSelector(
-  { locked, sessionId, useProjection, directory, command, loadModels, loadQuota, peekModels, refreshDshModels, modelEfforts, t }: HarnessSelectorProps,
+  { locked, sessionId, useProjection, directory, command, loadModels, loadQuota, peekModels, subscribeNativeCatalog, refreshDshModels, modelEfforts, t }: HarnessSelectorProps,
 ) {
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
@@ -253,6 +255,9 @@ export function HarnessSelector(
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => directory.store.subscribe(() => setDirectoryState(directory.store.getSnapshot())), [directory])
+  useEffect(() => subscribeNativeCatalog?.(({ harness, result }) => {
+    setCatalogs(current => ({ ...current, [harness]: { status: 'ready', models: result.models ?? [] } }))
+  }), [subscribeNativeCatalog])
 
   const selected = projection?.selected ?? { harness: 'dsh' as const, mode: 'default' as const }
   const providers = projection?.providers ?? []

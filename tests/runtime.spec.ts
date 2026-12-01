@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { createAssistantMessage, createUserMessage, LlmRuntime, ReasoningEffortId, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, LlmError, LlmRuntime, ReasoningEffortId, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
@@ -18,6 +19,10 @@ import { installLightweightSessionReferences } from '../src/session-mentions.ts'
 import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { atomicWriteJson, parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
 import { testAgent, testSession } from './harness.ts'
+import { productReviewFields, isDshToolApproval } from '../src/approval-origin.ts'
+import { memberActivityFromReplay, memberToolCallId } from '../src/team-activity.ts'
+import { TeamHarnessAdapter } from '../src/team-adapter.ts'
+import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -120,6 +125,62 @@ async function nativeSelectionFixture(effort?: string, supportsEffort = true) {
 }
 
 describe('FederatedHarnessRuntime', () => {
+  it('links a member approval to its recorded tool and passes the attempted action to the reviewer', async () => {
+    const ctx = await mount()
+    await ctx.plugin(ApprovalService, {})
+    const session = testSession(await workspace(), 'member-approval')
+    const agent = testAgent(ctx, session)
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 2 })
+    const llm = new LlmRuntime(ctx)
+    const questions: string[] = []
+    vi.spyOn(llm, 'stream').mockImplementation(async function* (options) {
+      questions.push(options.messages.flatMap(message => message.content).flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
+      yield { type: 'text-delta', index: 0, text: '{"decision":"allow","risk":"low","reason":"reads the current directory"}' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    const store = new AutoApproveSettingsStore(join(lastMountRoot, 'review-fixture.json'))
+    await store.save({ provider: 'deepseek', model: 'deepseek-v4.1-flash' })
+    const reviewer = new AutoApproveReviewer(ctx, store, {
+      autoApprovePresets: ['auto-approve'],
+      permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      presets: () => ({ current: () => 'auto-approve' }),
+    })
+    ctx.on('approval/request', async request => {
+      const { decision } = await reviewer.authorize({
+        session: request.agent.session, toolName: request.toolName,
+        ...(request.callId === undefined ? {} : { callId: request.callId }),
+        dshTool: isDshToolApproval(request), ...productReviewFields(request),
+      })
+      return decision === 'allow' ? 'allowed-once' : 'rejected'
+    })
+    const action = { command: 'pwd', cwd: session.header.cwd }
+    ctx.federatedHarness.register({ info: info(), async runTurn(request) {
+      request.emit({ type: 'tool-started', id: 'native-call', name: 'bash', arguments: action })
+      expect(await request.interaction.approve({ nativeCallId: 'native-call', toolName: 'bash', arguments: action, signal: request.signal })).toBe(true)
+      request.emit({ type: 'tool-completed', id: 'native-call', output: 'fixture', isError: false })
+      return { status: 'completed', binding: { nativeSessionId: 'fixture', cursor: 1, updatedAt: new Date().toISOString() } }
+    } })
+    const adapter = new TeamHarnessAdapter(
+      (options, emit, capture) => ctx.federatedHarness.runMemberTurn(agent, {
+        schema: 'dsh.team-member.v1', allowSubagents: false, maxDepth: 1,
+        member: { id: 'fixture', harness: 'codex', model: 'gpt-5.6-luna', name: 'Fixture', description: '', instructions: '' },
+      }, options, emit, capture),
+      activity => ctx.federatedHarness.observeMemberActivity(agent, activity),
+    )
+    const finish = (await Array.fromAsync(adapter.stream({ provider: 'fixture', model: 'gpt-5.6-luna', messages: [input('Check the working directory')] }))).at(-1)
+    expect(finish?.type === 'finish' && finish.reason.kind).toBe('stop')
+    const row = finish?.type === 'finish' && memberActivityFromReplay(finish.replayState?.response)?.[0]
+    expect(row).toMatchObject({ kind: 'tool', id: 'native-call', output: 'fixture' })
+    if (!row || row.kind !== 'tool' || row.id === undefined) throw new Error('missing recorded call')
+    const callId = memberToolCallId(1, 2, row.id)
+    expect(questions).toEqual([expect.stringContaining(`Attempted action: ${JSON.stringify(action)}`)])
+    expect(reviewer.list(String(session.id))).toMatchObject([{ callId, action: JSON.stringify(action), source: 'model', status: 'approved' }])
+    expect(session.snapshotEvents().find(event => event.type === 'approval/asked')?.data).toMatchObject({ callId })
+    expect(session.snapshotEvents().find(event => event.type === 'approval/decided')?.data).toMatchObject({ outcome: 'allowed-once' })
+    expect(session.snapshotEvents().some(event => event.type === 'tool/call')).toBe(false)
+  })
+
   it('records the native model default before first send without a picker interaction', async () => {
     const { ctx, session, agent, model, route } = await nativeSelectionFixture()
     await agentEvents(ctx, agent).serial('agent/created', { source: 'startup' })
@@ -339,9 +400,14 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
     const message = input('run the command')
-    await expect(ctx.waterfall(ctx, 'agent/pre-step', {
+    const failure = await ctx.waterfall(ctx, 'agent/pre-step', {
       agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
-    }, async () => ({ kind: 'enter', messages: [message] }))).rejects.toThrow('Fake Codex interrupted the turn')
+    }, async () => ({ kind: 'enter', messages: [message] })).catch((error: unknown) => error)
+    if (!(failure instanceof LlmError)) throw new Error('expected a structured Harness interruption', { cause: failure })
+    expect(failure.failure).toEqual({
+      code: 'FEDERATED_HARNESS_INTERRUPTED',
+      message: 'federated-harness: Fake Codex interrupted the turn',
+    })
     const events = session.snapshotEvents()
     const results = events.flatMap(event => event.type === 'tool/result' ? [event.data] : [])
     expect(results).toHaveLength(1)
@@ -349,7 +415,7 @@ describe('FederatedHarnessRuntime', () => {
     expect(JSON.stringify(results[0])).toContain('Fake Codex interrupted the turn')
     expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
     expect(events.at(-1)?.type).toBe('step/end')
-    session.append('turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN', message: 'Fake Codex interrupted the turn' } } })
+    session.append('turn/end', { turn: 1, reason: { kind: 'error', error: failure.failure } })
     const restore = sessionFormatCatalog.createRestore(
       sessionFormatCatalog.encodeCurrentHeader(session.header, session.inheritedEventCount),
       { recovery: 'strict', validation: 'current' },
@@ -357,6 +423,9 @@ describe('FederatedHarnessRuntime', () => {
     for (const row of session.snapshotEvents()) restore.decodeRow(row)
     const artifact = restore.finish()
     const restored = Session.fromRestore(SessionId(artifact.header.id), artifact.events, artifact.header, SessionLogOffset(artifact.inheritedEventCount), 'detached')
+    expect(restored.snapshotEvents().find(event => event.type === 'turn/end' && event.data.turn === 1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'FEDERATED_HARNESS_INTERRUPTED' } } },
+    })
     expect(restored.deriveMessages().filter(message => message.role === 'tool').map(message => ({
       role: message.role, toolCallId: message.toolCallId, isError: message.isError, content: message.content,
     }))).toMatchInlineSnapshot(`
@@ -374,6 +443,27 @@ describe('FederatedHarnessRuntime', () => {
         },
       ]
     `)
+  })
+
+  it('preserves DSH cancellation when the external Harness also reports interruption', async () => {
+    const ctx = await mount()
+    const controller = new AbortController()
+    const cancellation = new Error('user stopped this turn')
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn() {
+        controller.abort(cancellation)
+        return { status: 'interrupted', binding: { nativeSessionId: 'thread-cancelled', updatedAt: '2026-11-12T00:00:00.000Z' } }
+      },
+    })
+    const session = testSession(await workspace(), 'runtime-cancelled')
+    const agent = testAgent(ctx, session)
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    session.append('turn/start', { turn: 1 })
+    const message = input('start a turn')
+    await expect(ctx.waterfall(ctx, 'agent/pre-step', {
+      agent, messages: [message], turn: 1, step: 1, signal: controller.signal,
+    }, async () => ({ kind: 'enter', messages: [message] }))).rejects.toBe(cancellation)
   })
 
   it('validates a reasoning effort against the native catalog and stores the accepted pair', async () => {

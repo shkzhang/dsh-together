@@ -12,6 +12,16 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.tool {
+  display: grid;
+  min-width: 0;
+}
+
+.tool > [data-federated-review-inline] {
+  order: 0;
+  margin-inline-start: 22px;
+}
+
 .status, .details {
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 13px);

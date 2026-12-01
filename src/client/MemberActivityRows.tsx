@@ -2,9 +2,11 @@
 import { useEffect, useState } from 'react'
 import { DisclosureRow, IconContextInjectionOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { MemberActivityRow, MemberActivitySnapshot } from '../team-activity.ts'
+import { memberToolCallId, type MemberActivityRow, type MemberActivitySnapshot } from '../team-activity.ts'
 import css from './MemberActivityRows.module.css'
 import { OfficialToolCard, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
+import { ReviewStrip } from './ReviewStrip.tsx'
+import { useSessionReviews } from './use-session-reviews.ts'
 
 type Locale = PropsLocale<'federatedHarness'>
 const REFRESH_MS = 500
@@ -32,7 +34,8 @@ function ActivityRow({ row, live, t }: Locale & { readonly row: MemberActivityRo
 }
 
 /** @param props - Member step coordinates and live or saved read-only rows. @returns Ordered progress rows. */
-export function MemberActivityRows({ turn, step, live, rows, load, t, cards, chat = {} }: Locale & {
+export function MemberActivityRows({ sessionId, turn, step, live, rows, load, t, cards, chat = {} }: Locale & {
+  readonly sessionId?: string
   readonly turn: number
   readonly step: number
   readonly live: boolean
@@ -66,17 +69,20 @@ export function MemberActivityRows({ turn, step, live, rows, load, t, cards, cha
     return () => { active = false; clearTimeout(timer) }
   }, [load, live, rows, turn, step])
   const shown = rows ?? (current?.turn === turn && current.step === step ? current.snapshot.rows : [])
+  const reviews = useSessionReviews(shown.some(row => row.kind === 'tool' && row.id !== undefined) ? sessionId : undefined, () => live)
   if (shown.length === 0) return null
   return <section className={css.timeline} aria-label={t('card.member.activity')}>
     {shown.map((row, index) => {
       const plain = <ActivityRow key={index} row={row} live={live} t={t} />
       if (row.kind !== 'tool') return plain
-      // A live call without a result stays on the plain row once the step stopped.
-      if (row.output === undefined && !live) return plain
-      return <OfficialToolCard key={index} cards={cards} chat={chat} fallback={plain} call={{
-        callId: `federated-member:${String(turn)}:${String(step)}:${row.id ?? String(index)}`,
-        name: row.name, args: row.args, output: row.output, isError: row.isError, meta: row.meta, turn, step,
-      }} />
+      const callId = memberToolCallId(turn, step, row.id ?? String(index))
+      const review = row.id === undefined ? undefined : reviews.findLast(record => record.callId === callId)
+      return <div key={index} className={css.tool}>
+        {row.output === undefined && !live ? plain : <OfficialToolCard cards={cards} chat={chat} fallback={plain} call={{
+          callId, name: row.name, args: row.args, output: row.output, isError: row.isError, meta: row.meta, turn, step,
+        }} />}
+        {review === undefined ? null : <ReviewStrip review={review} t={t} />}
+      </div>
     })}
   </section>
 }

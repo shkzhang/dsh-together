@@ -23,7 +23,7 @@ declare module '@deepseek-ai/dsh-llm' {
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
-import { isDshToolApproval, productReadFields } from './approval-origin.ts'
+import { isDshToolApproval, productReviewFields } from './approval-origin.ts'
 import { HarnessCatalog } from './catalog.ts'
 import type { AcpHarnessId, RuntimePathHarnessId } from './harness-ids.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
@@ -774,7 +774,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       session: request.agent.session,
       toolName: request.toolName,
       dshTool: isDshToolApproval(request),
-      ...productReadFields(request),
+      ...productReviewFields(request),
       ...(request.callId === undefined ? {} : { callId: request.callId }),
       ...(request.reason === undefined ? {} : { reason: request.reason }),
       ...(request.signal === undefined ? {} : { signal: request.signal }),

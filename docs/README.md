@@ -176,17 +176,19 @@ Both the picker footer and collapsed engine rows in **Settings → General** dis
 
 ### 4.1 Bounded Context Handoff (`dsh.handoff.v2`)
 
-Whenever a conversation switches from Engine A to Engine B, DSH Together writes a bounded `dsh.handoff.v2.json` envelope and paged transcript under `<workspace>/.dsh/handoffs/<sessionId>/` so the receiving agent picks up seamlessly without blowing up context budgets.
+DSH and external engines share the same handoff strategies. Together writes a bounded `dsh.handoff.v2.json` envelope and paged transcript under the session's handoff directory when a switch needs a handoff.
 
 Select your preferred handoff strategy (`handoff.mode`) in **Settings → Agent Engine → Collaboration & Handoff**:
 
 | Handoff Mode | Best For | Carrier & Fallback Order |
 | :--- | :--- | :--- |
-| **`auto` (Recommended)** | Everyday multi-agent workflows | Uses fresh session notes first (default 30 min window) → incremental model summary → deterministic local digest fallback. |
-| **`summary`** | Distilling long exploratory turns on every switch | Generates a token-bounded incremental handoff brief (default `1200` tokens), falling back to a local digest on timeout. |
+| **`auto` (Recommended)** | Everyday multi-agent workflows | Uses fresh session notes first (default 30 min window) → summary by the previous engine → deterministic local digest fallback. |
+| **`summary`** | Distilling shared history when switching | Asks the previous engine for a bounded brief, falling back to a local digest if the source is unavailable or times out. |
 | **`notes`** | Explicit checkpoint-driven workflows | Carries curated shared session notes plus a bounded recent transcript tail. |
-| **`minimal`** | Ultra-low-latency switching or huge transcripts | Sends only a lightweight envelope pointer; the receiving agent pages raw history on demand via `dsh_context_read` (up to 16 KiB per call). |
+| **`minimal`** | Ultra-low-latency switching or huge transcripts | Sends only a lightweight reference. External engines can page history with `dsh_context_read`; DSH receives a transcript file reference. |
 
+- **Returning to DSH**: Together keeps history that already fits the handoff budget. Otherwise it replaces only the model-visible history with a checkpoint from the chosen strategy and keeps the original events. If the selected DSH model declares a context window, Together also reserves space for output and input before sizing that checkpoint. An oversized new input or fixed prompt cannot be repaired by shortening old history.
+- **No duplicate summary request**: While an external engine runs, Together blocks DSH's automatic summary call before it reaches a provider. Official hosts without a per-turn compaction switch can still record a skipped attempt. Ordinary native DSH compaction is unchanged; when DSH is the previous engine, the selected handoff strategy can explicitly ask it to summarize.
 - **Hot native resumption**: Switching DSH → Codex → Claude → back to **Codex** resumes the exact native Codex thread bound earlier and appends only the delta turns that occurred while away, preserving native KV cache locality.
 
 ### 4.2 Cross-Harness Shared Notes (`dsh_notes_*`)
@@ -256,7 +258,7 @@ The **Review model** selectors refresh when DSH applies a provider or model cata
 
 In **Settings → Agent Engine → Team Members**, create reusable specialist templates backed by **DSH**, **Codex**, **Claude Code**, **ZCode**, or an ACP Harness (**GitHub Copilot**, **OpenCode**, **Antigravity**, **Cursor**, **Grok CLI**). A member may not launch the product's own subagents: Codex and Claude Code have them turned off, ZCode sessions are created without its `Agent` and `Task` tools, and an ACP member's launch is refused when the product asks permission for it. An ACP product that starts a subagent without asking cannot be stopped this way.
 
-- **Per-role configuration**: Set display name, role description, backing harness, model, reasoning effort, allowed tools, concurrency cap, and system instructions.
+- **Per-role configuration**: Set display name, role description, backing harness, model, reasoning effort, allowed tools, concurrency cap, and system instructions. The picker follows DSH model-registry changes and shares native catalog refresh results with Harness settings and the conversation picker. Opening an external role rechecks its catalog; externally managed CLIs do not continuously push catalog changes. A saved model missing from a successful catalog remains selected but marked unavailable until you replace it.
 - **Lead-agent delegation tools**: When authorized to delegate, any lead agent can call:
   - `list_team_members`: Inspect configured specialist roles and model routes.
   - `spawn_team_member`: Launch a continuable child agent that notifies the lead upon completion.
@@ -265,6 +267,8 @@ In **Settings → Agent Engine → Team Members**, create reusable specialist te
 - **Blind-review isolation (`contextMode: "task-only"`)**: Passing `contextMode: "task-only"` to `spawn_team_member` runs the child on an isolated text-only route with zero workspace file access or tools — ideal for blind manuscript/code review or unbiased ranking.
 
 A native member’s chat shows narration and tool calls in order. Each call uses the card the Desktop registered for that tool, the same card a root-session call gets, so a read file opens from its card and edits show their diff; a tool without a registered card, or a card that cannot render a recorded call, keeps a plain row with expandable argument and result previews. Card metadata is derived the same way for root sessions, members and projected subagents. Opening a running turn shows its current progress without waiting for another assistant message. Reopening a completed turn shows the recorded process. DSH displays calls the native Harness already handled; it does not run them again.
+
+Native permission requests send the attempted action supplied by the Harness to the DSH reviewer. A member's tool card shows its own review status and verdict, including when reopened. Older review records without a call ID cannot be attached to a specific card.
 
 ### 6.2 Automatic Projection of External Native Subagents & Background Jobs
 
@@ -382,6 +386,8 @@ DSH Together preserves the standard DSH Session JSONL format without custom brea
 
 ### 8.3 Common Questions & Operational Boundaries
 
+- **Q: What error code identifies an interrupted external turn?**
+  - **A**: When an external engine reports an interrupted turn and DSH did not cancel it, the session records `FEDERATED_HARNESS_INTERRUPTED`. The code does not identify the cause or trigger native LLM request retries.
 - **Q: I installed the Cursor / Antigravity desktop IDE — why doesn't it show up as ready?**
   - **A**: Both engines connect over ACP via their official CLIs (`agent` for Cursor, `agy` for Antigravity), which are installed separately from the GUI editor. Install the CLI, sign in once in your terminal, and click **Check & Refresh**.
 - **Q: Why can't I find a ZCode CLI installer?**

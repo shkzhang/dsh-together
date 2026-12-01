@@ -10,6 +10,7 @@ import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { AutoApprovePanel, type AutoApprovePanelProps } from './AutoApprovePanel.tsx'
 import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
+import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { GLYPH_MEMBER, GLYPH_RELAY, GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
 import { SaveStatus } from './SaveStatus.tsx'
@@ -23,6 +24,7 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
   readonly subscribeReviewCatalog?: AutoApprovePanelProps['subscribeCatalog']
+  readonly subscribeNativeCatalog?: SubscribeNativeCatalog
 }
 
 const TABS = ['general', 'prompts', 'tools', 'team', 'approvals'] as const
@@ -66,7 +68,7 @@ function useStableScroller(active: Tab) {
  * @param props Locale and the same catalog and quota loaders used by the conversation selector.
  * @returns The tab strip and the open tab's settings panel.
  */
-export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loadDshModels, subscribeReviewCatalog }: Props) {
+export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loadDshModels, subscribeReviewCatalog, subscribeNativeCatalog }: Props) {
   const id = useId()
   const [active, setActive] = useState<Tab>('general')
   const model = useHarnessSettings()
@@ -106,7 +108,7 @@ export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loa
           <div role="tabpanel" className={css.panel} hidden={active !== 'general'}
             id={`${id}-general-panel`} aria-labelledby={`${id}-general-tab`}>
             <HarnessManagePanel t={t} model={model} active={active === 'general'} loadModels={loadModels}
-              loadQuota={loadQuota} loadRuntime={loadRuntime} loadDshModels={loadDshModels} />
+              loadQuota={loadQuota} loadRuntime={loadRuntime} loadDshModels={loadDshModels} subscribeNativeCatalog={subscribeNativeCatalog} />
             <HarnessAppearancePanel t={t} model={model} />
             <div className={rows.row}>
               <div className={rows.rowText}>
@@ -132,7 +134,8 @@ export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loa
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'team'}
             id={`${id}-team-panel`} aria-labelledby={`${id}-team-tab`}>
-            <TeamMembersPanel t={t} model={model} loadModels={loadModels} loadDshModels={loadDshModels} />
+            <TeamMembersPanel t={t} model={model} loadModels={loadModels} loadDshModels={loadDshModels}
+              subscribeDshCatalog={subscribeReviewCatalog} subscribeNativeCatalog={subscribeNativeCatalog} />
           </div>
         </div>
       )}

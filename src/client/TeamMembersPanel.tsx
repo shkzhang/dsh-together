@@ -12,6 +12,7 @@ import { Mark } from './Mark.tsx'
 import type { HarnessSettingsModel } from './settingsState.ts'
 import css from './SettingsRows.module.css'
 import { HARNESS_IDS } from '../harness-ids.ts'
+import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 
 /** Official Host catalog, also used by the native conversation model selector. */
 export type DshModelCatalogLoader = () => Promise<ModelCatalog>
@@ -26,12 +27,15 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly model: HarnessSettingsModel
   readonly loadModels: HarnessModelLoader
   readonly loadDshModels: DshModelCatalogLoader
+  readonly subscribeDshCatalog?: ((listener: () => void) => () => void) | undefined
+  readonly subscribeNativeCatalog?: SubscribeNativeCatalog | undefined
 }
 
 interface CatalogState {
   readonly models: readonly HarnessModelInfo[]
   readonly loading: boolean
   readonly failed: boolean
+  readonly confirmed?: boolean
 }
 
 interface CardProps extends PropsLocale<'federatedHarness'> {
@@ -100,6 +104,8 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
     : catalog?.models ?? []
   const models = [...new Map(choices.map(item => [item.id, item])).values()]
   const selectedModel = models.find(item => item.id === member.model)
+  const modelUnavailable = member.model !== '' && selectedModel === undefined
+    && catalog?.confirmed === true && !catalog.loading && !catalog.failed
   const efforts = selectedModel?.reasoningEfforts ?? []
   const defaultEffort = efforts.find(item => item.id === selectedModel?.defaultReasoningEffort)?.name
     ?? selectedModel?.defaultReasoningEffort
@@ -169,7 +175,10 @@ function MemberCard({ t, member, providers, catalog, disabled, open, incomplete,
             }}>
             <option value="">{t('team.selectModel')}</option>
             {models.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.name : `${item.name} · ${item.id}`}</option>)}
-            {member.model !== '' && selectedModel === undefined ? <option value={member.model}>{member.model}</option> : null}
+            {member.model !== '' && selectedModel === undefined
+              ? <option value={member.model} disabled={modelUnavailable}>
+                {modelUnavailable ? `${member.model} · ${t('team.modelUnavailable')}` : member.model}
+              </option> : null}
           </select>
         </div>
         <div className={css.field}>
@@ -240,19 +249,25 @@ function incompleteIds(settings: TeamSettings): readonly string[] {
   }).map(member => member.id)
 }
 
+function nativeCatalog(result: Awaited<ReturnType<HarnessModelLoader>>): CatalogState {
+  return { models: result.models ?? [], loading: false, failed: false,
+    confirmed: result.source !== 'profile' && result.needsRefresh !== true }
+}
+
 /**
  * List the configured roles as collapsible cards; every edit is written at once,
  * and a role the Host would refuse stays a local draft until it is filled in.
  * @param props Locale, confirmed settings, and the official/native model loaders.
  * @returns The role list.
  */
-export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props) {
+export function TeamMembersPanel({ t, model, loadModels, loadDshModels, subscribeDshCatalog, subscribeNativeCatalog }: Props) {
   const confirmed = model.settings.team ?? { members: [], allowSubagents: false }
   const [value, setValue] = useState<TeamSettings>(confirmed)
   const [open, setOpen] = useState<readonly string[]>([])
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, CatalogState>>>({})
   const pending = useRef(new Set<HarnessId>())
+  const refreshPending = useRef(new Set<HarnessId>())
   const sent = useRef<string | undefined>(undefined)
   const localOnly = useRef(false)
   const mounted = useRef(false)
@@ -264,16 +279,18 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
     const text = JSON.stringify(confirmed)
     if (!localOnly.current && (sent.current === undefined || text === sent.current)) setValue(confirmed)
   }, [model.settings.team])
-  const load = useCallback(async (harness: HarnessId, refresh: boolean) => {
-    if (pending.current.has(harness)) return
+  const load = useCallback(async function load(harness: HarnessId, refresh: boolean) {
+    if (pending.current.has(harness)) {
+      if (refresh) refreshPending.current.add(harness)
+      return
+    }
     pending.current.add(harness)
     setCatalogs(current => ({ ...current, [harness]: { models: current[harness]?.models ?? [], loading: true, failed: false } }))
     try {
-      let models: readonly HarnessModelInfo[] = []
-      let failed = false
+      let next: CatalogState
       if (harness === 'dsh') {
         const result = await loadDshModels()
-        failed = result.failures.length > 0
+        next = { models: [], loading: false, failed: result.failures.length > 0, confirmed: true }
         if (mounted.current) setProviders(previous => [
           ...result.groups.map(group => ({ id: group.id, name: group.name, models: group.models.map(item => ({
             id: item.id, name: item.name,
@@ -284,18 +301,27 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
       } else {
         const result = await loadModels(harness, refresh)
         if (!result.ok) throw new Error(result.error ?? 'Model catalog unavailable')
-        models = result.models ?? []
+        next = nativeCatalog(result)
       }
-      if (mounted.current) setCatalogs(current => ({ ...current, [harness]: { models, loading: false, failed } }))
+      if (mounted.current) setCatalogs(current => ({ ...current, [harness]: next }))
     } catch (error: unknown) {
       // Keep the last catalog and saved choices available during discovery errors.
       if (mounted.current) setCatalogs(current => ({ ...current, [harness]: { models: current[harness]?.models ?? [], loading: false, failed: true } }))
-    } finally { pending.current.delete(harness) }
+    } finally {
+      pending.current.delete(harness)
+      if (refreshPending.current.delete(harness) && mounted.current) void load(harness, true)
+    }
   }, [loadDshModels, loadModels])
   const harnesses = [...new Set(value.members.map(member => member.harness))].join(',')
   useEffect(() => {
     for (const harness of harnesses.split(',').filter(Boolean) as HarnessId[]) void load(harness, false)
   }, [harnesses, load])
+  const hasDshMember = value.members.some(member => member.harness === 'dsh')
+  useEffect(() => hasDshMember ? subscribeDshCatalog?.(() => { void load('dsh', true) }) : undefined,
+    [hasDshMember, load, subscribeDshCatalog])
+  useEffect(() => subscribeNativeCatalog?.(({ harness, result }) => {
+    setCatalogs(current => ({ ...current, [harness]: nativeCatalog(result) }))
+  }), [subscribeNativeCatalog])
   const commit = (next: TeamSettings): void => {
     setValue(next)
     const missing = new Set(incompleteIds(next))
@@ -323,6 +349,7 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels }: Props)
         catalog={catalogs[member.harness]} disabled={disabled} open={open.includes(member.id)}
         incomplete={incomplete.includes(member.id)}
         toggle={() => {
+          if (!open.includes(member.id) && member.harness !== 'dsh') void load(member.harness, true)
           setOpen(current => current.includes(member.id)
             ? current.filter(id => id !== member.id)
             : [...current, member.id])

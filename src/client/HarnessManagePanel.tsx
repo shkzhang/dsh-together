@@ -14,6 +14,7 @@ import type { NativeQuota } from '../native-quota.ts'
 import { HarnessQuota, type HarnessQuotaLoader, type QuotaStyle } from './HarnessQuota.tsx'
 import { GLYPH_CHEVRON } from './glyphs.ts'
 import type { DshModelCatalogLoader } from './TeamMembersPanel.tsx'
+import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { harnessIcon, modelIconFor } from './icons.ts'
 import { Mark } from './Mark.tsx'
 import type { HarnessSettingsModel } from './settingsState.ts'
@@ -32,6 +33,7 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly loadQuota: HarnessQuotaLoader
   readonly loadRuntime: HarnessRuntimeLoader
   readonly loadDshModels: DshModelCatalogLoader
+  readonly subscribeNativeCatalog?: SubscribeNativeCatalog | undefined
 }
 
 
@@ -183,7 +185,7 @@ function ManageQuota({ id, active, catalog, loadModels, loadQuota, style, t }: {
  * @param props Locale, tab visibility, confirmed settings, and the host catalog, quota, and runtime services.
  * @returns The Harness management controls.
  */
-export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, loadRuntime, loadDshModels }: Props) {
+export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, loadRuntime, loadDshModels, subscribeNativeCatalog }: Props) {
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarnessId, ModelState>>>({})
   const [runtimes, setRuntimes] = useState<Partial<Record<ExternalHarnessId, RuntimeState>>>({})
   const [lifetime, setLifetime] = useState<AbortSignal>()
@@ -197,6 +199,12 @@ export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, lo
   const order = resolveHarnessOrder(settings.appearance)
   const { rowProps: cardDrag, dragHandle } = useReorder(order, disabled, t,
     next => model.save({ appearance: { harnessOrder: next } }))
+
+  useEffect(() => subscribeNativeCatalog?.(({ harness, result }) => {
+    setCatalogs(current => ({ ...current, [harness]: {
+      models: result.models ?? [], loading: false, failed: false, source: result.source,
+    } }))
+  }), [subscribeNativeCatalog])
 
   const loadCatalog = useCallback(async (id: ExternalHarnessId, refresh: boolean, signal: AbortSignal) => {
     setCatalogs(current => ({ ...current, [id]: { models: [], ...current[id], loading: true, failed: false, errorCode: undefined } }))

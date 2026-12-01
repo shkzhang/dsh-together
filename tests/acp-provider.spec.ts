@@ -496,10 +496,14 @@ describe('managed ACP provider', () => {
       const f = fixture((frame, send) => {
         if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
         if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
-        if (frame.method === 'session/prompt') send({ id: 'ask', method: 'session/request_permission', params: {
-          sessionId: 'native-1', toolCall: { toolCallId: 'edit', title: 'Edit', rawInput: { path: './fixture.txt' } },
-          options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
-        } })
+        if (frame.method === 'session/prompt') {
+          // ACP may send the arguments as a tool update rather than repeating them in the ask.
+          update(send, 'tool_call', { toolCallId: 'edit', title: 'Edit', rawInput: { path: './fixture.txt' } })
+          send({ id: 'ask', method: 'session/request_permission', params: {
+            sessionId: 'native-1', toolCall: { toolCallId: 'edit', title: 'Edit' },
+            options: [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+          } })
+        }
         if (frame.id === 'ask') send({ id: f.sent.find(item => item.method === 'session/prompt')!.id!, result: { stopReason: 'end_turn' } })
       }, product)
       f.approve.mockResolvedValue(product !== ANTIGRAVITY_ACP)

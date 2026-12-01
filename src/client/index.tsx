@@ -18,6 +18,8 @@ import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
+import { createNativeCatalogEvents } from './model-catalog-events.ts'
+import { isExternalHarness } from '../harness-ids.ts'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
 import { registeredToolIds } from './toolDisplay.ts'
 import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
@@ -108,6 +110,7 @@ export function apply(ctx: ClientContext): void {
   }
   const modelCache = new Map<string, FederatedModelsResult>()
   const modelRequests = new Map<string, Promise<FederatedModelsResult>>()
+  const nativeCatalogEvents = createNativeCatalogEvents()
   ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear() })
   const loadModels = async (harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult> => {
     const cached = modelCache.get(harness)
@@ -122,7 +125,10 @@ export function apply(ctx: ClientContext): void {
       const current = modelCache.get(harness)
       if (current !== undefined && (refresh === false
         || refresh === 'if-stale' && current !== cached && current.needsRefresh !== true)) return current
-      if (result.value.ok) modelCache.set(harness, result.value)
+      if (result.value.ok) {
+        modelCache.set(harness, result.value)
+        if (isExternalHarness(harness)) nativeCatalogEvents.publish({ harness, result: result.value })
+      }
       return result.value
     })
     modelRequests.set(requestKey, pending)
@@ -166,6 +172,7 @@ export function apply(ctx: ClientContext): void {
             return true
           },
           loadModels,
+          subscribeNativeCatalog: nativeCatalogEvents.subscribe,
           loadQuota,
           peekModels: (harness: string) => modelCache.get(harness),
           refreshDshModels: async () => {
@@ -274,6 +281,7 @@ export function apply(ctx: ClientContext): void {
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
       name: 'conversation.chat.node', key: MEMBER_ACTIVITY_NODE, locale: NS,
       inject: (sessionId: SessionId) => ({
+        memberSessionId: String(sessionId),
         load: async (turn: number, step: number, after: number) => {
           const result = await (await mountModels()).memberActivity(sessionId, turn, step, after)
           if (!result.ok) throw new Error(result.error.message)
@@ -281,8 +289,8 @@ export function apply(ctx: ClientContext): void {
         },
       }),
     }, props => {
-      const { node, load, t, ...owner } = props
-      return <MemberActivityRows {...node.data} load={load} t={t} cards={cards} chat={owner as ToolCardChatProps} />
+      const { node, load, memberSessionId, t, ...owner } = props
+      return <MemberActivityRows {...node.data} sessionId={memberSessionId} load={load} t={t} cards={cards} chat={owner as ToolCardChatProps} />
     }))
     scope.effect(() => scope.uiConversation.events.register(instructionTraceDefinition), 'federated-harness: instruction trace node')
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
@@ -342,7 +350,7 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       label: () => t('perm.nav'),
       locale: NS,
-      inject: () => ({ loadModels, loadQuota, loadRuntime, subscribeReviewCatalog, loadDshModels: async () => {
+      inject: () => ({ loadModels, loadQuota, loadRuntime, subscribeReviewCatalog, subscribeNativeCatalog: nativeCatalogEvents.subscribe, loadDshModels: async () => {
         const result = await scope.remote.session.modelCatalog()
         if (!result.ok) throw new Error(result.error.message)
         return result.value
