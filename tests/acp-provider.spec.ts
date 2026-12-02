@@ -580,6 +580,7 @@ describe('managed ACP provider', () => {
 
   it('loads the exact native thread, ignores replay, and cancels the prompt', async () => {
     const abort = new AbortController()
+    const onPromptAccepted = vi.fn(async () => {})
     const f = fixture((frame, send) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
       if (frame.method === 'session/load') {
@@ -588,12 +589,105 @@ describe('managed ACP provider', () => {
       }
       if (frame.method === 'session/prompt') abort.abort(new Error('test cancel'))
     })
-    await expect(f.provider.runTurn({ ...f.request, signal: abort.signal,
+    await expect(f.provider.runTurn({ ...f.request, signal: abort.signal, onPromptAccepted,
       binding: { nativeSessionId: 'native-1', cursor: 4, updatedAt: '2026-11-26T00:00:00Z' },
     })).rejects.toThrow('test cancel')
     expect(f.sent.map(item => item.method)).toEqual(['initialize', 'session/load', 'session/prompt', 'session/cancel'])
     expect(f.events).toEqual([])
+    expect(onPromptAccepted).not.toHaveBeenCalled()
     expect(f.child.terminate).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['new', 'text'], ['new', 'tool'], ['new', 'permission'],
+    ['resumed', 'text'], ['resumed', 'tool'], ['resumed', 'permission'],
+  ] as const)('confirms a %s prompt on native %s activity before projecting an interrupted turn', async (thread, activity) => {
+    const abort = new AbortController()
+    const order: string[] = []
+    const onPromptAccepted = vi.fn(async () => { order.push('accepted') })
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: newSession })
+      if (frame.method === 'session/load') {
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Load replay' } })
+        send({ id: frame.id, result: {} })
+      }
+      if (frame.method !== 'session/prompt') return
+      if (activity === 'text') update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Working' } })
+      if (activity === 'tool') update(send, 'tool_call', { toolCallId: 'read', title: 'Read', kind: 'read', rawInput: { path: 'file' } })
+      if (activity === 'permission') send({ id: 'approval', method: 'session/request_permission', params: {
+        sessionId: 'native-1', options: [{ optionId: 'allow', kind: 'allow_once' }],
+        toolCall: { toolCallId: 'read', title: 'Read', kind: 'read', rawInput: { path: 'file' } },
+      } })
+    })
+    await expect(f.provider.runTurn({
+      ...f.request, signal: abort.signal, onPromptAccepted,
+      ...(thread === 'new' ? {} : { binding: { nativeSessionId: 'native-1', cursor: 4, updatedAt: 'time' } }),
+      emit: event => {
+        f.events.push(event)
+        order.push('event')
+        abort.abort(new Error('cancel after native activity'))
+      },
+    })).rejects.toThrow('cancel after native activity')
+    expect(order[0]).toBe('accepted')
+    expect(onPromptAccepted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      nativeSessionId: 'native-1', cursor: thread === 'new' ? 1 : 5,
+    }))
+    expect(f.child.terminate).toHaveBeenCalledOnce()
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
+  })
+
+  it('confirms a cancelled prompt response even when no text was streamed', async () => {
+    const onPromptAccepted = vi.fn(async () => {})
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id, result: { stopReason: 'cancelled' } })
+    })
+    await expect(f.provider.runTurn({ ...f.request, onPromptAccepted })).resolves.toMatchObject({ status: 'interrupted' })
+    expect(onPromptAccepted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nativeSessionId: 'native-1', cursor: 1 }))
+  })
+
+  it('waits for an in-flight acceptance write when the prompt is aborted', async () => {
+    const abort = new AbortController()
+    const writing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const onPromptAccepted = vi.fn(async () => { writing.resolve(); await release.promise })
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: newSession })
+      if (frame.method === 'session/prompt') update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Working' } })
+    })
+    const run = f.provider.runTurn({ ...f.request, signal: abort.signal, onPromptAccepted })
+    const outcome = run.then(() => 'completed', () => 'failed')
+    try {
+      await writing.promise
+      expect(f.events).toEqual([])
+      abort.abort(new Error('abort during persistence'))
+      const beforeRelease = await Promise.race([outcome, new Promise<string>(resolve => setImmediate(() => resolve('pending')))])
+      expect(beforeRelease).toBe('pending')
+    } finally {
+      release.resolve()
+      await outcome
+    }
+    await expect(run).rejects.toThrow('abort during persistence')
+    expect(onPromptAccepted).toHaveBeenCalledOnce()
+    expect(f.child.terminate).toHaveBeenCalledOnce()
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
+  })
+
+  it('fails without projecting native output when acceptance cannot be persisted', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id, result: newSession })
+      if (frame.method === 'session/prompt') update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Working' } })
+    })
+    const onPromptAccepted = vi.fn(async () => { throw new Error('acceptance write failed') })
+    await expect(f.provider.runTurn({ ...f.request, onPromptAccepted })).rejects.toThrow('acceptance write failed')
+    expect(f.events).toEqual([])
+    expect(onPromptAccepted).toHaveBeenCalledOnce()
+    expect(f.child.terminate).toHaveBeenCalledOnce()
+    expect(f.child.waitForExit).toHaveBeenCalledOnce()
   })
 
   it.each([ANTIGRAVITY_ACP, COPILOT_ACP, OPENCODE_ACP, CURSOR_ACP, GROK_ACP])(

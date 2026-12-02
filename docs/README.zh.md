@@ -114,6 +114,7 @@ dsh plugin add ./dsh-harness-together-0.1.1.tgz
   - **OpenCode (`opencode acp`)**：原生问答表单（如首次选择联网搜索供应商）会自动转换为 DSH 交互提问卡片。
   - **Antigravity (`agy acp`)**：当 CLI 提供原生权限模式选项时，插件固定选用原生 `Default` 模式，确保高风险操作交由 DSH 的审批链与「AI 自动审批」统一把关，而非绕过 DSH 直接全放行。
   - **会话续接要求**：ACP 引擎仅在 CLI 声明支持 `session/load` 或 `session/resume` 时续接历史原生会话。
+  - **交接后中断**：原生回复、工具活动或有效的 prompt 响应会在整轮结束前确认上下文已接收。此后即使报错或取消，下一条消息也会续接同一会话，不重复已完成的交接。仅分配线程或回放历史不算接收确认。
 
 ---
 
@@ -386,6 +387,8 @@ plugins:
 
 ### 8.3 常见问题与已知边界
 
+- **Q：续接 Codex 对话时，Together 会补录什么？**
+  - **A**：Together 根据 Codex 近期历史中匹配的项目 ID，只补录还没显示的尾部。这不会重新执行工具或改写已有的 DSH 记录。没有匹配项时不导入该段历史。
 - **Q：如何识别外部引擎的轮次中断？**
   - **A**：外部引擎报告本轮中断且 DSH 未发起取消时，会话记录 `FEDERATED_HARNESS_INTERRUPTED`。该错误码不代表某种具体原因，也不会触发 DSH 原生模型请求重试。
 - **Q：我已经安装了 Cursor / Antigravity 桌面版，为什么引擎列表里看不到或提示未安装？**

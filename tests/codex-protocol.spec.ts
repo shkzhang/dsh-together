@@ -806,26 +806,51 @@ describe('CodexAppServerProtocol recovery', () => {
     }
   })
 
-  it('publishes only the record tail after a resume marker', async () => {
+  it.each([
+    { label: 'recovers the unread tail despite a late confirmation', overlap: true },
+    { label: 'does not replay a thread without a matching item', overlap: false },
+  ])('$label', async ({ overlap }) => {
+    const { codexProjectedItemIds } = await import('../src/runtime.ts')
+    const session = testSession('/tmp/fh-codex-catchup', 'codex-catchup')
+    const old = new DshTurnProjector(session, 1, 0, 'codex', 'gpt-test')
+    old.begin([])
+    old.accept({ type: 'assistant', id: 'progress', phase: 'commentary', content: [{ type: 'text', text: 'checking' }] })
+    old.accept({ type: 'tool-started', id: 'recorded-tool', name: 'bash', arguments: { command: 'pnpm test' } })
+    old.accept({ type: 'tool-completed', id: 'recorded-tool', output: 'pass', isError: false })
+    old.accept({ type: 'assistant', id: 'confirmation', phase: 'final', content: [{ type: 'text', text: 'confirm?' }] })
+    old.fail(new Error('interrupted'))
+    const projected = codexProjectedItemIds(session)
+    expect([...projected]).toEqual(['progress', 'recorded-tool', 'confirmation'])
+
+    const recordedTool = {
+      id: 'recorded-tool',
+      type: 'commandExecution',
+      status: 'completed',
+      command: 'pnpm test',
+      cwd: '/workspace',
+      aggregatedOutput: 'pass',
+      exitCode: 0,
+    }
     const connection = connect(async (method) => {
       if (method === 'initialize') return { userAgent: 'fake-codex' }
       if (method === 'thread/resume') return { thread: { id: 'thread-1', model: 'gpt-test' } }
       if (method === 'thread/turns/list') {
         return {
           data: [{
-            id: 'turn-9',
+            id: 'turn-10',
             status: 'completed',
             items: [
-              { id: 'item-1', type: 'agentMessage', phase: 'final_answer', text: 'already in the transcript' },
-              {
-                id: 'item-2',
-                type: 'commandExecution',
-                status: 'completed',
-                command: 'pnpm test',
-                cwd: '/workspace',
-                aggregatedOutput: 'pass',
-                exitCode: 0,
-              },
+              { ...recordedTool, id: 'unread-tool' },
+              { ...recordedTool, id: 'unfinished-tool', status: 'inProgress' },
+              { id: 'unread-text', type: 'agentMessage', phase: 'commentary', text: 'checking' },
+            ],
+          }, {
+            id: 'turn-9',
+            status: 'interrupted',
+            items: [
+              { id: overlap ? 'confirmation' : 'other-confirmation', type: 'agentMessage', phase: 'final_answer', text: 'confirm?' },
+              { id: overlap ? 'progress' : 'other-progress', type: 'agentMessage', phase: 'commentary', text: 'checking' },
+              { ...recordedTool, id: overlap ? recordedTool.id : 'other-tool' },
             ],
           }],
         }
@@ -834,10 +859,10 @@ describe('CodexAppServerProtocol recovery', () => {
     })
     try {
       await connection.protocol.initialize()
-      await connection.protocol.catchUp('item-1')
-      // The row DSH already shows stays single; the one it never saw arrives.
+      await connection.protocol.catchUp(projected)
+      await connection.protocol.catchUp(projected)
       expect(connection.events.map(event => `${event.type}:${'id' in event ? event.id : ''}`))
-        .toEqual(['tool-started:item-2', 'tool-completed:item-2'])
+        .toEqual(overlap ? ['tool-started:unread-tool', 'tool-completed:unread-tool', 'assistant:unread-text'] : [])
     } finally {
       connection.protocol.close()
       connection.server.close()

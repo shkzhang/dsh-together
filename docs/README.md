@@ -114,6 +114,7 @@ The managed installer supports published x64 and ARM64 builds on macOS, Linux, a
   - **OpenCode (`opencode acp`)**: Native interactive question forms (including first-run web search provider selection) render directly inside DSH's question UI.
   - **Antigravity (`agy acp`)**: Selects native `Default` approval mode whenever advertised so DSH's unified permission policy and AI Auto Approval stay authoritative.
   - **Session resumption**: Native sessions resume automatically when the CLI advertises `session/load` or `session/resume`.
+  - **Interrupted handoffs**: Native replies, tool activity, or a valid prompt response confirm receipt of the context before the turn finishes. After a later error or cancellation, the next message resumes that session without repeating the completed handoff. Allocating a thread or replaying history alone does not confirm receipt.
 
 ---
 
@@ -386,6 +387,8 @@ DSH Together preserves the standard DSH Session JSONL format without custom brea
 
 ### 8.3 Common Questions & Operational Boundaries
 
+- **Q: What does Together recover when a Codex conversation resumes?**
+  - **A**: Together uses matching item IDs in recent Codex history to recover only the unseen tail. This does not rerun tools or rewrite existing DSH records. Without a match, Together does not import that history.
 - **Q: What error code identifies an interrupted external turn?**
   - **A**: When an external engine reports an interrupted turn and DSH did not cancel it, the session records `FEDERATED_HARNESS_INTERRUPTED`. The code does not identify the cause or trigger native LLM request retries.
 - **Q: I installed the Cursor / Antigravity desktop IDE — why doesn't it show up as ready?**

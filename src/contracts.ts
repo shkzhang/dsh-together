@@ -77,14 +77,16 @@ export interface FederatedSessionState {
   readonly selected: HarnessSelection
   readonly bindings: Partial<Record<ExternalHarnessId, HarnessBinding>>
   /**
-   * Harness that actually served the latest external turn. A Session whose
+   * Harness that most recently accepted external input, even if its turn was
+   * interrupted. A Session whose
    * selection still matches it continues inside the product session;
    * any other value means the next turn needs a handoff document.
    */
   readonly lastRunHarness?: ExternalHarnessId
   /**
    * True when the next external turn must carry the DSH conversation to the
-   * product. A route change sets it; completing one external turn clears it.
+   * product. A route change sets it; confirmed receipt by the selected
+   * Harness clears it without waiting for the whole turn to finish.
    */
   readonly handoffRequired?: boolean
   readonly updatedAt: string
@@ -430,6 +432,13 @@ export interface HarnessTurnRequest {
   /** Persist the native identity before sending input, without marking a handoff delivered. */
   readonly persistBinding?: (binding: HarnessBinding) => Promise<void>
   /**
+   * Persist native confirmation that the current prompt was received, before
+   * projecting its output. Allocation, load replay, and writing to stdin are
+   * not confirmation. The binding reserves this turn's cursor even if the
+   * prompt later fails or is cancelled. Called at most once per DSH turn.
+   */
+  readonly onPromptAccepted?: (binding: HarnessBinding) => Promise<void>
+  /**
    * Permission snapshot this turn runs under. Providers translate it into
    * their native sandbox and permission controls, never wider than the DSH
    * knob it came from.
@@ -522,13 +531,8 @@ export interface HarnessTurnRequest {
     readonly recordAttempt: (nativeSessionId: string) => Promise<{ readonly acknowledge: (stopReason: string) => Promise<void> }>
   }
   readonly binding?: HarnessBinding
-  /**
-   * Newest native item this Session already shows for the bound thread, when
-   * the caller could read it off the transcript. A resumed thread publishes
-   * everything after it, so a conversation that lost events catches up without
-   * repeating what DSH already has.
-   */
-  readonly sync?: { readonly lastItemId?: string }
+  /** Native item ids already represented in the durable DSH Session. */
+  readonly codexProjectedItemIds?: ReadonlySet<string>
   readonly signal: AbortSignal
   readonly interaction: HarnessInteractionBridge
   readonly emit: (event: HarnessEvent) => void

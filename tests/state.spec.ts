@@ -58,7 +58,7 @@ describe('FederatedStateStore', () => {
     }
   })
 
-  it('keeps handoff pending after an ACP thread is allocated until its turn settles', async () => {
+  it('keeps handoff pending after an ACP thread is allocated until its prompt is accepted', async () => {
     const cwd = await workspace()
     const session = testSession(cwd, 'state-acp-handoff')
     const store = new FederatedStateStore('.federated', 'opencode', 'default')
@@ -68,6 +68,17 @@ describe('FederatedStateStore', () => {
     await expect(reloaded.read(session)).resolves.toMatchObject({ bindings: { opencode: binding }, handoffRequired: true })
     await store.bind(session, 'opencode', { ...binding, cursor: 1 })
     await expect(store.read(session)).resolves.toMatchObject({ lastRunHarness: 'opencode', handoffRequired: false })
+  })
+
+  it('preserves a newly selected route when an earlier route confirms its prompt', async () => {
+    const session = testSession(await workspace(), 'state-accepted-route-change')
+    const store = new FederatedStateStore('.federated', 'antigravity', 'default')
+    await store.select(session, 'codex', 'default')
+    await store.bind(session, 'antigravity', { nativeSessionId: 'accepted', cursor: 1, updatedAt: 'time' })
+    const reloaded = new FederatedStateStore('.federated', 'dsh', 'default')
+    await expect(reloaded.read(session)).resolves.toMatchObject({
+      selected: { harness: 'codex' }, lastRunHarness: 'antigravity', handoffRequired: true,
+    })
   })
 
   it('rejects state from another Session and malformed bindings', () => {

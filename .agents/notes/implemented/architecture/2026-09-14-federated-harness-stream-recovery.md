@@ -22,7 +22,9 @@ Stopping DSH stops bound work. `HarnessProvider.dispose` interrupts and terminat
 
 Local closure owns local settlement. `CodexAppServerProtocol.close()` resolves an unsettled turn as interrupted before returning, even when disposal clears the interrupt fallback timer and no native terminal can arrive. A terminal already received remains authoritative. Outstanding RPC requests are rejected, while provider cleanup waits for child exit. The runtime recognizes interruption before checking for successful completion, so pending tools receive interruption results and their steps close through failure cleanup.
 
-A resumed thread catches up. The runtime derives the newest native item the Session already shows from the transcript itself — assistant replay state and tool-call ids — and the provider publishes everything the record holds after it, so a crash, a quit, or another client's turn leaves Codex and DSH telling the same story.
+A resumed Codex thread recovers only the unseen tail of its recent native history. Together reads recorded Codex assistant and tool ids from the DSH Session, then locates the last matching item in Codex order. A deferred confirmation can land last in DSH even though Codex emitted it before later work; DSH append order cannot establish the resume point. Without an overlap, Together skips catch-up rather than replaying an unverified prefix.
+
+The overlap marks a suffix, not a list of holes to fill. A DSH assistant row can combine multiple native text items and retain only the last id, so replaying unknown ids before the overlap can repeat text. Tool calls already represented in DSH are not reopened, and unopened historical tools still in progress are not imported into the new turn.
 
 ## Alternatives considered
 
@@ -42,4 +44,4 @@ A quiet app-server costs one record read per `stallMs` while a turn runs. A long
 
 ## Verification
 
-Focused tests cover the projector's replayed start and released call, protocol record catch-up, quiet-turn settlement and lost-stream failure, new-conversation precedence, the state store's legacy constructor, and seat and draft decisions. Closure regressions cover direct close, interrupt followed immediately by close, pending start requests, preservation of native terminals, and provider disposal waiting for child exit without reconnecting. The built-plugin session replay check restores interrupted turns with pending tools through the official runtime's strict reader, including a fresh process, and verifies balanced tool and step events.
+Focused tests cover the projector's replayed start and released call, protocol record catch-up, quiet-turn settlement and lost-stream failure, new-conversation precedence, the state store's legacy constructor, and seat and draft decisions. The catch-up fixture persists an old confirmation after newer progress and a tool result, then checks that only genuinely unread native items are emitted. Closure regressions cover direct close, interrupt followed immediately by close, pending start requests, preservation of native terminals, and provider disposal waiting for child exit without reconnecting. The built-plugin session replay check restores interrupted turns with pending tools through the official runtime's strict reader, including a fresh process, and verifies balanced tool and step events.

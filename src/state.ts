@@ -523,7 +523,7 @@ export class FederatedStateStore {
     }))
   }
 
-  /** Commit one provider-issued binding after a completed or interrupted turn. */
+  /** Commit confirmed native input or a settled turn without consuming a later route change. */
   bind(
     session: Session,
     harness: ExternalHarnessId,
@@ -536,7 +536,7 @@ export class FederatedStateStore {
         : current.selected,
       bindings: { ...current.bindings, [harness]: value },
       lastRunHarness: harness,
-      handoffRequired: false,
+      handoffRequired: current.selected.harness !== harness,
       updatedAt: new Date().toISOString(),
     }))
   }

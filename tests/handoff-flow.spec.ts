@@ -121,7 +121,7 @@ describe('handoff summarize projector', () => {
   })
 
   it('does not leak the synthetic card into the resume scan', async () => {
-    const { lastProjectedNativeItem } = await import('../src/runtime.ts')
+    const { codexProjectedItemIds, lastProjectedNativeItem } = await import('../src/runtime.ts')
     const session = testSession('/tmp/fh-card', 'handoff-card-scan')
     session.append('tool/call', {
       turn: 1, step: 1,
@@ -136,6 +136,7 @@ describe('handoff summarize projector', () => {
       arguments: '{}',
     })
     expect(lastProjectedNativeItem(session, 'codex')).toBe('msg_7')
+    expect([...codexProjectedItemIds(session)]).toEqual(['msg_7'])
   })
 
   it('logs the delivery card with the complete prompt as one closed step', () => {

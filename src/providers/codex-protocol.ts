@@ -1100,32 +1100,23 @@ export class CodexAppServerProtocol {
   }
 
   /**
-   * Publish what the thread recorded after one item DSH already shows. Called
-   * on a resumed thread: whatever happened while DSH was away — a turn another
-   * client ran, a stream that died, a Session that quit — reaches the
-   * transcript before the next turn adds to it.
-   * @param afterItemId - Newest native item this Session already shows.
+   * Replay the unread tail after the newest durable item in Codex history
+   * order. A final answer can be written to DSH after newer native items.
+   * @param projectedItemIds - Assistant and tool ids already represented in DSH.
    */
-  async catchUp(afterItemId: string): Promise<void> {
+  async catchUp(projectedItemIds: ReadonlySet<string>): Promise<void> {
     const threadId = this.threadId
-    if (threadId === undefined) return
+    if (threadId === undefined || projectedItemIds.size === 0) return
     const turns = await this.readTurns(threadId, RECOVERY_TURNS_PAGE)
-    if (turns.length === 0) return
-    // The record is newest first; publishing runs oldest first so the
-    // transcript keeps the order the product wrote.
-    const ordered = [...turns].reverse()
-    let passed = false
-    for (const turn of ordered) {
-      const index = turn.items.findIndex(item => item.id === afterItemId)
-      if (index >= 0) {
-        passed = true
-        this.publishRecordedItems({ ...turn, items: turn.items.slice(index + 1) })
-        continue
-      }
-      if (passed) this.publishRecordedItems(turn)
+    const items = [...turns].reverse().flatMap(turn => turn.items)
+    const anchor = items.findLastIndex(item => typeof item.id === 'string' && projectedItemIds.has(item.id))
+    // Unmatched history is indistinguishable from a new binding or an old page.
+    if (anchor < 0) return
+    for (const item of items.slice(anchor + 1)) {
+      // A previous turn's open call cannot settle in the new projector.
+      if (item.status === 'inProgress') continue
+      for (const event of codexItemEvents(item, { cwd: this.config.cwd })) this.publishItemEvent(event)
     }
-    // A marker from another thread proves nothing about this one, so an
-    // unmatched marker publishes nothing rather than repeating the thread.
   }
 
   /**
@@ -1143,18 +1134,6 @@ export class CodexAppServerProtocol {
    */
   activeTurnId(): string | undefined {
     return this.turnId ?? this.pendingTurnId
-  }
-
-  /**
-   * Publish the items of one recorded turn that this connection never
-   * delivered. The record is the product's own account, so it is what a
-   * transcript that missed events catches up on.
-   * @param turn - Turn as the app-server's history reported it.
-   */
-  private publishRecordedItems(turn: CodexTurnSnapshot): void {
-    for (const item of turn.items) {
-      for (const event of codexItemEvents(item, { cwd: this.config.cwd })) this.publishItemEvent(event)
-    }
   }
 
   private publishItemEvent(event: HarnessEvent): void {

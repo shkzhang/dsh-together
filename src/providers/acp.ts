@@ -432,6 +432,7 @@ export class AcpManagedProvider implements HarnessProvider {
     void child.done.then(() => active.connection?.close(new Error('ACP process exited')), () => active.connection?.close(new Error('ACP process failed')))
     let sessionId: string | undefined
     let activePrompt: AcpPrompt | undefined
+    let promptAccepted: Promise<void> | undefined
     const pendingSteers: QueuedSteer[] = []
     const approvalLifetime = new AbortController()
     const httpBridges: Awaited<ReturnType<typeof openAcpMcpHttp>>[] = []
@@ -469,6 +470,10 @@ export class AcpManagedProvider implements HarnessProvider {
         ] })
         text = ''; thought = ''; ordinal += 1
       }
+      const confirmPromptAccepted = (): Promise<void> => {
+        promptAccepted ??= request.onPromptAccepted?.({ ...binding, cursor: binding.cursor + 1 }) ?? Promise.resolve()
+        return promptAccepted
+      }
       const connection = new AcpConnection(child.stdin, child.stdout, async (method, params, isRequest) => {
         const frame = acpObject(params)
         const interactionSignal = activePrompt?.interactionSignal
@@ -477,7 +482,9 @@ export class AcpManagedProvider implements HarnessProvider {
           const call = acpObject(frame.toolCall)
           const allow = frame.options.map(acpObject).find(option => option?.kind === 'allow_once' && typeof option.optionId === 'string')
           const reject = frame.options.map(acpObject).find(option => option?.kind === 'reject_once' && typeof option.optionId === 'string')
-          if (typeof call?.toolCallId !== 'string' || allow === undefined) return cancelled
+          if (typeof call?.toolCallId !== 'string') return cancelled
+          await confirmPromptAccepted()
+          if (allow === undefined) return cancelled
           // The approval attaches to a visible call.
           const callId = `${prefix}:${call.toolCallId}`
           showTool(callId, call, true)
@@ -503,6 +510,7 @@ export class AcpManagedProvider implements HarnessProvider {
         }
         if (isRequest && method === 'elicitation/create' && this.product.id === 'opencode') {
           if (interactionSignal === undefined || frame === undefined || frame.sessionId !== sessionId || frame.requestId != null || interactionSignal.aborted) return { action: 'cancel' }
+          await confirmPromptAccepted()
           try { return await askAcpForm(frame, `${prefix}:form:${++formOrdinal}`, request.interaction.ask, interactionSignal) }
           catch (error) {
             if (interactionSignal.aborted) return { action: 'cancel' }
@@ -517,11 +525,13 @@ export class AcpManagedProvider implements HarnessProvider {
         if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
           const delta = contentText(update?.content)
           if (delta === '') return
+          await confirmPromptAccepted()
           const reasoning = kind === 'agent_thought_chunk'
           if (reasoning) thought += delta
           else text += delta
           request.emit({ type: 'assistant-delta', id: `${prefix}:${ordinal}`, text: delta, ...(reasoning ? { channel: 'reasoning' as const } : {}) })
         } else if ((kind === 'tool_call' || kind === 'tool_call_update') && typeof update?.toolCallId === 'string') {
+          await confirmPromptAccepted()
           const id = `${prefix}:${update.toolCallId}`
           const settled = update.status === 'completed' || update.status === 'failed'
           showTool(id, update, settled)
@@ -657,6 +667,7 @@ export class AcpManagedProvider implements HarnessProvider {
             finally { onSubmitted?.() }
           }))
           if (typeof response?.stopReason !== 'string' || !stopReasons.has(response.stopReason)) throw new Error('ACP returned an unknown turn stop reason')
+          await confirmPromptAccepted()
           return response.stopReason
         } finally {
           activePrompt = undefined
@@ -703,17 +714,22 @@ export class AcpManagedProvider implements HarnessProvider {
       flush('final')
       return { binding: { ...binding, cursor: binding.cursor + 1 }, status: stopReason === 'cancelled' ? 'interrupted' : 'completed' }
     } finally {
-      for (const queued of pendingSteers) queued.reject(new Error('ACP ended before the interjection could be sent'))
-      request.signal.removeEventListener('abort', cancel)
-      approvalLifetime.abort()
-      active.connection?.close()
-      child.terminate()
       try {
-        await Promise.all([
-          child.waitForExit().then(async exited => { if (exited) await nativeRules?.close() }),
-          ...httpBridges.map(bridge => bridge.close()),
-        ])
-      } finally { if (this.active.get(key) === active) this.active.delete(key) }
+        // An abort can race the state write started by a native notification.
+        await promptAccepted
+      } finally {
+        for (const queued of pendingSteers) queued.reject(new Error('ACP ended before the interjection could be sent'))
+        request.signal.removeEventListener('abort', cancel)
+        approvalLifetime.abort()
+        active.connection?.close()
+        child.terminate()
+        try {
+          await Promise.all([
+            child.waitForExit().then(async exited => { if (exited) await nativeRules?.close() }),
+            ...httpBridges.map(bridge => bridge.close()),
+          ])
+        } finally { if (this.active.get(key) === active) this.active.delete(key) }
+      }
     }
   }
 

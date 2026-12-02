@@ -535,8 +535,8 @@ export class CodexManagedProvider implements HarnessProvider {
       // A resumed thread may hold turns this Session never saw; publishing them
       // first is what keeps the Codex conversation and the DSH transcript the
       // same story after a crash, a quit, or another client's turn.
-      if (request.binding !== undefined && request.sync?.lastItemId !== undefined) {
-        await protocol.catchUp(request.sync.lastItemId)
+      if (request.binding !== undefined && request.codexProjectedItemIds !== undefined) {
+        await protocol.catchUp(request.codexProjectedItemIds)
       }
       // An edited message replaces the turn it rewrote instead of stacking on
       // top of it, so the product's next request cannot see both.

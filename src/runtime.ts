@@ -239,6 +239,31 @@ export function lastProjectedNativeItem(
 }
 
 /**
+ * Read the Codex rows already stored in the Session, independent of DSH row order.
+ * @param session - Session whose transcript owns the displayed rows.
+ * @returns Native ids for recorded assistant messages and tool calls.
+ */
+export function codexProjectedItemIds(session: Agent['session']): ReadonlySet<string> {
+  const projected = new Set<string>()
+  const prefix = 'codex:'
+  for (const event of session.snapshotEvents()) {
+    if (event.type === 'assistant/message') {
+      const source = event.data.message.source
+      if (source?.kind !== 'model' || source.provider !== 'federated/codex') continue
+      const state = source.replayState as { readonly nativeMessageId?: unknown } | undefined
+      const native = state?.nativeMessageId
+      if (typeof native === 'string' && !native.startsWith('synthetic-') && !native.startsWith(prefix)) {
+        projected.add(native)
+      }
+    } else if (event.type === 'tool/call') {
+      const id = String(event.data.callId)
+      if (id.startsWith(prefix) && event.data.name !== HANDOFF_TOOL_NAME) projected.add(id.slice(prefix.length))
+    }
+  }
+  return projected
+}
+
+/**
  * Recover a Session without a sidecar from its explicit Harness commands or,
  * if it has none, its most recent recorded answer.
  * @param session - Session whose log supplies the route.
@@ -1221,10 +1246,8 @@ export class FederatedHarnessRuntime extends Service {
       state = await this.state.dropBinding(payload.agent.session, harness)
       binding = undefined
     }
-    // Where this Session's transcript stopped in the native thread: a resumed
-    // thread publishes everything after it, so a run that lost events — a
-    // crash, a quit, another client's turn — catches up before the next turn.
-    const sync = binding === undefined ? undefined : lastProjectedNativeItem(payload.agent.session, harness)
+    const projectedItems = binding !== undefined && harness === 'codex'
+      ? codexProjectedItemIds(payload.agent.session) : undefined
     // Native identity of the turn a DSH-owned edit rewrites, when the product
     // has an edit service that queued one: the plugin reads it off the binding
     // the rewritten turn left behind, and the product drops that turn before
@@ -1558,6 +1581,12 @@ export class FederatedHarnessRuntime extends Service {
         // and the next message continues the same thread instead of handing
         // off to a fresh one. The settled turn re-commits the full binding.
         persistBinding: async early => { await this.state.bindAllocated(payload.agent.session, harness, early, handoff !== undefined) },
+        onPromptAccepted: async accepted => {
+          await this.state.bind(payload.agent.session, harness, {
+            ...accepted,
+            projectedEvents: Number(payload.agent.session.seq),
+          })
+        },
         onBinding: early => {
           void this.state.bind(payload.agent.session, harness, early).catch((error: unknown) => {
             this.ctx.logger.warn(
@@ -1567,7 +1596,7 @@ export class FederatedHarnessRuntime extends Service {
             )
           })
         },
-        ...(sync === undefined ? {} : { sync: { lastItemId: sync } }),
+        ...(projectedItems === undefined ? {} : { codexProjectedItemIds: projectedItems }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, id => projector.callIdFor(id)),
         emit: event => {
@@ -2489,10 +2518,7 @@ export class FederatedHarnessRuntime extends Service {
         images: [],
         currentMessages: [],
         binding: input.source.binding,
-        ...((): { sync?: { lastItemId: string } } => {
-          const lastItem = lastProjectedNativeItem(input.agent.session, input.source.harness)
-          return lastItem === undefined ? {} : { sync: { lastItemId: lastItem } }
-        })(),
+        ...(input.source.harness === 'codex' ? { codexProjectedItemIds: codexProjectedItemIds(input.agent.session) } : {}),
         signal: controller.signal,
         interaction: {
           approve: async (ask) => {

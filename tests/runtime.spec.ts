@@ -1274,6 +1274,104 @@ describe('FederatedHarnessRuntime', () => {
     expect(bindings[0]).toBeUndefined()
   })
 
+  it.each([
+    ['abort', false], ['abort', true], ['interrupted', false],
+    ['interrupted', true], ['error', false], ['error', true],
+  ] as const)(
+    'continues an accepted ACP handoff after %s (existing thread: %s) without asking the old source again', async (failure, resumed) => {
+      const ctx = await mount()
+      await atomicWriteJson(join(lastMountRoot, 'settings.json'), { disabled: { antigravity: false } })
+      const session = testSession(await workspace(), `accepted-acp-${failure}`)
+      const agent = testAgent(ctx, session)
+      const requests: HarnessTurnRequest[] = []
+      const abort = new AbortController()
+      const binding = { nativeSessionId: 'accepted-acp', cursor: resumed ? 5 : 1, updatedAt: '2026-12-02T00:00:00.000Z' }
+      ctx.federatedHarness.register({
+        info: { ...info(), id: 'antigravity', name: 'Fake Antigravity' },
+        runTurn: async request => {
+          requests.push(request)
+          if (requests.length === 1) {
+            if (!resumed) await request.persistBinding?.({ ...binding, cursor: 0 })
+            await request.onPromptAccepted?.(binding)
+            request.emit({ type: 'assistant', id: 'acp:1:0', phase: 'commentary', content: [{ type: 'text', text: 'Working.' }] })
+            if (failure === 'abort') abort.abort(new Error('cancelled after acceptance'))
+            if (failure === 'error') throw new Error('native transport closed')
+            return { status: 'interrupted', binding }
+          }
+          request.emit({ type: 'assistant', id: 'acp:2:0', phase: 'final', content: [{ type: 'text', text: 'Continued.' }] })
+          return { status: 'completed', binding: { ...binding, cursor: binding.cursor + 1 } }
+        },
+      })
+      session.append('user/message', input('previous work under Codex'), { surfaceOp: 'append' })
+      await ctx.federatedHarness['state'].bind(session, 'codex', {
+        nativeSessionId: 'old-source', cursor: 1, updatedAt: '2026-12-01T00:00:00.000Z',
+      })
+      if (resumed) await ctx.federatedHarness['state'].bindAllocated(session, 'antigravity', { ...binding, cursor: 4 }, false)
+      await ctx.federatedHarness.select(agent, 'antigravity', 'default')
+      const run = (turn: number, text: string, signal: AbortSignal) => {
+        session.append('turn/start', { turn })
+        const message = input(text)
+        return ctx.waterfall(ctx as never, 'agent/pre-step', {
+          agent, messages: [message], turn, step: 1, signal,
+        }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
+      }
+      await expect(run(1, 'take over', abort.signal)).rejects.toThrow()
+      const persisted = JSON.parse(await readFile(join(
+        resolveHandoffDirectory(session.header.cwd!, '.federated', session.id), 'state.v1.json',
+      ), 'utf8'))
+      expect(persisted).toMatchObject({
+        lastRunHarness: 'antigravity', handoffRequired: false,
+        bindings: { antigravity: { ...binding, projectedEvents: Number(session.seq) } },
+      })
+      await expect(run(2, 'continue', new AbortController().signal)).resolves.toEqual({ kind: 'reject' })
+      expect(requests[0]?.handoffPath).toBeDefined()
+      expect(requests[1]?.handoffPath).toBeUndefined()
+      expect(requests[1]?.prompt).toBe('continue')
+      expect(requests[1]?.binding).toMatchObject(binding)
+      const handoffCards = session.snapshotEvents().flatMap(event => {
+        if (event.type !== 'tool/call' || event.data.name !== 'federated_handoff') return []
+        const { phase, from, to } = JSON.parse(event.data.arguments)
+        return [{ phase, from, to }]
+      })
+      expect(handoffCards).toMatchInlineSnapshot(`
+        [
+          {
+            "from": "codex",
+            "phase": "deliver",
+            "to": "antigravity",
+          },
+        ]
+      `)
+      expect((await ctx.federatedHarness['state'].select(session, 'codex', 'default')).handoffRequired).toBe(true)
+    },
+  )
+
+  it('keeps an allocated but unaccepted ACP handoff pending after failure', async () => {
+    const ctx = await mount()
+    await atomicWriteJson(join(lastMountRoot, 'settings.json'), { disabled: { antigravity: false } })
+    const session = testSession(await workspace(), 'unaccepted-acp')
+    const agent = testAgent(ctx, session)
+    ctx.federatedHarness.register({
+      info: { ...info(), id: 'antigravity', name: 'Fake Antigravity' },
+      runTurn: async request => {
+        await request.persistBinding?.({ nativeSessionId: 'allocated-only', cursor: 0, updatedAt: 'time' })
+        throw new Error('prompt was not accepted')
+      },
+    })
+    session.append('user/message', input('source work'), { surfaceOp: 'append' })
+    await ctx.federatedHarness['state'].bind(session, 'codex', { nativeSessionId: 'source', cursor: 1, updatedAt: 'time' })
+    await ctx.federatedHarness.select(agent, 'antigravity', 'default')
+    session.append('turn/start', { turn: 1 })
+    const message = input('take over')
+    await expect(ctx.waterfall(ctx as never, 'agent/pre-step', {
+      agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))).rejects.toThrow('prompt was not accepted')
+    await expect(ctx.federatedHarness['state'].read(session)).resolves.toMatchObject({
+      lastRunHarness: 'codex', handoffRequired: true,
+      bindings: { antigravity: { nativeSessionId: 'allocated-only', cursor: 0 } },
+    })
+  })
+
   it('pairs unfinished native tools before propagating a provider failure', async () => {
     const cwd = await workspace()
     const ctx = await mount()
