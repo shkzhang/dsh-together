@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -83,6 +84,18 @@ async function run(fixture: Awaited<ReturnType<typeof mount>>, harness: External
 }
 
 describe('settings on external turns', () => {
+  it('preserves the primary failure when saving the failed binding also fails', async () => {
+    const fixture = await mount()
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn() {
+        vi.spyOn(fixture.ctx.federatedHarness.state, 'update').mockRejectedValue(new Error('state unavailable'))
+        throw new Error('native timed out', { cause: { code: 'ETIMEDOUT' } })
+      },
+    })
+    await expect(run(fixture, 'codex')).rejects.toMatchObject({ message: 'native timed out', code: 'FEDERATED_HARNESS_TIMEOUT' })
+  })
+
   it('reads a DSH skill through the request bridge with the current turn view', async () => {
     const fixture = await mount()
     let seen: DshSkillLookupOptions | undefined
@@ -151,7 +164,7 @@ describe('settings on external turns', () => {
           await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, `${id}.response.json`), 'utf8')) }, { timeout: 5000 })
           return answer
         }
-        expect(await call('delivery', 'present')).toEqual({ ok: true, text: 'Delivered through DSH' })
+        expect(await call('delivery', 'present')).toEqual({ ok: true, text: expect.stringMatching(/^Delivered through DSH\n\n\[dsh-shared-result:[0-9a-f-]{36}\]$/u) })
         expect(await call('blocked', 'bash')).toMatchObject({ ok: false, error: 'tool "bash" is not shared to this harness' })
         return complete(request)
       },
@@ -250,7 +263,8 @@ describe('settings on external turns', () => {
         await writeFile(join(requests, 'plan.request.json'), JSON.stringify({ id: 'plan', tool: 'artifact', arguments: args }))
         let answer: { ok: boolean; text: string } | undefined
         await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, 'plan.response.json'), 'utf8')) }, { timeout: 5000 })
-        expect(answer).toEqual({ ok: true, text: note })
+        expect(answer).toEqual({ ok: true, text: expect.stringMatching(/^Created[\s\S]+\n\n\[dsh-shared-result:[0-9a-f-]{36}\]$/u) })
+        request.emit({ type: 'tool-completed', id: 'toolu_1', output: JSON.stringify([{ type: 'text', text: answer!.text }]), isError: false })
         request.emit({ type: 'tool-completed', id: 'toolu_1', output: JSON.stringify([{ type: 'text', text: answer!.text }]), isError: false })
         return complete(request)
       },
@@ -258,7 +272,45 @@ describe('settings on external turns', () => {
     await run(fixture, 'claude')
     const events = fixture.session.snapshotEvents()
     expect(events.filter(event => event.type === 'tool/call').map(event => event.data.name)).toEqual(['artifact'])
-    expect(events.find(event => event.type === 'tool/result')?.data.meta).toMatchObject({ ...artifactMeta, federatedToolName: name })
+    expect(events.filter(event => event.type === 'tool/result')).toHaveLength(1)
+    expect(events.find(event => event.type === 'tool/result')?.data.meta).toEqual(artifactMeta)
+    expect(fixture.tools.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves image attachments and tool metadata through the executing runtime bridge', async () => {
+    const fixture = await mount()
+    fixture.tools.available = ['generate_image']
+    const attachment = { attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`), mediaType: 'image/png' as const, bytes: 128, width: 32, height: 32 }
+    const content: ContentBlock[] = [{ type: 'text', text: 'Generated' }, { type: 'image', attachment }]
+    const meta = { kind: 'dsh-image-gen', attachment }
+    fixture.tools.execute.mockImplementation(async ({ calls }: Batch) => ({
+      results: calls.map(call => ({ callId: call.id, result: { content, meta } })),
+    }))
+    writeRemoteBridgeSettings({ sharedTools: { generate_image: true } }, fixture.settingsPath)
+    fixture.ctx.federatedHarness.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+      async runTurn(request) {
+        const handoff = request.federatedMcp!.args
+        const directory = handoff[handoff.indexOf('--handoff') + 1]!
+        const requests = join(directory, 'dsh-tool-requests')
+        await mkdir(requests, { recursive: true })
+        const args = { prompt: 'offline fixture' }
+        request.emit({ type: 'tool-started', id: 'image', name: 'mcp__dsh_federated__dsh_tool_generate_image', arguments: args })
+        await writeFile(join(requests, 'image.request.json'), JSON.stringify({ id: 'image', tool: 'generate_image', arguments: args }))
+        let answer: { ok: boolean; text: string } | undefined
+        await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, 'image.response.json'), 'utf8')) }, { timeout: 5000 })
+        expect(answer!.ok).toBe(true)
+        request.emit({ type: 'tool-completed', id: 'image', output: answer!.text, isError: false })
+        request.emit({ type: 'tasks', todos: [{ content: 'Review generated image', status: 'in_progress' }] })
+        return complete(request)
+      },
+    })
+    await run(fixture, 'codex')
+    const rows = fixture.session.snapshotEvents()
+    expect(rows.find(row => row.type === 'tool/call')?.data.name).toBe('generate_image')
+    expect(rows.find(row => row.type === 'tool/result')?.data).toMatchObject({ message: { content }, meta })
+    expect(rows.filter(row => row.type === 'todo/write').map(row => row.data.todos)).toEqual([[{ content: 'Review generated image', status: 'in_progress' }]])
+    expect(fixture.tools.execute).toHaveBeenCalledTimes(1)
   })
 })
 

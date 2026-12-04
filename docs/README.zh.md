@@ -225,7 +225,7 @@ DSH 与外部引擎共用同一套交接策略。切换需要交接时，Togethe
 
 在 **设置 → 智能体引擎 → 协作与交接** 中，可将宿主已安装的 DSH 插件工具按需勾选开放给外部引擎：
 
-- **自动 MCP 桥接**：被勾选的宿主工具会以 `dsh_tool_<工具名>` 注入外部引擎的专属本地 MCP 服务中（例如联网读取、论文检索、远端设备 `remote_*`、图像生成等），执行结果与图片附件原样回传。
+- **自动 MCP 桥接**：被勾选的宿主工具会以 `dsh_tool_<工具名>` 注入外部引擎的专属本地 MCP 服务中（例如联网读取、论文检索、远端设备 `remote_*`、图像生成等），执行结果与 DSH 原始内容和元数据关联保存。
 - **原生交付与智能界面（GenUI）**：
   - 共享 `present` 工具后，外部引擎可将生成的文档、表格、压缩包等直接声明为 DSH 底部正式交付物卡片。
   - 共享 `render_ui` / `artifact` 工具或加载 `genui` 技能后，外部引擎可在回复中渲染交互式图表与组件面板。
@@ -250,6 +250,13 @@ DSH 应用供应商或模型目录变更后，**审查模型**下拉框随即刷
 - **本地审计日志**：每次自动审批的模型路由、重试过程与结束类别均记录在 `~/.dsh/federated-harness/auto-approve-audit.jsonl`，便于安全复盘。
 - **自定义 Profile 预设接入**：DSH 启动时，若宿主存在标准 `sandbox: workspace-write` + `approval: ask` 预设但尚未定义 `auto-approve`，插件会自动在聊天框左下角权限菜单注入 **自动审批** 选项。若你的自定义 Profile 使用了其他预设 ID，只需将该 ID 填入插件配置的 `autoApprovePresets` 数组即可接入 AI 审查。
 
+
+### 5.4 共享工具卡片与原始结果
+
+获准执行共享工具时，Together 保存原工具名、参数、完整结果内容块和展示元数据。MCP 文本响应包含唯一结果标记。原生 Harness 返回该标记后，Together 核对执行会话、轮次和显示归属，再恢复工具卡。直接调用保留原生 ID；一个包装调用包含多次共享调用时，每次实际执行各有一张只用于显示的卡片。显示和回放都不会再次执行工具。
+
+主会话和投影的原生子会话使用标准工具事件；配置成员把结果保留在只读的活动回放中。已注册的插件工具视图可以使用原始内容和元数据，包括图片附件引用。MCP 调用成功不代表 GUI 已完成渲染。缺少标记、回执无效或内容不受支持时保留原生输出；成员视图需要自己的子 slot 时，仍回退到现有简单行。工具仍须启用并通过正常的 DSH 审批链。
+
 ---
 
 <a id="team-and-subagents"></a>
@@ -267,7 +274,7 @@ DSH 应用供应商或模型目录变更后，**审查模型**下拉框随即刷
   - `team_task_create` / `list` / `get` / `update`：通过带 CAS 修订号保护的共享任务看板协调多成员依赖与写入目录范围（`write_scopes`）。
 - **盲审隔离模式（`contextMode: "task-only"`）**：调用 `spawn_team_member` 时传入 `contextMode: "task-only"`，子代理将在无项目文件、无工具权限的纯净隔离路由中仅凭任务内联材料独立作答，非常适合双盲代码审稿或方案匿名打分。
 
-原生成员的会话按顺序显示文字说明和工具调用。每次调用都使用 Desktop 为该工具注册的卡片，与主会话中的调用相同：读取的文件可从卡片打开，编辑显示差异。没有注册卡片的工具，或卡片无法渲染的记录，保留可展开参数和结果预览的简单行。主会话、成员和投影的子代理使用同一套卡片元数据推导。打开正在运行的回合即可查看当前进度，不必等下一条助手消息。重开已完成的回合仍可查看记录的过程。工具由原生引擎执行，DSH 只展示，不重复执行。
+原生成员的会话按顺序显示文字说明和工具调用。每次调用都使用 Desktop 为该工具注册的卡片，与主会话中的调用相同：读取的文件可从卡片打开，编辑显示差异。没有注册卡片的工具，或卡片无法渲染的记录，保留可展开参数和结果预览的简单行。核验后的共享结果保留原始内容与元数据；其他原生卡片使用通用元数据推导。打开正在运行的回合即可查看当前进度，不必等下一条助手消息。重开已完成的回合仍可查看记录的过程。工具由原生引擎执行，DSH 只展示，不重复执行。
 
 原生权限请求会把引擎提供的实际操作参数交给 DSH 审查器。成员工具卡显示这次调用的审查进度和结果，重开会话也可查看。不含调用 ID 的旧审查记录无法关联到具体卡片。
 
@@ -278,6 +285,13 @@ DSH 应用供应商或模型目录变更后，**审查模型**下拉框随即刷
 - **任务管理树可视化**：Claude Code 原生派生的 `Agent` / `Task` 子代理，以及 Codex 派生的协作子代理，会自动以子节点形态实时呈现在 DSH 右侧栏的**任务管理树（Subagent Tree）**中，直观展示主从拓扑、当前调用的工具状态与阶段进展。
 - **各产品覆盖范围**：Claude Code 子代理实时写入子会话。Codex 子代理线程在父回合运行期间从 rollout 存储读取（每 1.5 秒读取一次），其调用使用与实时 Codex 条目相同的 DSH 卡片。ZCode 把子代理的调用转发到父会话，直接显示在父会话中。ACP 类 Harness（Antigravity、Cursor、OpenCode、GitHub Copilot、Grok）只报告发起调用和结果，因此识别出的发起调用显示为子代理分组中的 `subagent_task` 卡片，不包含子代理自身的步骤。
 - **后台任务栏联动**：Claude Code 的后台任务与 `Monitor` 监控作业会同步映射到 DSH 底部的**后台任务（Background Jobs）**列表中，实时刷新运行状态与累计耗时，并支持在面板中一键请求停止任务。
+
+
+### 6.3 原生计划与待办
+
+Together 将 ACP v1 的 `plan` 通知、Codex 的 `turn/plan/updated`、成功的 `TodoWrite` / `todo_write`、Antigravity 的 `update_steps` 及 Claude 的 `TaskCreate` / `TaskUpdate` / `TaskList` 显示为 DSH 待办列表。这些是观察到的快照，不是新执行的 DSH 工具。成功的空快照清空列表；重复结果或失败结果不更新列表。原生并行的多个 `in_progress` 项保持并行。`blocked`、`failed` 等不支持的状态保留在原始工具记录中，不伪装成已完成任务。
+
+主会话、配置成员和投影子会话各自持有自己的待办事件。Claude 增量任务 ID 只在同一会话目录、同一原生 Harness 绑定内恢复；新绑定不会继承其他线程的任务 ID。仅恢复缓存不会重新发布旧列表。这项显示同步不调度任务、不创建 Team 任务板条目，也不改变后台任务与子代理生命周期。没有原生任务事件的子会话不会被推测出待办列表。
 
 ---
 
@@ -372,6 +386,8 @@ plugins:
 | :--- | :--- |
 | `<workspace>/.dsh/handoffs/<sessionId>/state.json` | 当前会话选定的引擎、模式、模型以及已绑定的各外部引擎原生 Session ID。 |
 | `<workspace>/.dsh/handoffs/<sessionId>/dsh.handoff.v2.json` | 最近一次跨引擎切换生成的有界交接信封与分页转录索引。 |
+| `<handoffDirectory>/native-tasks/<bindingHash>.json` | 同一原生绑定的增量任务 ID 与最后观察状态。 |
+| `<handoffDirectory>/shared-tool-results/<uuid>.json` / `<uuid>.owner` | 共享工具的原始结果及其唯一显示归属，随会话侧车保留。 |
 | `~/.dsh/federated-harness/settings.json` | 图形界面保存的引擎开关/排序、外观偏好、共享工具清单、自动审批与运行路径配置。 |
 | `~/.dsh/federated-harness/catalog-cache.json` | 各外部引擎最近一次成功探测的模型目录缓存。 |
 | `~/.dsh/federated-harness/native-quota.json` | 各外部引擎最近一次成功查询的套餐额度快照。 |
@@ -401,3 +417,20 @@ plugins:
   - **A**：部分中转网关只接受严格的 `user` / `assistant` 消息角色。请在配置中设置 `claude.modelOverrides` 映射到实际网关模型 ID，使 SDK 自动采用兼容请求格式。
 - **Q：在外部客户端（如独立的 Claude 终端或 Codex 窗口）里单独聊的内容会自动出现在 DSH 聊天记录里吗？**
   - **A**：不会自动反向导入。DSH Together 负责同步并持久化所有**从 DSH 发起**的轮次；若轮次中途取消或外部工具已改动文件，**当前工作区文件与 Git 状态始终作为唯一真实权威**（插件不会替你回滚已落盘的代码修改）。
+
+### 8.4 外部 Harness 的终止错误码
+
+原生轮次在未被 DSH 取消时失败，使用下列稳定分类。优先读取结构化代码、HTTP 状态和原因链；无法识别的失败使用 `FEDERATED_HARNESS_FAILED`，而不是 `UNKNOWN`。普通工具执行失败仍是工具结果，不等于 Harness 整轮失败。DSH 实际取消仍保持 aborted。分类不新增自动重发或重试预算；配置的外部成员仍不进行 LLM 重试。
+
+| 错误码 | 含义 |
+| :--- | :--- |
+| `FEDERATED_HARNESS_TIMEOUT` | 已报告的超时或响应期限 |
+| `FEDERATED_HARNESS_TRANSPORT` | 连接、DNS 或流传输失败 |
+| `FEDERATED_HARNESS_AUTH` | 认证或授权被拒绝 |
+| `FEDERATED_HARNESS_RATE_LIMIT` | 请求限流 |
+| `FEDERATED_HARNESS_CONTEXT_LIMIT` | 上下文窗口超限 |
+| `FEDERATED_HARNESS_QUOTA` | 用量或账单额度耗尽 |
+| `FEDERATED_HARNESS_PROCESS_EXIT` | 明确观察到进程或标准输出退出 |
+| `FEDERATED_HARNESS_PROTOCOL` | 帧损坏或不受支持的 RPC 请求 |
+| `FEDERATED_HARNESS_INTERRUPTED` | 未被 DSH 取消的原生中断 |
+| `FEDERATED_HARNESS_FAILED` | 无法细分的终止失败 |

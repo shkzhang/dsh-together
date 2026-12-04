@@ -1,3 +1,4 @@
+import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
 import {
   AssistantStreamAccumulator,
   LlmAttemptId,
@@ -12,8 +13,6 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
-import { genuiReceipt } from './mcp-result.ts'
-import { sharedDshToolName } from './shared-tool-catalog.ts'
 import { toolResultMeta } from './tool-cards.ts'
 import type { Session, RequestContext, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -38,9 +37,6 @@ interface ToolTrace {
   readonly callId: ToolCallId
   readonly name: string
   readonly arguments: string
-  readonly sharedRenderName?: string
-  /** Harness-reported name of a shared call recorded under its DSH tool name, other than render_ui. */
-  readonly sharedToolName?: string
   readonly callSeq: SessionSeq
   /** When the call opened, so a call the product never answers can be released. */
   readonly openedAt: number
@@ -53,17 +49,10 @@ type WithheldEntry =
 
 /** Optional publication hook for transient live-assistant frames. */
 export interface DshTurnProjectorOptions {
+  /** Optional same-binding task restoration; absent uses a fresh in-memory tracker. */
+  readonly nativeTasks?: NativeTaskObserver
   /** Explicit reasoning effort passed to the routed Harness for this turn. */
   readonly effort?: string
-  /** Scoped render_ui output presenter, supplied only when the bridge shares that tool. */
-  readonly presentRenderUi?: (args: unknown, receipt: string) => JsonValue | undefined
-  /**
-   * Presentation metadata a shared DSH tool projected for one of this turn's
-   * calls, looked up by the bare DSH tool name and the harness-reported output.
-   * Supplied only when the bridge shares `artifact`; its calls are then
-   * recorded under that name with the metadata, as a DSH-native call is.
-   */
-  readonly sharedResultMeta?: (tool: string, output: string) => JsonValue | undefined
   /** Publish one live-assistant frame for this Session's owning Agent. */
   readonly emitFrame?: (frame: AssistantStreamFrame) => void
   /**
@@ -189,6 +178,7 @@ export function streamForContent(
 
 /** Project ordered native events into standard DSH chat and tool events. */
 export class DshTurnProjector {
+  private readonly nativeTasks: NativeTaskObserver
   private step: number
   private open = false
   private began = false
@@ -287,6 +277,7 @@ export class DshTurnProjector {
       && logged.provider !== undefined
       ? logged
       : undefined
+    this.nativeTasks = options.nativeTasks ?? new NativeTaskTracker()
     this.contextWindow = options.contextWindow
     const internalRevision = { value: 0 }
     this.nextRevision = options.nextRevision ?? (() => ++internalRevision.value)
@@ -309,13 +300,6 @@ export class DshTurnProjector {
       : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text })
   }
 
-  private displayToolName(name: string): string {
-    const shared = sharedDshToolName(this.harness, name)
-    if (shared === 'render_ui' && this.options.presentRenderUi !== undefined) return shared
-    if (shared === 'artifact' && this.options.sharedResultMeta !== undefined) return shared
-    return name
-  }
-
   /**
    * Publish one streamed fragment of a native call's arguments as a transient
    * live chunk. The fragments join the same frame group as the message's
@@ -329,7 +313,7 @@ export class DshTurnProjector {
       return
     }
     const id = event.id
-    const name = this.displayToolName(event.name)
+    const name = event.name
     this.emitLiveChunk(() => ({
       type: 'tool-call-delta',
       index: this.liveBlockIndex(`tool:${id}`),
@@ -561,7 +545,7 @@ export class DshTurnProjector {
     // join the model surface, so they keep the order the product reported them in.
     if (event.type === 'assistant-delta' || event.type === 'tool-args-delta'
       || event.type === 'status' || event.type === 'model-retry'
-      || event.type === 'sidechain' || event.type === 'accounting') return false
+      || event.type === 'sidechain' || event.type === 'accounting' || event.type === 'tasks') return false
     // A product that keeps reporting while a call stays unanswered has moved on
     // past it; that is what a dropped result looks like, and it is what lets the
     // call be released instead of holding the rest of the turn back forever.
@@ -585,6 +569,8 @@ export class DshTurnProjector {
 
   /** Apply one admitted product event to the log. */
   private apply(event: HarnessEvent): void {
+    const todos = this.nativeTasks.accept(event)
+    if (todos !== undefined) this.session.append('todo/write', { todos })
     switch (event.type) {
       case 'assistant':
         this.assistant(event)
@@ -603,6 +589,8 @@ export class DshTurnProjector {
         return
       case 'sidechain':
         this.options.sidechain?.frame(event)
+        return
+      case 'tasks':
         return
       case 'accounting':
         this.accounting(event)
@@ -792,7 +780,7 @@ export class DshTurnProjector {
     // DSH can open the produced file straight from the transcript.
     const content = event.content.map(block =>
       block.type === 'text' ? { ...block, text: rewriteCodexCitations(block.text) }
-        : block.type === 'tool-call' ? { ...block, name: this.displayToolName(block.name) } : block,
+        : block.type === 'tool-call' ? { ...block, name: block.name } : block,
     )
     if (content.some(block => block.type === 'text' && block.text.trim() !== '')) {
       this.visibleResponse = true
@@ -879,7 +867,7 @@ export class DshTurnProjector {
     // argument text; the row continues that advertisement, and repeating a
     // second rendering of the same call is what the format rejects on reload.
     const advertised = this.advertisedCalls.get(String(callId))
-    const name = advertised?.name ?? this.displayToolName(event.name)
+    const name = advertised?.name ?? event.name
     const argumentsText = advertised?.arguments ?? json(event.arguments)
     if (!this.representedCalls.has(String(callId))) {
       this.representedCalls.add(String(callId))
@@ -900,8 +888,6 @@ export class DshTurnProjector {
       callId,
       name,
       arguments: argumentsText,
-      ...(name === 'render_ui' && this.displayToolName(event.name) !== event.name ? { sharedRenderName: event.name } : {}),
-      ...(name === 'artifact' && this.displayToolName(event.name) !== event.name ? { sharedToolName: event.name } : {}),
       callSeq: call.seq,
       openedAt: Date.now(),
     })
@@ -936,34 +922,10 @@ export class DshTurnProjector {
   }
 
   private appendToolResult(tool: ToolTrace, event: HarnessToolCompletedEvent): void {
-    const content = [{ type: 'text' as const, text: event.output }]
+    const content = event.content ?? [{ type: 'text' as const, text: event.output }]
     // Native cards key on persisted metadata; a provider without a presenter
     // gets the metadata derived from the result text instead of a generic row.
-    let meta = toolResultMeta(tool.name, tool.arguments, event.output, event.isError, event.meta) as JsonValue | undefined
-    if (tool.sharedRenderName !== undefined) {
-      const receipt = event.isError ? undefined : genuiReceipt(event.output)
-      let presentation: JsonValue | undefined
-      if (receipt !== undefined) {
-        try {
-          presentation = this.options.presentRenderUi?.(JSON.parse(tool.arguments), receipt)
-        } catch (error) {
-          // Malformed external arguments or a rejected presentation must not suppress the tool result.
-        }
-      }
-      meta = {
-        ...event.meta as Record<string, JsonValue> | undefined,
-        ...(typeof presentation === 'object' && presentation !== null && !Array.isArray(presentation) ? presentation : {}),
-        federatedToolName: tool.sharedRenderName,
-      }
-    }
-    if (tool.sharedToolName !== undefined) {
-      const shared = event.isError ? undefined : this.options.sharedResultMeta?.(tool.name, event.output)
-      meta = {
-        ...event.meta as Record<string, JsonValue> | undefined,
-        ...(typeof shared === 'object' && shared !== null && !Array.isArray(shared) ? shared : {}),
-        federatedToolName: tool.sharedToolName,
-      }
-    }
+    const meta = event.presentationMeta !== undefined ? event.presentationMeta : toolResultMeta(tool.name, tool.arguments, event.output, event.isError, event.meta) as JsonValue | undefined
     this.session.append('tool/result', {
       turn: this.turn,
       step: this.step,

@@ -1,4 +1,5 @@
 /** Display-only projection of an external team member's native events. */
+import { parseToolResultContent } from './tool-result-content.ts'
 import type { HarnessEvent } from './contracts.ts'
 import { toolResultMeta } from './tool-cards.ts'
 
@@ -13,8 +14,9 @@ export type MemberActivityRow =
     readonly args: string
     readonly output?: string
     readonly isError?: boolean
-    /** Card metadata, derived the way the root transcript derives it. */
+    /** Original shared-tool metadata or metadata derived from native output. */
     readonly meta?: unknown
+    readonly content?: import('@deepseek-ai/dsh-llm').ContentBlock[]
   }
 
 const PREVIEW_CHARS = 4096
@@ -80,11 +82,12 @@ export class MemberActivity {
         const previous = this.tool(event.id)
         if (previous?.output !== undefined) return
         const name = previous?.name ?? ''
-        const args = previous?.args ?? ''
+        const args = event.presentationArguments ?? previous?.args ?? ''
         const output = preview(event.output)
-        const meta = toolResultMeta(name, args, output, event.isError, event.meta)
+        const meta = event.presentationMeta !== undefined ? event.presentationMeta : toolResultMeta(name, args, output, event.isError, event.meta)
         this.write(this.tools, event.id, { kind: 'tool', id: event.id, name, args, output, isError: event.isError,
-          ...(meta === undefined ? {} : { meta }) })
+          ...(meta === undefined ? {} : { meta }),
+          ...(event.content === undefined ? {} : { content: [...event.content] }) })
         if (previous === undefined) this.processEnd = this.rows.length
         return
       }
@@ -142,7 +145,9 @@ export function parseMemberActivityRows(value: unknown): MemberActivityRow[] {
     }
     if (row.kind !== 'tool' || !('name' in row) || typeof row.name !== 'string'
       || !('args' in row) || typeof row.args !== 'string') return []
+    const content = 'content' in row ? parseToolResultContent(row.content) : undefined
     return [{ kind: 'tool', name: row.name, args: row.args,
+      ...(content === undefined ? {} : { content }),
       ...('id' in row && typeof row.id === 'string' ? { id: row.id } : {}),
       ...('output' in row && typeof row.output === 'string' ? { output: row.output } : {}),
       ...('isError' in row && typeof row.isError === 'boolean' ? { isError: row.isError } : {}),

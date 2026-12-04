@@ -1,6 +1,7 @@
 /** A native Harness turn exposed as one normal, non-tool-executing DSH model step. */
 import { LlmAdapter, type GenerateOptions, type StreamChunk, type ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { HarnessEvent, HarnessTurnResult } from './contracts.ts'
+import { federatedError } from './harness-errors.ts'
 import { MemberActivity } from './team-activity.ts'
 
 /** Native request additions preserved with the ordinary assistant replay state. */
@@ -59,14 +60,15 @@ export class TeamHarnessAdapter extends LlmAdapter {
           }
         }
         push({ type: 'finish', reason: result.status === 'interrupted'
-          ? { kind: 'aborted', failure: { code: 'ABORTED', message: 'Configured member was interrupted.' } }
+          ? { kind: 'error', failure: { code: 'FEDERATED_HARNESS_INTERRUPTED', message: 'Configured member was interrupted without cancellation.' } }
           : { kind: 'stop' }, replayState: {
           response: { schema: 'dsh.team-native-turn.v1', request: result.request, binding: result.binding, process: activity.process(result.status === 'completed'), events: trace },
         } })
       } catch (error: unknown) {
+        const failure = federatedError(error)
         push({ type: 'finish', reason: signal.aborted
           ? { kind: 'aborted', failure: { code: 'ABORTED', message: 'Configured member was cancelled.' } }
-          : { kind: 'error', failure: { code: 'FEDERATED_MEMBER_ERROR', message: error instanceof Error ? error.message : String(error) } },
+          : { kind: 'error', failure: { code: failure.code, message: failure.message } },
           replayState: { response: { schema: 'dsh.team-native-turn.v1', ...(request === undefined ? {} : { request }), process: activity.process(false), events: trace } },
         })
       } finally {

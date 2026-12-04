@@ -250,6 +250,13 @@ The **Review model** selectors refresh when DSH applies a provider or model cata
 - **Local audit trail**: Every review route, model, retry error, and settlement category is appended to `~/.dsh/federated-harness/auto-approve-audit.jsonl`.
 - **Custom Profile presets**: On startup, if the host defines a standard `sandbox: workspace-write` + `approval: ask` preset without an `auto-approve` entry, DSH Together injects **Auto Approve** into the composer permission menu automatically. For custom Profiles with different preset IDs, add those IDs to `config.autoApprovePresets`.
 
+
+### 5.4 Shared Tool Cards and Original Results
+
+Together records the original tool name, arguments, complete result blocks and presentation metadata when an admitted shared tool executes. The MCP text response includes a unique result marker. When the native Harness returns that marker, Together verifies the executing Session, turn and display owner before restoring the tool card. A direct call retains its native ID; a wrapper containing several shared calls gets a separate display-only card for each actual execution. Tools are not executed again for display or replay.
+
+Root sessions and projected native children publish standard tool events; configured members retain results in their replay-only activity view. Registered plugin tool views can use the original content and metadata, including image attachment references. A successful MCP result is not confirmation that a GUI rendered. Missing markers, invalid receipts and unsupported content keep the native output; member views requiring their own child slots still use the existing plain-row fallback. Tools must remain enabled and pass the normal DSH approval chain.
+
 ---
 
 <a id="team-and-subagents"></a>
@@ -267,7 +274,7 @@ In **Settings → Agent Engine → Team Members**, create reusable specialist te
   - `team_task_create` / `list` / `get` / `update`: Coordinate task dependencies and advisory `write_scopes` on the CAS-protected shared Team task board.
 - **Blind-review isolation (`contextMode: "task-only"`)**: Passing `contextMode: "task-only"` to `spawn_team_member` runs the child on an isolated text-only route with zero workspace file access or tools — ideal for blind manuscript/code review or unbiased ranking.
 
-A native member’s chat shows narration and tool calls in order. Each call uses the card the Desktop registered for that tool, the same card a root-session call gets, so a read file opens from its card and edits show their diff; a tool without a registered card, or a card that cannot render a recorded call, keeps a plain row with expandable argument and result previews. Card metadata is derived the same way for root sessions, members and projected subagents. Opening a running turn shows its current progress without waiting for another assistant message. Reopening a completed turn shows the recorded process. DSH displays calls the native Harness already handled; it does not run them again.
+A native member’s chat shows narration and tool calls in order. Each call uses the card the Desktop registered for that tool, the same card a root-session call gets, so a read file opens from its card and edits show their diff; a tool without a registered card, or a card that cannot render a recorded call, keeps a plain row with expandable argument and result previews. Verified shared results retain original content and metadata; other native cards use the common metadata derivation. Opening a running turn shows its current progress without waiting for another assistant message. Reopening a completed turn shows the recorded process. DSH displays calls the native Harness already handled; it does not run them again.
 
 Native permission requests send the attempted action supplied by the Harness to the DSH reviewer. A member's tool card shows its own review status and verdict, including when reopened. Older review records without a call ID cannot be attached to a specific card.
 
@@ -278,6 +285,13 @@ Even without configured team templates, whenever an external harness spawns its 
 - **Visual Task Management Tree**: Native subagents spawned by Claude Code (`Agent` / `Task` calls) and Codex appear live as child nodes inside DSH's right-sidebar **Task Management Tree**, displaying parent-child topology, active tool status, and summaries.
 - **Per-product coverage**: Claude Code subagents stream into their child session. Codex subagent threads are read from the rollout store while the parent turn runs (every 1.5 seconds) and their calls use the same DSH cards as live Codex items. ZCode relays a subagent's calls into the parent session, where they appear inline. ACP Harnesses (Antigravity, Cursor, OpenCode, GitHub Copilot, Grok) report only the launching call and its result, so a recognized launch is shown as a `subagent_task` card in the subagent group without the subagent's own steps.
 - **Background Jobs bar**: Claude Code background tasks and `Monitor` jobs synchronize live into DSH's **Background Jobs** panel with elapsed runtime and one-click cancellation.
+
+
+### 6.3 Native Plans and Todos
+
+Together displays ACP v1 `plan` notifications, Codex `turn/plan/updated`, successful `TodoWrite` / `todo_write`, Antigravity `update_steps`, and Claude `TaskCreate` / `TaskUpdate` / `TaskList` through DSH's todo list. These are observed snapshots, not new DSH tool executions. A successful empty snapshot clears the list; repeated or failed results do not update it. Native parallel `in_progress` items remain parallel. Unsupported states such as `blocked` or `failed` stay in the original tool record instead of becoming completed tasks.
+
+Each root, configured member and projected child owns its own todo events. Incremental Claude task IDs are restored only within the same Session directory and native Harness binding; a new binding never inherits another thread's task IDs. Restoration alone does not publish an old list. This display sync does not schedule work, create Team task-board entries, or change background-job and subagent lifecycles. A child without a native task event has no inferred todo list.
 
 ---
 
@@ -372,6 +386,8 @@ DSH Together preserves the standard DSH Session JSONL format without custom brea
 | :--- | :--- |
 | `<workspace>/.dsh/handoffs/<sessionId>/state.json` | Active harness, mode, model selection, and bound native session IDs for this conversation. |
 | `<workspace>/.dsh/handoffs/<sessionId>/dsh.handoff.v2.json` | Latest bounded handoff envelope and paged transcript export. |
+| `<handoffDirectory>/native-tasks/<bindingHash>.json` | Same-binding incremental native task IDs and last observed states. |
+| `<handoffDirectory>/shared-tool-results/<uuid>.json` / `<uuid>.owner` | Original shared-tool result and its exclusive display owner; retained with the Session sidecars. |
 | `~/.dsh/federated-harness/settings.json` | Persisted UI settings: engine toggles/order, appearance, shared tools, auto-approval rules, and runtime paths. |
 | `~/.dsh/federated-harness/catalog-cache.json` | Last successful model catalog snapshot per external harness. |
 | `~/.dsh/federated-harness/native-quota.json` | Last successful native subscription plan quota snapshot per harness. |
@@ -401,3 +417,20 @@ DSH Together preserves the standard DSH Session JSONL format without custom brea
   - **A**: Map the profile to your gateway's concrete model ID via `claude.modelOverrides` so the SDK uses strict `user` / `assistant` message framing.
 - **Q: Do turns started directly inside an external terminal/IDE automatically appear in DSH?**
   - **A**: No — DSH Together projects and persists turns initiated from DSH. If a turn is cancelled mid-flight after a native tool has already modified files, **the workspace filesystem and Git state remain authoritative** (the plugin never rolls back on-disk edits).
+
+### 8.4 Terminal External-Harness Error Codes
+
+Uncancelled native turn failures use the following stable categories. Structured codes, HTTP status and chained causes take precedence; unrecognized failures use `FEDERATED_HARNESS_FAILED`, not `UNKNOWN`. A tool returning an ordinary failure remains a tool result, not a failed Harness turn. An actual DSH cancellation remains aborted. Classification adds no automatic resubmission or retry budget; configured external members keep zero LLM retries.
+
+| Code | Meaning |
+| :--- | :--- |
+| `FEDERATED_HARNESS_TIMEOUT` | Reported timeout or response deadline |
+| `FEDERATED_HARNESS_TRANSPORT` | Connection, DNS or stream failure |
+| `FEDERATED_HARNESS_AUTH` | Authentication or authorization rejection |
+| `FEDERATED_HARNESS_RATE_LIMIT` | Rate limit |
+| `FEDERATED_HARNESS_CONTEXT_LIMIT` | Context window exceeded |
+| `FEDERATED_HARNESS_QUOTA` | Usage or billing quota exhausted |
+| `FEDERATED_HARNESS_PROCESS_EXIT` | Observed process or stdout exit |
+| `FEDERATED_HARNESS_PROTOCOL` | Malformed frame or unsupported RPC request |
+| `FEDERATED_HARNESS_INTERRUPTED` | Native interruption without DSH cancellation |
+| `FEDERATED_HARNESS_FAILED` | Unclassified terminal failure |

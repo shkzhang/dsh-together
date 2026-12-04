@@ -8,11 +8,11 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { DshTurnProjector } from '../src/projector.ts'
 import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 import { ExternalSubagentProjector } from '../src/sidechain.ts'
@@ -74,6 +74,28 @@ async function frame(over: Partial<Parameters<ExternalSubagentProjector['frame']
 }
 
 describe('ExternalSubagentProjector', () => {
+  it('writes observed child tasks only to the projected child Session', async () => {
+    const created: CreatedRequest[] = []
+    const { registry, releaseChild } = fakeRegistry(sidechainContext(undefined), created)
+    const parent = parentAgent()
+    const sink = new ExternalSubagentProjector(sidechainContext(registry), parent, { harness: 'claude' })
+    try {
+      sink.opened(PARENT_NATIVE_ID, 'subagent', AGENT_ARGS)
+      sink.frame({ type: 'sidechain', parent: PARENT_NATIVE_ID, frame: { kind: 'assistant', blocks: [
+        { type: 'tool-call', id: ToolCallId('create-task'), name: 'TaskCreate', arguments: '{"subject":"Child task"}' },
+      ] } })
+      sink.frame({ type: 'sidechain', parent: PARENT_NATIVE_ID, frame: {
+        kind: 'tool-result', id: 'create-task', output: '{"task":{"id":"1","subject":"Child task"}}', isError: false,
+      } })
+      const child = releaseChild()
+      sink.settled(PARENT_NATIVE_ID, 'Done', false)
+      await vi.waitFor(() => expect(child.snapshotEvents().at(-1)?.type).toBe('turn/end'))
+      expect(child.snapshotEvents().filter(event => event.type === 'todo/write').map(event => event.data.todos))
+        .toEqual([[{ content: 'Child task', status: 'pending' }]])
+      expect(parent.session.snapshotEvents().some(event => event.type === 'todo/write')).toBe(false)
+    } finally { sink.dispose() }
+  })
+
   it.each(['Agent', 'Task'])('publishes a Claude %s call in the DSH child catalog', async (name) => {
     const created: CreatedRequest[] = []
     const { registry, releaseChild } = fakeRegistry(sidechainContext(undefined), created)

@@ -73,6 +73,26 @@ function update(send: (frame: Frame) => void, sessionUpdate: string, fields: Rec
 }
 
 describe('managed ACP provider', () => {
+  it('projects only supported ACP v1 plan snapshots, including a clear', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'plan', { entries: [{ content: 'Inspect source', priority: 'high', status: 'in_progress' }] })
+        update(send, 'plan', { entries: [{ content: 'Blocked work', priority: 'high', status: 'blocked' }] })
+        update(send, 'plan', { entries: [] })
+        send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+      }
+    })
+    try {
+      await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+      expect(f.events.filter(event => event.type === 'tasks')).toEqual([
+        { type: 'tasks', todos: [{ content: 'Inspect source', status: 'in_progress' }] },
+        { type: 'tasks', todos: [] },
+      ])
+    } finally { await f.provider.dispose() }
+  })
+
   it('lists both ACP model formats before the first turn without granting permissions, sharing tools, or sending a prompt', async () => {
     const f = fixture((frame, send) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })

@@ -1,4 +1,5 @@
 import { NativeQuotaCache, codexQuota, type NativeQuotaSlot } from '../native-quota.ts'
+import { nativeHarnessError } from '../harness-errors.ts'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -668,7 +669,7 @@ export class CodexManagedProvider implements HarnessProvider {
       })
       if (followed.status === 'unknown') throw cause
       if (followed.status === 'failed') {
-        throw new Error(`federated-harness: the Codex turn ${followed.turnId ?? 'unknown'} failed while reconnecting`)
+        throw nativeHarnessError(`federated-harness: the Codex turn ${followed.turnId ?? 'unknown'} failed while reconnecting`, followed.error)
       }
       return {
         status: followed.status === 'interrupted' ? 'interrupted' : 'completed',

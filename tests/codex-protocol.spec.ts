@@ -565,6 +565,59 @@ describe('CodexAppServerProtocol recovery', () => {
     return { protocol, events, server, clientInput, clientOutput }
   }
 
+  it('retains structured errors from a failed turn read after reconnect', async () => {
+    const error = { message: 'No quota', codexErrorInfo: 'usageLimitExceeded' }
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'thread/turns/list') return { data: [{ id: 'old', status: 'failed', error, items: [] }] }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      await expect(connection.protocol.follow('old', { pollMs: 0, deadlineMs: 0 })).resolves.toEqual({ status: 'failed', turnId: 'old', error })
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it('normalizes Codex plans and retains the structured terminal failure', async () => {
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-plan' } }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      const active = Promise.withResolvers<void>()
+      const running = connection.protocol.run('do it', [], () => { active.resolve() })
+      const assertion = expect(running).rejects.toMatchObject({ code: 'FEDERATED_HARNESS_AUTH' })
+      await active.promise
+      connection.server.notify('turn/plan/updated', { threadId: 'thread-1', turnId: 'turn-plan', plan: [{ step: 'Inspect source', status: 'inProgress' }] })
+      connection.server.notify('turn/plan/updated', { threadId: 'thread-1', turnId: 'turn-plan', plan: [] })
+      connection.server.notify('error', { threadId: 'thread-1', turnId: 'turn-plan', willRetry: true, error: {
+        message: 'temporary error', codexErrorInfo: 'responseStreamDisconnected',
+      } })
+      connection.server.notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-plan', status: 'failed', error: {
+        message: 'Request rejected', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+      } } })
+      await connection.server.flush()
+      await assertion
+      expect(connection.events.filter(event => event.type === 'tasks')).toEqual([
+        { type: 'tasks', todos: [{ content: 'Inspect source', status: 'in_progress' }] }, { type: 'tasks', todos: [] },
+      ])
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
   it.each(['live', 'follow'] as const)('places missing Codex failures around the original items (%s)', async delivery => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-codex-rollout-'))
     const path = join(root, 'rollout-fixture-thread-1.jsonl')

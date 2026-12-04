@@ -1,3 +1,5 @@
+import { NativeTaskTracker } from './native-tasks.ts'
+import { SharedToolEventMapper, type SharedToolReceipts } from './shared-tool-results.ts'
 /**
  * Read-only projection of an external harness's subagents into DSH's own
  * subagent tree.
@@ -32,7 +34,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, type Session, type SessionSeq } from '@deepseek-ai/dsh-session'
-import type { ExternalHarnessId, HarnessSidechainEvent, HarnessSidechainSink } from './contracts.ts'
+import type { ExternalHarnessId, HarnessSidechainEvent, HarnessSidechainSink, HarnessToolCompletedEvent } from './contracts.ts'
 import { streamForContent } from './projector.ts'
 
 /** Agent calls whose sidechain projection stops accepting frames after this many rows. */
@@ -69,6 +71,8 @@ interface ChildSpec {
 /** Per-child state: creation races the first frames, so writes serialize on a chain. */
 interface ChildState {
   readonly spec: ChildSpec
+  readonly nativeTasks: NativeTaskTracker
+  sharedEvents?: SharedToolEventMapper | undefined
   /** Serializes every durable write against creation and prior frames. */
   chain: Promise<void>
   session?: Session
@@ -112,6 +116,9 @@ function appendForeign(session: Session, type: string, data: Record<string, unkn
 export interface ExternalSubagentProjectorOptions {
   /** Harness that owns the native calls feeding this projector. */
   readonly harness: ExternalHarnessId
+  /** Verified shared-call receipts from the owning native Session. */
+  readonly sharedReceipts?: SharedToolReceipts
+  readonly sharedToolNames?: ReadonlySet<string>
   /**
    * Codex rollout root (`CODEX_HOME/sessions`). Codex spawns subagents
    * through its own orchestrator (`codex.subagent_activity` + `codex.wait`)
@@ -180,6 +187,7 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   private openChild(nativeId: string, spec: ChildSpec, rolloutThread?: string): void {
     const state: ChildState = {
       spec,
+      nativeTasks: new NativeTaskTracker(),
       chain: Promise.resolve(),
       callSeqs: new Map(),
       resultIds: new Set(),
@@ -398,6 +406,10 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   ): void {
     const session = state.session
     if (session === undefined || blocks.length === 0) return
+    state.sharedEvents ??= this.options.sharedReceipts === undefined ? undefined : new SharedToolEventMapper(
+      this.options.harness, this.options.sharedToolNames ?? new Set(), this.options.sharedReceipts, String(session.id))
+    const mapped = state.sharedEvents?.accept({ type: 'assistant', id: `side-${state.frames}`, phase: 'unknown', content: [...blocks] })[0]
+    if (mapped?.type === 'assistant') blocks = mapped.content
     state.frames += 1
     const content = blocks.map(block => block.type === 'tool-call'
       ? { ...block, id: ToolCallId(`federated-side:${block.id}`) }
@@ -426,6 +438,10 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
   private writeToolCall(state: ChildState, nativeId: string, name: string, argsText: string): void {
     const session = state.session
     if (session === undefined) return
+    const started = { type: 'tool-started' as const, id: nativeId, name, arguments: argsText }
+    state.nativeTasks.accept(started)
+    const mapped = state.sharedEvents?.accept(started)[0]
+    if (mapped?.type === 'tool-started') name = mapped.name
     state.callNames.set(nativeId, name)
     state.toolArgs.set(nativeId, argsText)
     const callId = ToolCallId(`federated-side:${nativeId}`)
@@ -439,9 +455,22 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
     state.callSeqs.set(nativeId, call.seq)
   }
 
-  private writeToolResult(state: ChildState, nativeId: string, output: string, isError: boolean): void {
+  private writeToolResult(state: ChildState, nativeId: string, output: string, isError: boolean, detail?: HarnessToolCompletedEvent): void {
+    if (detail === undefined && state.sharedEvents !== undefined) {
+      for (const mapped of state.sharedEvents.accept({ type: 'tool-completed', id: nativeId, output, isError })) {
+        if (mapped.type === 'tool-started') {
+          const args = JSON.stringify(mapped.arguments)
+          this.writeAssistant(state, [{ type: 'tool-call', id: ToolCallId(mapped.id), name: mapped.name, arguments: args }])
+          this.writeToolCall(state, mapped.id, mapped.name, args)
+        }
+        if (mapped.type === 'tool-completed') this.writeToolResult(state, mapped.id, mapped.output, mapped.isError, mapped)
+      }
+      return
+    }
     const session = state.session
     if (session === undefined || state.resultIds.has(nativeId)) return
+    const todos = state.nativeTasks.accept(detail ?? { type: 'tool-completed', id: nativeId, output, isError })
+    if (todos !== undefined) session.append('todo/write', { todos })
     state.resultIds.add(nativeId)
     state.frames += 1
     let callSeq = state.callSeqs.get(nativeId)
@@ -458,13 +487,13 @@ export class ExternalSubagentProjector implements HarnessSidechainSink {
       ? `${output.slice(0, MAX_RESULT_ROW_CHARS)}… [projected sidechain result truncated]`
       : output
     const name = state.callNames.get(nativeId) ?? 'unknown'
-    const derived = toolResultMeta(name, argsText, output, isError)
+    const derived = detail?.presentationMeta !== undefined ? detail.presentationMeta : toolResultMeta(name, argsText, output, isError, detail?.meta)
     session.append('tool/result', {
       turn: 1,
       step: 1,
       message: createToolResultMessage({
         callId: ToolCallId(`federated-side:${nativeId}`),
-        content: [{ type: 'text' as const, text: shown }],
+        content: detail?.content ?? [{ type: 'text' as const, text: shown }],
         isError,
       }),
       ...(derived === undefined ? {} : { meta: derived as never }),

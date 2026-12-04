@@ -132,6 +132,9 @@ importers:
       '@deepseek-ai/dsh-token-meter':
         specifier: link:../../packages/llm/token-meter
         version: link:../../packages/llm/token-meter
+      '@deepseek-ai/dsh-tool-todo':
+        specifier: link:../../packages/todo/tool-todo
+        version: link:../../packages/todo/tool-todo
       '@deepseek-ai/dsh-tools':
         specifier: link:../../packages/core/tools
         version: link:../../packages/core/tools

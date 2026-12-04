@@ -1,3 +1,4 @@
+import { nativeHarnessError } from '../harness-errors.ts'
 import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { HarnessEvent, HarnessSidechainEvent } from '../contracts.ts'
@@ -519,7 +520,7 @@ function productModel(value: string | undefined): string | undefined {
 }
 
 /** Validate the terminal SDK result without exposing its internal object graph. */
-export function assertClaudeResult(message: SDKResultMessage): 'completed' | 'interrupted' {
+export function assertClaudeResult(message: SDKResultMessage, failure?: { readonly code: string; readonly status?: number }): 'completed' | 'interrupted' {
   if (message.subtype === 'success' && !message.is_error && message.result.trim() !== '') {
     return 'completed'
   }
@@ -529,14 +530,14 @@ export function assertClaudeResult(message: SDKResultMessage): 'completed' | 'in
     // A success result with no answer means the CLI gave up quietly, usually
     // because it could not reach the API; name that instead of echoing a
     // subtype that reads like a contradiction.
-    throw new Error('federated-harness: Claude Code finished without an answer'
-      + (details === '' ? ' (the CLI could not reach the API)' : `: ${details}`))
+    throw nativeHarnessError('federated-harness: Claude Code finished without an answer'
+      + (details === '' ? ' (the CLI could not reach the API)' : `: ${details}`), failure)
   }
   if (subtype === 'success') {
     const detail = message.result.trim()
-    throw new Error(detail || 'federated-harness: Claude Code reported an API error without details')
+    throw nativeHarnessError(detail || 'federated-harness: Claude Code reported an API error without details', failure)
   }
-  throw new Error(`federated-harness: Claude Code turn failed (${subtype})${details === '' ? '' : `: ${details}`}`)
+  throw nativeHarnessError(`federated-harness: Claude Code turn failed (${subtype})${details === '' ? '' : `: ${details}`}`, failure)
 }
 /**
  * Map one Claude Code tool call onto DSH's own tool vocabulary where the

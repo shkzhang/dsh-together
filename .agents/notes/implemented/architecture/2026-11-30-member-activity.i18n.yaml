@@ -1,2 +1,6 @@
-2026-11-30-member-activity.md: e4c06d69d19974170c7d4626b1093ead428fa280
-2026-11-30-member-activity.zh.md: 5c7834d641749de8c61be8290a0ace6484ea795f
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-11-30-member-activity.md
+2026-11-30-member-activity.md: ef5ae0915f26b635c975f1aeebb9393c25030cd2
+2026-11-30-member-activity.zh.md: c9fca0358a4464412a10af5a3329024c11c2e1c7

@@ -1,3 +1,5 @@
+import { nativeTodos } from '../native-tasks.ts'
+import { nativeHarnessError } from '../harness-errors.ts'
 import { bridgeReadRule, type ReadRule } from '../readonly-approval.ts'
 import { mcpResultText } from '../mcp-result.ts'
 import { CodexRolloutReader, type CodexRolloutTurn } from './codex-rollout.ts'
@@ -670,6 +672,8 @@ export interface CodexTurnSnapshot {
   /** `inProgress` while the owner still runs the turn; otherwise terminal. */
   readonly status: string
   readonly items: readonly JsonObject[]
+  /** Structured terminal failure retained for reconnect classification. */
+  readonly error?: JsonObject
 }
 
 /**
@@ -828,7 +832,7 @@ export class CodexAppServerProtocol {
   /** Retries this turn has reported so far, so each one numbers its own row. */
   private retryCount = 0
   /** Last failure notification Codex sent, kept for the turn's own failure text. */
-  private lastError: string | undefined
+  private lastError: JsonObject | undefined
   private threadId: string | undefined
   private turnId: string | undefined
   private pendingTurnId: string | undefined
@@ -989,8 +993,9 @@ export class CodexAppServerProtocol {
     if (status !== 'completed' && status !== 'interrupted') {
       // The turn's own failure carries what Codex last said, so a failed turn
       // reads as the upstream reason rather than a bare status word.
-      throw new Error(`federated-harness: Codex turn ended with status ${String(status)}`
-        + `${this.lastError === undefined ? '' : `: ${this.lastError}`}`)
+      const error = typeof terminal.error === 'object' && terminal.error !== null ? terminal.error : this.lastError
+      throw nativeHarnessError(`federated-harness: Codex turn ended with status ${String(status)}`
+        + `: ${codexErrorMessage(object(error ?? {}, 'turn error'))}`, error)
     }
     return {
       nativeSessionId: threadId,
@@ -1046,6 +1051,7 @@ export class CodexAppServerProtocol {
       turns.push({
         id,
         status: optionalString(turn.status) ?? 'inProgress',
+        ...(typeof turn.error === 'object' && turn.error !== null && !Array.isArray(turn.error) ? { error: turn.error as JsonObject } : {}),
         items: Array.isArray(turn.items)
           ? turn.items.filter((item): item is JsonObject =>
               typeof item === 'object' && item !== null && !Array.isArray(item))
@@ -1248,7 +1254,7 @@ export class CodexAppServerProtocol {
   async follow(
     turnId: string | undefined,
     options: { readonly pollMs: number; readonly deadlineMs: number },
-  ): Promise<{ readonly status: CodexFollowedStatus; readonly turnId: string | undefined }> {
+  ): Promise<{ readonly status: CodexFollowedStatus; readonly turnId: string | undefined; readonly error?: JsonObject }> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
     const deadline = Date.now() + options.deadlineMs
@@ -1260,7 +1266,7 @@ export class CodexAppServerProtocol {
         current = found
         await this.queueProjection(() => this.projectActiveSnapshot(found))
         if (found.status !== 'inProgress') {
-          return { status: codexFollowedStatus(found.status), turnId: found.id }
+          return { status: codexFollowedStatus(found.status), turnId: found.id, ...(found.error === undefined ? {} : { error: found.error }) }
         }
       }
       if (Date.now() >= deadline) return { status: 'unknown', turnId: current?.id ?? turnId }
@@ -1598,6 +1604,14 @@ export class CodexAppServerProtocol {
         }
         return
       }
+      case 'turn/plan/updated': {
+        const todos = nativeTodos(Array.isArray(params.plan) ? params.plan.map(raw => {
+          const entry = typeof raw === 'object' && raw !== null ? raw as JsonObject : undefined
+          return entry === undefined ? raw : { ...entry, status: entry.status === 'inProgress' ? 'in_progress' : entry.status }
+        }) : undefined)
+        if (todos !== undefined) this.config.emit({ type: 'tasks', todos })
+        return
+      }
       case 'turn/started': {
         const turn = object(params.turn, 'turn/started turn')
         if (this.turnId === undefined) this.pendingTurnId = string(turn.id, 'turn/started id')
@@ -1646,7 +1660,7 @@ export class CodexAppServerProtocol {
         // error (willRetry false) fails the turn with the same words.
         const error = object(params.error, 'error notification')
         const message = codexErrorMessage(error)
-        this.lastError = message
+        this.lastError = error
         if (params.willRetry !== true) return
         // The product states its own attempt budget in the message
         // (`Reconnecting... 5/5`); the row shows it as the denominator.

@@ -1,6 +1,6 @@
 {
   "name": "dsh-harness-together",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "icon": "./assets/together-color.svg",
   "description": "Switch between native coding agents in one DeepSeek Harness conversation.",
   "author": "shkzhang",
@@ -130,7 +130,8 @@
     "@deepseek-ai/dsh-user-approval": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-user-questions": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
     "@deepseek-ai/dsh-util-values": "^0.1.5-alpha.1 || ^0.2.0-rc.2",
-    "@deepseek-ai/schemastery": "^3.18.2"
+    "@deepseek-ai/schemastery": "^3.18.2",
+    "@deepseek-ai/dsh-tool-todo": "^0.1.5-alpha.1 || ^0.2.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-commands": {
@@ -146,6 +147,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-todo": {
       "optional": true
     }
   },
@@ -208,6 +212,7 @@
     "react-dom": "18.3.1",
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
-    "vitest": "^4.1.8"
+    "vitest": "^4.1.8",
+    "@deepseek-ai/dsh-tool-todo": "link:../../packages/todo/tool-todo"
   }
 }

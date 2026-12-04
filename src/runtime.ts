@@ -1,3 +1,6 @@
+import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from './shared-tool-results.ts'
+import { PersistedNativeTasks } from './native-task-state.ts'
+import { federatedError } from './harness-errors.ts'
 import { harnessAvailable, modelAvailable } from './selection-availability.ts'
 import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
 import { beginHandoffDelivery } from './handoff-delivery.ts'
@@ -60,7 +63,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { SharedResultMetaLog, dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
+import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
 import { observedAnswerSelection, parseArgs } from './projection.ts'
@@ -404,6 +407,14 @@ function workspaceProjectNotesFile(cwd: string, handoffRoot: string): string {
   return projectNotesFile(federatedRoot(handoffRoot), cwd)
 }
 
+/** Names admitted by the shared-tool manifest, including the automatically shared member tools. */
+function sharedDisplayToolNames(settings: ReturnType<typeof readRemoteBridgeSettings>): ReadonlySet<string> {
+  return new Set([
+    ...Object.entries(settings.sharedTools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name),
+    'present', SESSION_QUERY_TOOL, ...sharedMemberTools((settings.team?.members.length ?? 0) > 0),
+  ])
+}
+
 /** Federated Harness controller mounted once in the DSH Host. */
 interface SharedToolTurn {
   readonly agent: Agent
@@ -461,8 +472,6 @@ export class FederatedHarnessRuntime extends Service {
   private toolRequestPoller: ReturnType<typeof setInterval> | undefined
   /** Shared-tool requests already dispatched (dedup while the poller runs). */
   private readonly inFlightToolRequests = new Set<string>()
-  /** Presentation metadata of shared results, held until the harness reports each call. */
-  private readonly sharedResultMeta = new SharedResultMetaLog()
   /**
    * Last prepared handoff per Session. A handoff whose target turn failed
    * leaves no target binding, so the retry would re-summarize on the source
@@ -1409,10 +1418,14 @@ export class FederatedHarnessRuntime extends Service {
     const sidechainSink = harness === 'claude' ? undefined : new ExternalSubagentProjector(this.ctx, payload.agent, {
       harness,
       ...(codexSessionsRoot === undefined ? {} : { codexSessionsRoot }),
+      sharedReceipts: new SharedToolReceipts(handoffDirectory, String(payload.agent.session.id), payload.turn),
+      sharedToolNames: sharedDisplayToolNames(turnSettings),
     })
-    const renderOutput = turnSettings.sharedTools?.render_ui === true
-      ? this.ctx.get('tools')?.get('render_ui', payload.agent)?.output : undefined
     const sessionKey = String(payload.agent.session.id)
+    let nativeTaskSource = binding?.nativeSessionId
+    const sharedEvents = new SharedToolEventMapper(harness,
+      sharedDisplayToolNames(turnSettings),
+      new SharedToolReceipts(handoffDirectory, sessionKey, payload.turn), sessionKey)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -1426,12 +1439,8 @@ export class FederatedHarnessRuntime extends Service {
         ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
         emitFrame,
         nextRevision,
-        ...(renderOutput?.presentationMeta === undefined ? {} : {
-          presentRenderUi: (args: unknown, receipt: string) => renderOutput.presentationMeta?.(args, receipt),
-        }),
-        ...(turnSettings.sharedTools?.artifact === true ? {
-          sharedResultMeta: (tool: string, output: string) => this.sharedResultMeta.take(sessionKey, tool, output),
-        } : {}),
+        nativeTasks: new PersistedNativeTasks(handoffDirectory, harness, () => nativeTaskSource,
+          error => this.ctx.logger.warn('federated-harness: native task state unavailable: %s', String(error))),
         ...(sidechainSink === undefined ? {} : { sidechain: sidechainSink }),
         toolOnlyFinish: continuation !== undefined,
         // The client classifies a mid-turn `user/message` as steering only when
@@ -1580,14 +1589,19 @@ export class FederatedHarnessRuntime extends Service {
         // a turn that fails afterwards still leaves the resume handle behind
         // and the next message continues the same thread instead of handing
         // off to a fresh one. The settled turn re-commits the full binding.
-        persistBinding: async early => { await this.state.bindAllocated(payload.agent.session, harness, early, handoff !== undefined) },
+        persistBinding: async early => {
+          nativeTaskSource = early.nativeSessionId
+          await this.state.bindAllocated(payload.agent.session, harness, early, handoff !== undefined)
+        },
         onPromptAccepted: async accepted => {
+          nativeTaskSource = accepted.nativeSessionId
           await this.state.bind(payload.agent.session, harness, {
             ...accepted,
             projectedEvents: Number(payload.agent.session.seq),
           })
         },
         onBinding: early => {
+          nativeTaskSource = early.nativeSessionId
           void this.state.bind(payload.agent.session, harness, early).catch((error: unknown) => {
             this.ctx.logger.warn(
               'federated-harness: could not persist the early %s binding: %s',
@@ -1599,6 +1613,11 @@ export class FederatedHarnessRuntime extends Service {
         ...(projectedItems === undefined ? {} : { codexProjectedItemIds: projectedItems }),
         signal: payload.signal,
         interaction: this.interaction(payload.agent, id => projector.callIdFor(id)),
+        sharedToolResults: {
+          receipts: new SharedToolReceipts(handoffDirectory, sessionKey,
+            () => payload.agent.session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 0),
+          names: sharedDisplayToolNames(turnSettings),
+        },
         emit: event => {
           // A successful native plan-exit call is the product's own way out of
           // plan mode: log the official inactive event once, and the existing
@@ -1651,7 +1670,7 @@ export class FederatedHarnessRuntime extends Service {
               }
             }
           }
-          projector.accept(event)
+          for (const projected of sharedEvents.accept(event)) projector.accept(projected)
         },
         steering: forwardSteer,
       })
@@ -1713,30 +1732,36 @@ export class FederatedHarnessRuntime extends Service {
     } catch (error: unknown) {
       steer = undefined
       await Promise.all(pendingSteers)
-      let failure = error
+      let failure = payload.signal.aborted ? error : federatedError(error)
       try {
         await provider.closeSession?.(payload.agent.session.id)
       } catch (cleanupError: unknown) {
-        failure = new AggregateError([error, cleanupError], 'federated-harness: turn and connection cleanup failed')
+        failure = payload.signal.aborted ? error : federatedError(new AggregateError([failure, cleanupError], 'federated-harness: turn and connection cleanup failed'))
       }
       try {
         projector.fail(failure)
       } catch (projectionError: unknown) {
-        throw new AggregateError(
+        throw payload.signal.aborted ? failure : federatedError(new AggregateError(
           [failure, projectionError],
           'federated-harness: external turn and projection cleanup both failed',
-        )
+        ))
       }
       // Accepted steering is projected during failure cleanup as well. Its
       // event position must prevent a later fork from resuming past its cut.
-      await this.state.update(payload.agent.session, current => {
-        const failedBinding = current.bindings[harness]
-        if (failedBinding === undefined) return current
-        return {
-          ...current,
-          bindings: { ...current.bindings, [harness]: { ...failedBinding, projectedEvents: Number(payload.agent.session.seq) } },
-        }
-      })
+      try {
+        await this.state.update(payload.agent.session, current => {
+          const failedBinding = current.bindings[harness]
+          if (failedBinding === undefined) return current
+          return {
+            ...current,
+            bindings: { ...current.bindings, [harness]: { ...failedBinding, projectedEvents: Number(payload.agent.session.seq) } },
+          }
+        })
+      } catch (stateError: unknown) {
+        if (!payload.signal.aborted) failure = federatedError(new AggregateError(
+          [failure, stateError], 'federated-harness: turn and binding persistence failed',
+        ))
+      }
       throw failure
     } finally {
       // The next turn continues this Agent's frame-revision sequence.
@@ -1806,6 +1831,7 @@ export class FederatedHarnessRuntime extends Service {
     const prompt = modelMessages.map(message => stripMemberSnapshot(message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'))).join('\n\n')
     const state = await this.state.read(agent.session)
     const binding = state.bindings[harness]
+    let nativeTaskSource = binding?.nativeSessionId
     const turn: SharedToolTurn = { agent, directory, signal, runInDriver: AsyncLocalStorage.snapshot() }
     this.turnAgents.set(String(agent.id), turn)
     let bindingWrite = Promise.resolve()
@@ -1833,6 +1859,11 @@ export class FederatedHarnessRuntime extends Service {
       const permission = this.permission(agent.session)
       const memberTurn = settings.debugOutgoingInstructions === true
         ? this.ctx.get('sessionProjections')?.stateOf(agent.session, 'turnBoundary')?.lastTurn : undefined
+      const nativeTasks = new PersistedNativeTasks(directory, harness, () => nativeTaskSource,
+        error => this.ctx.logger.warn('federated-harness: member task state unavailable: %s', String(error)))
+      const sharedEvents = new SharedToolEventMapper(harness,
+        sharedDisplayToolNames(settings),
+        new SharedToolReceipts(directory, String(agent.id), position?.turn ?? 0), String(agent.id))
       const result = await provider.runTurn({
         ...(memberTurn === undefined ? {} : this.outgoingTrace(agent, memberTurn, harness, true)),
         agent, dshSessionId: agent.id, cwd, mode: 'default',
@@ -1844,6 +1875,7 @@ export class FederatedHarnessRuntime extends Service {
         customSystemPrompt,
         prompt, currentMessages: modelMessages, images: await this.collectImages(messages, signal),
         onBinding: early => {
+          nativeTaskSource = early.nativeSessionId
           bindingWrite = bindingWrite.then(async () => { await this.state.bind(agent.session, harness, early) })
           // The final await propagates failure; handle rejection while native work is still running.
           void bindingWrite.catch((error: unknown) => { this.ctx.logger.warn('federated-harness: member binding write failed: %s', String(error)) })
@@ -1851,14 +1883,23 @@ export class FederatedHarnessRuntime extends Service {
         signal, interaction: this.interaction(agent,
           id => position === undefined ? undefined : ToolCallId(memberToolCallId(position.turn, position.step, id)),
           snapshot.member.permissionMode !== undefined && permission.approval === 'never'),
-        emit, steering: () => {},
+        emit: event => {
+          for (const projected of sharedEvents.accept(event)) {
+            const todos = nativeTasks.accept(projected)
+            if (todos !== undefined) agent.session.append('todo/write', { todos })
+            emit(projected)
+          }
+        }, steering: () => {},
       })
       await bindingWrite
       await this.state.bind(agent.session, harness, result.binding)
       return { ...result, request }
-    } finally {
+    } catch (error: unknown) {
       try { await bindingWrite }
-      finally { if (this.turnAgents.get(String(agent.id)) === turn) this.turnAgents.delete(String(agent.id)) }
+      catch (bindingError) { throw new AggregateError([error, bindingError], 'Member turn and binding write failed') }
+      throw error
+    } finally {
+      if (this.turnAgents.get(String(agent.id)) === turn) this.turnAgents.delete(String(agent.id))
     }
   }
 
@@ -2078,10 +2119,11 @@ export class FederatedHarnessRuntime extends Service {
         signal: turn.signal ?? controller.signal,
         callId: `dsh-shared-${request.id}`,
       })
-      // Record before answering: the harness reports the call only after it
-      // reads this response, and the projector then attaches the metadata.
-      if (outcome.ok && outcome.meta !== undefined) this.sharedResultMeta.record(sessionKey, request.tool, outcome.text, outcome.meta)
-      await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: outcome.text }, null, 2)}\n`, 'utf8')
+      // Persist before answering so a new process can resolve the exact result.
+      const receipt = recordSharedToolResult(turn.directory, sessionKey,
+        turn.agent.session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 0,
+        request.tool, request.arguments ?? {}, outcome)
+      await writeFile(responsePath, `${JSON.stringify({ ok: outcome.ok, text: `${outcome.text}\n\n${receipt}` }, null, 2)}\n`, 'utf8')
     } catch (error: unknown) {
       // An overlapping drain already answered and removed this request; its
       // response must not be replaced by a failure.

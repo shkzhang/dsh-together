@@ -1,11 +1,12 @@
 /** Validate the built plugin against an installed official runtime, with no model calls. */
 import assert from 'node:assert/strict'
 import { createRequire, registerHooks } from 'node:module'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const runtimeRoot = process.argv[2]
 assert(runtimeRoot, 'Usage: node scripts/check-session-replay.mjs /path/to/official/dsh [--read file]')
@@ -29,7 +30,7 @@ if (process.argv[3] === '--read') {
   restore((await readFile(process.argv[4], 'utf8')).trimEnd().split('\n').map(JSON.parse))
   process.exit(0)
 }
-const { Context } = await import('@deepseek-ai/cordis')
+const { Context, Service } = await import('@deepseek-ai/cordis')
 const { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
 const { createUserMessage, createSystemMessage, LlmError } = await import('@deepseek-ai/dsh-llm')
 const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
@@ -40,6 +41,32 @@ let checks = 0
 let contextReads = 0
 let nativeHandoffs = 0
 let nativeCancellations = 0
+let sharedResults = 0
+let taskSnapshots = 0
+let classifiedFailures = 0
+const attachment = { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 128, width: 32, height: 32 }
+const imageContent = [{ type: 'text', text: 'Offline image fixture' }, { type: 'image', attachment }]
+const imageMeta = { kind: 'dsh-image-gen', attachment, prompt: 'offline fixture' }
+class FixtureTools extends Service {
+  calls = 0
+  constructor(ctx) { super(ctx, 'tools') }
+  schemas() { return [{ name: 'generate_image', description: 'Offline fixture', parameters: { type: 'object', properties: {} } }] }
+  async execute({ calls, signal }) {
+    signal.throwIfAborted()
+    this.calls += calls.length
+    return { results: calls.map(call => ({ callId: call.id, result: { content: imageContent, meta: imageMeta } })) }
+  }
+}
+async function response(path) {
+  const deadline = Date.now() + 10000
+  while (true) {
+    try { return JSON.parse(await readFile(path, 'utf8')) }
+    catch (error) {
+      if (error.code !== 'ENOENT' || Date.now() >= deadline) throw error
+      await delay(10)
+    }
+  }
+}
 function rows(session) {
   return JSON.parse(JSON.stringify([
     catalog.encodeCurrentHeader(session.header, session.inheritedEventCount),
@@ -61,6 +88,8 @@ try {
   for (const harness of ['codex', 'claude', 'zcode']) {
     const ctx = new Context()
     try {
+      const tools = new FixtureTools(ctx)
+      await writeFile(join(root, 'settings.json'), JSON.stringify({ sharedTools: { generate_image: true } }))
       await ctx.plugin(scope => { new FederatedHarnessRuntime(scope, {
         handoffRoot: '.federated', newConversationDefaults: { harness: 'dsh', mode: 'default' },
         maxHistoryMessages: 20, remoteSettingsPath: join(root, 'settings.json'),
@@ -73,6 +102,7 @@ try {
         send() {}, followup() {}, steer() {}, inject() {},
       }
       let outcome = 'completed'
+      let cancellation
       ctx.effect(() => ctx.federatedHarness.register({
         info: { id: harness, name: `Fake ${harness}`, transport: 'managed-cli', capabilities: [], models: [] },
         register: () => () => {},
@@ -87,12 +117,32 @@ try {
           assert.match(reply.result.content[0].text, /hello/)
           assert.match(reply.result.content[0].text, /context-transcript.md/)
           contextReads += 1
-          if (outcome === 'error') throw new Error('fixture provider failure')
-          if (outcome === 'aborted') throw new DOMException('fixture cancellation', 'AbortError')
+          if (outcome === 'error') throw new Error('fixture provider failure', { cause: { code: 'ETIMEDOUT' } })
+          if (outcome === 'aborted') {
+            cancellation.abort(new DOMException('fixture cancellation', 'AbortError'))
+            throw request.signal.reason
+          }
           if (outcome === 'interrupted') {
             request.emit({ type: 'tool-started', id: 'pending-command', name: 'bash', arguments: { command: 'echo done' } })
             return { status: 'interrupted', binding: { nativeSessionId: `native-${harness}`, updatedAt: '2026-11-12T00:00:00.000Z' } }
           }
+          const directory = launch.args[launch.args.indexOf('--handoff') + 1]
+          const requests = join(directory, 'dsh-tool-requests')
+          await mkdir(requests, { recursive: true })
+          const turn = request.agent.session.snapshotEvents().findLast(event => event.type === 'turn/start').data.turn
+          const id = `image-${turn}`
+          const name = harness === 'zcode' ? 'dsh_tool_generate_image'
+            : harness === 'claude' ? 'mcp__dsh-federated__dsh_tool_generate_image' : 'mcp__dsh_federated__dsh_tool_generate_image'
+          const args = { prompt: 'offline fixture' }
+          request.emit({ type: 'tool-started', id, name, arguments: args })
+          await writeFile(join(requests, `${id}.request.json`), JSON.stringify({ id, tool: 'generate_image', arguments: args }))
+          const answer = await response(join(requests, `${id}.response.json`))
+          assert.equal(answer.ok, true)
+          assert.match(answer.text, /\[dsh-shared-result:[0-9a-f-]{36}\]/u)
+          const completion = { type: 'tool-completed', id, output: answer.text, isError: false }
+          request.emit(completion)
+          request.emit(completion)
+          request.emit({ type: 'tasks', todos: [{ content: 'Inspect generated image', status: 'in_progress' }] })
           request.emit({ type: 'assistant', id: `answer-${request.turn}`, phase: 'final', content: [{ type: 'text', text: 'ok' }] })
           return { status: 'completed', binding: { nativeSessionId: `native-${harness}`, updatedAt: '2026-09-30T00:00:00.000Z' } }
         },
@@ -102,7 +152,8 @@ try {
         outcome = turn === 3 ? 'error' : turn === 4 ? 'aborted' : turn === 5 ? 'interrupted' : 'completed'
         agent.session.append('turn/start', { turn })
         const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
-        const run = ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn, step: 1, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [message] }))
+        cancellation = new AbortController()
+        const run = ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn, step: 1, signal: cancellation.signal }, async () => ({ kind: 'enter', messages: [message] }))
         let reason
         if (outcome === 'interrupted') {
           const failure = await run.catch(error => error)
@@ -110,14 +161,35 @@ try {
           assert.equal(failure.failure.code, 'FEDERATED_HARNESS_INTERRUPTED')
           reason = { kind: 'error', error: failure.failure }
         } else {
-          if (outcome === 'completed') await run
-          else await assert.rejects(run, /fixture/)
-          reason = outcome === 'error' ? { kind: 'error', error: { message: 'fixture provider failure', code: 'UNKNOWN' } }
-            : outcome === 'aborted' ? { kind: 'aborted', reason: { kind: 'user' } } : { kind: 'completed' }
+          if (outcome === 'completed') { await run; reason = { kind: 'completed' } }
+          else if (outcome === 'error') {
+            const failure = await run.catch(error => error)
+            assert(failure instanceof LlmError)
+            assert.equal(failure.failure.code, 'FEDERATED_HARNESS_TIMEOUT')
+            reason = { kind: 'error', error: failure.failure }
+            classifiedFailures += 1
+          } else {
+            await assert.rejects(run, /fixture/)
+            assert.equal(cancellation.signal.aborted, true)
+            reason = { kind: 'aborted', reason: { kind: 'user' } }
+          }
         }
         agent.session.append('turn/end', { turn, reason })
         agent.session = await coldReopen(agent.session, `${harness}-${turn}`)
         assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'system/message').length, 1)
+        if (outcome === 'completed') {
+          const all = agent.session.snapshotEvents()
+          const events = all.slice(all.findIndex(event => event.type === 'turn/start' && event.data.turn === turn))
+          const results = events.filter(event => event.type === 'tool/result' && event.data.meta?.kind === 'dsh-image-gen')
+          assert.equal(results.length, 1)
+          assert.deepEqual(results[0].data.message.content, imageContent)
+          assert.deepEqual(results[0].data.meta, imageMeta)
+          assert.equal(events.find(event => event.type === 'tool/call').data.name, 'generate_image')
+          assert.equal(events.filter(event => event.type === 'todo/write').length, 1)
+          assert.deepEqual(events.find(event => event.type === 'todo/write').data.todos, [{ content: 'Inspect generated image', status: 'in_progress' }])
+          sharedResults += 1
+          taskSnapshots += 1
+        }
         if (outcome === 'interrupted') {
           const events = agent.session.snapshotEvents().filter(event => event.data.turn === turn)
           const result = events.find(event => event.type === 'tool/result')
@@ -129,6 +201,7 @@ try {
           assert.deepEqual(events.at(-1).data.reason, reason)
         }
       }
+      assert.equal(tools.calls, 2)
       // A native prompt on the next turn must retain the protected surface head.
       agent.session.append('turn/start', { turn: 6 })
       agent.session.append('step/start', { turn: 6, step: 1 })
@@ -153,7 +226,7 @@ try {
     projector.begin([createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })], 'Protected head')
     projector.fail(new Error('fixture'))
     firstFailure.append('turn/end', { turn: 1, reason: outcome === 'error'
-      ? { kind: 'error', error: { message: 'fixture', code: 'UNKNOWN' } }
+      ? { kind: 'error', error: { message: 'fixture', code: 'FEDERATED_HARNESS_FAILED' } }
       : { kind: 'aborted', reason: { kind: 'user' } } })
     await coldReopen(firstFailure, `first-${outcome}`)
   }
@@ -251,5 +324,5 @@ try {
   new DshTurnProjector(session, 1, 2, 'codex', 'fixture').begin([], 'Protected head')
   assert.equal(session.snapshotEvents().find(event => event.type === 'system/message').data.step, 2)
   await coldReopen(session, 'open-prefix')
-  console.log(JSON.stringify({ runtime: official('@deepseek-ai/dsh/package.json').version, coldReopens: checks, contextReads, rejectedInversions: 3, nativeHandoffs, nativeCancellations }))
+  console.log(JSON.stringify({ runtime: official('@deepseek-ai/dsh/package.json').version, coldReopens: checks, contextReads, rejectedInversions: 3, nativeHandoffs, nativeCancellations, sharedResults, taskSnapshots, classifiedFailures }))
 } finally { await rm(root, { recursive: true, force: true }) }

@@ -515,7 +515,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
           return { refusal }
         }
       }
-      const status = outcome.terminal === undefined ? 'completed' : assertClaudeResult(outcome.terminal)
+      const status = outcome.terminal === undefined ? 'completed' : assertClaudeResult(outcome.terminal, outcome.failure)
       return { result: { status, binding: outcome.binding } }
     } catch (error: unknown) {
       try {
@@ -672,7 +672,11 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       taskId => { session.stopTask(taskId) },
       message => { this.ctx.logger.warn('%s', message) },
     )
-    const subagentProjection = new ExternalSubagentProjector(this.ctx, request.agent, { harness: 'claude' })
+    const subagentProjection = new ExternalSubagentProjector(this.ctx, request.agent, { harness: 'claude',
+      ...(request.sharedToolResults === undefined ? {} : {
+        sharedReceipts: request.sharedToolResults.receipts, sharedToolNames: request.sharedToolResults.names,
+      }),
+    })
     const subagents = new ClaudeSubagents(
       subagentProjection,
       (sessionId, agentId, offset, limit) => sdk.getSubagentMessages(sessionId, agentId, { dir: request.cwd, offset, limit }),

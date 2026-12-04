@@ -166,6 +166,39 @@ describe('Claude native session lifecycle', () => {
     expect(q.close).toHaveBeenCalled()
   })
 
+  it('classifies SDK no_response as a timeout without treating it as user cancellation', async () => {
+    const f = fixture()
+    const running = f.provider.runTurn(f.turn())
+    const assertion = expect(running).rejects.toMatchObject({ code: 'FEDERATED_HARNESS_TIMEOUT' })
+    const q = await value(f.calls)
+    await value(q.prompts)
+    q.output.push({ type: 'system', subtype: 'api_retry', uuid: 'timeout', session_id: 'native-session',
+      error: 'unknown', error_status: null, attempt: 1, max_retries: 1, retry_delay_ms: 0,
+      no_response: { waited_ms: 1000, retry_wait_ms: 1000 },
+    })
+    q.output.push({ ...result('Request timed out'), type: 'result', subtype: 'success', is_error: true } as SDKMessage)
+    await assertion
+    await q.done
+    expect(q.close).toHaveBeenCalled()
+  })
+
+  it('does not carry a recovered retry failure into the next native prompt', async () => {
+    const f = fixture()
+    const first = f.provider.runTurn(f.turn())
+    const q = await value(f.calls)
+    await value(q.prompts)
+    q.output.push({ type: 'system', subtype: 'api_retry', uuid: 'retry', session_id: 'native-session',
+      error: 'rate_limit', error_status: 429, attempt: 1, max_retries: 1, retry_delay_ms: 0 })
+    q.output.push(result('Recovered'))
+    const settled = await first
+    const second = f.provider.runTurn(f.turn({ prompt: 'next', binding: settled.binding }))
+    const assertion = expect(second).rejects.toMatchObject({ code: 'FEDERATED_HARNESS_FAILED' })
+    await value(q.prompts)
+    q.output.push({ ...result('Unclassified failure'), is_error: true } as SDKMessage)
+    await assertion
+    await q.done
+  })
+
   it('keeps an async child running after the parent result and records its later tool activity', async () => {
     const f = fixture()
     const records: SessionMessage[] = []

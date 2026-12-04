@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SharedResultMetaLog, executeDshTool, sharedDshToolName } from '../src/shared-tool-catalog.ts'
+import { executeDshTool, sharedDshToolName } from '../src/shared-tool-catalog.ts'
 import type { ServiceLookup } from '../src/permissions.ts'
 
 /**
@@ -30,7 +30,7 @@ describe('shared tool execution', () => {
       callId: 'dsh-shared-1',
     })
     expect(seen?.calls).toEqual([{ id: 'dsh-shared-1', name: 'bash', arguments: { command: 'echo hi' } }])
-    expect(outcome).toEqual({ ok: true, text: 'job started' })
+    expect(outcome).toEqual({ ok: true, text: 'job started', content: [{ type: 'text', text: 'job started' }] })
   })
 
   it('reads the settled result out of the batch', async () => {
@@ -39,7 +39,7 @@ describe('shared tool execution', () => {
         { callId: 'dsh-shared-2', result: { isError: true, content: [{ type: 'text', text: 'denied by a gate' }] } }],
     }))
     const outcome = await executeDshTool(lookup, { name: 'render_ui', arguments: {}, signal, callId: 'dsh-shared-2' })
-    expect(outcome).toEqual({ ok: false, text: 'denied by a gate' })
+    expect(outcome).toEqual({ ok: false, text: 'denied by a gate', content: [{ type: 'text', text: 'denied by a gate' }] })
   })
 
   it('reports a missing result instead of inventing one', async () => {
@@ -49,16 +49,16 @@ describe('shared tool execution', () => {
     expect(outcome.text).toContain('no result')
   })
 
-  it('returns the presentation meta of a successful result and drops it on failure', async () => {
+  it('preserves original content and metadata on both success and failure', async () => {
     const meta = { id: 'art-abcd1234', version: 1 }
     const ok = await executeDshTool(lookupOf(async () => ({
       results: [{ callId: 'dsh-shared-4', result: { content: [{ type: 'text', text: 'Created' }], meta } }],
     })), { name: 'artifact', arguments: {}, signal, callId: 'dsh-shared-4' })
-    expect(ok).toEqual({ ok: true, text: 'Created', meta })
+    expect(ok).toEqual({ ok: true, text: 'Created', content: [{ type: 'text', text: 'Created' }], meta })
     const failed = await executeDshTool(lookupOf(async () => ({
       results: [{ callId: 'dsh-shared-5', result: { isError: true, content: [{ type: 'text', text: 'bad source' }], meta } }],
     })), { name: 'artifact', arguments: {}, signal, callId: 'dsh-shared-5' })
-    expect(failed).toEqual({ ok: false, text: 'bad source' })
+    expect(failed).toEqual({ ok: false, text: 'bad source', content: [{ type: 'text', text: 'bad source' }], meta })
   })
 })
 
@@ -74,41 +74,5 @@ describe('shared tool names', () => {
     ['codex', 'mcp__dsh_federated__dsh_skill_read', undefined],
   ] as const)('%s reports %s as %s', (harness, name, expected) => {
     expect(sharedDshToolName(harness, name)).toBe(expected)
-  })
-})
-
-describe('shared result metadata log', () => {
-  const created = 'Created "Plan" as art-abcd1234 (v1, 90 bytes). Put this marker on its own line:\n\n```dsh-ui\n{"artifact":"art-abcd1234"}\n```'
-  const meta = { id: 'art-abcd1234', version: 1, session: 'session-1' }
-
-  it.each([
-    ['plain text', created],
-    ['a serialized content-block array', JSON.stringify([{ type: 'text', text: created }])],
-    ['a serialized MCP result', JSON.stringify({ content: [{ type: 'text', text: created }] })],
-  ])('matches %s once', (_label, output) => {
-    const log = new SharedResultMetaLog()
-    log.record('session-1', 'artifact', created, meta)
-    expect(log.take('session-1', 'render_ui', output)).toBeUndefined()
-    expect(log.take('session-2', 'artifact', output)).toBeUndefined()
-    expect(log.take('session-1', 'artifact', output)).toEqual(meta)
-    expect(log.take('session-1', 'artifact', output)).toBeUndefined()
-  })
-
-  it('returns the newest matching entry and ignores unrelated output', () => {
-    const log = new SharedResultMetaLog()
-    log.record('session-1', 'artifact', created, { ...meta, version: 0 })
-    log.record('session-1', 'artifact', created, meta)
-    expect(log.take('session-1', 'artifact', 'artifact create: "source" is required.')).toBeUndefined()
-    expect(log.take('session-1', 'artifact', created)).toEqual(meta)
-  })
-
-  it('bounds the entries kept per Session and the Sessions kept', () => {
-    const log = new SharedResultMetaLog()
-    for (let index = 0; index < 17; index += 1) log.record('session-1', 'artifact', `Created ${index}`, { index })
-    expect(log.take('session-1', 'artifact', 'Created 0')).toBeUndefined()
-    expect(log.take('session-1', 'artifact', 'Created 16')).toEqual({ index: 16 })
-    for (let index = 0; index < 65; index += 1) log.record(`session-${index + 2}`, 'artifact', 'Created', { index })
-    expect(log.take('session-1', 'artifact', 'Created 15')).toBeUndefined()
-    expect(log.take('session-66', 'artifact', 'Created')).toEqual({ index: 64 })
   })
 })

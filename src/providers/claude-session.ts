@@ -1,3 +1,4 @@
+import { nativeHarnessError } from '../harness-errors.ts'
 import { randomUUID } from 'node:crypto'
 import type { Query, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -17,6 +18,7 @@ export interface ClaudeSessionInput extends AsyncIterable<SDKUserMessage> {
 /** One settled native run, or a task-status-only continuation. */
 export interface ClaudeRunOutcome {
   readonly binding: HarnessBinding
+  readonly failure?: { readonly code: string; readonly status?: number }
   readonly terminal?: SDKResultMessage
 }
 
@@ -89,6 +91,7 @@ export class ClaudeQuerySession {
   private promptUuid: string
   private rewindToUuid: string | undefined
   private readonly initialCursor: number
+  private lastFailure: ClaudeRunOutcome['failure']
   private lastBinding: HarnessBinding | undefined
 
   constructor(
@@ -214,8 +217,14 @@ export class ClaudeQuerySession {
       if (this.active !== undefined) this.hooks.promptSubmitted?.(this.active.request, true)
       for await (const message of this.query) {
         if (this.stopped) break
+        if (message.type === 'assistant' && message.parent_tool_use_id === null && message.error !== undefined) {
+          this.lastFailure = { code: message.error }
+        } else if (message.type === 'system' && message.subtype === 'api_retry') {
+          this.lastFailure = { code: message.no_response === undefined ? message.error : 'ETIMEDOUT',
+            ...(message.error_status === null ? {} : { status: message.error_status }) }
+        }
         const failure = claudeApiFailure(message)
-        if (failure !== undefined) throw new Error(failure)
+        if (failure !== undefined) throw nativeHarnessError(failure, this.lastFailure)
         if (message.type === 'system' && message.subtype === 'session_state_changed') {
           this.stateKnown = true
           this.running = message.state !== 'idle'
@@ -239,7 +248,7 @@ export class ClaudeQuerySession {
           if (!this.stateKnown) this.running = false
           this.awaitingResult = false
           this.lastBinding = this.binding()
-          this.pending.push({ kind: 'result', outcome: { terminal: message, binding: this.lastBinding } })
+          this.pending.push({ kind: 'result', outcome: { terminal: message, binding: this.lastBinding, ...(this.lastFailure === undefined ? {} : { failure: this.lastFailure }) } })
         }
         this.drain()
       }
@@ -285,6 +294,7 @@ export class ClaudeQuerySession {
       }
       if (this.active !== active) return
       if (active.request.continuation === undefined && !active.promptSent && !this.running && !this.awaitingResult) {
+        this.lastFailure = undefined
         this.promptUuid = randomUUID()
         this.rewindToUuid = this.mapper.chainUuid ?? this.lastBinding?.lastUuid
         active.promptSent = true

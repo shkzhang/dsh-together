@@ -18,6 +18,7 @@ import { applyMemberPermission, type MemberSubagents } from '../src/team-officia
 import { readPermission } from '../src/permissions.ts'
 import { templateMutation } from '../src/team-template-tools.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import type { HarnessTurnRequest } from '../src/contracts.ts'
 import { testAgent, testSession } from './harness.ts'
 
 const role = { id: 'reviewer', name: '审查员', harness: 'codex' as const, model: 'gpt-5.6-luna', description: '只读审查代码', instructions: 'Do not edit files.' }
@@ -184,7 +185,7 @@ describe('member native adapter', () => {
         return { ...result, status: 'interrupted' }
       })
       const chunks = await Array.fromAsync(adapter.stream({ provider: 'fixture', model: role.model, messages: [] }))
-      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: status === 'error' ? 'error' : 'aborted' } })
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: status === 'error' ? 'FEDERATED_HARNESS_FAILED' : 'FEDERATED_HARNESS_INTERRUPTED' } } })
     }
   })
 
@@ -261,7 +262,7 @@ async function fixture() {
   const subagents = new FakeSubagents(ctx)
   await ctx.plugin(scope => { new FederatedHarnessRuntime(scope, { handoffRoot: join(root, 'sessions'), newConversationDefaults: { harness: 'dsh', mode: 'default' }, maxHistoryMessages: 10 }) })
   const runtime = ctx.federatedHarness
-  const nativeRun = vi.fn(async () => result)
+  const nativeRun = vi.fn(async (_request: HarnessTurnRequest) => result)
   runtime.register({ info: { id: 'codex', name: 'Codex', transport: 'managed-cli', capabilities: [], models: [] }, runTurn: nativeRun })
   writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [role], allowSubagents: false } })
   const parent = testAgent(ctx, testSession(root, 'lead'))
@@ -291,7 +292,12 @@ describe('configured member official integration seam', () => {
     const effort = 'medium'
     const model = harness === 'codex' ? role.model : 'deepseek-v4.1-flash'
     const member = { ...role, harness, model, effort, ...(harness === 'dsh' ? { provider: nativeRole.provider } : {}) }
-    const nativeRun = vi.fn(async () => result)
+    const observe = async (request: HarnessTurnRequest) => {
+      request.emit({ type: 'tasks', todos: [{ content: 'Review member files', status: 'in_progress' }] })
+      return result
+    }
+    f.nativeRun.mockImplementation(observe)
+    const nativeRun = vi.fn(observe)
     if (harness === 'claude') f.runtime.register({ info: { id: 'claude', name: 'Claude Code', transport: 'managed-cli', capabilities: [], models: [] }, runTurn: nativeRun })
     writeRemoteBridgeSettings({ dshRemoteMode: 'native', team: { members: [member], allowSubagents: false } })
     const select = vi.fn<(selection: LlmCallConfig) => void>()
@@ -310,6 +316,9 @@ describe('configured member official integration seam', () => {
     const call = await f.llm.prepareCall(config)
     const prompt = f.subagents.requests[0]!.request.prompt[0]!.text
     const chunks = await Array.fromAsync(call.stream({ ...config, sessionId: id, messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] })] }))
+    expect(f.agents.agents.get(id)!.session.snapshotEvents().filter(event => event.type === 'todo/write').map(event => event.data.todos))
+      .toEqual([[{ content: 'Review member files', status: 'in_progress' }]])
+    expect(f.parent.session.snapshotEvents().some(event => event.type === 'todo/write')).toBe(false)
     expect(harness === 'claude' ? nativeRun : f.nativeRun).toHaveBeenCalledWith(expect.objectContaining({ model, effort, prompt: 'Review src/.' }))
     expect(config.reasoningEffort).toBeUndefined()
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' }, replayState: { response: { request: { model, effort } } } })

@@ -51,6 +51,7 @@ export interface RecordedToolCall {
   readonly args: string
   readonly output?: string | undefined
   readonly isError?: boolean | undefined
+  readonly content?: readonly import('@deepseek-ai/dsh-llm').ContentBlock[]
   readonly meta?: unknown
   readonly turn: number
   readonly step: number
@@ -95,7 +96,7 @@ export function toolCardBlock(call: RecordedToolCall): Record<string, unknown> {
   return { phase: 'result', block: {
     kind: 'tool-result', seq: 0, time: 0, callId: call.callId, name: call.name, args,
     call: { name: call.name, argsRaw }, callTime: null,
-    content: [{ type: 'text', text: call.output }], isError: call.isError === true,
+    content: call.content ?? [{ type: 'text', text: call.output }], isError: call.isError === true,
     ...(call.isError === true ? { error: { name: 'ExternalHarnessToolError', code: 'EXTERNAL_TOOL_FAILED' } } : {}),
     ...(call.meta === undefined ? {} : { meta: call.meta }),
     subCalls: [],

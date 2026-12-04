@@ -1,0 +1,36 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`shared result receipts > restores original image content and custom metadata, including after cold Session replay 1`] = `
+[
+  {
+    "content": [
+      {
+        "arguments": "{"prompt":"test image"}",
+        "id": "codex:image",
+        "name": "generate_image",
+        "type": "tool-call",
+      },
+    ],
+    "role": "assistant",
+  },
+  {
+    "content": [
+      {
+        "text": "Generated one image",
+        "type": "text",
+      },
+      {
+        "attachment": {
+          "attachmentId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bytes": 128,
+          "height": 32,
+          "mediaType": "image/png",
+          "width": 32,
+        },
+        "type": "image",
+      },
+    ],
+    "role": "tool",
+  },
+]
+`;

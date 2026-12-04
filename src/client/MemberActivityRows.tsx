@@ -79,7 +79,7 @@ export function MemberActivityRows({ sessionId, turn, step, live, rows, load, t,
       const review = row.id === undefined ? undefined : reviews.findLast(record => record.callId === callId)
       return <div key={index} className={css.tool}>
         {row.output === undefined && !live ? plain : <OfficialToolCard cards={cards} chat={chat} fallback={plain} call={{
-          callId, name: row.name, args: row.args, output: row.output, isError: row.isError, meta: row.meta, turn, step,
+          callId, name: row.name, args: row.args, output: row.output, isError: row.isError, meta: row.meta, ...(row.content === undefined ? {} : { content: row.content }), turn, step,
         }} />}
         {review === undefined ? null : <ReviewStrip review={review} t={t} />}
       </div>

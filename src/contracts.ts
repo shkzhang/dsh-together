@@ -240,6 +240,12 @@ export interface HarnessToolCompletedEvent {
   readonly output: string
   readonly isError: boolean
   readonly meta?: Record<string, unknown>
+  /** Original registry blocks verified by a durable shared-tool receipt. */
+  readonly content?: readonly ContentBlock[]
+  /** Original registry arguments, not a truncated member-activity preview. */
+  readonly presentationArguments?: string
+  /** Original tool presentation metadata, separate from native transport metadata. */
+  readonly presentationMeta?: import('@deepseek-ai/dsh-util-values').JsonValue
 }
 
 /**
@@ -334,8 +340,15 @@ export type HarnessModelRetryEvent =
     readonly retry: number
   }
 
+/** Full native task snapshot, observed without running the DSH todo tool. */
+export interface HarnessTasksEvent {
+  readonly type: 'tasks'
+  readonly todos: import('@deepseek-ai/dsh-tool-todo').TodoItem[]
+}
+
 /** Ordered events accepted by the DSH projector. */
 export type HarnessEvent =
+  | HarnessTasksEvent
   | HarnessAssistantEvent
   | HarnessAssistantDeltaEvent
   | HarnessToolArgsDeltaEvent
@@ -453,6 +466,11 @@ export interface HarnessTurnRequest {
    * their capability notes).
    */
   readonly remoteMcp?: RemoteMcpInjection
+  /** Verified bridge output readers for retained native-subagent projections. */
+  readonly sharedToolResults?: {
+    readonly receipts: import('./shared-tool-results.ts').SharedToolReceipts
+    readonly names: ReadonlySet<string>
+  }
   /**
    * Federated MCP server (context read, notes, shared DSH tools) to inject
    * into the product's tool surface this turn. Injected whenever the handoff
