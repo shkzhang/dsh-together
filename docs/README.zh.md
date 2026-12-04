@@ -32,6 +32,8 @@ kind: "package-bundle"
 <a id="use-this-bundle"></a>
 ## 1. 安装与升级
 
+「设置 → 智能体引擎」标题旁显示当前运行的插件版本，以及紧凑的 **GitHub**、**问题反馈**和**检查更新**按钮。检查更新仅在点击时查询 GitHub 最新正式 Release，并在标题下显示检查结果与发布说明、下载链接；网络失败后可以重试。检查不会安装插件或重启 DSH；npm 包可能晚于 GitHub Release 发布。
+
 ### 1.1 DSH 命令行安装（推荐）
 
 ```sh
@@ -312,6 +314,7 @@ Together 将 ACP v1 的 `plan` 通知、Codex 的 `turn/plan/updated`、成功�
 | `modelProbeWarmup` | `boolean` | `false` | 插件加载时是否预热探测非 ACP 引擎的模型目录。 |
 | `modelInsightsRefreshHours` | `number \| false` | `168` | 模型信息卡快照后台更新间隔（小时，范围 `1–720`）；设为 `false` 仅用内置离线快照。 |
 | `cliInstallTimeoutMs` | `number \| false` | `300000` | 暂存和验证 CLI 安装的超时（毫秒）。设为 `false` 禁止新安装，不改变已选运行组件。 |
+| `pluginUpdateTimeoutMs` | `number` | `15000` | 已认证用户手动检查 GitHub Release 的超时（毫秒），包括响应正文读取。 |
 | `autoApprovePresets` | `string[]` | `['auto-approve']` | 触发插件 AI 自动审批审查员的权限预设 ID 列表。 |
 | `gatedToolPrefixes` | `string[]` | `['mcp__']` | 强制纳入 DSH 审批门控的工具名前缀列表。 |
 | `reviewNativeTools` | `boolean` | `true` | 主动审查模式开关（图形界面可随时切换为仅审查原生权限请求）。 |

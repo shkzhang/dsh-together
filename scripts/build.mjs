@@ -6,7 +6,8 @@ import { build } from 'esbuild'
 
 const root = new URL('../', import.meta.url)
 const lib = new URL('./lib/', root)
-const { name: packageName } = JSON.parse(await readFile(new URL('./package.json', root), 'utf8'))
+const { name: packageName, version: packageVersion } = JSON.parse(await readFile(new URL('./package.json', root), 'utf8'))
+const versionDefine = { __TOGETHER_VERSION__: JSON.stringify(packageVersion) }
 
 await rm(lib, { recursive: true, force: true })
 await mkdir(new URL('./types/', lib), { recursive: true })
@@ -39,6 +40,7 @@ await build({
   target: 'node22',
   sourcemap: true,
   packages: 'external',
+  define: versionDefine,
 })
 
 const cssModules = {
@@ -72,6 +74,7 @@ await build({
   format: 'cjs',
   platform: 'browser',
   target: 'es2022',
+  define: versionDefine,
   sourcemap: true,
   // Platform modules come from the shell's frozen module table; bundling them
   // would duplicate React, the slot runtime, and every shared primitive.

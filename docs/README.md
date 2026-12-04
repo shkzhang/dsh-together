@@ -32,6 +32,8 @@ English | [中文](README.zh.md)
 <a id="use-this-bundle"></a>
 ## 1. Installation & Upgrading
 
+The **Settings → Agent Engine** title shows the running plugin version and compact **GitHub**, **Report an issue**, and **Check for updates** buttons. Checking queries the latest stable GitHub Release only when clicked, then shows the result and a release-notes/download link below the title. A network error remains retryable. The check does not install a package or restart DSH; npm publication may follow the GitHub Release separately.
+
 ### 1.1 Install via DSH CLI (Recommended)
 
 ```sh
@@ -312,6 +314,7 @@ Most everyday settings can be configured live in **Settings → Agent Engine**. 
 | `modelProbeWarmup` | `boolean` | `false` | Probe enabled non-ACP model catalogs during plugin startup. |
 | `modelInsightsRefreshHours` | `number \| false` | `168` | Hours between background model-insight snapshot updates (`1–720`), or `false` for bundled-only. |
 | `cliInstallTimeoutMs` | `number \| false` | `300000` | Deadline in milliseconds for staging and verifying a CLI install. Set to `false` to disable new installs without changing a selected runtime. |
+| `pluginUpdateTimeoutMs` | `number` | `15000` | Deadline in milliseconds for an authenticated, user-requested GitHub Release check, including the response body. |
 | `autoApprovePresets` | `string[]` | `['auto-approve']` | Permission preset IDs answered by the AI auto-approve reviewer. |
 | `gatedToolPrefixes` | `string[]` | `['mcp__']` | Tool-name prefixes routed through DSH's approval chain. |
 | `reviewNativeTools` | `boolean` | `true` | Enable proactive review of effectful native DSH tools (toggleable in Settings UI). |

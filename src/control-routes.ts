@@ -39,6 +39,7 @@ import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
 import { createModelInsightStore } from './model-insight-store.ts'
+import { PLUGIN_UPDATE_ROUTE, type PluginRelease } from './plugin-update-contract.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -116,6 +117,7 @@ interface ControlRouteOptions {
   readonly canSetRuntimePath?: (id: RuntimePathHarnessId) => boolean
   readonly modelInsightsRefreshHours?: number | false
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install'>
+  readonly checkPluginUpdate?: () => Promise<PluginRelease>
 }
 
 function admittedBrowser(ctx: Context, request: RouteRequest): boolean {
@@ -232,6 +234,19 @@ export function registerControlRoutes(
     return detectedHarnesses === undefined ? settings : { ...settings, detectedHarnesses }
   }
   const disposers: Array<() => void> = []
+  const checkPluginUpdate = options?.checkPluginUpdate
+  if (checkPluginUpdate !== undefined) disposers.push(webServer.register({
+    kind: 'exact', path: PLUGIN_UPDATE_ROUTE,
+    handler: async (request, response) => {
+      if (request.method !== 'GET') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!admittedBrowser(ctx, request)) { json(response, 403, { error: 'Authenticated browser required' }); return }
+      try { json(response, 200, await checkPluginUpdate()) }
+      catch (error) {
+        ctx.logger.debug('federated-harness: plugin release check failed: %s', error)
+        json(response, 503, { error: 'PLUGIN_UPDATE_CHECK_FAILED' })
+      }
+    },
+  }))
   const cliInstaller = options?.cliInstaller
   if (cliInstaller !== undefined) disposers.push(webServer.register({
     kind: 'exact', path: CLI_INSTALL_ROUTE,

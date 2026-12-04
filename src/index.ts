@@ -1,4 +1,5 @@
 import { CliInstaller } from './cli-install.ts'
+import { checkPluginUpdate } from './plugin-update.ts'
 import { verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
@@ -236,6 +237,8 @@ export interface Config {
   readonly modelInsightsRefreshHours?: number | false
   /** Deadline for staging and verifying a requested CLI install, or false to disable installation. */
   readonly cliInstallTimeoutMs?: number | false
+  /** Deadline for a user-requested plugin release check, including its response body. */
+  readonly pluginUpdateTimeoutMs?: number
   /**
    * Permission presets whose approvals the plugin's own reviewer answers.
    * Defaults to `auto-approve`.
@@ -400,6 +403,7 @@ export const Config: z<Config> = z.object({
   modelInsightsRefreshHours: z.union([z.number().step(1).min(MODEL_INSIGHTS_MIN_REFRESH_HOURS)
     .max(720), z.const(false)]),
   cliInstallTimeoutMs: z.union([z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS), z.const(false)]),
+  pluginUpdateTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS),
   autoApprovePresets: z.array(z.string().min(1)).default([...DEFAULT_AUTO_APPROVE_PRESETS]),
   gatedToolPrefixes: z.array(z.string().min(1)).default([...DEFAULT_GATED_TOOL_PREFIXES]),
   reviewNativeTools: z.boolean().default(true),
@@ -432,6 +436,7 @@ interface ResolvedConfig {
   readonly modelProbeWarmup: boolean
   readonly modelInsightsRefreshHours: number | false
   readonly cliInstallTimeoutMs: number | false
+  readonly pluginUpdateTimeoutMs: number
   readonly autoApprovePresets: readonly string[]
   readonly gatedToolPrefixes: readonly string[]
   readonly reviewNativeTools: boolean
@@ -464,6 +469,7 @@ function resolveConfig(config: Config): ResolvedConfig {
     modelProbeWarmup: config.modelProbeWarmup ?? false,
     modelInsightsRefreshHours: config.modelInsightsRefreshHours ?? DEFAULT_MODEL_INSIGHTS_REFRESH_HOURS,
     cliInstallTimeoutMs: config.cliInstallTimeoutMs ?? 5 * 60_000,
+    pluginUpdateTimeoutMs: config.pluginUpdateTimeoutMs ?? 15_000,
     autoApprovePresets: config.autoApprovePresets ?? DEFAULT_AUTO_APPROVE_PRESETS,
     gatedToolPrefixes: config.gatedToolPrefixes ?? DEFAULT_GATED_TOOL_PREFIXES,
     reviewNativeTools: config.reviewNativeTools ?? true,
@@ -888,6 +894,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.inject(['webServer'], (routeCtx) => {
     const disposers = registerControlRoutes(routeCtx, autoApprove, {
       federatedRoot: notesRoot, localHarnesses, canSetRuntimePath, modelInsightsRefreshHours: resolved.modelInsightsRefreshHours,
+      checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs),
       ...(resolved.cliInstallTimeoutMs === false ? {} : { cliInstaller }),
     })
     routeCtx.effect(() => () => {

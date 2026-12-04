@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
@@ -11,6 +12,7 @@ const pluginRoot = relative(repositoryRoot, fileURLToPath(new URL('.', import.me
 const require = createRequire(import.meta.url)
 
 export default defineConfig({
+  define: { __TOGETHER_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version) },
   root: repositoryRoot,
   // Host components loaded from source must share the plugin test renderer's React.
   resolve: { alias: ['react', 'react-dom'].map(name => ({ find: new RegExp(`^${name}$`, 'u'), replacement: require.resolve(name) })) },

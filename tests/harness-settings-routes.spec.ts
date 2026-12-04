@@ -9,6 +9,7 @@ import { registerControlRoutes, type ControlRouteHost } from '../src/control-rou
 import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
+import { PLUGIN_UPDATE_ROUTE, type PluginRelease } from '../src/plugin-update-contract.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL } from '../src/team-settings.ts'
 
@@ -68,6 +69,7 @@ describe('Harness settings routes', () => {
   let dispose: readonly (() => void)[]
   const cliPlan = vi.fn(async (): Promise<CliInstallPlan> => ({ kind: 'manual', reason: 'platform', url: 'https://cursor.com' }))
   const cliInstall = vi.fn(async (): Promise<CliInstallResult> => ({ status: 'ready', version: '1.2.3' }))
+  const checkPluginUpdate = vi.fn<() => Promise<PluginRelease>>()
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'fh-settings-routes-'))
@@ -75,6 +77,7 @@ describe('Harness settings routes', () => {
     ctx = new Context()
     cliPlan.mockClear()
     cliInstall.mockClear()
+    checkPluginUpdate.mockReset().mockResolvedValue({ tag: 'v1.2.3' })
     host = new WebHost(ctx)
     catalog = new CatalogTools(ctx)
     const reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(root, 'approvals.json')), {
@@ -83,6 +86,7 @@ describe('Harness settings routes', () => {
     })
     dispose = registerControlRoutes(ctx, reviewer, { federatedRoot: join(root, 'federated-harness'), localHarnesses: async () => ['cursor'],
       cliInstaller: { plan: cliPlan, install: cliInstall },
+      checkPluginUpdate,
       canSetRuntimePath: id => id === 'codex' || id === 'zcode' })
   })
 
@@ -110,6 +114,28 @@ describe('Harness settings routes', () => {
     expect(body.version).toBe(1)
     expect(body.models).toContainEqual(expect.objectContaining({ id: 'openai/gpt-5.6-luna' }))
     expect((await call(MODEL_INSIGHTS_ROUTE, 'POST')).status).toBe(405)
+  })
+
+  it('checks a plugin release only for an authenticated browser GET', async () => {
+    new Connection(ctx)
+    expect(checkPluginUpdate).not.toHaveBeenCalled()
+    expect((await call(PLUGIN_UPDATE_ROUTE, 'GET', undefined, localBrowser)).status).toBe(403)
+    const local = { ...localBrowser, headers: { ...localBrowser.headers, cookie: 'session=allowed' } }
+    expect((await call(PLUGIN_UPDATE_ROUTE, 'POST', undefined, local)).status).toBe(405)
+    expect(checkPluginUpdate).not.toHaveBeenCalled()
+    expect(await call(PLUGIN_UPDATE_ROUTE, 'GET', undefined, local)).toEqual({ status: 200, body: { tag: 'v1.2.3' } })
+    expect(checkPluginUpdate).toHaveBeenCalledTimes(1)
+    expect(cliInstall).not.toHaveBeenCalled()
+  })
+
+  it('returns a retryable failure without exposing the upstream error', async () => {
+    new Connection(ctx)
+    const local = { ...localBrowser, headers: { ...localBrowser.headers, cookie: 'session=allowed' } }
+    checkPluginUpdate.mockRejectedValueOnce(new Error('private transport detail'))
+    expect(await call(PLUGIN_UPDATE_ROUTE, 'GET', undefined, local)).toEqual({
+      status: 503, body: { error: 'PLUGIN_UPDATE_CHECK_FAILED' },
+    })
+    expect((await call(PLUGIN_UPDATE_ROUTE, 'GET', undefined, local)).status).toBe(200)
   })
 
   it('returns host discovery without allowing the client to change or store it', async () => {

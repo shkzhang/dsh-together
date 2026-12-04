@@ -14,6 +14,7 @@ import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { GLYPH_MEMBER, GLYPH_RELAY, GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
 import { SaveStatus } from './SaveStatus.tsx'
+import { PluginActions } from './PluginActions.tsx'
 import { useHarnessSettings } from './settingsState.ts'
 import css from './HarnessSettings.module.css'
 import rows from './SettingsRows.module.css'
@@ -90,11 +91,8 @@ export function HarnessSettingsPage({ t, loadModels, loadQuota, loadRuntime, loa
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
   return (
     <div className={css.page} ref={page}>
-      <header className={css.header}>
-        <h2 className={css.heading}>{t('settings.title')}</h2>
-        <SaveStatus t={t} onRetry={model.retry}
-          state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />
-      </header>
+      <PluginActions t={t} saveStatus={<SaveStatus t={t} onRetry={model.retry}
+        state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />} />
       <SegmentedTabs className={css.tabStrip} items={items} value={active} onChange={setActive} label={t('perm.nav')} />
       {model.error === 'team-conflict' && <div className={css.notice} role="alert">{t('team.conflict')}</div>}
       {model.error === 'load' ? (
