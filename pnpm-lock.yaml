@@ -135,6 +135,9 @@ importers:
       '@deepseek-ai/dsh-tool-todo':
         specifier: link:../../packages/todo/tool-todo
         version: link:../../packages/todo/tool-todo
+      '@deepseek-ai/dsh-tool-executor-native':
+        specifier: link:../../packages/core/tool-executor-native
+        version: link:../../packages/core/tool-executor-native
       '@deepseek-ai/dsh-tools':
         specifier: link:../../packages/core/tools
         version: link:../../packages/core/tools

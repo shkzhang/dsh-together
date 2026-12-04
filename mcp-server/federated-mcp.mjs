@@ -57,6 +57,9 @@ const enabledTools = sessionsRoot === undefined
 const OWNED_BRIDGE_TOOLS = new Set(["dsh_open_file", "dsh_goal_update", "dsh_skill_read", "dsh_job_run", "dsh_job_output", "dsh_job_kill", SESSION_QUERY_TOOL]);
 const httpOrigin = process.env.DSH_FEDERATED_HTTP;
 
+const sessionBound = sessionsRoot === undefined && typeof args.handoff === "string" && args.handoff !== "" && typeof args.session === "string" && args.session !== "";
+const TEAM_TASKS = new Set(["team_task_create", "team_task_list", "team_task_get", "team_task_update"]);
+const needsBoundSession = name => TEAM_TASKS.has(typeof name === "string" ? name.replace(/^dsh_tool_/, "") : "");
 const initial = activeSession();
 if (initial.handoffDir === undefined || initial.sessionId === undefined) {
   process.stderr.write("usage: node federated-mcp.js --handoff <dir> --session <id> [--tools a,b] | --sessions-root <dir>\n");
@@ -195,24 +198,27 @@ function toolEntry(id, description, inputSchema, title) {
 }
 
 // 共享 DSH 工具清单：宿主每个外部回合重写，tools/list 实时读取。
-function sharedManifest() {
+function sharedManifest(location = activeSession()) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(handoffDir() ?? ".", "shared-tools.json"), "utf8"));
-    return Array.isArray(parsed.tools) ? parsed.tools : [];
-  } catch {
-    return [];
-  }
+    const parsed = JSON.parse(fs.readFileSync(path.join(location.handoffDir ?? ".", "shared-tools.json"), "utf8"));
+    return parsed.sessionId === location.sessionId && typeof parsed.turnId === "string" && parsed.turnId !== "" && Array.isArray(parsed.tools)
+      ? parsed : { tools: [] };
+  } catch { return { tools: [] }; }
 }
 
 let dshRequestSeq = 0;
 
 /** 通过请求/响应文件把一次调用交给 DSH 宿主执行（规避 HTTP 围栏），轮询等待结果。 */
-async function callDshTool(tool, toolArguments) {
-  fs.mkdirSync(path.join(handoffDir() ?? ".", "dsh-tool-requests"), { recursive: true, mode: 0o700 });
+async function callDshTool(tool, toolArguments, location, manifest) {
+  if (typeof location.handoffDir !== "string" || typeof location.sessionId !== "string" || typeof manifest.turnId !== "string") {
+    return { text: "No live session-bound external turn is available for this request.", isError: true };
+  }
+  const directory = location.handoffDir;
+  fs.mkdirSync(path.join(directory, "dsh-tool-requests"), { recursive: true, mode: 0o700 });
   const id = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const requestPath = path.join(handoffDir() ?? ".", "dsh-tool-requests", `${id}.request.json`);
-  const responsePath = path.join(handoffDir() ?? ".", "dsh-tool-requests", `${id}.response.json`);
-  fs.writeFileSync(requestPath, JSON.stringify({ id, tool, arguments: toolArguments ?? {} }, null, 2), "utf8");
+  const requestPath = path.join(directory, "dsh-tool-requests", `${id}.request.json`);
+  const responsePath = path.join(directory, "dsh-tool-requests", `${id}.response.json`);
+  fs.writeFileSync(requestPath, JSON.stringify({ id, sessionId: location.sessionId, turnId: manifest.turnId, source: sessionBound ? "session-bound" : "static", tool, arguments: toolArguments ?? {} }, null, 2), "utf8");
   const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -560,8 +566,8 @@ function jsonRpcError(id, code, message) {
   return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
-function visibleSharedTools() {
-  return sharedManifest().filter((tool) => typeof tool.name === "string" && tool.name.startsWith("dsh_tool_") && tool.name !== `dsh_tool_${SESSION_QUERY_TOOL}`);
+function visibleSharedTools(manifest = sharedManifest()) {
+  return manifest.tools.filter((tool) => typeof tool.name === "string" && tool.name.startsWith("dsh_tool_") && tool.name !== `dsh_tool_${SESSION_QUERY_TOOL}` && (sessionBound || !needsBoundSession(tool.name)));
 }
 
 async function handleRequest(message) {
@@ -595,14 +601,20 @@ async function handleRequest(message) {
       });
     case "tools/call": {
       const name = params?.name;
+      // Capture once per call, including the manifest and response directory.
+      const location = activeSession();
+      const manifest = sharedManifest(location);
+      if (!sessionBound && needsBoundSession(name)) {
+        return jsonRpcResult(id, { content: [{ type: "text", text: "Team task tools require a managed session-bound MCP connection (--handoff and --session, without --sessions-root)." }], isError: true });
+      }
       const builtin = typeof name === "string" && enabledTools.includes(name) && TOOLS.some((tool) => tool.id === name);
-      const shared = typeof name === "string" && name.startsWith("dsh_tool_") && visibleSharedTools().some((tool) => tool.name === name);
+      const shared = typeof name === "string" && name.startsWith("dsh_tool_") && visibleSharedTools(manifest).some((tool) => tool.name === name);
       if (!builtin && !shared) {
         return jsonRpcResult(id, { content: [{ type: "text", text: "This tool is not shared with the current MCP connection." }], isError: true });
       }
       if (shared || OWNED_BRIDGE_TOOLS.has(name)) {
         const tool = shared ? name.slice("dsh_tool_".length) : name;
-        const outcome = await callDshTool(tool, params?.arguments ?? {});
+        const outcome = await callDshTool(tool, params?.arguments ?? {}, location, manifest);
         return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }
       const handler = Object.hasOwn(toolHandlers, name) ? toolHandlers[name] : undefined;

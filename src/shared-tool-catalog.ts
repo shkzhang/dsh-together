@@ -13,6 +13,7 @@ import type { ExternalHarnessId } from './contracts.ts'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SharedToolResult } from './shared-tool-results.ts'
 import type { ServiceLookup } from './permissions.ts'
+import { nativeToolSelection, type NativeToolSelection, type ToolAdmission } from './shared-tool-turn.ts'
 
 /** One shareable DSH tool as discovered from the registry. */
 export interface DshToolCatalogEntry {
@@ -42,7 +43,8 @@ interface SettledToolResult {
 }
 
 interface ToolSchemasView {
-  schemas(scope?: unknown): { name: string; description?: string; parameters?: unknown }[]
+  resolve?(context: { agent: unknown; modelSelection: NativeToolSelection; signal: AbortSignal }): Promise<ToolAdmission>
+  schemas(scope?: unknown, toolSet?: ToolAdmission): { name: string; description?: string; parameters?: unknown }[]
   /**
    * Execute a BATCH of calls. The service owns complete batch settlement: one
    * call is still a one-element batch, and the outcome arrives as
@@ -51,6 +53,7 @@ interface ToolSchemasView {
   execute(input: {
     calls: readonly ToolCallBlock[]
     agent?: unknown
+    toolSet?: ToolAdmission
     signal: AbortSignal
   }): Promise<{ results: readonly SettledToolResult[] }>
 }
@@ -59,8 +62,13 @@ interface ToolSchemasView {
  * Enumerate every registered DSH tool with its schema. Order follows the
  * registry; an unavailable tool service yields an empty catalog.
  */
-export function dshToolCatalog(lookup: ServiceLookup, agent?: unknown): DshToolCatalogEntry[] {
+export function dshToolCatalog(lookup: ServiceLookup, agent?: unknown, toolSet?: ToolAdmission): DshToolCatalogEntry[] {
   const tools = (lookup as unknown as { get(name: string): unknown }).get('tools') as ToolSchemasView | undefined
+  if (toolSet !== undefined) {
+    if (tools === undefined || typeof tools.schemas !== 'function') throw new Error('the DSH tool catalog is unavailable')
+    return tools.schemas(agent, toolSet).map(schema => ({ name: schema.name, description: schema.description ?? '',
+      parameters: schema.parameters ?? { type: 'object', properties: {} } }))
+  }
   if (tools === undefined || typeof tools.schemas !== 'function') return []
   try {
     return tools.schemas(agent).map(schema => ({
@@ -71,6 +79,19 @@ export function dshToolCatalog(lookup: ServiceLookup, agent?: unknown): DshToolC
   } catch {
     return []
   }
+}
+
+export async function resolveDshToolAdmission(lookup: ServiceLookup, agent: unknown, selection: Partial<NativeToolSelection> | undefined, signal: AbortSignal): Promise<ToolAdmission | undefined> {
+  const tools = (lookup as unknown as { get(name: string): unknown }).get('tools') as ToolSchemasView | undefined
+  signal.throwIfAborted()
+  // Tools is optional: absence means this turn cannot publish/dispatch registry tools.
+  // An installed but incompatible service is a broken admission, never an absence fallback.
+  if (tools === undefined) return undefined
+  if (typeof tools.resolve !== 'function') throw new Error('this host does not provide native tools.resolve admission')
+  const admitted = await tools.resolve({ agent, modelSelection: nativeToolSelection(selection), signal })
+  if (typeof admitted?.view !== 'function' || typeof admitted?.dispose !== 'function') throw new Error('invalid native tool admission result')
+  if (signal.aborted) { admitted.dispose(); signal.throwIfAborted() }
+  return admitted
 }
 
 /**
@@ -87,6 +108,7 @@ export async function executeDshTool(
     readonly name: string
     readonly arguments: unknown
     readonly agent?: unknown
+    readonly toolSet?: ToolAdmission
     readonly signal: AbortSignal
     readonly callId: string
   },
@@ -101,6 +123,7 @@ export async function executeDshTool(
   const settled = await tools.execute({
     calls: [{ id: options.callId, name: options.name, arguments: options.arguments }],
     ...(options.agent === undefined ? {} : { agent: options.agent }),
+    ...(options.toolSet === undefined ? {} : { toolSet: options.toolSet }),
     signal: options.signal,
   })
   const result = settled.results.find(entry => entry.callId === options.callId)?.result

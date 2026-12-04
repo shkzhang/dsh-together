@@ -1,3 +1,4 @@
+import { testPreStep, sharedToolEnvelope } from './tool-turn-fixture.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -226,6 +227,7 @@ describe('FederatedHarnessRuntime', () => {
 
   it('records outgoing instructions only while debugging, outside durable model messages and handoff data', async () => {
     const ctx = await mount(undefined, true, true)
+    expect(ctx.get('tools')).toBeUndefined()
     const session = testSession(await workspace(), 'runtime-instruction-trace')
     session.append('user/message', input('Earlier DSH message'), { surfaceOp: 'append' })
     const agent = testAgent(ctx, session)
@@ -251,11 +253,12 @@ describe('FederatedHarnessRuntime', () => {
       if (debug !== undefined) await atomicWriteJson(settingsPath, { dshRemoteMode: 'native', debugOutgoingInstructions: debug })
       const messages = [input('Verbatim user input')]
       session.append('turn/start', { turn })
-      await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages, turn, step: 1, signal: new AbortController().signal },
+      await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages, turn, step: 1, signal: new AbortController().signal },
         async () => ({ kind: 'enter', messages }))
       session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
     expect(debugHooks).toEqual([false, true, false])
+    expect(ctx.get('tools')).toBeUndefined()
     expect(await ctx.federatedHarness.instructionTraces(String(session.id), 1)).toEqual([])
     expect(await ctx.federatedHarness.instructionTraces(String(session.id), 2)).toEqual([
       { harness: 'codex', channel: 'system', text: traceText },
@@ -292,6 +295,10 @@ describe('FederatedHarnessRuntime', () => {
     class Tools extends Service {
       constructor() { super(ctx, 'tools') }
       schemas() { return [] }
+      async resolve() {
+        const admitted = new Map()
+        return { view: () => admitted, dispose: () => admitted.clear() }
+      }
       execute = execute
     }
     new Goals()
@@ -303,7 +310,7 @@ describe('FederatedHarnessRuntime', () => {
           const directory = join(resolveHandoffDirectory(cwd, '.federated', second.id), 'dsh-tool-requests')
           await mkdir(directory, { recursive: true })
           await atomicWriteJson(join(directory, 'pause.request.json'), {
-            id: 'pause', tool: 'dsh_goal_update', arguments: { action: 'pause' },
+            ...sharedToolEnvelope(resolveHandoffDirectory(cwd, '.federated', second.id)), id: 'pause', tool: 'dsh_goal_update', arguments: { action: 'pause' },
           })
           await vi.waitFor(async () => {
             const response = JSON.parse(await readFile(join(directory, 'pause.response.json'), 'utf8'))
@@ -318,7 +325,7 @@ describe('FederatedHarnessRuntime', () => {
       await ctx.federatedHarness.select(agent, 'codex', 'default')
       const messages = [input('Pause this goal')]
       agent.session.append('turn/start', { turn: 1 })
-      await driver.run(agent, () => ctx.waterfall(ctx, 'agent/pre-step', {
+      await driver.run(agent, () => testPreStep(ctx, ctx, 'agent/pre-step', {
         agent, messages, turn: 1, step: 1, signal: new AbortController().signal,
       }, async () => ({ kind: 'enter', messages })))
     }
@@ -353,7 +360,7 @@ describe('FederatedHarnessRuntime', () => {
     const run = async (turn: number) => {
       const raw = input(`Check ${mention} with ${pathOne} and ${pathTwo}.`)
       session.append('turn/start', { turn })
-      expect(await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [raw], turn, step: 1, signal: new AbortController().signal },
+      expect(await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages: [raw], turn, step: 1, signal: new AbortController().signal },
         async () => ({ kind: 'enter', messages: [raw] }))).toEqual({ kind: 'reject' })
       session.append('turn/end', { turn, reason: { kind: 'completed' } })
       return raw
@@ -400,7 +407,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
     const message = input('run the command')
-    const failure = await ctx.waterfall(ctx, 'agent/pre-step', {
+    const failure = await testPreStep(ctx, ctx, 'agent/pre-step', {
       agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
     }, async () => ({ kind: 'enter', messages: [message] })).catch((error: unknown) => error)
     if (!(failure instanceof LlmError)) throw new Error('expected a structured Harness interruption', { cause: failure })
@@ -461,7 +468,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
     const message = input('start a turn')
-    await expect(ctx.waterfall(ctx, 'agent/pre-step', {
+    await expect(testPreStep(ctx, ctx, 'agent/pre-step', {
       agent, messages: [message], turn: 1, step: 1, signal: controller.signal,
     }, async () => ({ kind: 'enter', messages: [message] }))).rejects.toBe(cancellation)
   })
@@ -624,7 +631,7 @@ describe('FederatedHarnessRuntime', () => {
     session.append('plan/mode', { active: true })
     session.append('turn/start', { turn: 1 })
     const message = input('continue')
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 1,
@@ -711,7 +718,7 @@ describe('FederatedHarnessRuntime', () => {
     const message = input('continue the implementation')
     const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
 
-    const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 1,
@@ -793,7 +800,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'dsh', 'default')
     session.append('turn/start', { turn: 2 })
     const message = input('dsh serves this one')
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 2,
@@ -819,7 +826,7 @@ describe('FederatedHarnessRuntime', () => {
     const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
     const before = session.snapshotEvents().length
 
-    const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 2,
@@ -901,7 +908,7 @@ describe('FederatedHarnessRuntime', () => {
     const agent = testAgent(ctx, session)
     session.append('turn/start', { turn: 2 })
     const message = input('second question')
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 2,
@@ -964,7 +971,7 @@ describe('FederatedHarnessRuntime', () => {
 
     session.append('turn/start', { turn: 1 })
     const message = input('hello codex')
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 1,
@@ -1015,7 +1022,7 @@ describe('FederatedHarnessRuntime', () => {
     const runTurn = async (text: string, turn: number): Promise<void> => {
       session.append('turn/start', { turn })
       const message = input(text)
-      await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      await testPreStep(ctx, ctx as never, 'agent/pre-step', {
         agent,
         messages: [message],
         turn,
@@ -1102,7 +1109,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, harness, 'default')
     fork.append('turn/start', { turn: 2 })
     const message = input(text)
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 2,
@@ -1260,7 +1267,7 @@ describe('FederatedHarnessRuntime', () => {
     const agent = testAgent(ctx, session)
     session.append('turn/start', { turn: 2 })
     const message = input('继续')
-    await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 2,
@@ -1311,7 +1318,7 @@ describe('FederatedHarnessRuntime', () => {
       const run = (turn: number, text: string, signal: AbortSignal) => {
         session.append('turn/start', { turn })
         const message = input(text)
-        return ctx.waterfall(ctx as never, 'agent/pre-step', {
+        return testPreStep(ctx, ctx as never, 'agent/pre-step', {
           agent, messages: [message], turn, step: 1, signal,
         }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))
       }
@@ -1363,7 +1370,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'antigravity', 'default')
     session.append('turn/start', { turn: 1 })
     const message = input('take over')
-    await expect(ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await expect(testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
     }, () => Promise.resolve({ kind: 'enter' as const, messages: [message] }))).rejects.toThrow('prompt was not accepted')
     await expect(ctx.federatedHarness['state'].read(session)).resolves.toMatchObject({
@@ -1395,7 +1402,7 @@ describe('FederatedHarnessRuntime', () => {
     session.append('turn/start', { turn: 1 })
     const message = input('run the command')
 
-    await expect(ctx.waterfall(ctx as never, 'agent/pre-step', {
+    await expect(testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 1,
@@ -1495,7 +1502,7 @@ describe('FederatedHarnessRuntime', () => {
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     const messages = [input('run')]
     let closed = false
-    const result = ctx.waterfall(ctx as never, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal },
+    const result = testPreStep(ctx, ctx as never, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal },
       async () => ({ kind: 'enter' as const, messages })).then(decision => { closed = true; return decision })
     try {
       await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce())
@@ -1545,7 +1552,7 @@ describe('FederatedHarnessRuntime', () => {
       if (decision.kind !== 'enter') return decision
       return { ...decision, messages: [...decision.messages ?? [], input('time sampled')] }
     }
-    const runTurn = async (): Promise<unknown> => await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    const runTurn = async (): Promise<unknown> => await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent,
       messages: [message],
       turn: 1,

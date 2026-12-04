@@ -63,7 +63,8 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { dshToolCatalog, executeDshTool } from './shared-tool-catalog.ts'
+import { dshToolCatalog, executeDshTool, resolveDshToolAdmission } from './shared-tool-catalog.ts'
+import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
 import { observedAnswerSelection, parseArgs } from './projection.ts'
@@ -142,7 +143,7 @@ interface PreStepPayload {
   readonly step: number
   readonly signal: AbortSignal
   /** Fixed selection exposed by the official Desktop loop before request admission. */
-  readonly modelSelection?: Pick<LlmCallConfig, 'provider' | 'model'>
+  readonly modelSelection?: Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>
 }
 
 /**
@@ -417,6 +418,7 @@ function sharedDisplayToolNames(settings: ReturnType<typeof readRemoteBridgeSett
 
 /** Federated Harness controller mounted once in the DSH Host. */
 interface SharedToolTurn {
+  readonly lease: SharedToolLease
   readonly agent: Agent
   readonly directory: string
   readonly signal?: AbortSignal
@@ -1316,11 +1318,9 @@ export class FederatedHarnessRuntime extends Service {
     // handoffs: the notes stay fresh exactly because the tools are present
     // while one harness keeps serving the conversation.
     const webOrigin = this.webOrigin()
-    await this.writeSharedToolsManifest(
-      handoffDirectory,
-      state.selected.mode === 'plan' ? { harness } : undefined,
-      payload.agent,
-    )
+    const toolTurn = await this.prepareSharedToolTurn(payload.agent, handoffDirectory, payload.signal,
+      payload.modelSelection, state.selected.mode === 'plan' ? { harness } : undefined)
+    return await runAdmittedTurn<SharedToolTurn, PreStepDecision>(toolTurn, async () => {
     this.materializeDshSkills(payload.agent, payload.signal)
     // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
     const sessionsRoot = dirname(handoffDirectory)
@@ -1514,10 +1514,6 @@ export class FederatedHarnessRuntime extends Service {
       pendingSteers.add(forwarding)
       void forwarding.finally(() => pendingSteers.delete(forwarding))
     })
-    const toolTurn: SharedToolTurn = {
-      agent: payload.agent, directory: handoffDirectory, signal: payload.signal, runInDriver: AsyncLocalStorage.snapshot(),
-    }
-    this.turnAgents.set(sessionKey, toolTurn)
     try {
       projector.begin(
         needsHandoff ? [] : loggedMessages,
@@ -1532,9 +1528,7 @@ export class FederatedHarnessRuntime extends Service {
       }
       // A Codex plan turn has no native plan-exit the runtime could observe,
       // so its model submits the plan through DSH's own review tool instead.
-      const planExitNote = state.selected.mode === 'plan' && harness === 'codex'
-        ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dsh_tool_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
-        : ''
+      const planExitNote = sharedPlanExitNote(state.selected.mode, harness, toolTurn.lease)
       const handoffInstructions = handoff === undefined ? ''
         : handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true)
       const turnInstructions = imageNote + planExitNote
@@ -1767,10 +1761,10 @@ export class FederatedHarnessRuntime extends Service {
       // The next turn continues this Agent's frame-revision sequence.
       this.streamFrameRevisions.set(payload.agent, frameRevision)
       watchSteer()
-      if (this.turnAgents.get(sessionKey) === toolTurn) this.turnAgents.delete(sessionKey)
       // Close out subagent children the turn leaves unsettled (abort, failure).
       sidechainSink?.dispose()
     }
+    }, turn => this.closeSharedToolTurn(turn))
   }
 
   /** Deployment handoff mode folded with the settings document's override. */
@@ -1832,11 +1826,10 @@ export class FederatedHarnessRuntime extends Service {
     const state = await this.state.read(agent.session)
     const binding = state.bindings[harness]
     let nativeTaskSource = binding?.nativeSessionId
-    const turn: SharedToolTurn = { agent, directory, signal, runInDriver: AsyncLocalStorage.snapshot() }
-    this.turnAgents.set(String(agent.id), turn)
+    const turn = await this.prepareSharedToolTurn(agent, directory, signal, options)
     let bindingWrite = Promise.resolve()
+    return await runAdmittedTurn<SharedToolTurn, MemberTurnResult>(turn, async () => {
     try {
-      await this.writeSharedToolsManifest(directory, undefined, agent)
       await writeTranscriptExport(join(directory, CONTEXT_TRANSCRIPT_FILE), agent.session, this.config.handoffLimits?.transcriptTailKiB ?? DEFAULT_HANDOFF_LIMITS.transcriptTailKiB)
       this.startToolRequestPoller()
       const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
@@ -1898,8 +1891,30 @@ export class FederatedHarnessRuntime extends Service {
       try { await bindingWrite }
       catch (bindingError) { throw new AggregateError([error, bindingError], 'Member turn and binding write failed') }
       throw error
-    } finally {
-      if (this.turnAgents.get(String(agent.id)) === turn) this.turnAgents.delete(String(agent.id))
+    }
+    }, turn => this.closeSharedToolTurn(turn))
+  }
+
+  private async prepareSharedToolTurn(agent: Agent, directory: string, signal: AbortSignal,
+    selection: Partial<NativeToolSelection> | undefined, planTurn?: { readonly harness: ExternalHarnessId }): Promise<SharedToolTurn> {
+    const sessionId = String(agent.session.id)
+    if (this.turnAgents.has(sessionId)) throw new Error('an external shared-tool turn is already active for this session')
+    const lease = new SharedToolLease(sessionId, directory)
+    const turn: SharedToolTurn = { agent, directory, signal, lease, runInDriver: AsyncLocalStorage.snapshot() }
+    this.turnAgents.set(sessionId, turn)
+    try {
+      lease.admission = await resolveDshToolAdmission(this.ctx as unknown as ServiceLookup, agent, selection, signal)
+      await this.writeSharedToolsManifest(directory, planTurn, agent, lease)
+      signal.throwIfAborted()
+      lease.accepting = true
+      return turn
+    } catch (error) { await this.closeSharedToolTurn(turn); throw error }
+  }
+
+  private async closeSharedToolTurn(turn: SharedToolTurn): Promise<void> {
+    try { await turn.lease.close() }
+    finally {
+      if (this.turnAgents.get(turn.lease.sessionId) === turn) this.turnAgents.delete(turn.lease.sessionId)
     }
   }
 
@@ -1962,13 +1977,15 @@ export class FederatedHarnessRuntime extends Service {
     directory: string,
     planTurn: { readonly harness: ExternalHarnessId } | undefined,
     agent: Agent,
+    lease: SharedToolLease,
   ): Promise<void> {
     const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
     const shared = settings.sharedTools ?? {}
     // Read the catalog as the turn's own agent: execution dispatches with that
     // same scope, so a global-only listing would offer the model tools its
     // agent cannot run.
-    const catalog = dshToolCatalog(this.ctx as unknown as ServiceLookup, agent)
+    const catalog = lease.admission === undefined ? []
+      : dshToolCatalog(this.ctx as unknown as ServiceLookup, agent, lease.admission)
     const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
     const enabled = new Set(catalog.filter(tool => tool.name === 'present' || memberTools.includes(tool.name) || shared[tool.name] === true).map(tool => tool.name))
     const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
@@ -1982,30 +1999,8 @@ export class FederatedHarnessRuntime extends Service {
         inputSchema: tool.parameters,
         dshTool: tool.name,
       }))
-    // The registry lists the exit tool whenever the plan-mode plugin loads;
-    // a deployment whose catalog read comes back empty still teaches the exit
-    // through the manifest's own description.
-    if (bridgedPlanExit && !entries.some(entry => entry.dshTool === 'exit_plan_mode')) {
-      entries.push({
-        name: 'dsh_tool_exit_plan_mode',
-        description: 'Submit your completed plan for the user\'s review and leave plan mode. Use it as the only and final call once the plan is decision-complete.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            plan: { type: 'string', description: 'The complete plan markdown, starting with a # title.' },
-          },
-          required: ['plan'],
-        },
-        dshTool: 'exit_plan_mode',
-      })
-    }
-    const path = join(directory, 'shared-tools.json')
-    await mkdir(directory, { recursive: true, mode: 0o700 })
-      .then(() => writeFile(path, `${JSON.stringify({ tools: entries }, null, 2)}\n`, 'utf8'))
-      .catch((error: unknown) => {
-        this.ctx.logger.warn('federated-harness: could not write the shared-tools manifest: %s',
-          error instanceof Error ? error.message : String(error))
-      })
+    publishTurnManifest(directory, lease.sessionId, lease.turnId, entries)
+    lease.publishedTools = new Set(entries.map(entry => entry.dshTool))
   }
 
   /**
@@ -2022,6 +2017,7 @@ export class FederatedHarnessRuntime extends Service {
 
   private async drainToolRequests(): Promise<void> {
     for (const [sessionKey, turn] of this.turnAgents) {
+      if (!turn.lease.accepting) continue
       const requestsDir = join(turn.directory, 'dsh-tool-requests')
       let files: string[]
       try {
@@ -2030,14 +2026,17 @@ export class FederatedHarnessRuntime extends Service {
         continue
       }
       for (const file of files) {
+        if (!turn.lease.accepting) break
         const id = file.replace(/\.request\.json$/u, '')
-        if (this.inFlightToolRequests.has(id)) continue
-        this.inFlightToolRequests.add(id)
+        const requestKey = `${sessionKey}/${turn.lease.turnId}/${id}`
+        if (this.inFlightToolRequests.has(requestKey)) continue
+        this.inFlightToolRequests.add(requestKey)
         // The process-wide poller can inherit a different turn's initiator.
-        void turn.runInDriver(() => this.executeSharedToolRequest(
+        void turn.lease.track(() => turn.runInDriver(() => this.executeSharedToolRequest(
           sessionKey, turn, join(requestsDir, file), join(requestsDir, `${id}.response.json`),
-        ))
-          .finally(() => { this.inFlightToolRequests.delete(id) })
+        )))
+          .catch(error => { this.ctx.logger.warn('federated-harness: shared request failed: %s', String(error)) })
+          .finally(() => { this.inFlightToolRequests.delete(requestKey) })
       }
     }
   }
@@ -2051,10 +2050,15 @@ export class FederatedHarnessRuntime extends Service {
     try {
       const request = JSON.parse(await readFile(requestPath, 'utf8')) as {
         readonly id: string
+        readonly sessionId?: unknown
+        readonly turnId?: unknown
+        readonly source?: unknown
         readonly tool: string
         readonly arguments?: unknown
       }
       if (this.turnAgents.get(sessionKey) !== turn) throw new Error('the external tool turn has ended')
+      turn.lease.assertAcceptedRequest(request)
+      if (request.source !== 'session-bound' && request.source !== 'static') throw new Error('shared tool request has no known MCP connection source')
       turn.signal?.throwIfAborted()
       if (request.tool === 'dsh_open_file') {
         // UI 动作：交给该会话的 Web 客户端执行（打开侧栏预览），不经工具管道。
@@ -2066,6 +2070,7 @@ export class FederatedHarnessRuntime extends Service {
         return
       }
       if (request.tool === GOAL_UPDATE_TOOL) {
+        if (turn.lease.admission === undefined) throw new Error('registry tools were unavailable when this external turn started')
         // 目标回报：解析当前 goal 后走注册表里的 update_goal，授权规则与
         // DSH 原生模型调用完全一致（open turn + direct-human 或精确轮次）。
         // 自动注入组不受共享开关约束。
@@ -2087,6 +2092,9 @@ export class FederatedHarnessRuntime extends Service {
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
         return
       }
+      // An absent service at admission cannot be replaced mid-turn to acquire registry access.
+      // The remaining branches (including job proxies) all dispatch through that registry.
+      if (turn.lease.admission === undefined) throw new Error('registry tools were unavailable when this external turn started')
       const jobOutcome = await executeSharedJobTool(this.ctx as unknown as ServiceLookup, {
         tool: request.tool,
         args: request.arguments ?? {},
@@ -2116,6 +2124,8 @@ export class FederatedHarnessRuntime extends Service {
         name: request.tool,
         arguments: request.arguments ?? {},
         agent: turn.agent,
+        // Static global-pointer calls retain the original no-toolSet semantics.
+        ...(request.source === 'session-bound' ? { toolSet: turn.lease.admission } : {}),
         signal: turn.signal ?? controller.signal,
         callId: `dsh-shared-${request.id}`,
       })

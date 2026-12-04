@@ -1,3 +1,4 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -156,7 +157,7 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(m
 
 /** Run one accepted pre-step through the runtime's own listener chain. */
 async function runStep(ctx: Context, agent: Agent, message: UserMessage) {
-  return await ctx.waterfall(ctx as never, 'agent/pre-step', {
+  return await testPreStep(ctx, ctx as never, 'agent/pre-step', {
     agent,
     messages: [message],
     turn: 1,
