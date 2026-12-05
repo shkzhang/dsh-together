@@ -1,3 +1,4 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -128,7 +129,7 @@ async function runPreStep(ctx: Context, session: ReturnType<typeof testSession>,
 
 async function dispatchPreStep(ctx: Context, agent: ReturnType<typeof testAgent>, message: ReturnType<typeof input>, turn: number) {
   const next = vi.fn(async () => ({ kind: 'enter' as const, messages: [message] }))
-  const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+  const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
     agent,
     messages: [message],
     turn,

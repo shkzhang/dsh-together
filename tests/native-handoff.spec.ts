@@ -1,3 +1,4 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -151,7 +152,7 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   })
   const invoke = () => {
     session.append('turn/start', { turn: 2 })
-    return ctx.waterfall(ctx, 'agent/pre-step', payload, next)
+    return testPreStep(ctx, ctx, 'agent/pre-step', payload, next)
   }
   const finish = () => {
     // This is the original loop's first native step, not a plugin-owned step.
@@ -227,7 +228,7 @@ describe('external-to-DSH handoff', () => {
         ],
       }
     `)
-    await f.ctx.waterfall(f.ctx, 'agent/pre-step', { ...f.payload, turn: 3 }, f.next)
+    await testPreStep(f.ctx, f.ctx, 'agent/pre-step', { ...f.payload, turn: 3 }, f.next)
     expect(f.run).toHaveBeenCalledOnce()
     expect(f.session.snapshotEvents().filter(row => row.type === 'compaction/start')).toHaveLength(1)
   })
@@ -316,7 +317,7 @@ describe('external-to-DSH handoff', () => {
     session.append('user/message', user('history '.repeat(63_000)), { surfaceOp: 'append' })
     session.append('user/message', user('continue'), { surfaceOp: 'append' })
     session.append('turn/start', { turn: 1 })
-    await f.ctx.waterfall(f.ctx, 'agent/pre-step', { ...f.payload, agent, turn: 1 }, f.next)
+    await testPreStep(f.ctx, f.ctx, 'agent/pre-step', { ...f.payload, agent, turn: 1 }, f.next)
     expect(f.old.call).toHaveBeenCalledOnce()
     expect(session.snapshotEvents().some(row => row.type === 'compaction/summary')).toBe(true)
   })
@@ -325,7 +326,7 @@ describe('external-to-DSH handoff', () => {
     const f = await fixture('notes', { header: true, auto: true })
     await writeFile(join(f.directory, 'notes.md'), 'Finish the pending fix. ' + 'evidence '.repeat(350))
     f.session.append('turn/start', { turn: 2 })
-    const decision = await f.ctx.waterfall(f.ctx, 'agent/pre-step',
+    const decision = await testPreStep(f.ctx, f.ctx, 'agent/pre-step',
       { ...f.payload, modelSelection: smallRoute }, f.next)
     expect(decision).toEqual({ kind: 'enter', messages: [f.message] })
     expect((await f.envelope()).handoff.mode).toBe('notes')
@@ -344,7 +345,7 @@ describe('external-to-DSH handoff', () => {
     const f = await fixture('summary', { header: true })
     const before = f.session.deriveMessages()
     f.session.append('turn/start', { turn: 2 })
-    await expect(f.ctx.waterfall(f.ctx, 'agent/pre-step', {
+    await expect(testPreStep(f.ctx, f.ctx, 'agent/pre-step', {
       ...f.payload, modelSelection: smallRoute, messages: [user('current input '.repeat(260))],
     }, f.next)).rejects.toThrow('leave no room in its context window')
     expect(f.run).not.toHaveBeenCalled()
@@ -407,7 +408,7 @@ describe('external-to-DSH handoff', () => {
     f.session.append('step/end', { turn: 2, step: 1 })
     f.session.append('turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'too large' } } })
     f.session.append('turn/start', { turn: 3 })
-    await f.ctx.waterfall(f.ctx, 'agent/pre-step', { ...f.payload, turn: 3 }, f.next)
+    await testPreStep(f.ctx, f.ctx, 'agent/pre-step', { ...f.payload, turn: 3 }, f.next)
     const checkpoint = JSON.stringify(f.session.deriveMessages())
     expect(checkpoint).toContain('Correction: stop the old task and implement the payment flow.')
     expect(checkpoint.indexOf('Correction:')).toBeLessThan(checkpoint.indexOf('Native summary:'))

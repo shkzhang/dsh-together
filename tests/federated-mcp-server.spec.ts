@@ -56,7 +56,12 @@ class Server {
   }
 }
 
-function launch(handoff: string, tools: string, env: Record<string, string> = {}): Promise<Server> {
+async function launch(handoff: string, tools: string, env: Record<string, string> = {}): Promise<Server> {
+  try { await readFile(join(handoff, 'shared-tools.json'), 'utf8') }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    await writeFile(join(handoff, 'shared-tools.json'), JSON.stringify({ sessionId: 'sess-test', turnId: 'fixture-turn', tools: [] }))
+  }
   const child = spawn(process.execPath, [SERVER, '--handoff', handoff, '--session', 'sess-test', '--tools', tools], {
     env: { ...process.env, ...env },
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -246,7 +251,7 @@ describe('federated MCP server', () => {
 
   it('exposes Chinese display titles and bilingual descriptions', async () => {
     const directory = await tempWorkspace()
-    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({ tools: [
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({ sessionId: 'sess-test', turnId: 'fixture-turn', tools: [
       { name: 'dsh_tool_fake', title: '读取技能', description: '[DSH reader: dsh_skill_read]\nFake' },
       { name: 'dsh_skill_read', description: '[DSH reader: dsh_skill_read]\nDuplicate' },
       { name: 'dsh_tool_present', title: '交付文件', description: 'Deliver', inputSchema: { type: 'object' } },

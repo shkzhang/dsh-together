@@ -1,3 +1,4 @@
+import { testPreStep, sharedToolEnvelope } from './tool-turn-fixture.ts'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +34,7 @@ interface Batch {
 class DeliveryTools extends Service {
   available = ['present', 'bash']
   readonly scopes: unknown[] = []
+  readonly admissions: unknown[] = []
   readonly execute = vi.fn(async ({ calls }: Batch) => ({
     results: calls.map(call => ({ callId: call.id, result: { content: [{ type: 'text', text: 'Delivered through DSH' }] } })),
   }))
@@ -40,6 +42,12 @@ class DeliveryTools extends Service {
   schemas(agent?: unknown) {
     this.scopes.push(agent)
     return this.available.map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  }
+  async resolve({ agent }: { agent: unknown }) {
+    const admitted = new Map(this.schemas(agent).map(tool => [tool.name, tool]))
+    const toolSet = { view: (owner: unknown) => owner === agent ? admitted : new Map(), dispose: () => admitted.clear() }
+    this.admissions.push(toolSet)
+    return toolSet
   }
 }
 
@@ -79,7 +87,7 @@ async function run(fixture: Awaited<ReturnType<typeof mount>>, harness: External
   await ctx.federatedHarness.select(agent, harness, 'default')
   session.append('turn/start', { turn: 1 })
   const message = createUserMessage({ content: [{ type: 'text', text: 'Make the requested output' }], source: { kind: 'user' } })
-  await ctx.waterfall(ctx, 'agent/pre-step', { agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal },
+  await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal },
     async () => ({ kind: 'enter', messages: [message] }))
 }
 
@@ -116,7 +124,7 @@ describe('settings on external turns', () => {
         const directory = args[args.indexOf('--handoff') + 1]!
         const requests = join(directory, 'dsh-tool-requests')
         await mkdir(requests, { recursive: true })
-        await writeFile(join(requests, 'scoped-skill.request.json'), JSON.stringify({ id: 'scoped-skill', tool: 'dsh_skill_read', arguments: { name: 'genui-plus' } }))
+        await writeFile(join(requests, 'scoped-skill.request.json'), JSON.stringify({ ...sharedToolEnvelope(directory), id: 'scoped-skill', tool: 'dsh_skill_read', arguments: { name: 'genui-plus' } }))
         await vi.waitFor(async () => {
           expect(JSON.parse(await readFile(join(requests, 'scoped-skill.response.json'), 'utf8'))).toEqual({ ok: true, text: '# GenUI Plus fixture' })
         }, { timeout: 5000 })
@@ -159,7 +167,7 @@ describe('settings on external turns', () => {
         const call = async (id: string, tool: string) => {
           const requests = join(directory, 'dsh-tool-requests')
           await mkdir(requests, { recursive: true })
-          await writeFile(join(requests, `${id}.request.json`), JSON.stringify({ id, tool, arguments: { files: ['report.md'] } }))
+          await writeFile(join(requests, `${id}.request.json`), JSON.stringify({ ...sharedToolEnvelope(directory), id, tool, arguments: { files: ['report.md'] } }))
           let answer: { ok: boolean; text?: string; error?: string } | undefined
           await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, `${id}.response.json`), 'utf8')) }, { timeout: 5000 })
           return answer
@@ -174,7 +182,7 @@ describe('settings on external turns', () => {
     expect(fixture.tools.execute).toHaveBeenCalledTimes(1)
     expect(fixture.tools.execute).toHaveBeenCalledWith({
       calls: [{ id: 'dsh-shared-delivery', name: 'present', arguments: { files: ['report.md'] } }],
-      agent: fixture.agent, signal: expect.any(AbortSignal),
+      agent: fixture.agent, signal: expect.any(AbortSignal), toolSet: fixture.tools.admissions[0],
     })
   })
 
@@ -226,12 +234,12 @@ describe('settings on external turns', () => {
         ])
         const requests = join(directory, 'dsh-tool-requests')
         await mkdir(requests, { recursive: true })
-        await writeFile(join(requests, 'interrupt.request.json'), JSON.stringify({ id: 'interrupt', tool: 'interrupt_team_member', arguments: { id: 'member-1' } }))
+        await writeFile(join(requests, 'interrupt.request.json'), JSON.stringify({ ...sharedToolEnvelope(directory), id: 'interrupt', tool: 'interrupt_team_member', arguments: { id: 'member-1' } }))
         await vi.waitFor(async () => {
           expect(JSON.parse(await readFile(join(requests, 'interrupt.response.json'), 'utf8'))).toMatchObject({ ok: true })
         }, { timeout: 5000 })
         expect(fixture.tools.execute).toHaveBeenCalledWith({
-          calls: [{ id: 'dsh-shared-interrupt', name: 'interrupt_team_member', arguments: { id: 'member-1' } }], agent: fixture.agent, signal: request.signal,
+          calls: [{ id: 'dsh-shared-interrupt', name: 'interrupt_team_member', arguments: { id: 'member-1' } }], agent: fixture.agent, signal: request.signal, toolSet: expect.any(Object),
         })
         return complete(request)
       },
@@ -260,7 +268,7 @@ describe('settings on external turns', () => {
         request.emit({ type: 'tool-started', id: 'toolu_1', name, arguments: args })
         const requests = join(directory, 'dsh-tool-requests')
         await mkdir(requests, { recursive: true })
-        await writeFile(join(requests, 'plan.request.json'), JSON.stringify({ id: 'plan', tool: 'artifact', arguments: args }))
+        await writeFile(join(requests, 'plan.request.json'), JSON.stringify({ ...sharedToolEnvelope(directory), id: 'plan', tool: 'artifact', arguments: args }))
         let answer: { ok: boolean; text: string } | undefined
         await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, 'plan.response.json'), 'utf8')) }, { timeout: 5000 })
         expect(answer).toEqual({ ok: true, text: expect.stringMatching(/^Created[\s\S]+\n\n\[dsh-shared-result:[0-9a-f-]{36}\]$/u) })
@@ -296,7 +304,7 @@ describe('settings on external turns', () => {
         await mkdir(requests, { recursive: true })
         const args = { prompt: 'offline fixture' }
         request.emit({ type: 'tool-started', id: 'image', name: 'mcp__dsh_federated__dsh_tool_generate_image', arguments: args })
-        await writeFile(join(requests, 'image.request.json'), JSON.stringify({ id: 'image', tool: 'generate_image', arguments: args }))
+        await writeFile(join(requests, 'image.request.json'), JSON.stringify({ ...sharedToolEnvelope(directory), id: 'image', tool: 'generate_image', arguments: args }))
         let answer: { ok: boolean; text: string } | undefined
         await vi.waitFor(async () => { answer = JSON.parse(await readFile(join(requests, 'image.response.json'), 'utf8')) }, { timeout: 5000 })
         expect(answer!.ok).toBe(true)
