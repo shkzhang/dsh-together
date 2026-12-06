@@ -721,4 +721,30 @@ describe('Claude native session lifecycle', () => {
     expect(f.queryCount()).toBe(1)
     expect(q.close).toHaveBeenCalledOnce()
   })
+
+  it('recycles an idle Claude session when the published shared tools change, and reuses it when unchanged', async () => {
+    const f = fixture()
+    const first = f.provider.runTurn(f.turn({ sharedToolsSignature: 'present' }))
+    const q1 = await value(f.calls)
+    await value(q1.prompts)
+    q1.output.push(result())
+    const answer1 = await first
+
+    // Same shared tools signature reuses the live query.
+    const second = f.provider.runTurn(f.turn({ binding: answer1.binding, sharedToolsSignature: 'present' }))
+    await value(q1.prompts)
+    q1.output.push(result())
+    const answer2 = await second
+    expect(f.queryCount()).toBe(1)
+    expect(q1.close).not.toHaveBeenCalled()
+
+    // Enabling a conditional tool changes the signature and refreshes the session cleanly.
+    const third = f.provider.runTurn(f.turn({ binding: answer2.binding, sharedToolsSignature: 'present,team_task_list' }))
+    const q2 = await value(f.calls)
+    await value(q2.prompts)
+    q2.output.push(result())
+    await third
+    expect(f.queryCount()).toBe(2)
+    expect(q1.close).toHaveBeenCalledOnce()
+  })
 })

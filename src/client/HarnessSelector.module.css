@@ -539,6 +539,20 @@
   cursor: default;
 }
 
+.options {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.options:empty {
+  display: none;
+}
+
 .footer {
   display: flex;
   align-items: center;

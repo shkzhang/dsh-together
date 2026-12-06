@@ -105,7 +105,10 @@ export async function openAcpMcpHttp(ctx: Context, name: string, launch: RemoteM
   const abort = () => { void close().catch(() => {}) }
   try {
     if (child.stdin === undefined || child.stdout === undefined) throw new Error('DSH MCP bridge did not expose stdio')
-    connection = new AcpConnection(child.stdin, child.stdout, async () => { throw new Error('MCP client operation unavailable') })
+    connection = new AcpConnection(child.stdin, child.stdout, async (_method, _params, isRequest) => {
+      if (!isRequest) return undefined
+      throw new Error('MCP client operation unavailable')
+    })
     void child.done.then(abort, abort)
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)

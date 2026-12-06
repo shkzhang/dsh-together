@@ -408,6 +408,7 @@ async function main() {
         `https://api.github.com/repos/${owner}/${repo}/releases/tags/${targetTag}`,
       )
       let releaseData
+      let createdAsDraft = false
       if (releaseRes.status === 404) {
         const createRes = await githubApi(
           ghToken,
@@ -419,7 +420,9 @@ async function main() {
               tag_name: targetTag,
               name: `${targetTag}`,
               body: notesBody,
-              draft: false,
+              // Upload the verified .tgz asset before publishing so the
+              // `release: [published]` npm OIDC workflow sees it immediately.
+              draft: true,
               prerelease: targetVersion.includes('-'),
             }),
           },
@@ -428,6 +431,7 @@ async function main() {
           fail(`Failed to create GitHub Release (${createRes.status}): ${await createRes.text()}`)
         }
         releaseData = await createRes.json()
+        createdAsDraft = true
       } else if (releaseRes.ok) {
         const existing = await releaseRes.json()
         const updateRes = await githubApi(
@@ -469,6 +473,21 @@ async function main() {
       })
       if (!upRes.ok) {
         fail(`Failed to upload Release asset (${upRes.status}): ${await upRes.text()}`)
+      }
+      if (createdAsDraft) {
+        const publishRes = await githubApi(
+          ghToken,
+          `https://api.github.com/repos/${owner}/${repo}/releases/${releaseData.id}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ draft: false }),
+          },
+        )
+        if (!publishRes.ok) {
+          fail(`Failed to publish GitHub Release (${publishRes.status}): ${await publishRes.text()}`)
+        }
+        releaseData = await publishRes.json()
       }
       log('release', `GitHub Release live: ${releaseData.html_url}`)
     }

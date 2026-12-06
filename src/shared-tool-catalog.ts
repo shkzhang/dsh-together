@@ -80,6 +80,20 @@ export function assertDshToolAdmission(lookup: ServiceLookup, admission: ToolAdm
 }
 
 /**
+ * Read whether official Agent Teams is enabled for this Agent, degrading cleanly to false on older hosts.
+ * @param lookup - Service store that may carry `agentTeams`.
+ * @param agent - Agent owning the current external turn.
+ * @returns `true` only when `agentTeams.isEnabled(agent)` exists and returns `true`.
+ */
+export function isAgentTeamEnabled(lookup: ServiceLookup, agent: unknown): boolean {
+  const teams = (lookup as unknown as { get(name: string): unknown }).get('agentTeams') as
+    | { readonly isEnabled?: (caller: unknown) => boolean } | undefined
+  if (typeof teams?.isEnabled !== 'function') return false
+  try { return teams.isEnabled(agent) === true }
+  catch { return false }
+}
+
+/**
  * Enumerate every registered DSH tool with its schema. Order follows the
  * registry; an unavailable tool service yields an empty catalog.
  */

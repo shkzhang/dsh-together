@@ -19,8 +19,11 @@ export function sharedMemberTools(hasMembers: boolean): readonly string[] {
   return hasMembers ? [...always, ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : always
 }
 
+/** Official shared task-board tools admitted only while session Agent Teams mode is enabled. */
+export const TEAM_TASK_TOOLS = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'] as const
+
 /** Official control tools remain usable by either side of the bridge. */
-export const MEMBER_CONTROL_TOOLS = ['list_agents', 'send_message', 'wait_agent', 'interrupt_agent', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'] as const
+export const MEMBER_CONTROL_TOOLS = ['list_agents', 'send_message', 'wait_agent', 'interrupt_agent', ...TEAM_TASK_TOOLS] as const
 
 /** Permission modes selectable by the user for a new member. */
 export const teamPermissionModes = ['read-only', 'workspace-write', 'danger-full-access', 'auto-approve'] as const

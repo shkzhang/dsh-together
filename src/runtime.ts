@@ -63,7 +63,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { assertDshToolAdmission, dshToolCatalog, executeDshTool, resolveDshToolAdmission } from './shared-tool-catalog.ts'
+import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission } from './shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
@@ -79,7 +79,7 @@ import { readInstructionTraces, recordInstructionTrace } from './instruction-tra
 import type { InstructionTrace } from './invocations.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
 import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
-import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
+import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEAM_TASK_TOOLS, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
 import { isFederatedMember } from './team-launch-log.ts'
 import type { MemberTurnResult } from './team-adapter.ts'
 import { memberToolCallId, type MemberActivity, type MemberActivitySnapshot } from './team-activity.ts'
@@ -408,11 +408,15 @@ function workspaceProjectNotesFile(cwd: string, handoffRoot: string): string {
   return projectNotesFile(federatedRoot(handoffRoot), cwd)
 }
 
-/** Names admitted by the shared-tool manifest, including the automatically shared member tools. */
-function sharedDisplayToolNames(settings: ReturnType<typeof readRemoteBridgeSettings>): ReadonlySet<string> {
+/** Names admitted by the shared-tool manifest, including automatically bridged session tools. */
+function sharedDisplayToolNames(
+  settings: ReturnType<typeof readRemoteBridgeSettings>,
+  published?: ReadonlySet<string>,
+): ReadonlySet<string> {
   return new Set([
     ...Object.entries(settings.sharedTools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name),
     'present', SESSION_QUERY_TOOL, ...sharedMemberTools((settings.team?.members.length ?? 0) > 0),
+    ...(published ?? []),
   ])
 }
 
@@ -1560,6 +1564,7 @@ export class FederatedHarnessRuntime extends Service {
         permission,
         ...(customSystemPrompt === undefined ? {} : { customSystemPrompt }),
         ...(federatedMcp === undefined ? {} : { federatedMcp }),
+        sharedToolsSignature: [...toolTurn.lease.publishedTools].sort().join(','),
         ...(importHistory === undefined ? {} : { importHistory }),
         ...(unifiedPrompt === undefined ? {} : { unifiedPrompt }),
         ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
@@ -1610,7 +1615,7 @@ export class FederatedHarnessRuntime extends Service {
         sharedToolResults: {
           receipts: new SharedToolReceipts(handoffDirectory, sessionKey,
             () => payload.agent.session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 0),
-          names: sharedDisplayToolNames(turnSettings),
+          names: sharedDisplayToolNames(turnSettings, toolTurn.lease.publishedTools),
         },
         emit: event => {
           // A successful native plan-exit call is the product's own way out of
@@ -1855,7 +1860,7 @@ export class FederatedHarnessRuntime extends Service {
       const nativeTasks = new PersistedNativeTasks(directory, harness, () => nativeTaskSource,
         error => this.ctx.logger.warn('federated-harness: member task state unavailable: %s', String(error)))
       const sharedEvents = new SharedToolEventMapper(harness,
-        sharedDisplayToolNames(settings),
+        sharedDisplayToolNames(settings, turn.lease.publishedTools),
         new SharedToolReceipts(directory, String(agent.id), position?.turn ?? 0), String(agent.id))
       const result = await provider.runTurn({
         ...(memberTurn === undefined ? {} : this.outgoingTrace(agent, memberTurn, harness, true)),
@@ -1865,6 +1870,7 @@ export class FederatedHarnessRuntime extends Service {
         ...(binding === undefined ? {} : { binding }),
         ...(continuation === undefined ? {} : { continuation }),
         ...(federatedMcp === undefined ? {} : { federatedMcp }),
+        sharedToolsSignature: [...turn.lease.publishedTools].sort().join(','),
         customSystemPrompt,
         prompt, currentMessages: modelMessages, images: await this.collectImages(messages, signal),
         onBinding: early => {
@@ -1987,7 +1993,13 @@ export class FederatedHarnessRuntime extends Service {
     const catalog = lease.admission === undefined ? []
       : dshToolCatalog(this.ctx as unknown as ServiceLookup, agent, lease.admission)
     const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
-    const enabled = new Set(catalog.filter(tool => tool.name === 'present' || memberTools.includes(tool.name) || shared[tool.name] === true).map(tool => tool.name))
+    const teamTaskBridge = isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, agent)
+    const enabled = new Set(catalog.filter(tool =>
+      tool.name === 'present'
+      || memberTools.includes(tool.name)
+      || (teamTaskBridge && (TEAM_TASK_TOOLS as readonly string[]).includes(tool.name))
+      || shared[tool.name] === true,
+    ).map(tool => tool.name))
     const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
     if (bridgedPlanExit) enabled.add('exit_plan_mode')
     const entries = catalog
@@ -2118,7 +2130,9 @@ export class FederatedHarnessRuntime extends Service {
       const planExitBridge = request.tool === 'exit_plan_mode'
         && (await this.state.read(turn.agent.session)).selected.mode === 'plan'
       const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
-      if (request.tool !== 'present' && request.tool !== SESSION_QUERY_TOOL && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge) {
+      const teamTaskBridge = (TEAM_TASK_TOOLS as readonly string[]).includes(request.tool)
+        && isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, turn.agent)
+      if (request.tool !== 'present' && request.tool !== SESSION_QUERY_TOOL && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge && !teamTaskBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
       const controller = new AbortController()

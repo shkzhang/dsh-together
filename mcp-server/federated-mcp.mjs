@@ -570,18 +570,86 @@ function visibleSharedTools(manifest = sharedManifest()) {
   return manifest.tools.filter((tool) => typeof tool.name === "string" && tool.name.startsWith("dsh_tool_") && tool.name !== `dsh_tool_${SESSION_QUERY_TOOL}` && (sessionBound || !needsBoundSession(tool.name)));
 }
 
+function visibleToolFingerprint(manifest) {
+  return JSON.stringify(visibleSharedTools(manifest).map((tool) => [
+    tool.name,
+    typeof tool.title === "string" ? tool.title : "",
+    typeof tool.description === "string" ? tool.description : "",
+    tool.inputSchema ?? null,
+  ]));
+}
+
+let lastAdvertisedFingerprint;
+let manifestWatcher;
+let manifestCheckTimer;
+let manifestWatcherStarted = false;
+
+function stopManifestWatcher() {
+  if (manifestCheckTimer !== undefined) {
+    clearTimeout(manifestCheckTimer);
+    manifestCheckTimer = undefined;
+  }
+  if (manifestWatcher !== undefined) {
+    try { manifestWatcher.close(); } catch {}
+    manifestWatcher = undefined;
+  }
+}
+
+function notifyIfManifestChanged() {
+  if (!sessionBound || inputEnded || lastAdvertisedFingerprint === undefined) return;
+  const manifest = sharedManifest();
+  // Turn-end teardown removes shared-tools.json; wait for a newly published turn manifest before notifying.
+  if (typeof manifest.turnId !== "string" || manifest.turnId === "") return;
+  const next = visibleToolFingerprint(manifest);
+  if (next === lastAdvertisedFingerprint) return;
+  lastAdvertisedFingerprint = next;
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
+}
+
+function scheduleManifestCheck() {
+  if (!sessionBound || inputEnded || lastAdvertisedFingerprint === undefined) return;
+  if (manifestCheckTimer !== undefined) clearTimeout(manifestCheckTimer);
+  manifestCheckTimer = setTimeout(() => {
+    manifestCheckTimer = undefined;
+    notifyIfManifestChanged();
+  }, 50);
+  manifestCheckTimer.unref?.();
+}
+
+function startManifestWatcher() {
+  if (!sessionBound || manifestWatcherStarted || inputEnded) return;
+  manifestWatcherStarted = true;
+  try {
+    manifestWatcher = fs.watch(args.handoff, { persistent: false }, (_event, filename) => {
+      if (typeof filename === "string" && filename !== "" && filename !== "shared-tools.json") return;
+      scheduleManifestCheck();
+    });
+    manifestWatcher.on?.("error", () => { stopManifestWatcher(); });
+    manifestWatcher.unref?.();
+  } catch {
+    // Hosts or filesystems without directory watch support still refresh on explicit tools/list calls.
+    manifestWatcher = undefined;
+  }
+}
+
 async function handleRequest(message) {
   const { id, method, params } = message;
   switch (method) {
     case "initialize":
       return jsonRpcResult(id, {
         protocolVersion: PROTOCOL_VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: {} },
+        capabilities: { tools: { listChanged: true } },
         serverInfo: { name: "dsh-together", version: "1.0.0" },
       });
     case "ping":
       return jsonRpcResult(id, {});
-    case "tools/list":
+    case "tools/list": {
+      const manifest = sharedManifest();
+      const shared = visibleSharedTools(manifest);
+      if (sessionBound) {
+        lastAdvertisedFingerprint = visibleToolFingerprint(manifest);
+        startManifestWatcher();
+      }
       return jsonRpcResult(id, {
         tools: [
           ...TOOLS.map((tool) => ({
@@ -590,7 +658,7 @@ async function handleRequest(message) {
             inputSchema: tool.inputSchema,
             ...(tool.title === undefined ? {} : { title: tool.title }),
           })),
-          ...visibleSharedTools().map((tool) => ({
+          ...shared.map((tool) => ({
             name: tool.name,
             ...(typeof tool.title === "string" ? { title: tool.title } : {}),
             description: typeof tool.description === "string" && tool.description.startsWith(READ_PREFIX)
@@ -599,6 +667,7 @@ async function handleRequest(message) {
           })),
         ],
       });
+    }
     case "tools/call": {
       const name = params?.name;
       // Capture once per call, including the manifest and response directory.
@@ -638,7 +707,10 @@ let buffer = "";
 let inFlight = 0;
 let inputEnded = false;
 const maybeExit = () => {
-  if (inputEnded && inFlight === 0) process.exit(0);
+  if (inputEnded && inFlight === 0) {
+    stopManifestWatcher();
+    process.exit(0);
+  }
 };
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {

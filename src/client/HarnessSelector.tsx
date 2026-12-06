@@ -32,6 +32,7 @@ import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { resolveAppearance, resolveHarnessOrder, resolveModelOrder } from '../appearance.ts'
 import { HarnessQuota, type HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { modelInsightFitsBeside, useModelInsightPreview } from './ModelInsightCard.tsx'
+import { ModelMenuOptions, type ModelMenuOptionsHost } from './ModelMenuOptions.tsx'
 import css from './HarnessSelector.module.css'
 
 /** Keys that move a range input's value. */
@@ -63,6 +64,8 @@ export interface HarnessSelectorInjected {
   readonly loadModels: (harness: string, refresh: ModelCatalogRefresh) => Promise<FederatedModelsResult>
   /** Last-used effort per `<harness>/<model-id>`; shown on sliders and applied on click. */
   readonly modelEfforts: Readonly<Record<string, string>>
+  /** Optional reader for official `conversation.input.model.options` entries (e.g. Agent Teams toggle). */
+  readonly modelOptions?: ModelMenuOptionsHost | undefined
 }
 
 /** Runtime props, injected face, and the plugin's locale dictionaries. */
@@ -236,7 +239,7 @@ function levelAvailable(settings: SelectionAvailability, harness: HarnessId, mod
  * @returns the trigger chip and, while open, the model card.
  */
 export function HarnessSelector(
-  { locked, sessionId, useProjection, directory, command, loadModels, loadQuota, peekModels, subscribeNativeCatalog, refreshDshModels, modelEfforts, t }: HarnessSelectorProps,
+  { locked, sessionId, useProjection, directory, command, loadModels, loadQuota, peekModels, subscribeNativeCatalog, refreshDshModels, modelEfforts, modelOptions, t, ...runtime }: HarnessSelectorProps,
 ) {
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
   const [directoryState, setDirectoryState] = useState<ModelDirectoryState>(() => directory.store.getSnapshot())
@@ -512,7 +515,7 @@ export function HarnessSelector(
     const onMouseDown = (event: MouseEvent): void => {
       const target = event.target as Node
       if (triggerRef.current?.contains(target) === true || menuRef.current?.contains(target) === true
-        || (target instanceof Element && target.closest('[data-together-quota-details], [data-model-insight]') !== null)) return
+        || (target instanceof Element && target.closest('[data-together-quota-details], [data-model-insight], [role="tooltip"]') !== null)) return
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -765,6 +768,24 @@ export function HarnessSelector(
               </div>
             </div>
           </div>
+          {modelOptions === undefined ? null : (
+            <div className={css.options}>
+              <ModelMenuOptions
+                host={modelOptions}
+                sessionId={String(sessionId)}
+                runtime={{ ...runtime, useProjection }}
+                owner={{
+                  locked: locked || busy,
+                  dismiss: () => {
+                    insight.clear()
+                    setOpen(false)
+                    triggerRef.current?.focus()
+                  },
+                  reportFailure: message => { setError(message) },
+                }}
+              />
+            </div>
+          )}
           {!preferencesReady ? null : (
             <div className={css.footer}>
               {activeQuota?.status === 'ready'

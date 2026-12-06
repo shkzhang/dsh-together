@@ -477,6 +477,8 @@ export interface HarnessTurnRequest {
    * mode carries handoff tools or a shared tool is enabled.
    */
   readonly federatedMcp?: RemoteMcpInjection
+  /** Stable fingerprint of shared DSH tools published for this turn, so persistent sessions refresh on change. */
+  readonly sharedToolsSignature?: string
   /**
    * Unified handoff prompt fragment for this conversation. Providers with a
    * system-prompt seam (Codex developer instructions, Claude Code preset

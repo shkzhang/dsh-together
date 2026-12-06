@@ -24,6 +24,8 @@ class Server {
   private buffer = ''
   private nextId = 1
   private readonly pending = new Map<number, (frame: Frame) => void>()
+  readonly notifications: Frame[] = []
+  private readonly notificationWaiters: ((frame: Frame) => void)[] = []
   constructor(private readonly child: ReturnType<typeof spawn>) {
     child.stdout!.setEncoding('utf8')
     child.stdout!.on('data', (chunk: string) => {
@@ -38,8 +40,35 @@ class Server {
         if (frame.id !== undefined && this.pending.has(frame.id)) {
           this.pending.get(frame.id)!(frame)
           this.pending.delete(frame.id)
+        } else if (frame.id === undefined && typeof frame.method === 'string') {
+          this.notifications.push(frame)
+          const waiter = this.notificationWaiters.shift()
+          waiter?.(frame)
         }
       }
+    })
+  }
+
+  nextNotification(timeoutMs = 2_000): Promise<Frame> {
+    if (this.notifications.length > 0) return Promise.resolve(this.notifications.shift()!)
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.notificationWaiters.indexOf(onFrame)
+        if (index >= 0) this.notificationWaiters.splice(index, 1)
+        reject(new Error(`timed out waiting for MCP notification after ${timeoutMs}ms`))
+      }, timeoutMs)
+      const onFrame = (frame: Frame) => {
+        clearTimeout(timer)
+        resolve(frame)
+      }
+      this.notificationWaiters.push(onFrame)
+    })
+  }
+
+  closeInput(): Promise<number | null> {
+    return new Promise(resolve => {
+      this.child.once('close', code => { resolve(code) })
+      this.child.stdin!.end()
     })
   }
 
@@ -473,6 +502,47 @@ describe('federated MCP server', () => {
       for (const body of bodies) expect(body).not.toContain('\uFFFD')
       expect(bodies.join('')).toBe(content)
       expect(meta.bytes).toBe(Buffer.byteLength(content, 'utf8'))
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('advertises tools.listChanged, notifies when a new turn changes shared-tools.json, and exits cleanly on EOF', async () => {
+    const directory = await tempWorkspace()
+    const server = await launch(directory, 'dsh_context_read')
+    try {
+      const init = await server.request('initialize', { protocolVersion: '2025-06-18' })
+      expect((init.result as { capabilities?: { tools?: { listChanged?: boolean } } } | undefined)?.capabilities?.tools?.listChanged).toBe(true)
+
+      const first = await server.request('tools/list')
+      expect(first.result?.tools?.some(t => t.name === 'dsh_tool_team_task_list')).toBe(false)
+
+      // Removing shared-tools.json at turn end must not emit a spurious notification.
+      await rm(join(directory, 'shared-tools.json'), { force: true })
+      await new Promise(resolve => setTimeout(resolve, 120))
+      expect(server.notifications).toEqual([])
+
+      // Publishing a new turn manifest with an added conditional tool notifies the client.
+      const pending = server.nextNotification(3_000)
+      await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+        sessionId: 'sess-test',
+        turnId: 'turn-2',
+        tools: [{
+          name: 'dsh_tool_team_task_list',
+          description: 'List shared tasks',
+          inputSchema: { type: 'object', properties: {} },
+          dshTool: 'team_task_list',
+        }],
+      }), 'utf8')
+      const note = await pending
+      expect(note).toEqual({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+
+      const second = await server.request('tools/list')
+      expect(second.result?.tools?.some(t => t.name === 'dsh_tool_team_task_list')).toBe(true)
+
+      // The directory watcher must not hold the Node event loop open after stdin closes.
+      expect(await server.closeInput()).toBe(0)
     } finally {
       server.stop()
       await rm(directory, { recursive: true, force: true })

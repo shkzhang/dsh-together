@@ -320,6 +320,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
   /** Connections outlive foreground turns until settings or session ownership change. */
   private readonly sessions = new Map<string, {
     readonly settings: string
+    sharedToolsSignature: string | undefined
     readonly runner: ClaudeQuerySession
     readonly subagentProjection: ExternalSubagentProjector
   }>()
@@ -493,7 +494,11 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     if (request.continuation !== undefined && owned?.runner.continuation !== request.continuation) {
       throw new Error('federated-harness: stale Claude background continuation')
     }
-    if (owned !== undefined && (owned.settings !== settings || truncation !== undefined
+    const sharedToolsChanged = owned !== undefined
+      && request.continuation === undefined
+      && !owned.runner.hasPending
+      && owned.sharedToolsSignature !== request.sharedToolsSignature
+    if (owned !== undefined && (owned.settings !== settings || sharedToolsChanged || truncation !== undefined
       || (request.binding !== undefined && owned.runner.nativeSessionId !== request.binding.nativeSessionId)
       || (!owned.runner.reusable && !owned.runner.hasPending))) {
       await this.closeSession(request.dshSessionId)
@@ -503,8 +508,10 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       throw new Error('federated-harness: Claude background connection settings changed')
     }
     if (owned === undefined) {
-      owned = { settings, ...this.createSession(request, sdk, truncation) }
+      owned = { settings, sharedToolsSignature: request.sharedToolsSignature, ...this.createSession(request, sdk, truncation) }
       this.sessions.set(key, owned)
+    } else {
+      owned.sharedToolsSignature = request.sharedToolsSignature
     }
     try {
       const outcome = await owned.runner.runTurn(request)

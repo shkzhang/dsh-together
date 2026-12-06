@@ -18,6 +18,7 @@ import type {} from '@deepseek-ai/dsh-permission-presets/client'
 import { HarnessBadge } from './HarnessBadge.tsx'
 import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { HarnessSelector } from './HarnessSelector.tsx'
+import { createModelMenuOptionsHost } from './ModelMenuOptions.tsx'
 import { createNativeCatalogEvents } from './model-catalog-events.ts'
 import { isExternalHarness } from '../harness-ids.ts'
 import { HarnessSettingsPage } from './HarnessSettingsPage.tsx'
@@ -152,7 +153,8 @@ export function apply(ctx: ClientContext): void {
     void mountModels().catch(() => {})
     return () => {}
   }, 'federated-harness: remote model namespace')
-  ctx.inject(['slots', 'modelDirectories', 'remote.session'], scope => {
+  ctx.inject(['slots', 'locale', 'modelDirectories', 'remote.session'], scope => {
+    const modelOptions = createModelMenuOptionsHost(scope.slots, scope.locale)
     scope.slots.inject('conversation.input.model', () => scope.slots.register({
       name: 'conversation.input.model',
       priority: -10,
@@ -184,6 +186,7 @@ export function apply(ctx: ClientContext): void {
           // API (the runtime records it; the client must not import the
           // Node-side settings reader, which pulls node:fs into the bundle).
           modelEfforts: {},
+          ...(modelOptions === undefined ? {} : { modelOptions }),
         }
       },
     }, HarnessSelector))
