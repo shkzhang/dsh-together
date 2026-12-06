@@ -1,5 +1,7 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -76,7 +78,7 @@ async function runPlanTurn(ctx: Context, root: string, key: string, id: 'claude'
   await ctx.federatedHarness.select(agent, id, 'plan')
   session.append('turn/start', { turn: 1 })
   const message = input('plan the refactor')
-  const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+  const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
     agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
   }, async () => ({ kind: 'enter' as const, messages: [message] }))
   expect(decision).toEqual({ kind: 'reject' })
@@ -120,18 +122,20 @@ describe('native plan exit follows the product', () => {
     expect(session.snapshotEvents().filter(event => event.type === 'plan/mode')).toHaveLength(0)
   })
 
-  it('a codex plan turn offers the bridged exit tool in the shared manifest', async () => {
+  it('a codex plan turn does not invent an exit tool absent from native admission', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-plan-exit-'))
     roots.push(root)
     const ctx = await mount(root)
-    ctx.federatedHarness.register(planProvider('codex', () => {}))
+    let names: string[] = []
+    ctx.federatedHarness.register(planProvider('codex', request => {
+      const args = request.federatedMcp!.args
+      const directory = args[args.indexOf('--handoff') + 1]!
+      // Inspect while the owning turn is live; cleanup invalidates its manifest.
+      names = JSON.parse(readFileSync(join(directory, 'shared-tools.json'), 'utf8')).tools.map((tool: { name: string }) => tool.name)
+    }))
     await runPlanTurn(ctx, root, 'plan-exit-codex', 'codex')
 
-    // The manifest write is fire-and-forget; give it a beat.
-    await new Promise(resolve => setTimeout(resolve, 80))
-    const manifest = JSON.parse(await readFile(
-      join(root, '.federated', encodeURIComponent('plan-exit-codex'), 'shared-tools.json'), 'utf8'))
-    expect(manifest.tools.map((tool: { name: string }) => tool.name)).toContain('dsh_tool_exit_plan_mode')
+    expect(names).not.toContain('dsh_tool_exit_plan_mode')
   })
 })
 

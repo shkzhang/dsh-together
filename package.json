@@ -197,6 +197,7 @@
     "@deepseek-ai/dsh-subprocess": "link:../../packages/subprocess/subprocess",
     "@deepseek-ai/dsh-timeout": "link:../../packages/util/timeout",
     "@deepseek-ai/dsh-token-meter": "link:../../packages/llm/token-meter",
+    "@deepseek-ai/dsh-tool-executor-native": "link:../../packages/core/tool-executor-native",
     "@deepseek-ai/dsh-tools": "link:../../packages/core/tools",
     "@deepseek-ai/dsh-typert-protocol": "link:../../packages/typert/protocol",
     "@deepseek-ai/dsh-typert-registry": "link:../../packages/typert/registry",

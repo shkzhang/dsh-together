@@ -1,3 +1,4 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -144,7 +145,7 @@ describe('queued-message continuation after an external leg', () => {
     ctx.effect(() => ctx.get('federatedHarness').register(provider(runTurn)))
 
     const runStep = async (message: UserMessage, turn: number) => {
-      await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      await testPreStep(ctx, ctx as never, 'agent/pre-step', {
         agent, messages: [message], turn, step: 1, signal: new AbortController().signal,
       }, async () => ({ kind: 'enter' as const, messages: [message] }))
     }
@@ -192,7 +193,7 @@ describe('protected system head', () => {
     })))
     const runStep = async (message: UserMessage, turn: number) => {
       session.append('turn/start', { turn })
-      await ctx.waterfall(ctx as never, 'agent/pre-step', {
+      await testPreStep(ctx, ctx as never, 'agent/pre-step', {
         agent, messages: [message], turn, step: 1, signal: new AbortController().signal,
       }, async () => ({ kind: 'enter' as const, messages: [message] }))
       session.append('turn/end', { turn, reason: { kind: 'completed' } })

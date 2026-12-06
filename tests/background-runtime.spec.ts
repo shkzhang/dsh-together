@@ -1,3 +1,4 @@
+import { testPreStep } from './tool-turn-fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,7 +52,7 @@ async function fixture() {
       content: [{ type: 'text', text: background ? 'Claude Code' : 'monitor training' }],
     })
     session.append('turn/start', { turn })
-    const decision = await ctx.waterfall(ctx as never, 'agent/pre-step', {
+    const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
       agent, messages: [message], turn, step: 1, signal: new AbortController().signal,
     }, async () => ({ kind: 'enter' as const, messages: [message] }))
     session.append('turn/end', { turn, reason: { kind: 'completed' } })

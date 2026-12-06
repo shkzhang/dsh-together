@@ -222,6 +222,11 @@ class FakeTools extends Service {
   guard(check: ToolGuard) { this.guardCheck = check; return () => { this.guardCheck = undefined } }
   constructor(ctx: Context) { super(ctx, 'tools') }
   register(tool: ToolDefinition) { this.definitions.set(tool.name, tool); return () => { this.definitions.delete(tool.name) } }
+  schemas() { return [] }
+  async resolve({ agent }: { agent: unknown }) {
+    const admitted = new Map()
+    return { view: (owner: unknown) => owner === agent ? admitted : new Map(), dispose: () => admitted.clear() }
+  }
 }
 
 class FakeAgents extends Service {
