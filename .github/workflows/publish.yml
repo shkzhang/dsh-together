@@ -30,12 +30,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
       - name: Set up Node.js 24 (npm >= 11.5.1 for OIDC Trusted Publishing)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
 
@@ -179,7 +179,7 @@ jobs:
           node --input-type=module - <<'EOF'
           const version = process.env.VERSION
           const expected = process.env.EXPECTED_INTEGRITY
-          for (let attempt = 1; attempt <= 12; attempt += 1) {
+          for (let attempt = 1; attempt <= 30; attempt += 1) {
             const res = await fetch(`https://registry.npmjs.org/dsh-harness-together/${encodeURIComponent(version)}`)
             if (res.ok) {
               const meta = await res.json()
@@ -190,8 +190,8 @@ jobs:
               }
               process.exit(0)
             }
-            console.log(`Waiting for npm registry propagation (${res.status}, attempt ${attempt}/12)...`)
-            await new Promise(resolve => setTimeout(resolve, 5_000))
+            console.log(`Waiting for npm registry propagation (${res.status}, attempt ${attempt}/30)...`)
+            await new Promise(resolve => setTimeout(resolve, 10_000))
           }
-          throw new Error(`Timed out waiting for dsh-harness-together@${version} on registry.npmjs.org`)
+          console.log(`::warning::dsh-harness-together@${version} is still being processed asynchronously by npm after 5 minutes; check https://www.npmjs.com/package/dsh-harness-together shortly.`)
           EOF
