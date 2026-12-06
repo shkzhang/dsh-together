@@ -10,9 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { Context } from '@deepseek-ai/cordis'
-import { ToolsService } from '@deepseek-ai/dsh-tools'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { Context, ToolsService, NativeToolExecutor } from './native-sdk.mjs'
 import * as catalog from '../../src/shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest } from '../../src/shared-tool-turn.ts'
 import * as receipts from '../../src/shared-tool-results.ts'
@@ -52,7 +50,7 @@ export { receipts }
 export function fixture({ readFile = files.readFile } = {}) {
   const temporary = mkdtempSync(join(process.env.TASK_TOOLS_TEMP_ROOT ?? tmpdir(), 'conditional-tools-'))
   const ctx = new Context()
-  ctx.provide('systemPrompt', { tools: () => () => {} })
+  ctx.provide('systemPrompt', { tools: () => () => {}, context: () => () => {}, getContextOrder: () => 0 })
   const tools = new ToolsService(ctx)
   tools.setExecutor(new NativeToolExecutor(ctx))
   const special = []

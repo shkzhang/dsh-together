@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, type FinishReason, type LlmFailure, type LlmRuntime, type RequestUserInput } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { sharedToolReviewAction } from './shared-tool-review.ts'
 import { readPermission, type PermissionPresetReader, type PermissionDefaults } from './permissions.ts'
 
 /** Settings the settings panel reads and writes for the reviewer. */
@@ -578,7 +579,7 @@ export class AutoApproveReviewer {
     const permission = this.permission(request.session)
     if (permission.approval === 'never') return { decision: 'deny', reason: 'This session cannot request approval.' }
     const action = request.action === undefined || request.action === ''
-      ? reviewSubjectAction(request.session, request.callId)
+      ? sharedToolReviewAction(request.session, request.toolName, request.callId) ?? reviewSubjectAction(request.session, request.callId)
       : request.action
     const subject: Omit<ReviewSubject, 'evidence'> = {
       ...(action === undefined ? {} : { action: actionText(action) }),

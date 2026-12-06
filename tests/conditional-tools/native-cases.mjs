@@ -40,17 +40,17 @@ test('optional Tools absent keeps ordinary root/member provider work alive with 
   assert.equal(providerRuns, 2); assert.equal(f.harness.turnAgents.size, 0)
 })
 
-test('present but missing/broken resolve fails closed without provider work or legacy execution', async t => {
+test('present but malformed/broken resolve fails closed without provider work or legacy execution', async t => {
   const f = await setup(t)
   let executed = 0, providerRuns = 0
-  for (const resolve of [undefined, async () => { throw new Error('broken condition admission') }]) {
+  for (const resolve of [null, async () => { throw new Error('broken condition admission') }]) {
     f.setToolsService({ schemas: () => [], execute: async () => { executed++; return { results: [] } },
       ...(resolve === undefined ? {} : { resolve }) })
     await assert.rejects((async () => {
       const turn = await f.harness.rootAdmission({ agent: f.agent('a'), signal: f.signal, modelSelection: f.selection },
         f.directory('a'), { selected: { mode: 'default' } }, 'codex')
       await runAdmittedTurn(turn, async () => { providerRuns++ }, next => f.harness.closeSharedToolTurn(next))
-    })(), /does not provide|broken condition/)
+    })(), /invalid DSH|broken condition/)
     assert.equal(f.harness.turnAgents.size, 0)
   }
   assert.equal(providerRuns, 0); assert.equal(executed, 0)
@@ -152,14 +152,14 @@ test('condition uses captured native route and effort, never the external member
   assert.match(methodText('runMemberTurn'), /prepareSharedToolTurn\(agent, directory, signal, options\)/)
 })
 
-test('condition exception/abort/missing API or selection fail closed and release reservation', async t => {
+test('condition exception/abort/malformed API or missing selection fail closed and release reservation', async t => {
   const f = await setup(t)
   f.setGate(async () => { throw new Error('condition failed') })
   await assert.rejects(f.harness.prepareSharedToolTurn(f.agent('a'), f.directory('a'), f.signal, f.selection), /activat|condition/i)
   assert.equal(f.harness.turnAgents.size, 0)
   const controller = new AbortController(); controller.abort()
   await assert.rejects(f.harness.prepareSharedToolTurn(f.agent('a'), f.directory('a'), controller.signal, f.selection), /abort/i)
-  await assert.rejects(resolveDshToolAdmission({ get: () => ({}) }, {}, f.selection, f.signal), /does not provide/)
+  await assert.rejects(resolveDshToolAdmission({ get: () => ({ resolve: null }) }, {}, f.selection, f.signal), /invalid DSH/)
   await assert.rejects(resolveDshToolAdmission({ get: () => f.tools }, {}, undefined, f.signal), /captured native/)
 })
 
@@ -231,10 +231,13 @@ for (const outcome of ['normal close', 'signal abort']) {
       return data
     } })
     const owner = f.agent('a'), controller = new AbortController()
+    let raw, disposed = 0
+    const resolve = f.tools.resolve.bind(f.tools)
+    f.tools.resolve = async context => {
+      raw = await resolve(context)
+      return { view: raw.view, dispose() { disposed++; raw.dispose() } }
+    }
     const turn = await f.harness.prepareSharedToolTurn(owner, f.directory('a'), controller.signal, f.selection)
-    const raw = turn.lease.admission
-    let disposed = 0
-    turn.lease.admission = { view: raw.view, dispose() { disposed++; raw.dispose() } }
     const work = request(f, turn, { sessionId: 'a', turnId: turn.lease.turnId }, 'accepted')
     await paused // Production has read the file; its awaited readFile has not returned for assertion.
     if (outcome === 'signal abort') controller.abort()
@@ -258,10 +261,13 @@ test('cleanup waits accepted native execution, then disposes once', async t => {
   let finish, started
   const began = new Promise(resolve => { started = resolve })
   f.setBody(async () => { started(); await new Promise(resolve => { finish = resolve }); return {} })
+  let raw, disposed = 0
+  const resolve = f.tools.resolve.bind(f.tools)
+  f.tools.resolve = async context => {
+    raw = await resolve(context)
+    return { view: raw.view, dispose() { disposed++; raw.dispose() } }
+  }
   const turn = await f.harness.prepareSharedToolTurn(agent, f.directory('a'), f.signal, f.selection)
-  let disposed = 0
-  const raw = turn.lease.admission
-  turn.lease.admission = { view: raw.view, dispose() { disposed++; raw.dispose() } }
   const work = request(f, turn, { sessionId: 'a', turnId: turn.lease.turnId })
   await began
   const close = f.harness.closeSharedToolTurn(turn)
@@ -332,4 +338,38 @@ test('old A file and late A after same-session B starts execute zero calls in ev
   assert.equal(manifest(b).turnId, b.lease.turnId)
 })
 
+}
+
+export function registerCompatibilityCases(test) {
+  test('legacy registry without resolve degrades root/member turns without unadmitted execution', async t => {
+    const f = await setup(t)
+    let dispatched = 0, providers = 0
+    const legacy = { schemas: () => [{ name: 'present' }], execute: async () => { dispatched++; return { results: [] } } }
+    f.setToolsService(legacy)
+    for (const [index, entry] of ['root', 'member'].entries()) {
+      const agent = f.agent(entry)
+      const turn = entry === 'root'
+        ? await f.harness.rootAdmission({ agent, signal: f.signal }, f.directory(entry), { selected: { mode: 'default' } }, 'codex')
+        : await f.harness.memberAdmission(agent, f.directory(entry), f.signal, {})
+      assert.equal(turn.lease.admission, undefined)
+      assert.deepEqual(manifest(turn).tools, [])
+      const denied = await request(f, turn, { sessionId: entry, turnId: turn.lease.turnId, tool: 'present' }, 'legacy-' + index)
+      assert.equal(denied.ok, false)
+      await runAdmittedTurn(turn, async () => { providers++ }, next => f.harness.closeSharedToolTurn(next))
+    }
+    assert.equal(providers, 2); assert.equal(dispatched, 0)
+  })
+  test('registry replacement or removal cannot reuse admission for ordinary tools or goal/job proxies', async t => {
+    const f = await setup(t), owner = f.agent('owner')
+    const turn = await f.harness.prepareSharedToolTurn(owner, f.directory('owner'), f.signal, f.selection)
+    let dispatched = 0
+    for (const service of [undefined, { resolve: f.tools.resolve.bind(f.tools), execute: async () => { dispatched++; return { results: [] } } }]) {
+      f.setToolsService(service)
+      for (const [index, tool] of ['team_task_list', 'dsh_goal_update', 'dsh_job_output'].entries()) {
+        const result = await request(f, turn, { sessionId: 'owner', turnId: turn.lease.turnId, tool }, 'replaced-' + index)
+        assert.equal(result.ok, false); assert.match(result.error, /service changed/)
+      }
+    }
+    assert.equal(dispatched, 0); assert.equal(f.executions(), 0); assert.deepEqual(f.special, [])
+  })
 }

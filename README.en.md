@@ -157,6 +157,8 @@ Configure reusable specialist roles across Claude Code, DSH, and Codex — while
 
 ## Quick Start
 
+Full functionality requires DSH `0.2.2-rc.5` or a compatible version. Tools is optional; an older service without admission support keeps ordinary external conversations available but disables registry tool sharing. See [version compatibility](docs/README.md#install).
+
 ### 1. Install the Plugin
 
 **Option A: Install via DSH CLI (Recommended)**

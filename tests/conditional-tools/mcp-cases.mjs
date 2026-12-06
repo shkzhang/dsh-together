@@ -6,10 +6,18 @@ import { fileURLToPath } from 'node:url'
 import { fixture, projectFile } from './runtime-fixture.mjs'
 const root = dirname(fileURLToPath(import.meta.url))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
-export function connect(args) {
+export function connect(args, { graceMs = 2000, killMs = 2000 } = {}) {
   const child = spawn(process.execPath, [projectFile('mcp-server/federated-mcp.mjs'), ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
   let sequence = 0, buffer = '', errors = ''
   const pending = new Map()
+  let failure, closing
+  const closed = new Promise(resolve => child.once('close', () => {
+    for (const reject of pending.values()) reject(undefined, failure ?? new Error('MCP process closed'))
+    pending.clear()
+    resolve()
+  }))
+  child.once('error', error => { failure = error })
+  child.stdin.on('error', error => { failure = error })
   child.stdout.on('data', chunk => {
     buffer += chunk
     let at
@@ -24,13 +32,22 @@ export function connect(args) {
       const id = ++sequence
       return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => { pending.delete(id); reject(new Error('MCP fixture timeout: ' + errors)) }, 5000)
-        pending.set(id, result => { clearTimeout(timeout); resolve(result) })
+        pending.set(id, (result, error) => { clearTimeout(timeout); error ? reject(error) : resolve(result) })
         child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
       })
     },
     async close() {
-      child.stdin.end()
-      if (child.exitCode === null) await new Promise(resolve => { const timeout = setTimeout(() => { child.kill(); resolve() }, 2000); child.once('exit', () => { clearTimeout(timeout); resolve() }) })
+      return closing ??= (async () => {
+        let force
+        const terminate = setTimeout(() => {
+          child.kill()
+          force = setTimeout(() => child.kill('SIGKILL'), killMs)
+        }, graceMs)
+        child.stdin.end()
+        try { await closed }
+        finally { clearTimeout(terminate); clearTimeout(force) }
+        if (failure) throw failure
+      })()
     } }
 }
 export async function waitRequest(directory) {
@@ -46,6 +63,21 @@ export async function waitRequest(directory) {
 }
 
 export function registerMcpCases(test) {
+test('closing with a pending MCP request awaits child close and settles pending RPC before fixture cleanup', async t => {
+  const f = fixture(); t.after(() => f.dispose())
+  const a = await f.harness.prepareSharedToolTurn(f.agent('a'), f.directory('a'), f.signal, f.selection)
+  const client = connect(['--handoff', a.directory, '--session', 'a'], { graceMs: 1, killMs: 1000 })
+  t.after(() => client.close())
+  let observedClose = false
+  client.child.once('close', () => { observedClose = true })
+  const response = client.rpc('tools/call', { name: 'dsh_tool_team_task_list', arguments: {} })
+  const rejected = assert.rejects(response, /MCP process closed/)
+  await waitRequest(a.directory)
+  await client.close()
+  assert.equal(observedClose, true)
+  assert.ok(client.child.exitCode !== null || client.child.signalCode !== null)
+  await rejected
+})
 test('two live static clients with global pointer already B reject all four team tools before Host dispatch', async t => {
   const f = fixture(); t.after(() => f.dispose())
   const a = await f.harness.prepareSharedToolTurn(f.agent('a'), f.directory('a'), f.signal, f.selection)

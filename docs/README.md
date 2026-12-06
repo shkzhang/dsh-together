@@ -34,6 +34,8 @@ English | [中文](README.zh.md)
 
 The **Settings → Agent Engine** title shows the running plugin version and compact **GitHub**, **Report an issue**, and **Check for updates** buttons. Checking queries the latest stable GitHub Release only when clicked, then shows the result and a release-notes/download link below the title. A network error remains retryable. The check does not install a package or restart DSH; npm publication may follow the GitHub Release separately.
 
+The minimum full-support baseline is DSH `0.2.2-rc.5` with Cordis `4.1.0`. Tools remains optional: without the service or `tools.resolve()`, ordinary external turns and non-registry bridge tools remain available, but registry sharing (including goal/job proxies) is disabled. An available but broken admission API fails the turn; it never falls back to unrestricted execution. The published Tools `0.2.0-rc.2` package is tested for this limited fallback, not as a supported complete older host.
+
 ### 1.1 Install via DSH CLI (Recommended)
 
 ```sh

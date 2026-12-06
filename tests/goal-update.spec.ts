@@ -99,7 +99,7 @@ describe('executeGoalUpdate', () => {
     const outcome = await executeGoalUpdate(lookup, {
       agent: AGENT, args: { action: 'complete' }, signal: SIGNAL, callId: 'call-1',
     })
-    expect(outcome).toEqual({ ok: true, text: '{"id":"goal-1","phase":"complete"}' })
+    expect(outcome).toEqual({ ok: true, text: '{"id":"goal-1","phase":"complete"}', content: [{ type: 'text', text: '{"id":"goal-1","phase":"complete"}' }] })
     expect(executed).toEqual([{
       name: 'update_goal',
       arguments: { goal_id: 'goal-1', revision: 4, action: 'complete' },
@@ -130,6 +130,7 @@ describe('executeGoalUpdate', () => {
     expect(outcome).toEqual({
       ok: false,
       text: 'complete and blocked require a direct human turn or the current goal round',
+      content: [{ type: 'text', text: 'complete and blocked require a direct human turn or the current goal round' }],
     })
   })
 })

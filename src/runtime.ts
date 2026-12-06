@@ -63,7 +63,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { dshToolCatalog, executeDshTool, resolveDshToolAdmission } from './shared-tool-catalog.ts'
+import { assertDshToolAdmission, dshToolCatalog, executeDshTool, resolveDshToolAdmission } from './shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
@@ -2071,6 +2071,7 @@ export class FederatedHarnessRuntime extends Service {
       }
       if (request.tool === GOAL_UPDATE_TOOL) {
         if (turn.lease.admission === undefined) throw new Error('registry tools were unavailable when this external turn started')
+        assertDshToolAdmission(this.ctx as ServiceLookup, turn.lease.admission)
         // 目标回报：解析当前 goal 后走注册表里的 update_goal，授权规则与
         // DSH 原生模型调用完全一致（open turn + direct-human 或精确轮次）。
         // 自动注入组不受共享开关约束。
@@ -2095,6 +2096,7 @@ export class FederatedHarnessRuntime extends Service {
       // An absent service at admission cannot be replaced mid-turn to acquire registry access.
       // The remaining branches (including job proxies) all dispatch through that registry.
       if (turn.lease.admission === undefined) throw new Error('registry tools were unavailable when this external turn started')
+      assertDshToolAdmission(this.ctx as ServiceLookup, turn.lease.admission)
       const jobOutcome = await executeSharedJobTool(this.ctx as unknown as ServiceLookup, {
         tool: request.tool,
         args: request.arguments ?? {},

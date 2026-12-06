@@ -145,7 +145,7 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   const directory = resolveHandoffDirectory(root, '.handoff', session.id)
   const message = user('Continue: implement the fix, without deployment.')
   const controller = new AbortController()
-  const payload = { agent, messages: [message], turn: 2, step: 1, signal: controller.signal }
+  const payload = { modelSelection: oldRoute, agent, messages: [message], turn: 2, step: 1, signal: controller.signal }
   const next = vi.fn(async () => {
     order.push('native-pre-step')
     return { kind: 'enter' as const, messages: [message] }

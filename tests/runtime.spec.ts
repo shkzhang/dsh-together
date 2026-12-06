@@ -314,7 +314,7 @@ describe('FederatedHarnessRuntime', () => {
           })
           await vi.waitFor(async () => {
             const response = JSON.parse(await readFile(join(directory, 'pause.response.json'), 'utf8'))
-            expect(response).toEqual({ ok: true, text: 'paused' })
+            expect(response).toEqual({ ok: true, text: 'paused', content: [{ type: 'text', text: 'paused' }] })
           }, { timeout: 2000 })
         }
         request.emit({ type: 'assistant', id: 'goal-ack', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })

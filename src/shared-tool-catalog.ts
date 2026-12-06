@@ -9,11 +9,13 @@
  */
 
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { symbols } from '@deepseek-ai/cordis'
 import type { ExternalHarnessId } from './contracts.ts'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SharedToolResult } from './shared-tool-results.ts'
 import type { ServiceLookup } from './permissions.ts'
 import { nativeToolSelection, type NativeToolSelection, type ToolAdmission } from './shared-tool-turn.ts'
+import { withSharedToolReview } from './shared-tool-review.ts'
 
 /** One shareable DSH tool as discovered from the registry. */
 export interface DshToolCatalogEntry {
@@ -58,6 +60,25 @@ interface ToolSchemasView {
   }): Promise<{ results: readonly SettledToolResult[] }>
 }
 
+const admissionOwners = new WeakMap<ToolAdmission, unknown>()
+
+function serviceIdentity(service: unknown): unknown {
+  // Cordis creates caller-scoped proxies; only the original identifies a service.
+  return service !== null && (typeof service === 'object' || typeof service === 'function')
+    ? Reflect.get(service, symbols.original) ?? service : service
+}
+
+/**
+ * Reject registry replacement rather than reuse an admission from another service.
+ * @param lookup Service store of the executing turn.
+ * @param admission Native set captured before the external provider started.
+ */
+export function assertDshToolAdmission(lookup: ServiceLookup, admission: ToolAdmission): void {
+  if (!admissionOwners.has(admission) || admissionOwners.get(admission) !== serviceIdentity(lookup.get('tools'))) {
+    throw new Error('the DSH tool service changed during this turn; retry in a new turn')
+  }
+}
+
 /**
  * Enumerate every registered DSH tool with its schema. Order follows the
  * registry; an unavailable tool service yields an empty catalog.
@@ -65,6 +86,7 @@ interface ToolSchemasView {
 export function dshToolCatalog(lookup: ServiceLookup, agent?: unknown, toolSet?: ToolAdmission): DshToolCatalogEntry[] {
   const tools = (lookup as unknown as { get(name: string): unknown }).get('tools') as ToolSchemasView | undefined
   if (toolSet !== undefined) {
+    assertDshToolAdmission(lookup, toolSet)
     if (tools === undefined || typeof tools.schemas !== 'function') throw new Error('the DSH tool catalog is unavailable')
     return tools.schemas(agent, toolSet).map(schema => ({ name: schema.name, description: schema.description ?? '',
       parameters: schema.parameters ?? { type: 'object', properties: {} } }))
@@ -81,16 +103,25 @@ export function dshToolCatalog(lookup: ServiceLookup, agent?: unknown, toolSet?:
   }
 }
 
+/**
+ * Capture native admission, or disable registry sharing on pre-admission hosts.
+ * @param lookup Optional registry service store.
+ * @param agent Agent owning this external turn.
+ * @param selection Captured native route, required only when admission is supported.
+ * @param signal Turn cancellation signal.
+ * @returns An owned native set, or undefined when the service/API is absent.
+ * @throws When an available admission API fails or returns an invalid set.
+ */
 export async function resolveDshToolAdmission(lookup: ServiceLookup, agent: unknown, selection: Partial<NativeToolSelection> | undefined, signal: AbortSignal): Promise<ToolAdmission | undefined> {
   const tools = (lookup as unknown as { get(name: string): unknown }).get('tools') as ToolSchemasView | undefined
   signal.throwIfAborted()
-  // Tools is optional: absence means this turn cannot publish/dispatch registry tools.
-  // An installed but incompatible service is a broken admission, never an absence fallback.
-  if (tools === undefined) return undefined
-  if (typeof tools.resolve !== 'function') throw new Error('this host does not provide native tools.resolve admission')
+  // Old registries retain ordinary provider work, never no-toolSet tool execution.
+  if (tools === undefined || tools.resolve === undefined) return undefined
+  if (typeof tools.resolve !== 'function') throw new Error('invalid DSH tools.resolve API; update the host before sharing tools')
   const admitted = await tools.resolve({ agent, modelSelection: nativeToolSelection(selection), signal })
   if (typeof admitted?.view !== 'function' || typeof admitted?.dispose !== 'function') throw new Error('invalid native tool admission result')
   if (signal.aborted) { admitted.dispose(); signal.throwIfAborted() }
+  admissionOwners.set(admitted, serviceIdentity(tools))
   return admitted
 }
 
@@ -117,15 +148,16 @@ export async function executeDshTool(
   if (tools === undefined || typeof tools.execute !== 'function') {
     return { ok: false, text: 'the DSH tool service is unavailable' }
   }
+  if (options.toolSet !== undefined) assertDshToolAdmission(lookup, options.toolSet)
   // A shared call is a one-element batch: the service settles complete batches,
   // so passing a bare call left its `calls` member undefined and the scheduler
   // failed before dispatch.
-  const settled = await tools.execute({
+  const settled = await withSharedToolReview(options, () => tools.execute({
     calls: [{ id: options.callId, name: options.name, arguments: options.arguments }],
     ...(options.agent === undefined ? {} : { agent: options.agent }),
     ...(options.toolSet === undefined ? {} : { toolSet: options.toolSet }),
     signal: options.signal,
-  })
+  }))
   const result = settled.results.find(entry => entry.callId === options.callId)?.result
   if (result === undefined) return { ok: false, text: 'the DSH tool service returned no result for this call' }
   const text = (result.content ?? [])

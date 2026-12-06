@@ -62,7 +62,7 @@ describe('executeSharedJobTool', () => {
     const outcome = await executeSharedJobTool(lookup, {
       tool: 'dsh_job_run', args: { command: 'pnpm run build' }, agent: AGENT, signal: SIGNAL, callId: 'call-1',
     })
-    expect(outcome).toEqual({ ok: true, text: 'started background job job-1' })
+    expect(outcome).toEqual({ ok: true, text: 'started background job job-1', content: [{ type: 'text', text: 'started background job job-1' }] })
     expect(executed).toEqual([{
       name: 'bash',
       arguments: { command: 'pnpm run build', description: 'pnpm run build', run_in_background: true },

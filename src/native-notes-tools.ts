@@ -159,6 +159,7 @@ async function appendEntry(path: string, entry: string, heading: string): Promis
  * server's `dsh_notes_read` / `dsh_notes_write` / `dsh_notes_append` with
  * the same `scope` parameter (session default, project shared per workspace).
  * @param ctx - plugin context with the `tools` service mounted.
+ * Each call awaits its active-session file update before returning.
  * @returns disposer that unregisters all three.
  */
 export function registerNativeNotesTools(ctx: {
@@ -207,7 +208,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity, root)
+      await recordActiveSession(identity, root)
       const input = (args ?? {}) as { readonly scope?: unknown; readonly query?: unknown; readonly offset?: unknown; readonly limit?: unknown }
       const scope = scopeOf(input)
       const path = notesFile(identity, scope, root)
@@ -261,7 +262,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity, root)
+      await recordActiveSession(identity, root)
       const raw = String((args as { content?: unknown })?.content ?? '')
       const content = raw.endsWith('\n') ? raw : `${raw}\n`
       if (content.trim() === '') return { text: 'refusing to write empty notes; pass the full updated content' }
@@ -294,7 +295,7 @@ export function registerNativeNotesTools(ctx: {
     execute: async (args, exec) => {
       const identity = identityOf(exec as never)
       if (identity.sessionId === '') return { text: 'no session is on screen; notes are unavailable' }
-      void recordActiveSession(identity, root)
+      await recordActiveSession(identity, root)
       const entry = String((args as { entry?: unknown })?.entry ?? '').trim()
       if (entry === '') return { text: 'refusing to append an empty entry; pass the entry text' }
       const heading = String((args as { heading?: unknown })?.heading ?? '').trim()
