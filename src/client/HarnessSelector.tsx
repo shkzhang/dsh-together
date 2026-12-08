@@ -676,23 +676,25 @@ export function HarnessSelector(
           <div className={css.pickerBody}>
             <div className={css.harnessPane}>
               <div className={css.harnessRow} role="tablist" aria-label={t('menu.harness')} aria-orientation={pickerLayout === 'sidebar' ? 'vertical' : 'horizontal'}>
-                {(preferencesReady ? harnesses : []).map(id => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={id === activeHarness}
-                    aria-label={harnessLabel(id, t)}
-                    title={harnessLabel(id, t)}
-                    className={css.harnessTab}
-                    data-active={id === activeHarness}
-                    disabled={busy}
-                    onClick={() => chooseHarness(id)}
-                  >
-                    <Mark svg={harnessIcon(id)} className={css.harnessMark} />
-                    {pickerLayout === 'sidebar' ? <span className={css.harnessName}>{harnessLabel(id, t)}</span> : null}
-                  </button>
-                ))}
+                {(preferencesReady ? harnesses : []).map(id => {
+                  const label = harnessLabel(id, t)
+                  return (
+                    <Tooltip key={id} label={label} side={pickerLayout === 'sidebar' ? 'right' : 'top'} portal>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={id === activeHarness}
+                        aria-label={label}
+                        className={css.harnessTab}
+                        data-active={id === activeHarness}
+                        disabled={busy}
+                        onClick={() => chooseHarness(id)}
+                      >
+                        <Mark svg={harnessIcon(id)} className={css.harnessMark} />
+                      </button>
+                    </Tooltip>
+                  )
+                })}
               </div>
             </div>
             <div className={css.modelPane}>

@@ -1034,6 +1034,7 @@ describe('Harness settings interactions', () => {
     window.innerWidth = 800
     window.innerHeight = 600
     try {
+      settings.appearance = { pickerLayout: 'stacked' }
       const props = {
         locked: false, sessionId: 'session-1',
         useProjection: () => ({ selected: { harness: 'dsh', mode: 'default' }, providers: EXTERNAL_HARNESS_IDS.map(id => ({ id, name: id, transport: 'managed-cli', models: [] })) }),
@@ -1494,12 +1495,12 @@ describe('Harness settings interactions', () => {
     expect([...reloaded.options].map(option => option.value)).toEqual(['', 'codex-native-model', 'codex-no-reasoning', 'configured-custom'])
   })
 
-  it('starts with the enabled English template, keeps a typed draft across tabs, and writes it on blur', async () => {
+  it('starts with an empty shared custom prompt, keeps a typed draft across tabs, and writes it on blur', async () => {
     await render()
     await tab('提示词')
-    expect(promptPanel('shared').querySelector<HTMLInputElement>('input')?.checked).toBe(true)
+    expect(promptPanel('shared').querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true)
     const textarea = promptPanel('shared').querySelector('textarea')!
-    expect(textarea.value).toBe(DEFAULT_SYSTEM_PROMPT)
+    expect(textarea.value).toBe('')
     await change(textarea, 'Keep my draft')
     await tab('常规')
     await tab('提示词')

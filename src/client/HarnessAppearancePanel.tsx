@@ -74,7 +74,7 @@ export function HarnessAppearancePanel({ model, t }: { readonly model: HarnessSe
       options={(['sector', 'bar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <QuotaPreview style={id} /> }))}
       select={quotaStyle => { model.save({ appearance: { quotaStyle } }) }} />
     <Options title={t('appearance.pickerLayout')} value={value.pickerLayout} disabled={disabled}
-      options={(['stacked', 'sidebar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <LayoutPreview layout={id} /> }))}
+      options={(['sidebar', 'stacked'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <LayoutPreview layout={id} /> }))}
       select={pickerLayout => { model.save({ appearance: { pickerLayout } }) }} />
     <div className={rows.row}>
       <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showModelInsights')}</span></span>
