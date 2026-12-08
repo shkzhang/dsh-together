@@ -38,6 +38,7 @@ NAMESPACES = {
 }
 # A long-listed priced model whose absence signals a truncated upstream catalog.
 PRICED_SENTINEL = "anthropic/claude-sonnet-4-6"
+DATE_SUFFIX = re.compile(r"-(?:20\d{2}-?\d{2}-?\d{2}|20\d{2}\d{2}\d{2}|\d{4})$")
 EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
 DESCRIPTIONS_ZH = Path(__file__).with_name("model-insight-descriptions.zh.json")
 ARENA_METRICS = {
@@ -67,6 +68,8 @@ def numeric(value):
 def model_rows(source, translations):
     records = {}
     aliases = {}
+    native_priced_ids = set()
+    native_raw_prices = {}
 
     def add(owner, model, native):
         raw_id = model["id"]
@@ -76,6 +79,14 @@ def model_rows(source, translations):
         label = model.get("name", raw_id)
         if not native and key(raw_id.split("/", 1)[-1]) != key(canonical.split("/", 1)[-1]):
             return  # aggregator routing aliases are not independent releases
+        cost = model.get("cost") or {}
+        native_price = (
+            {k: cost[k] for k in ("input", "output")}
+            if native and numeric(cost.get("input")) and numeric(cost.get("output"))
+            else None
+        )
+        if native_price is not None:
+            native_raw_prices.setdefault(f"{owner}/{raw_id}", native_price)
         for alias in (raw_id, canonical, canonical.split("/", 1)[-1], label):
             aliases.setdefault(key(alias), set()).add(canonical)
         if canonical in records:
@@ -103,9 +114,9 @@ def model_rows(source, translations):
             value = (model.get("limit") or {}).get(field)
             if type(value) is int and value > 0:
                 record[field] = value
-        cost = model.get("cost") or {}
-        if native and numeric(cost.get("input")) and numeric(cost.get("output")):
-            record["price"] = {k: cost[k] for k in ("input", "output")}
+        if native_price is not None:
+            record["price"] = native_price
+            native_priced_ids.add(canonical)
 
         records[canonical] = record
 
@@ -116,6 +127,25 @@ def model_rows(source, translations):
         owner = NAMESPACES.get(rid.split("/", 1)[0])
         if owner:
             add(owner, model, False)
+    # Publishers sometimes list only a dated snapshot (e.g. `deepseek/deepseek-v4.1-flash-1017`)
+    # or map an undated API id onto it, while aggregators expose the undated canonical id
+    # (`deepseek/deepseek-v4.1-flash`). Inherit the authoritative publisher price only when
+    # the publisher catalog identifies a single unambiguous price for that model.
+    dated_native_prices = {}
+    for mid in native_priced_ids:
+        match = DATE_SUFFIX.search(mid)
+        if match:
+            base = mid[:match.start()]
+            dated_native_prices.setdefault(base, []).append(records[mid]["price"])
+    for mid, record in records.items():
+        if "price" in record:
+            continue
+        if mid in native_raw_prices:
+            record["price"] = dict(native_raw_prices[mid])
+            continue
+        candidates = dated_native_prices.get(mid)
+        if candidates and all(price == candidates[0] for price in candidates):
+            record["price"] = dict(candidates[0])
     unique = {alias: next(iter(ids)) for alias, ids in aliases.items() if len(ids) == 1}
     for alias, rid in sorted(unique.items()):
         records[rid].setdefault("aliases", []).append(alias)

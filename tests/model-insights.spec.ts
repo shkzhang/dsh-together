@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -110,7 +111,80 @@ describe('model insight identity and comparisons', () => {
       .toEqual(['m4', 'm7', 'm11'])
     expect(compareModelCosts(snapshot, at('unpriced'), { picker, supported, limit: 6 })).toBeUndefined()
     expect(compareModelCosts(snapshot, at('free'), { picker: [at('free')], supported, limit: 6 })).toBeUndefined()
-    expect(compareModelCosts(baseline, flash, { picker: [], supported: [], limit: 6 })).toBeUndefined()
+    const unpricedBaseline = baseline.models.find(model => model.price === undefined)!
+    expect(compareModelCosts(baseline, unpricedBaseline, { picker: [], supported: [], limit: 6 })).toBeUndefined()
+    expect(flash.price).toEqual({ input: 0.15, output: 0.6 })
+    expect(compareModelCosts(baseline, flash, { picker: [flash], supported: [flash], limit: 6 })?.current.value).toBe(1)
+  })
+
+  it('inherits unambiguous native publisher pricing for undated or alias records without copying aggregator prices', () => {
+    const script = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("gen", "scripts/generate-model-insights.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+source = {
+  "deepseek": {
+    "models": {
+      "deepseek-v4-flash": {
+        "id": "deepseek-v4-flash",
+        "canonical_model_id": "deepseek/deepseek-v4.1-flash-1017",
+        "name": "DeepSeek V4.1 Flash",
+        "cost": {"input": 0.15, "output": 0.6},
+      },
+      "deepseek-ambig-0101": {
+        "id": "deepseek-ambig-0101",
+        "name": "Ambig A",
+        "cost": {"input": 0.1, "output": 0.2},
+      },
+      "deepseek-ambig-0202": {
+        "id": "deepseek-ambig-0202",
+        "name": "Ambig B",
+        "cost": {"input": 0.5, "output": 1.0},
+      },
+    }
+  },
+  "openrouter": {
+    "models": {
+      "deepseek/deepseek-v4.1-flash": {
+        "id": "deepseek/deepseek-v4.1-flash",
+        "canonical_model_id": "deepseek/deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "cost": {"input": 0.05, "output": 0.48},
+      },
+      "deepseek/deepseek-v4-flash": {
+        "id": "deepseek/deepseek-v4-flash",
+        "canonical_model_id": "deepseek/deepseek-v4-flash",
+        "name": "DeepSeek V4 Flash",
+        "cost": {"input": 0.09, "output": 0.18},
+      },
+      "deepseek/deepseek-ambig": {
+        "id": "deepseek/deepseek-ambig",
+        "canonical_model_id": "deepseek/deepseek-ambig",
+        "name": "Ambig",
+        "cost": {"input": 0.3, "output": 0.6},
+      },
+      "deepseek/deepseek-or-only": {
+        "id": "deepseek/deepseek-or-only",
+        "canonical_model_id": "deepseek/deepseek-or-only",
+        "name": "OR Only",
+        "cost": {"input": 0.2, "output": 0.4},
+      },
+    }
+  }
+}
+records, _ = mod.model_rows(source, {})
+print(json.dumps({k: v.get("price") for k, v in records.items()}))
+`
+    const output = execFileSync('python3', ['-B', '-c', script], {
+      cwd: join(import.meta.dirname, '..'),
+      encoding: 'utf8',
+    })
+    const prices = JSON.parse(output) as Record<string, { input: number; output: number } | null>
+    expect(prices['deepseek/deepseek-v4.1-flash']).toEqual({ input: 0.15, output: 0.6 })
+    expect(prices['deepseek/deepseek-v4-flash']).toEqual({ input: 0.15, output: 0.6 })
+    expect(prices['deepseek/deepseek-ambig']).toBeNull()
+    expect(prices['deepseek/deepseek-or-only']).toBeNull()
   })
 })
 
