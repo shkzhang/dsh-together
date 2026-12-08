@@ -6,7 +6,10 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
-import { APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
+import {
+  APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
+  DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
+} from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
 import { PLUGIN_UPDATE_ROUTE, type PluginRelease } from '../src/plugin-update-contract.ts'
@@ -285,9 +288,9 @@ describe('Harness settings routes', () => {
     expect((await call(AUTO_APPROVE_SETTINGS_ROUTE, 'GET')).body.settings.allowedDshTools).not.toContain('web_search')
   })
 
-  it('exposes the enabled default template on the registered settings endpoint', async () => {
+  it('exposes the tiered default prompt settings on the registered settings endpoint', async () => {
     const answer = await call(BRIDGE_SETTINGS_ROUTE, 'GET')
-    expect(answer).toMatchObject({ status: 200, body: { settings: { systemPromptAppend: { enabled: true, text: DEFAULT_SYSTEM_PROMPT } } } })
+    expect(answer).toMatchObject({ status: 200, body: { settings: { promptSettingsVersion: 2, systemPromptAppend: { enabled: true, text: '' } } } })
   })
 
   it('validates the complete team catalog and preserves it through unrelated patches', async () => {
@@ -337,12 +340,59 @@ describe('Harness settings routes', () => {
     expect(readRemoteBridgeSettings().defaults).toEqual({ codex: {}, claude: { model: 'keep' } })
   })
 
-  it.each([null, [], { systemPromptAppend: { enabled: 'yes' } }, { harnessSystemPrompts: { claude: { text: 3 } } }, { harnessSystemPrompts: { typo: {} } }])
+  it.each([
+    null,
+    [],
+    { systemPromptAppend: { enabled: 'yes' } },
+    { systemPromptAppend: { inheritShared: false } },
+    { harnessSystemPrompts: { claude: { text: 3 } } },
+    { harnessSystemPrompts: { claude: { inheritShared: 'no' } } },
+    { harnessSystemPrompts: { typo: {} } },
+    { dshPromptSections: 'bad' },
+    { dshPromptSections: { shared: { 'tool:bash': 'yes' } } },
+    { dshPromptSections: { harnesses: { typo: { 'tool:bash': 'on' } } } },
+    { dshPromptSections: { harnesses: { codex: { 'tool:bash': 'maybe' } } } },
+  ])
     ('rejects malformed HTTP prompt settings without writing them: %j', async body => {
       const before = readRemoteBridgeSettings()
       expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', body)).status).toBe(400)
       expect(readRemoteBridgeSettings()).toEqual(before)
     })
+
+  it('merges and clears dshPromptSections, supports inheritShared, and serves the prompt sections catalog route', async () => {
+    const first = await call(BRIDGE_SETTINGS_ROUTE, 'POST', {
+      dshPromptSections: {
+        shared: { 'plugin:alpha': true },
+        harnesses: { grok: { 'plugin:alpha': 'off' }, claude: { 'tool:read': 'on' } },
+      },
+      harnessSystemPrompts: { grok: { inheritShared: false, text: 'Grok only' } },
+    })
+    expect(first).toMatchObject({
+      status: 200,
+      body: {
+        dshPromptSections: {
+          shared: { 'plugin:alpha': true },
+          harnesses: { grok: { 'plugin:alpha': 'off' }, claude: { 'tool:read': 'on' } },
+        },
+        harnessSystemPrompts: { grok: { inheritShared: false, text: 'Grok only' } },
+      },
+    })
+
+    const cleared = await call(BRIDGE_SETTINGS_ROUTE, 'POST', {
+      dshPromptSections: {
+        shared: { 'plugin:alpha': false },
+        harnesses: { grok: { 'plugin:alpha': 'inherit' }, claude: { 'tool:read': 'inherit' } },
+      },
+    })
+    expect(cleared).toMatchObject({ status: 200, body: { dshPromptSections: {} } })
+    expect(readRemoteBridgeSettings().dshPromptSections).toBeUndefined()
+
+    const catalogAnswer = await call(PROMPT_SECTIONS_CATALOG_ROUTE, 'GET')
+    expect(catalogAnswer).toMatchObject({
+      status: 200,
+      body: { source: 'unavailable', sections: [], collaborationPrompt: DEFAULT_SYSTEM_PROMPT },
+    })
+  })
 
   it('does not offer the automatic delivery tool as an optional shared tool', async () => {
     const answer = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')

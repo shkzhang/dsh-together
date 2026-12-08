@@ -13,7 +13,15 @@ import { parseStoredRuntimePaths, type RuntimePaths } from './runtime-paths.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { DEFAULT_SYSTEM_PROMPT, PROMPT_HARNESSES, type SystemPromptSettings } from './system-prompts.ts'
+import {
+  PROMPT_HARNESSES,
+  PROMPT_SETTINGS_VERSION,
+  migrateLegacySystemPromptAppend,
+  normalizeDshPromptSelections,
+  parseStoredDshPromptSelections,
+  type PromptAppend,
+  type SystemPromptSettings,
+} from './system-prompts.ts'
 import { parseTeamSettings, type TeamSettings } from './team-settings.ts'
 
 /** Default model/effort a harness starts with when a session picks it. */
@@ -92,7 +100,8 @@ export interface RemoteBridgeSettings extends SystemPromptSettings, SelectionAva
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = {
   dshRemoteMode: 'native',
-  systemPromptAppend: { enabled: true, text: DEFAULT_SYSTEM_PROMPT },
+  promptSettingsVersion: PROMPT_SETTINGS_VERSION,
+  systemPromptAppend: { enabled: true, text: '' },
 }
 
 /** Marker file dsh-remote-ssh leaves in every mirror workspace. */
@@ -145,8 +154,11 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
   const skills = Array.isArray(materializedSkills)
     ? materializedSkills.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
     : undefined
-  const systemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
+  const rawPromptVersion = (parsed as { promptSettingsVersion?: unknown }).promptSettingsVersion
+  const rawSystemPromptAppend = parseSystemPromptAppend((parsed as { systemPromptAppend?: unknown }).systemPromptAppend)
+  const systemPromptAppend = migrateLegacySystemPromptAppend(rawSystemPromptAppend, rawPromptVersion)
   const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
+  const dshPromptSections = parseStoredDshPromptSelections((parsed as { dshPromptSections?: unknown }).dshPromptSections)
   const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
   return {
     ...(appearance.success ? { appearance: appearance.data } : {}),
@@ -167,9 +179,13 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     ...(handoff === undefined ? {} : { handoff }),
     ...(sharedTools === undefined ? {} : { sharedTools }),
     ...(skills === undefined || skills.length === 0 ? {} : { materializedSkills: skills }),
-    systemPromptAppend: { ...DEFAULT_REMOTE_BRIDGE_SETTINGS.systemPromptAppend, ...systemPromptAppend },
+    promptSettingsVersion: PROMPT_SETTINGS_VERSION,
+    systemPromptAppend,
     ...((parsed as { debugOutgoingInstructions?: unknown }).debugOutgoingInstructions === true ? { debugOutgoingInstructions: true } : {}),
     ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
+    ...(dshPromptSections === undefined || (dshPromptSections.shared === undefined && dshPromptSections.harnesses === undefined)
+      ? {}
+      : { dshPromptSections }),
     ...(typeof (parsed as { lastPermissionPreset?: unknown }).lastPermissionPreset === 'string'
       ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
       : {}),
@@ -181,9 +197,9 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
 function parseHarnessSystemPrompts(value: unknown): RemoteBridgeSettings['harnessSystemPrompts'] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const input = value as Record<string, unknown>
-  const result: Partial<Record<typeof PROMPT_HARNESSES[number], NonNullable<RemoteBridgeSettings['systemPromptAppend']>>> = {}
+  const result: Partial<Record<typeof PROMPT_HARNESSES[number], PromptAppend>> = {}
   for (const harness of PROMPT_HARNESSES) {
-    const addition = parseSystemPromptAppend(input[harness])
+    const addition = parseSystemPromptAppend(input[harness], true)
     if (addition !== undefined) result[harness] = addition
   }
   return Object.keys(result).length === 0 ? undefined : result
@@ -200,12 +216,13 @@ function parseModelEfforts(value: unknown): Readonly<Record<string, string>> | u
 }
 
 /** Validate the system-prompt fragment; a malformed record reads as absent. */
-function parseSystemPromptAppend(value: unknown): NonNullable<RemoteBridgeSettings['systemPromptAppend']> | undefined {
+function parseSystemPromptAppend(value: unknown, allowInheritShared = false): PromptAppend | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const input = value as Record<string, unknown>
-  const parsed: NonNullable<RemoteBridgeSettings['systemPromptAppend']> = {
+  const parsed: PromptAppend = {
     ...(typeof input.enabled === 'boolean' ? { enabled: input.enabled } : {}),
     ...(typeof input.text === 'string' ? { text: input.text } : {}),
+    ...(allowInheritShared && typeof input.inheritShared === 'boolean' ? { inheritShared: input.inheritShared } : {}),
   }
   return Object.keys(parsed).length === 0 ? undefined : parsed
 }
@@ -322,7 +339,15 @@ function modelAvailabilityField(parsed: object): { modelAvailability?: ModelAvai
 
 /** Persist the settings (creating the directory on demand). */
 export function writeRemoteBridgeSettings(settings: RemoteBridgeSettings, path: string = remoteBridgeSettingsPath()): void {
-  const merged: RemoteBridgeSettings & Record<string, unknown> = { ...readRawDocument(path), ...settings }
+  const merged: Record<string, unknown> = { ...readRawDocument(path), ...settings }
+  if ('dshPromptSections' in settings) {
+    const normalized = normalizeDshPromptSelections(settings.dshPromptSections)
+    if (normalized.shared === undefined && normalized.harnesses === undefined) {
+      delete merged.dshPromptSections
+    } else {
+      merged.dshPromptSections = normalized
+    }
+  }
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
 }

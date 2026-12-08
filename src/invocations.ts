@@ -191,6 +191,9 @@ export const BRIDGE_SETTINGS_ROUTE = '/federated-harness/api/remote-bridge/setti
 /** Optional tools the user may share with external Harnesses. */
 export const SHARED_TOOLS_CATALOG_ROUTE = '/federated-harness/api/shared-tools/catalog'
 
+/** Discovered DSH system-prompt sections and read-only collaboration prompt. */
+export const PROMPT_SECTIONS_CATALOG_ROUTE = '/federated-harness/api/prompt-sections'
+
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   id: 'dsh-harness-together#federatedHarnessModels/models',

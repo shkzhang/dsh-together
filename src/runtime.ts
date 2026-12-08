@@ -74,7 +74,7 @@ import {
   type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
-import { systemPromptFor } from './system-prompts.ts'
+import { systemPromptFor, type DshPromptSelections } from './system-prompts.ts'
 import { readInstructionTraces, recordInstructionTrace } from './instruction-trace.ts'
 import type { InstructionTrace } from './invocations.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
@@ -134,6 +134,12 @@ export interface FederatedHarnessRuntimeConfig {
    * materialization; the settings document names the skills.
    */
   readonly skillHomes?: () => readonly string[]
+  /** Collect rendered DSH prompt sections enabled for an external Harness turn. */
+  readonly collectDshSections?: (
+    agent: Agent | undefined,
+    selections: DshPromptSelections | undefined,
+    harness: HarnessId,
+  ) => Promise<readonly string[]>
 }
 
 interface PreStepPayload {
@@ -1312,7 +1318,10 @@ export class FederatedHarnessRuntime extends Service {
     // remain owned by its provider. DSH uses the registered prompt section.
     const turnSettings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
     const presentation: unknown = this.ctx.get('genuiAnswerPresentation' as never)
-    const configuredPrompt = systemPromptFor(turnSettings, harness)
+    const selectedDshSections = this.config.collectDshSections === undefined
+      ? []
+      : await this.config.collectDshSections(payload.agent, turnSettings.dshPromptSections, harness)
+    const configuredPrompt = systemPromptFor(turnSettings, harness, { dshSections: selectedDshSections })
     const guidance = presentation !== null && typeof presentation === 'object' && 'guidance' in presentation
       && typeof presentation.guidance === 'string' ? presentation.guidance : undefined
     const customSystemPrompt = [configuredPrompt, guidance && !configuredPrompt?.includes(guidance.trim()) ? guidance : undefined]
@@ -1846,7 +1855,13 @@ export class FederatedHarnessRuntime extends Service {
       })
       const source = messages.find(message => message.source.kind === 'federated-background')?.source
       const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
-      const customSystemPrompt = [systemPromptFor(settings, harness), memberInstructions(String(agent.id), snapshot)].filter(Boolean).join('\n\n')
+      const selectedDshSections = this.config.collectDshSections === undefined
+        ? []
+        : await this.config.collectDshSections(agent, settings.dshPromptSections, harness)
+      const customSystemPrompt = [
+        systemPromptFor(settings, harness, { dshSections: selectedDshSections }),
+        memberInstructions(String(agent.id), snapshot),
+      ].filter(Boolean).join('\n\n')
       const { model, effort } = snapshot.member
       const nativeSelection = { model, ...(effort === undefined ? {} : { effort }) }
       const request: MemberTurnResult['request'] = {

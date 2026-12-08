@@ -25,7 +25,8 @@ import {
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
+  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
+  isLocalRuntimeEditorHost,
 } from './invocations.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
@@ -34,7 +35,11 @@ import {
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
-import { PROMPT_HARNESSES, type PromptAppend } from './system-prompts.ts'
+import {
+  COLLABORATION_SYSTEM_PROMPT, PROMPT_HARNESSES, PROMPT_SETTINGS_VERSION, mergeDshPromptSelections,
+  type DshPromptCatalog, type DshPromptSelections, type DshPromptSelectionsPatch, type DshSectionOverridePatch,
+  type PromptAppend,
+} from './system-prompts.ts'
 import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
@@ -118,6 +123,7 @@ interface ControlRouteOptions {
   readonly modelInsightsRefreshHours?: number | false
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
+  readonly listPromptSections?: () => Promise<DshPromptCatalog>
 }
 
 function admittedBrowser(ctx: Context, request: RouteRequest): boolean {
@@ -176,7 +182,7 @@ async function readBody(request: RouteRequest, maxBytes = Infinity): Promise<unk
 }
 
 /** Validate editable prompt fields received over HTTP. */
-function promptPatch(value: unknown): PromptAppend | undefined {
+function promptPatch(value: unknown, allowInheritShared = false): PromptAppend | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('prompt settings must be an object')
@@ -188,9 +194,15 @@ function promptPatch(value: unknown): PromptAppend | undefined {
   if (input.text !== undefined && typeof input.text !== 'string') {
     throw new TypeError('prompt text must be a string')
   }
+  if (input.inheritShared !== undefined) {
+    if (!allowInheritShared || typeof input.inheritShared !== 'boolean') {
+      throw new TypeError('prompt inheritShared must be a boolean on per-Harness prompts')
+    }
+  }
   return {
     ...(typeof input.enabled === 'boolean' ? { enabled: input.enabled } : {}),
     ...(typeof input.text === 'string' ? { text: input.text } : {}),
+    ...(allowInheritShared && typeof input.inheritShared === 'boolean' ? { inheritShared: input.inheritShared } : {}),
   }
 }
 
@@ -205,10 +217,65 @@ function harnessPromptPatch(current: RemoteBridgeSettings['harnessSystemPrompts'
   if (Object.keys(input).some(id => !allowed.has(id))) throw new TypeError('unknown Harness prompt id')
   const merged = { ...current }
   for (const id of PROMPT_HARNESSES) {
-    const patch = promptPatch(input[id])
+    const patch = promptPatch(input[id], true)
     if (patch !== undefined) merged[id] = { ...current?.[id], ...patch }
   }
   return merged
+}
+
+/** Validate and merge DSH section selections received over HTTP. */
+function dshPromptSectionsPatch(
+  current: DshPromptSelections | undefined,
+  value: unknown,
+): DshPromptSelections | undefined {
+  if (value === undefined) return current
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('dshPromptSections must be an object')
+  }
+  const input = value as Record<string, unknown>
+  let shared: Record<string, boolean> | undefined
+  if (input.shared !== undefined) {
+    if (typeof input.shared !== 'object' || input.shared === null || Array.isArray(input.shared)) {
+      throw new TypeError('dshPromptSections.shared must be an object')
+    }
+    shared = {}
+    for (const [name, enabled] of Object.entries(input.shared as Record<string, unknown>)) {
+      if (typeof enabled !== 'boolean') throw new TypeError('dshPromptSections.shared values must be booleans')
+      if (name.trim() !== '') shared[name] = enabled
+    }
+  }
+  let harnesses: Partial<Record<HarnessId, Record<string, DshSectionOverridePatch>>> | undefined
+  if (input.harnesses !== undefined) {
+    if (typeof input.harnesses !== 'object' || input.harnesses === null || Array.isArray(input.harnesses)) {
+      throw new TypeError('dshPromptSections.harnesses must be an object')
+    }
+    const rawHarnesses = input.harnesses as Record<string, unknown>
+    const allowed = new Set<string>(PROMPT_HARNESSES)
+    if (Object.keys(rawHarnesses).some(id => !allowed.has(id))) {
+      throw new TypeError('unknown Harness id in dshPromptSections.harnesses')
+    }
+    harnesses = {}
+    for (const id of PROMPT_HARNESSES) {
+      const rawMap = rawHarnesses[id]
+      if (rawMap === undefined) continue
+      if (typeof rawMap !== 'object' || rawMap === null || Array.isArray(rawMap)) {
+        throw new TypeError('dshPromptSections.harnesses entry must be an object')
+      }
+      const clean: Record<string, DshSectionOverridePatch> = {}
+      for (const [name, state] of Object.entries(rawMap as Record<string, unknown>)) {
+        if (state !== 'on' && state !== 'off' && state !== 'inherit') {
+          throw new TypeError('dshPromptSections override must be "on", "off", or "inherit"')
+        }
+        if (name.trim() !== '') clean[name] = state
+      }
+      harnesses[id] = clean
+    }
+  }
+  const patch: DshPromptSelectionsPatch = {
+    ...(shared === undefined ? {} : { shared }),
+    ...(harnesses === undefined ? {} : { harnesses }),
+  }
+  return mergeDshPromptSelections(current, patch) ?? {}
 }
 
 /**
@@ -394,11 +461,12 @@ export function registerControlRoutes(
         const sharedTools = body.sharedTools === undefined
           ? current.sharedTools
           : { ...(current.sharedTools ?? {}), ...body.sharedTools }
-        const addition = promptPatch(body.systemPromptAppend)
+        const addition = promptPatch(body.systemPromptAppend, false)
         const systemPromptAppend = addition === undefined
           ? current.systemPromptAppend
           : { ...current.systemPromptAppend, ...addition }
         const harnessSystemPrompts = harnessPromptPatch(current.harnessSystemPrompts, body.harnessSystemPrompts)
+        const dshPromptSections = dshPromptSectionsPatch(current.dshPromptSections, body.dshPromptSections)
         const modelAvailability = mergeModelAvailability(current.modelAvailability, parseModelAvailability(body.modelAvailability))
         const mergedAppearance = mergeAppearance(current.appearance, appearance)
         const saved: RemoteBridgeSettings = {
@@ -416,11 +484,13 @@ export function registerControlRoutes(
             : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
           ...(handoff === undefined ? {} : { handoff }),
           ...(sharedTools === undefined ? {} : { sharedTools }),
+          promptSettingsVersion: PROMPT_SETTINGS_VERSION,
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {
             debugOutgoingInstructions: body.debugOutgoingInstructions ?? current.debugOutgoingInstructions,
           }),
           ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
+          ...(dshPromptSections === undefined ? {} : { dshPromptSections }),
           // `lastSelection` is written by the runtime when a selection commits;
           // a panel save must not drop the recorded selection.
           ...(current.lastSelection === undefined ? {} : { lastSelection: current.lastSelection }),
@@ -478,6 +548,26 @@ export function registerControlRoutes(
         return
       }
       json(response, 200, { requests: drainOpenFiles(sessionId, Number.isFinite(since) ? since : 0) })
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: PROMPT_SECTIONS_CATALOG_ROUTE,
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method !== 'GET' && method !== 'HEAD') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      try {
+        const catalog: DshPromptCatalog = options?.listPromptSections === undefined
+          ? { source: 'unavailable', sections: [], collaborationPrompt: COLLABORATION_SYSTEM_PROMPT }
+          : await options.listPromptSections()
+        json(response, 200, catalog)
+      } catch (error) {
+        ctx.logger.debug('federated-harness: cannot read DSH prompt sections catalog: %s', error)
+        json(response, 200, { source: 'unavailable', sections: [], collaborationPrompt: COLLABORATION_SYSTEM_PROMPT })
+      }
     },
   }))
   disposers.push(webServer.register({

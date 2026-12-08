@@ -10,10 +10,13 @@ import { mergeAppearance } from '../appearance.ts'
 import { mergeModelAvailability } from '../selection-availability.ts'
 import { BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, isDesktopRuntimeEditor } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
+import { mergeDshPromptSelectionsPatch, type DshPromptSelectionsPatch, type PromptAppend } from '../system-prompts.ts'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
 
 /** One field-level patch as the panels post it. */
-export type SettingsPatch = Partial<RemoteBridgeSettings>
+export type SettingsPatch = Omit<Partial<RemoteBridgeSettings>, 'dshPromptSections'> & {
+  readonly dshPromptSections?: DshPromptSelectionsPatch
+}
 
 /** Confirmed values and the writes the Harness settings panels perform. */
 export interface HarnessSettingsModel {
@@ -50,18 +53,28 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
     : {}
   const prompts = pending.harnessSystemPrompts
   const incoming = next.harnessSystemPrompts
-  let harnessSystemPrompts: Record<string, { enabled?: boolean; text?: string }> | undefined
+  let harnessSystemPrompts: Record<string, PromptAppend> | undefined
   if (prompts !== undefined && incoming !== undefined) {
     harnessSystemPrompts = { ...prompts }
     for (const [harness, value] of Object.entries(incoming)) {
       harnessSystemPrompts[harness] = { ...harnessSystemPrompts[harness], ...value }
     }
   }
+  const dshPromptSections = mergeDshPromptSelectionsPatch(pending.dshPromptSections, next.dshPromptSections)
   const appearance = mergeAppearance(pending.appearance, next.appearance)
   const modelAvailability = mergeModelAvailability(pending.modelAvailability, next.modelAvailability)
   const runtimePaths = pending.runtimePaths !== undefined && next.runtimePaths !== undefined
     ? { runtimePaths: { ...pending.runtimePaths, ...next.runtimePaths } } : {}
-  return { ...pending, ...next, ...shared, ...runtimePaths, ...(appearance === undefined ? {} : { appearance }), ...(modelAvailability === undefined ? {} : { modelAvailability }), ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }) }
+  return {
+    ...pending,
+    ...next,
+    ...shared,
+    ...runtimePaths,
+    ...(appearance === undefined ? {} : { appearance }),
+    ...(modelAvailability === undefined ? {} : { modelAvailability }),
+    ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
+    ...(dshPromptSections === undefined ? {} : { dshPromptSections }),
+  }
 }
 
 /** Browser event carrying confirmed settings to an open composer menu. */
@@ -121,7 +134,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
   }, [])
 
   const written = useCallback((document: SettingsPatch): void => {
-    setSettings(current => ({ ...current, ...document }))
+    setSettings(current => ({ ...current, ...(document as Partial<RemoteBridgeSettings>) }))
     window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: document }))
     setError(undefined)
     setSaved(true)

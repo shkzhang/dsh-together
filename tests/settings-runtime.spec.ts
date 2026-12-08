@@ -144,7 +144,7 @@ describe('settings on external turns', () => {
     })
     await run(fixture, harness)
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.customSystemPrompt).toBe('Shared\n\nSpecific')
+    expect(requests[0]?.customSystemPrompt).toBe(`${DEFAULT_SYSTEM_PROMPT}\n\nShared\n\nSpecific`)
     expect(requests[0]?.remoteMcp).toBeUndefined()
     expect(fixture.remote.mcpCommand).not.toHaveBeenCalled()
   })

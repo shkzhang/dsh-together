@@ -45,7 +45,8 @@ import { installFederatedHarnessProjection } from './projection.ts'
 import { discoverLocalHarnesses } from './local-harnesses.ts'
 import { runtimePathExists } from './runtime-paths.ts'
 import { readRemoteBridgeSettings, readSavedRuntimePaths, seedSelectionFrom } from './remote-bridge.ts'
-import { systemPromptFor } from './system-prompts.ts'
+import { TOGETHER_USER_SECTION_NAME, systemPromptFor } from './system-prompts.ts'
+import { createDshPromptSectionController } from './dsh-prompt-sections.ts'
 import { FederatedHarnessCatalogService, TYPERT_MANIFEST, type LoadedHarnessPolicy } from './remote.ts'
 import { FederatedHarnessRuntime } from './runtime.ts'
 import {
@@ -667,6 +668,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...readRemoteBridgeSettings(),
     ...(detectedHarnesses === undefined ? {} : { detectedHarnesses }),
   }, newConversationDefaults)
+  const promptSections = createDshPromptSectionController(ctx, {
+    federatedRoot: notesRoot,
+    readSettings: () => readRemoteBridgeSettings(),
+  })
+  ctx.effect(() => () => { promptSections.dispose() }, 'federated-harness: dsh prompt sections controller')
   const runtime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
@@ -693,6 +699,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     seedSelection,
     localHarnesses,
     catalog,
+    collectDshSections: (agent, selections, harness) => promptSections.collectSelectedSectionsForHarness(agent, selections, harness),
   })
   let configuredMembers: ConfiguredMembers | undefined
   ctx.inject(['subagents', 'agents', 'sessions', 'tools', 'llm'], memberCtx => {
@@ -713,7 +720,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // without a reload; the empty string keeps the section out of the prompt.
   ctx.inject(['systemPrompt'], (promptCtx) => {
     promptCtx.effect(() => promptCtx.systemPrompt.section({
-      name: 'federated-harness:user-system-prompt',
+      name: TOGETHER_USER_SECTION_NAME,
       order: promptCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX') + 1,
       interpolate: false,
       text: () => {
@@ -895,6 +902,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     const disposers = registerControlRoutes(routeCtx, autoApprove, {
       federatedRoot: notesRoot, localHarnesses, canSetRuntimePath, modelInsightsRefreshHours: resolved.modelInsightsRefreshHours,
       checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs),
+      listPromptSections: () => promptSections.listSections(),
       ...(resolved.cliInstallTimeoutMs === false ? {} : { cliInstaller }),
     })
     routeCtx.effect(() => () => {
