@@ -10,6 +10,7 @@
 
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { symbols } from '@deepseek-ai/cordis'
+import type { AgentTeamMode } from './remote-bridge.ts'
 import type { ExternalHarnessId } from './contracts.ts'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SharedToolResult } from './shared-tool-results.ts'
@@ -79,15 +80,50 @@ export function assertDshToolAdmission(lookup: ServiceLookup, admission: ToolAdm
   }
 }
 
+interface OfficialAgentTeamsService {
+  readonly isEnabled?: (caller: unknown) => boolean
+  readonly setEnabled?: (agent: unknown, enabled: boolean) => Promise<void> | void
+}
+
+/**
+ * Synchronize official Agent Teams session state with the configured mode.
+ * `manual` leaves per-session toggles untouched; `enabled` and `disabled` apply
+ * idempotently and degrade cleanly on older hosts without `setEnabled`.
+ * @param lookup - Service store that may carry `agentTeams`.
+ * @param agent - Root Agent whose official Team mode should be synchronized.
+ * @param mode - Configured official Agent Teams policy.
+ */
+export async function syncAgentTeamMode(
+  lookup: ServiceLookup,
+  agent: unknown,
+  mode: AgentTeamMode,
+): Promise<void> {
+  if (mode === 'manual') return
+  const teams = (lookup as unknown as { get(name: string): unknown }).get('agentTeams') as OfficialAgentTeamsService | undefined
+  if (typeof teams?.setEnabled !== 'function') return
+  const want = mode === 'enabled'
+  try {
+    if (typeof teams.isEnabled === 'function' && teams.isEnabled(agent) === want) return
+    await teams.setEnabled(agent, want)
+  } catch {
+    // Non-lead agents or older/incompatible hosts degrade cleanly without blocking turns.
+  }
+}
+
 /**
  * Read whether official Agent Teams is enabled for this Agent, degrading cleanly to false on older hosts.
  * @param lookup - Service store that may carry `agentTeams`.
  * @param agent - Agent owning the current external turn.
- * @returns `true` only when `agentTeams.isEnabled(agent)` exists and returns `true`.
+ * @param mode - Optional configured Agent Teams mode; `'disabled'` always returns `false`.
+ * @returns `true` only when allowed by `mode` and `agentTeams.isEnabled(agent)` exists and returns `true`.
  */
-export function isAgentTeamEnabled(lookup: ServiceLookup, agent: unknown): boolean {
-  const teams = (lookup as unknown as { get(name: string): unknown }).get('agentTeams') as
-    | { readonly isEnabled?: (caller: unknown) => boolean } | undefined
+export function isAgentTeamEnabled(
+  lookup: ServiceLookup,
+  agent: unknown,
+  mode: AgentTeamMode = 'manual',
+): boolean {
+  if (mode === 'disabled') return false
+  const teams = (lookup as unknown as { get(name: string): unknown }).get('agentTeams') as OfficialAgentTeamsService | undefined
   if (typeof teams?.isEnabled !== 'function') return false
   try { return teams.isEnabled(agent) === true }
   catch { return false }

@@ -63,7 +63,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction } from './native-handoff.ts'
-import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission } from './shared-tool-catalog.ts'
+import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission, syncAgentTeamMode } from './shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
@@ -73,7 +73,7 @@ import {
   permissionDefaultsFrom, permissionPresetReaderFrom, readPermission,
   type HarnessPermission, type ServiceLookup,
 } from './permissions.ts'
-import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
+import { DEFAULT_AGENT_TEAM_MODE, readRemoteBridgeSettings, writeRemoteBridgeSettings } from './remote-bridge.ts'
 import { systemPromptFor, type DshPromptSelections } from './system-prompts.ts'
 import { readInstructionTraces, recordInstructionTrace } from './instruction-trace.ts'
 import type { InstructionTrace } from './invocations.ts'
@@ -582,6 +582,10 @@ export class FederatedHarnessRuntime extends Service {
     }, 'federated-harness: shared tool request poller')
     ctx.effect(() => ctx.on('agent/created', async ({ agent, signal }) => {
       try {
+        if (agent.session.header.parentSession === undefined) {
+          const teamMode = readRemoteBridgeSettings(this.config.remoteSettingsPath).agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
+          await syncAgentTeamMode(this.ctx as unknown as ServiceLookup, agent, teamMode)
+        }
         if ((await this.state.read(agent.session)).selected.harness === 'dsh') {
           await this.initializeNativeEffort(agent, signal)
         }
@@ -781,6 +785,9 @@ export class FederatedHarnessRuntime extends Service {
       && current.selected.effort === selectedEffort
       ? current
       : await this.state.select(agent.session, harness, selectedMode, selectedModel, selectedEffort)
+    if (effort !== undefined && selected.selected.harness !== 'dsh' && selected.selected.model !== undefined && selected.selected.effort !== undefined) {
+      this.recordModelEffort(selected.selected)
+    }
     if (agent.status === 'idle' && current.selected.harness !== 'dsh'
       && (current.selected.harness !== harness || current.selected.mode !== selectedMode
         || current.selected.model !== selectedModel || current.selected.effort !== selectedEffort)) {
@@ -1162,6 +1169,10 @@ export class FederatedHarnessRuntime extends Service {
       }
     }
     this.syncRememberedPermission(payload.agent.session)
+    if (payload.agent.session.header.parentSession === undefined) {
+      const teamMode = readRemoteBridgeSettings(this.config.remoteSettingsPath).agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
+      await syncAgentTeamMode(this.ctx as unknown as ServiceLookup, payload.agent, teamMode)
+    }
     const harness = state.selected.harness
     const permission = this.permission(payload.agent.session)
     // Older versions dropped lastRunHarness before the first native request,
@@ -2008,7 +2019,11 @@ export class FederatedHarnessRuntime extends Service {
     const catalog = lease.admission === undefined ? []
       : dshToolCatalog(this.ctx as unknown as ServiceLookup, agent, lease.admission)
     const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
-    const teamTaskBridge = isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, agent)
+    const teamMode = settings.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
+    if (agent.session.header.parentSession === undefined) {
+      await syncAgentTeamMode(this.ctx as unknown as ServiceLookup, agent, teamMode)
+    }
+    const teamTaskBridge = isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, agent, teamMode)
     const enabled = new Set(catalog.filter(tool =>
       tool.name === 'present'
       || memberTools.includes(tool.name)
@@ -2145,8 +2160,9 @@ export class FederatedHarnessRuntime extends Service {
       const planExitBridge = request.tool === 'exit_plan_mode'
         && (await this.state.read(turn.agent.session)).selected.mode === 'plan'
       const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
+      const teamMode = settings.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
       const teamTaskBridge = (TEAM_TASK_TOOLS as readonly string[]).includes(request.tool)
-        && isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, turn.agent)
+        && isAgentTeamEnabled(this.ctx as unknown as ServiceLookup, turn.agent, teamMode)
       if (request.tool !== 'present' && request.tool !== SESSION_QUERY_TOOL && !memberTools.includes(request.tool) && settings.sharedTools?.[request.tool] !== true && !planExitBridge && !teamTaskBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }

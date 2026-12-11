@@ -1,5 +1,5 @@
 /** Compact plan windows and read-only details for the active Harness. */
-import type { CSSProperties } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import { HoverCard } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ExternalHarnessId } from '../contracts.ts'
 import type { NativeQuota, NativeQuotaWindow } from '../native-quota.ts'
@@ -69,28 +69,74 @@ export function QuotaGraphic({ style, percent }: { readonly style: QuotaStyle; r
   </svg>
 }
 
-/** @param props - Quota snapshot, appearance and labels. @returns A quota display with portaled details. */
-export function HarnessQuota({ quota, style, t }: { readonly quota: NativeQuota; readonly style: QuotaStyle; readonly t: Translate }) {
+/** Required continuous hover time inside the quota popover before auto-refresh fires. */
+export const QUOTA_HOVER_DWELL_MS = 2_000
+
+function QuotaOpenEffect({ onOpen, dwellMs = QUOTA_HOVER_DWELL_MS }: {
+  readonly onOpen?: (() => void) | undefined
+  readonly dwellMs?: number | undefined
+}) {
+  const callbackRef = useRef(onOpen)
+  callbackRef.current = onOpen
+  useEffect(() => {
+    if (callbackRef.current === undefined) return
+    if (dwellMs <= 0) {
+      callbackRef.current()
+      return
+    }
+    const timer = window.setTimeout(() => {
+      callbackRef.current?.()
+    }, dwellMs)
+    return () => { window.clearTimeout(timer) }
+  }, [dwellMs])
+  return null
+}
+
+function resetsOnTimestamp(resetsOn: { readonly month: number; readonly day: number }, observedAt: number): number {
+  const obs = new Date(observedAt)
+  const obsUtcDay = Date.UTC(obs.getUTCFullYear(), obs.getUTCMonth(), obs.getUTCDate())
+  let target = Date.UTC(obs.getUTCFullYear(), resetsOn.month - 1, resetsOn.day)
+  if (target < obsUtcDay) target = Date.UTC(obs.getUTCFullYear() + 1, resetsOn.month - 1, resetsOn.day)
+  return target
+}
+
+/** @param props - Quota snapshot, appearance, labels, and optional popover-open hook. @returns A quota display with portaled details. */
+export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs }: {
+  readonly quota: NativeQuota
+  readonly style: QuotaStyle
+  readonly t: Translate
+  readonly onOpen?: (() => void) | undefined
+  readonly onOpenDwellMs?: number | undefined
+}) {
   if (quota.status !== 'ready') return null
   const pools = quota.windows.map(window => compactPool(window, t))
   const hasClaudeGptPool = quota.windows.some(window => window.label !== undefined && claudeGptPool.test(window.label))
-  const today = new Date().toDateString()
+  const now = Date.now()
+  const today = new Date(now).toDateString()
   const windows = quota.windows.map((window, index) => {
     const title = rowTitle(window, t)
     const percent = window.unlimited || window.usedPercent === undefined ? undefined : Math.min(100, Math.max(0, 100 - window.usedPercent))
     const value = window.unlimited ? t('quota.unlimitedWindow') : percent === undefined ? undefined : `${numberFormat.format(percent)}%`
-    const reset = window.resetsAt !== undefined ? resetFormat.format(window.resetsAt)
+    const expired = window.resetsAt !== undefined
+      ? window.resetsAt <= now
+      : window.resetsOn !== undefined && now >= resetsOnTimestamp(window.resetsOn, quota.observedAt)
+    const reset = expired
+      ? t('quota.resetDone')
+      : window.resetsAt !== undefined ? resetFormat.format(window.resetsAt)
       : window.resetsOn === undefined ? undefined : resetDayFormat.format(Date.UTC(2000, window.resetsOn.month - 1, window.resetsOn.day))
-    const shortReset = window.resetsAt === undefined ? reset
+    const shortReset = expired
+      ? t('quota.resetDone')
+      : window.resetsAt === undefined ? reset
       : new Date(window.resetsAt).toDateString() === today ? resetTimeFormat.format(window.resetsAt) : localDayFormat.format(window.resetsAt)
     const remaining = percent === undefined ? value : t('quota.remaining').replace('{percent}', numberFormat.format(percent))
-    const detail = [title, remaining, reset === undefined ? undefined : t('quota.resets').replace('{time}', reset)].filter(Boolean).join(' · ')
+    const resetDetail = reset === undefined ? undefined : expired ? reset : t('quota.resets').replace('{time}', reset)
+    const detail = [title, remaining, resetDetail].filter(Boolean).join(' · ')
     const pool = pools[index]
     const period = compactPeriod(window, t)
     const shortTitle = [pool, period].filter(Boolean).join(' ') || title
     const label = pool === undefined || (hasClaudeGptPool && pool === 'Gemini') ? (period ?? shortTitle)
       : period !== undefined && (hasClaudeGptPool || pools.indexOf(pool) !== pools.lastIndexOf(pool)) ? shortTitle : pool
-    return { label, shortTitle, percent, value, reset, shortReset, detail, unlimited: window.unlimited }
+    return { label, shortTitle, percent, value, reset, shortReset, resetDetail, detail, unlimited: window.unlimited }
   })
   const credits = quota.credits?.unlimited ? t('quota.unlimited') : quota.credits?.balance === undefined ? undefined
     : t('quota.credits').replace('{balance}', numberFormat.format(quota.credits.balance))
@@ -108,13 +154,14 @@ export function HarnessQuota({ quota, style, t }: { readonly quota: NativeQuota;
       </span>
     } content={
       <div className={css.details} data-together-quota-details role="group" aria-label={t('quota.title')}>
-        {windows.map(({ shortTitle, percent, value, reset, shortReset, detail }, index) => (
+        <QuotaOpenEffect onOpen={onOpen} dwellMs={onOpenDwellMs} />
+        {windows.map(({ shortTitle, percent, value, shortReset, resetDetail, detail }, index) => (
           <div className={css.detailItem} key={index} role="group" aria-label={detail}>
             <div className={css.detailTitle}>{shortTitle}</div>
             {value === undefined && shortReset === undefined ? null : <div className={css.detailValue}>
               {value}
               {shortReset === undefined ? null : <span className={css.reset}
-                title={t('quota.resets').replace('{time}', reset ?? shortReset)}>
+                title={resetDetail ?? shortReset}>
                 {value === undefined ? shortReset : ` · ${shortReset}`}
               </span>}
             </div>}

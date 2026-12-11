@@ -9,6 +9,7 @@ export const MODEL_INSIGHT_LAYOUTS = ['columns', 'scale', 'table'] as const
 export const appearanceSchema = z.object({
   showQuota: z.boolean().optional(),
   quotaStyle: z.enum(['sector', 'bar']).optional(),
+  refreshOnQuotaHover: z.boolean().optional(),
   pickerLayout: z.enum(['stacked', 'sidebar']).optional(),
   showModelInsights: z.boolean().optional(),
   modelInsightLayout: z.enum(MODEL_INSIGHT_LAYOUTS).optional(),
@@ -22,7 +23,7 @@ export type AppearanceSettings = z.infer<typeof appearanceSchema>
 
 /** Default appearance applied when a field has not been set. */
 export const DEFAULT_APPEARANCE = {
-  showQuota: true, quotaStyle: 'sector', pickerLayout: 'sidebar', runAnimation: 'breathe',
+  showQuota: true, quotaStyle: 'sector', refreshOnQuotaHover: false, pickerLayout: 'sidebar', runAnimation: 'breathe',
   showModelInsights: true, modelInsightLayout: 'columns',
 } as const satisfies Required<Omit<AppearanceSettings, 'harnessOrder' | 'modelOrder'>>
 
@@ -31,6 +32,7 @@ export function resolveAppearance(settings?: AppearanceSettings) {
   return {
     showQuota: settings?.showQuota ?? DEFAULT_APPEARANCE.showQuota,
     quotaStyle: settings?.quotaStyle ?? DEFAULT_APPEARANCE.quotaStyle,
+    refreshOnQuotaHover: settings?.refreshOnQuotaHover ?? DEFAULT_APPEARANCE.refreshOnQuotaHover,
     pickerLayout: settings?.pickerLayout ?? DEFAULT_APPEARANCE.pickerLayout,
     showModelInsights: settings?.showModelInsights ?? DEFAULT_APPEARANCE.showModelInsights,
     modelInsightLayout: settings?.modelInsightLayout ?? DEFAULT_APPEARANCE.modelInsightLayout,

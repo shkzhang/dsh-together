@@ -1,5 +1,5 @@
 /** Model preview card shown beside, or above, the picker while a model row is hovered or focused. */
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { MODEL_INSIGHT_LAYOUTS } from '../appearance.ts'
 import {
@@ -25,6 +25,7 @@ const LEAVE_MS = 200
 /** A row entered on the way to the card waits this long before replacing it. */
 const AIM_MS = 140
 const METRIC_STORAGE = 'dsh-together.model-insight-metric'
+let cachedInsightsSnapshot: ModelInsights | undefined
 
 interface ModelIdentity {
   readonly id: string
@@ -277,8 +278,8 @@ function insideTriangle(p: readonly [number, number], a: readonly [number, numbe
  * `supported` every Harness the picker offers.
  * @returns Row hover controls, the described row key, metric cycling, and the preview card.
  */
-export function useModelInsightPreview({ scope, enabled, layout, anchor, t, models, supported }: {
-  readonly scope: string; readonly enabled: boolean; readonly layout: Layout
+export function useModelInsightPreview({ scope, enabled, loadCatalog, layout, anchor, t, models, supported }: {
+  readonly scope: string; readonly enabled: boolean; readonly loadCatalog?: boolean | undefined; readonly layout: Layout
   readonly anchor: RefObject<HTMLDivElement | null>; readonly t: Translate
   readonly models: readonly ModelIdentity[]; readonly supported: readonly ModelIdentity[]
 }) {
@@ -287,25 +288,29 @@ export function useModelInsightPreview({ scope, enabled, layout, anchor, t, mode
   const aimTimer = useRef<number>()
   const trail = useRef<[number, number][]>([])
   const [candidate, setCandidate] = useState<{ scope: string; row: PreviewRow; key: string }>()
-  const [snapshot, setSnapshot] = useState<ModelInsights>()
+  const [snapshot, setSnapshot] = useState<ModelInsights | undefined>(() => cachedInsightsSnapshot)
   const [metric, setMetric] = useState<ModelInsightMetric | undefined>(storedMetric)
   const index = useMemo(() => snapshot === undefined ? undefined : indexModelInsights(snapshot), [snapshot])
+  const shouldLoad = loadCatalog ?? enabled
   useEffect(() => {
-    if (!enabled) return
+    if (!shouldLoad) return
     const controller = new AbortController()
     void (async () => {
       try {
         const response = await fetch(MODEL_INSIGHTS_ROUTE, { signal: controller.signal })
         if (!response.ok) return
         const result = modelInsightsSchema.safeParse(await response.json())
-        if (result.success && !controller.signal.aborted) setSnapshot(result.data)
+        if (result.success && !controller.signal.aborted) {
+          cachedInsightsSnapshot = result.data
+          setSnapshot(result.data)
+        }
       } catch (error) {
         // Keep the last valid snapshot when the Host connection is unavailable.
       }
     })()
     return () => { controller.abort() }
     // Refresh the local snapshot each time the picker is shown, never per row.
-  }, [enabled])
+  }, [shouldLoad])
   const stop = () => {
     window.clearTimeout(leaveTimer.current)
     window.clearTimeout(aimTimer.current)
@@ -360,12 +365,20 @@ export function useModelInsightPreview({ scope, enabled, layout, anchor, t, mode
   const harness = useMemo(() => resolve(models), [index, models])
   const everywhere = useMemo(() => resolve(supported), [index, supported])
   const metrics = info === undefined ? [] : modelInsightMetrics(info)
+  const lang = t('insight.language') === 'zh' ? 'zh' : 'en'
+  const describeModel = useCallback((identity: ModelIdentity): string | undefined => {
+    if (index === undefined) return undefined
+    const match = matchModelInsight(index, identity)
+    if (match === undefined) return undefined
+    const desc = match.description
+    return desc?.[lang] ?? desc?.en ?? desc?.zh ?? match.summary[lang] ?? match.summary.en
+  }, [index, lang])
   const chooseMetric = (next: ModelInsightMetric) => {
     setMetric(next)
     storeMetric(next)
   }
   return {
-    preview, leave, clear,
+    preview, leave, clear, describeModel,
     describedKey: shown?.key, id,
     /** @param step +1 or -1 through the hovered model's available leaderboards. */
     cycleMetric: (step: 1 | -1) => {

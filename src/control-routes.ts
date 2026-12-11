@@ -29,9 +29,11 @@ import {
   isLocalRuntimeEditorHost,
 } from './invocations.ts'
 import {
-  DEFAULT_REMOTE_BRIDGE_SETTINGS, readRemoteBridgeSettings,
-  writeRemoteBridgeSettings, type RemoteBridgeSettings,
+  DEFAULT_REMOTE_BRIDGE_SETTINGS, parseAgentTeamMode, parseFavoriteModels, parseModelEfforts,
+  readRemoteBridgeSettings, writeRemoteBridgeSettings, type RemoteBridgeSettings,
 } from './remote-bridge.ts'
+import type { ServiceLookup } from './permissions.ts'
+import { syncAgentTeamMode } from './shared-tool-catalog.ts'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
@@ -390,6 +392,8 @@ export function registerControlRoutes(
     kind: 'exact',
     path: AUTO_APPROVE_SETTINGS_ROUTE,
     handler: async (request, response) => {
+      const acceptLanguage = request.headers?.['accept-language']
+      if (typeof acceptLanguage === 'string') reviewer.observeLocale(acceptLanguage)
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const [settings, providers] = await Promise.all([reviewer.settings(), reviewer.models()])
@@ -417,6 +421,8 @@ export function registerControlRoutes(
     kind: 'exact',
     path: BRIDGE_SETTINGS_ROUTE,
     handler: async (request, response) => {
+      const acceptLanguage = request.headers?.['accept-language']
+      if (typeof acceptLanguage === 'string') reviewer.observeLocale(acceptLanguage)
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const settings = readRemoteBridgeSettings()
@@ -445,6 +451,22 @@ export function registerControlRoutes(
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
         }
+        if (body.agentTeamMode !== undefined && parseAgentTeamMode(body.agentTeamMode) === undefined) {
+          json(response, 400, { error: 'agentTeamMode must be "disabled", "enabled", or "manual"' })
+          return
+        }
+        if (body.favoriteModels !== undefined && !Array.isArray(body.favoriteModels)) {
+          json(response, 400, { error: 'favoriteModels must be an array' })
+          return
+        }
+        if (body.lastPickerTab !== undefined && body.lastPickerTab !== 'favorites' && body.lastPickerTab !== 'harness') {
+          json(response, 400, { error: 'lastPickerTab must be "favorites" or "harness"' })
+          return
+        }
+        if (body.modelEfforts !== undefined && (typeof body.modelEfforts !== 'object' || body.modelEfforts === null || Array.isArray(body.modelEfforts))) {
+          json(response, 400, { error: 'modelEfforts must be an object' })
+          return
+        }
         if (body.runtimePaths !== undefined && !isLocalRuntimePathWrite(ctx, request)) {
           json(response, 403, { error: 'Runtime paths must be edited in the local Host settings page' })
           return
@@ -461,6 +483,13 @@ export function registerControlRoutes(
         const sharedTools = body.sharedTools === undefined
           ? current.sharedTools
           : { ...(current.sharedTools ?? {}), ...body.sharedTools }
+        const incomingEfforts = body.modelEfforts === undefined ? undefined : parseModelEfforts(body.modelEfforts)
+        const modelEfforts = incomingEfforts === undefined
+          ? current.modelEfforts
+          : { ...(current.modelEfforts ?? {}), ...incomingEfforts }
+        const agentTeamMode = body.agentTeamMode === undefined ? current.agentTeamMode : parseAgentTeamMode(body.agentTeamMode)
+        const favoriteModels = body.favoriteModels === undefined ? current.favoriteModels : (parseFavoriteModels(body.favoriteModels) ?? [])
+        const lastPickerTab = body.lastPickerTab === undefined ? current.lastPickerTab : body.lastPickerTab
         const addition = promptPatch(body.systemPromptAppend, false)
         const systemPromptAppend = addition === undefined
           ? current.systemPromptAppend
@@ -484,6 +513,10 @@ export function registerControlRoutes(
             : { rememberSelection: body.rememberSelection ?? current.rememberSelection }),
           ...(handoff === undefined ? {} : { handoff }),
           ...(sharedTools === undefined ? {} : { sharedTools }),
+          ...(modelEfforts === undefined ? {} : { modelEfforts }),
+          ...(agentTeamMode === undefined ? {} : { agentTeamMode }),
+          ...(favoriteModels === undefined ? {} : { favoriteModels }),
+          ...(lastPickerTab === undefined ? {} : { lastPickerTab }),
           promptSettingsVersion: PROMPT_SETTINGS_VERSION,
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {
@@ -500,6 +533,18 @@ export function registerControlRoutes(
           return
         }
         writeRemoteBridgeSettings(saved)
+        if (body.agentTeamMode !== undefined && agentTeamMode !== undefined && agentTeamMode !== 'manual') {
+          const agents = (ctx as unknown as { get(key: string): unknown }).get('agents') as
+            | { list?(): Iterable<{ session?: { header?: { parentSession?: unknown } } }> }
+            | undefined
+          if (typeof agents?.list === 'function') {
+            for (const liveAgent of agents.list()) {
+              if (liveAgent.session?.header?.parentSession === undefined) {
+                await syncAgentTeamMode(ctx as unknown as ServiceLookup, liveAgent, agentTeamMode)
+              }
+            }
+          }
+        }
         const view = await withDetection(saved)
         json(response, 200, body.team === undefined ? view : { ...view, teamRevision: templateRevision(saved.team) })
       } catch (error: unknown) {

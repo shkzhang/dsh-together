@@ -22,12 +22,28 @@ import {
   type PromptAppend,
   type SystemPromptSettings,
 } from './system-prompts.ts'
-import { parseTeamSettings, type TeamSettings } from './team-settings.ts'
+import {
+  DEFAULT_AGENT_TEAM_MODE,
+  parseAgentTeamMode,
+  parseTeamSettings,
+  type AgentTeamMode,
+  type TeamSettings,
+} from './team-settings.ts'
+
+export { DEFAULT_AGENT_TEAM_MODE, parseAgentTeamMode, type AgentTeamMode }
 
 /** Default model/effort a harness starts with when a session picks it. */
 export interface HarnessDefaults {
   readonly model?: string
   readonly effort?: string
+}
+
+/** One model pinned to the picker's Favorites tab. */
+export interface FavoriteModel {
+  readonly harness: HarnessId
+  readonly id: string
+  readonly provider?: string
+  readonly name?: string
 }
 
 /** One user selection as it was last committed in any Session. */
@@ -90,12 +106,17 @@ export interface RemoteBridgeSettings extends SystemPromptSettings, SelectionAva
   readonly materializedSkills?: readonly string[]
   /** The permission preset the user last chose in any session. */
   readonly lastPermissionPreset?: string
-  /**
-   * Last-chosen reasoning effort per model, keyed `<harness>/<model-id>`.
+  /** Last-chosen reasoning effort per model, keyed `<harness>/<model-id>`.
    * Recorded when a turn actually runs with that model and an explicit
    * effort; consulted when a model is re-selected without naming one.
    */
   readonly modelEfforts?: Readonly<Record<string, string>>
+  /** Policy for official DSH Agent Teams: disabled (default), enabled, or manual per-session toggle. */
+  readonly agentTeamMode?: AgentTeamMode
+  /** Models pinned by the user to the model picker's Favorites tab. */
+  readonly favoriteModels?: readonly FavoriteModel[]
+  /** Whether the last selection was made from the Favorites tab or a Harness tab. */
+  readonly lastPickerTab?: 'favorites' | 'harness'
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = {
@@ -160,6 +181,10 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
   const harnessSystemPrompts = parseHarnessSystemPrompts((parsed as { harnessSystemPrompts?: unknown }).harnessSystemPrompts)
   const dshPromptSections = parseStoredDshPromptSelections((parsed as { dshPromptSections?: unknown }).dshPromptSections)
   const parsedModelEfforts = parseModelEfforts((parsed as { modelEfforts?: unknown }).modelEfforts)
+  const parsedAgentTeamMode = parseAgentTeamMode((parsed as { agentTeamMode?: unknown }).agentTeamMode)
+  const parsedFavoriteModels = parseFavoriteModels((parsed as { favoriteModels?: unknown }).favoriteModels)
+  const rawLastPickerTab = (parsed as { lastPickerTab?: unknown }).lastPickerTab
+  const parsedLastPickerTab = rawLastPickerTab === 'favorites' || rawLastPickerTab === 'harness' ? rawLastPickerTab : undefined
   return {
     ...(appearance.success ? { appearance: appearance.data } : {}),
     ...(Object.keys(runtimePaths).length === 0 ? {} : { runtimePaths }),
@@ -190,6 +215,9 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
       ? { lastPermissionPreset: (parsed as { lastPermissionPreset: string }).lastPermissionPreset }
       : {}),
     ...(parsedModelEfforts === undefined ? {} : { modelEfforts: parsedModelEfforts }),
+    ...(parsedAgentTeamMode === undefined ? {} : { agentTeamMode: parsedAgentTeamMode }),
+    ...(parsedFavoriteModels === undefined ? {} : { favoriteModels: parsedFavoriteModels }),
+    ...(parsedLastPickerTab === undefined ? {} : { lastPickerTab: parsedLastPickerTab }),
   }
 }
 
@@ -206,13 +234,38 @@ function parseHarnessSystemPrompts(value: unknown): RemoteBridgeSettings['harnes
 }
 
 /** Validate per-model effort memory; a malformed record reads as absent. */
-function parseModelEfforts(value: unknown): Readonly<Record<string, string>> | undefined {
+export function parseModelEfforts(value: unknown): Readonly<Record<string, string>> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const parsed: Record<string, string> = {}
   for (const [key, effort] of Object.entries(value as Record<string, unknown>)) {
     if (typeof effort === 'string' && effort !== '' && key.includes('/')) parsed[key] = effort
   }
   return Object.keys(parsed).length === 0 ? undefined : parsed
+}
+
+/** Validate and deduplicate pinned favorite models; malformed entries are skipped. */
+export function parseFavoriteModels(value: unknown): readonly FavoriteModel[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const result: FavoriteModel[] = []
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (!isHarness(record.harness) || typeof record.id !== 'string' || record.id.trim() === '') continue
+    const id = record.id.trim()
+    const provider = typeof record.provider === 'string' && record.provider.trim() !== '' ? record.provider.trim() : undefined
+    const name = typeof record.name === 'string' && record.name.trim() !== '' ? record.name.trim() : undefined
+    const dedupeKey = `${record.harness}\0${provider ?? ''}\0${id}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    result.push({
+      harness: record.harness,
+      id,
+      ...(provider === undefined ? {} : { provider }),
+      ...(name === undefined ? {} : { name }),
+    })
+  }
+  return result
 }
 
 /** Validate the system-prompt fragment; a malformed record reads as absent. */

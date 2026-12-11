@@ -7,6 +7,7 @@ import LlmRuntime, { LlmAdapter, LlmError, ProviderRequestId, ToolCallId, create
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  APPROVAL_SYSTEM_PROMPT_EN, APPROVAL_SYSTEM_PROMPT_ZH,
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT,
   parseAutoApproveSettings, parseAutoApproveVerdict, reviewEvidence, reviewSubjectAction,
   type AutoApproveReview, type AutoApproveSettings,
@@ -393,18 +394,23 @@ describe('AutoApproveReviewer', () => {
     ])
   })
 
-  it.each([undefined, '自定义审查提示词'])('sends the resolved reviewer prompt (%s)', async systemPrompt => {
+  it('uses read-only built-in zh/en reviewer prompts based on user locale and ignores custom overrides', async () => {
     const stream = vi.fn(streamingLlm('{"decision":"deny","risk":"high","reason":"凭据会外发"}').stream)
-    const settings = parseAutoApproveSettings({ provider: 'deepseek', model: 'deepseek-v4.1-flash', systemPrompt })
+    const settings = parseAutoApproveSettings({ provider: 'deepseek', model: 'deepseek-v4.1-flash', systemPrompt: '自定义审查提示词' })
+    expect(settings.systemPrompt).toBe(DEFAULT_SYSTEM_PROMPT)
+
     const reviewer = reviewerFor(settingsStore(settings), { llm: { stream } })
-    await expect(reviewer.decide({ session: testSession('/tmp/federated-review', 'review-prompt'), toolName: 'bash' })).resolves.toBe('deny')
-    const expected = systemPrompt ?? DEFAULT_SYSTEM_PROMPT
-    expect(stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ system: expected }))
-    if (systemPrompt === undefined) {
-      expect(expected).toContain('.env')
-      expect(expected.match(/"decision":"deny"/g)).toHaveLength(2)
-      expect(expected).toContain('"decision":"allow"')
-    }
+    reviewer.observeLocale('zh-CN,zh;q=0.9')
+    await expect(reviewer.decide({ session: testSession('/tmp/federated-review', 'review-prompt-zh'), toolName: 'bash' })).resolves.toBe('deny')
+    expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ system: APPROVAL_SYSTEM_PROMPT_ZH }))
+    expect(APPROVAL_SYSTEM_PROMPT_ZH.match(/"decision":"allow"/g)).toHaveLength(4)
+    expect(APPROVAL_SYSTEM_PROMPT_ZH.match(/"decision":"deny"/g)).toHaveLength(3)
+
+    reviewer.observeLocale('en-US,en;q=0.9')
+    await expect(reviewer.decide({ session: testSession('/tmp/federated-review', 'review-prompt-en'), toolName: 'bash' })).resolves.toBe('deny')
+    expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ system: APPROVAL_SYSTEM_PROMPT_EN }))
+    expect(APPROVAL_SYSTEM_PROMPT_EN.match(/"decision":"allow"/g)).toHaveLength(4)
+    expect(APPROVAL_SYSTEM_PROMPT_EN.match(/"decision":"deny"/g)).toHaveLength(3)
   })
 
   it('delegates to the user and records the escalation when the reviewer fails', async () => {

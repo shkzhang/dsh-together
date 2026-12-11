@@ -11,11 +11,16 @@ afterEach(async () => {
   await Promise.all(temps.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
-async function setup(agentTeams?: unknown) {
+async function setup(agentTeams?: unknown, agentTeamMode?: 'disabled' | 'enabled' | 'manual') {
   const dir = await mkdtemp(join(tmpdir(), 'together-team-task-share-'))
   temps.push(dir)
   const settingsPath = join(dir, 'settings.json')
-  await writeFile(settingsPath, JSON.stringify({ dshRemoteMode: 'native', sharedTools: {}, team: { members: [] } }), 'utf8')
+  await writeFile(settingsPath, JSON.stringify({
+    dshRemoteMode: 'native',
+    sharedTools: {},
+    team: { members: [] },
+    ...(agentTeamMode === undefined ? {} : { agentTeamMode }),
+  }), 'utf8')
   const ctx = new Context()
   const executed: string[] = []
   const admission = { view: () => new Map([['team_task_list', {}]]), dispose: vi.fn() }
@@ -49,8 +54,8 @@ async function setup(agentTeams?: unknown) {
 }
 
 describe('official Agent Teams auto-sharing without configured Together members', () => {
-  it('publishes and executes admitted team_task_list when agentTeams.isEnabled(agent) is true', async () => {
-    const { handoffDir, agent, session, internals, executed } = await setup({ isEnabled: () => true })
+  it('publishes and executes admitted team_task_list in manual mode when agentTeams.isEnabled(agent) is true', async () => {
+    const { handoffDir, agent, session, internals, executed } = await setup({ isEnabled: () => true }, 'manual')
     const turn = await internals.prepareSharedToolTurn(agent, handoffDir, new AbortController().signal, { provider: 'p', model: 'm' })
     try {
       expect(turn.lease.publishedTools.has('team_task_list')).toBe(true)
@@ -72,13 +77,39 @@ describe('official Agent Teams auto-sharing without configured Together members'
     }
   })
 
+  it('auto-enables official Agent Teams and shares team_task_list when agentTeamMode is enabled', async () => {
+    let enabled = false
+    const setEnabled = vi.fn(async (_agent: unknown, next: boolean) => { enabled = next })
+    const { handoffDir, agent, internals } = await setup({ isEnabled: () => enabled, setEnabled }, 'enabled')
+    const turn = await internals.prepareSharedToolTurn(agent, handoffDir, new AbortController().signal, { provider: 'p', model: 'm' })
+    try {
+      expect(setEnabled).toHaveBeenCalledWith(agent, true)
+      expect(turn.lease.publishedTools.has('team_task_list')).toBe(true)
+    } finally {
+      await internals.closeSharedToolTurn(turn)
+    }
+  })
+
+  it('defaults to disabled mode, disables active Agent Teams, and does not auto-share team_task_list', async () => {
+    let enabled = true
+    const setEnabled = vi.fn(async (_agent: unknown, next: boolean) => { enabled = next })
+    const { handoffDir, agent, internals } = await setup({ isEnabled: () => enabled, setEnabled })
+    const turn = await internals.prepareSharedToolTurn(agent, handoffDir, new AbortController().signal, { provider: 'p', model: 'm' })
+    try {
+      expect(setEnabled).toHaveBeenCalledWith(agent, false)
+      expect(turn.lease.publishedTools.has('team_task_list')).toBe(false)
+    } finally {
+      await internals.closeSharedToolTurn(turn)
+    }
+  })
+
   it.each([
     ['absent agentTeams service', undefined],
     ['legacy agentTeams without isEnabled', { tryMembership: () => undefined }],
     ['throwing isEnabled', { isEnabled: () => { throw new Error('UNAUTHORIZED') } }],
     ['disabled Team mode', { isEnabled: () => false }],
   ])('degrades cleanly without auto-sharing team_task_list when %s', async (_label, agentTeams) => {
-    const { handoffDir, agent, internals } = await setup(agentTeams)
+    const { handoffDir, agent, internals } = await setup(agentTeams, 'manual')
     const turn = await internals.prepareSharedToolTurn(agent, handoffDir, new AbortController().signal, { provider: 'p', model: 'm' })
     try {
       expect(turn.lease.publishedTools.has('team_task_list')).toBe(false)

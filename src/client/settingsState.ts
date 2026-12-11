@@ -65,11 +65,14 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
   const modelAvailability = mergeModelAvailability(pending.modelAvailability, next.modelAvailability)
   const runtimePaths = pending.runtimePaths !== undefined && next.runtimePaths !== undefined
     ? { runtimePaths: { ...pending.runtimePaths, ...next.runtimePaths } } : {}
+  const modelEfforts = pending.modelEfforts !== undefined && next.modelEfforts !== undefined
+    ? { modelEfforts: { ...pending.modelEfforts, ...next.modelEfforts } } : {}
   return {
     ...pending,
     ...next,
     ...shared,
     ...runtimePaths,
+    ...modelEfforts,
     ...(appearance === undefined ? {} : { appearance }),
     ...(modelAvailability === undefined ? {} : { modelAvailability }),
     ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),

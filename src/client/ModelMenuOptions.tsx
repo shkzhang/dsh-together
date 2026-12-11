@@ -163,11 +163,12 @@ function OptionItem({ entry, host, sessionId, runtime, owner }: {
  * @param props - Bound host adapter, Session id, forwarded runtime props, and owner callbacks.
  * @returns Rendered option items, or `null` when no compatible entries are registered.
  */
-export function ModelMenuOptions({ host, sessionId, runtime, owner }: {
+export function ModelMenuOptions({ host, sessionId, runtime, owner, excludeIds }: {
   readonly host: ModelMenuOptionsHost | undefined
   readonly sessionId: string
   readonly runtime: Readonly<Record<string, unknown>>
   readonly owner: ModelMenuOptionOwnerProps
+  readonly excludeIds?: readonly string[] | undefined
 }): ReactNode {
   const entries = useSyncExternalStore(
     host?.subscribe ?? noopSubscribe,
@@ -175,7 +176,14 @@ export function ModelMenuOptions({ host, sessionId, runtime, owner }: {
     host?.entries ?? emptyEntries,
   )
   if (host === undefined || entries.length === 0) return null
-  const renderable = entries.filter(entry => entry.children === undefined && isComponent(entry.component))
+  const excluded = excludeIds === undefined || excludeIds.length === 0 ? undefined : new Set(excludeIds)
+  const renderable = entries.filter(entry =>
+    entry.children === undefined
+    && isComponent(entry.component)
+    && (excluded === undefined
+      || (entry.options.id === undefined || !excluded.has(entry.options.id))
+      && (entry.locale === undefined || !excluded.has(entry.locale))),
+  )
   if (renderable.length === 0) return null
   return renderable.map((entry, index) => (
     <OptionItem

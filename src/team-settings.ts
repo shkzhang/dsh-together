@@ -19,6 +19,17 @@ export function sharedMemberTools(hasMembers: boolean): readonly string[] {
   return hasMembers ? [...always, ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS] : always
 }
 
+/** Official DSH Agent Teams control policy. */
+export type AgentTeamMode = 'disabled' | 'enabled' | 'manual'
+
+/** Default policy keeps official Agent Teams disabled unless configured otherwise. */
+export const DEFAULT_AGENT_TEAM_MODE: AgentTeamMode = 'disabled'
+
+/** Validate official Agent Teams mode; unknown values read as absent. */
+export function parseAgentTeamMode(value: unknown): AgentTeamMode | undefined {
+  return value === 'disabled' || value === 'enabled' || value === 'manual' ? value : undefined
+}
+
 /** Official shared task-board tools admitted only while session Agent Teams mode is enabled. */
 export const TEAM_TASK_TOOLS = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'] as const
 

@@ -4,7 +4,7 @@ import { IconChevronDownOutlineRegular, Menu, RiskConfirmation, Switch } from '@
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-remotes/client'
 import type { HarnessId, HarnessModelInfo } from '../contracts.ts'
-import { DEFAULT_MEMBER_MAX_PARALLEL, parseTeamSettings, teamPermissionModes, type TeamMemberConfig, type TeamPermissionMode, type TeamSettings } from '../team-settings.ts'
+import { DEFAULT_AGENT_TEAM_MODE, DEFAULT_MEMBER_MAX_PARALLEL, parseTeamSettings, teamPermissionModes, type AgentTeamMode, type TeamMemberConfig, type TeamPermissionMode, type TeamSettings } from '../team-settings.ts'
 import type { HarnessModelLoader } from './HarnessManagePanel.tsx'
 import { GLYPH_CHEVRON, GLYPH_MEMBER, GLYPH_PLUS } from './glyphs.ts'
 import { harnessIcon } from './icons.ts'
@@ -379,13 +379,29 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels, subscrib
         {t('team.add')}
       </button>
     </div>
-    <div className={css.group}>{t('team.delegation')}</div>
     <div className={css.row}>
       <div className={css.rowText}>
         <span className={css.rowTitle}>{t('team.allowSubagents')}</span>
       </div>
       <Switch checked={value.allowSubagents} disabled={disabled} label={t('team.allowSubagents')}
         onChange={allowSubagents => { commit({ ...value, allowSubagents }) }} />
+    </div>
+    <div className={css.row}>
+      <div className={css.rowText}>
+        <span className={css.rowTitle}>{t('team.officialAgentTeam')}</span>
+        <span className={css.rowDesc}>{t('team.officialAgentTeamDesc')}</span>
+      </div>
+      <div className={css.segmented} role="radiogroup" aria-label={t('team.officialAgentTeam')}>
+        {(['disabled', 'manual', 'enabled'] as const satisfies readonly AgentTeamMode[]).map(mode => {
+          const current = model.settings.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
+          const active = current === mode
+          return <button key={mode} type="button" role="radio" aria-checked={active}
+            className={css.segment} data-active={active} disabled={disabled}
+            onClick={() => { if (!active) model.save({ agentTeamMode: mode }) }}>
+            {t(`team.officialAgentTeam.${mode}`)}
+          </button>
+        })}
+      </div>
     </div>
   </section>
 }

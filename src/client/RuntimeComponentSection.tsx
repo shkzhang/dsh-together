@@ -69,17 +69,19 @@ export function RuntimeComponentSection({ t, harness, status, loading, failed, n
         <IconRefreshOutlineRegular size={13} />{t('manage.check')}
       </button>
     </div>
-    {headline === undefined ? null : <div className={css.status} data-tone={failed ? 'error' : undefined} role={failed ? 'alert' : 'status'}>
-      <span className={css.statusMark}><StateDot state={tone} /></span>
-      <span className={css.statusText}>
-        {headline}
-        {failed || facts === undefined ? null : <span className={css.statusMeta}>
-          {facts.source === undefined ? null : <> · {t(`manage.source.${facts.source}`)}</>}
-          {facts.version === undefined ? null : <> · <code className={rows.mono}>{facts.version}</code></>}
-        </span>}
-      </span>
+    {headline === undefined && facts?.executable === undefined ? null : <div className={css.statusBox}>
+      {headline === undefined ? null : <div className={css.status} data-tone={failed ? 'error' : undefined} role={failed ? 'alert' : 'status'}>
+        <span className={css.statusMark}><StateDot state={tone} /></span>
+        <span className={css.statusText}>
+          {headline}
+          {failed || facts === undefined ? null : <span className={css.statusMeta}>
+            {facts.source === undefined ? null : <> · {t(`manage.source.${facts.source}`)}</>}
+            {facts.version === undefined ? null : <> · <code className={css.versionCode}>{facts.version}</code></>}
+          </span>}
+        </span>
+      </div>}
+      {facts?.executable === undefined ? null : <code className={css.path} title={facts.executable}>{facts.executable}</code>}
     </div>}
-    {facts?.executable === undefined ? null : <code className={css.path}>{facts.executable}</code>}
     {nativePermissions ? <p className={css.sectionNote}>{t('manage.acpPermissions')}</p> : null}
     {children}
   </div>

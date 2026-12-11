@@ -10,6 +10,7 @@ import type { ReviewModel } from '../review-model.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_ATTEMPTS, AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
+import { approvalSystemPromptFor } from '../auto-approve-prompt.ts'
 import { ApprovalToolPicker } from './ApprovalToolPicker.tsx'
 import { GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
@@ -151,7 +152,6 @@ export interface AutoApprovePanelProps extends PropsLocale<'federatedHarness'> {
 export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps) {
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
   const written = useRef<WrittenNumbers | undefined>(undefined)
-  const [defaults, setDefaults] = useState<AutoApproveSettings | undefined>(undefined)
   const [automaticModel, setAutomaticModel] = useState<ReviewModel | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [loadFailed, setLoadFailed] = useState(false)
@@ -193,7 +193,6 @@ export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps)
           initialized = true
           written.current = { timeoutMs: body.settings.timeoutMs, maxTokens: body.settings.maxTokens }
           setDraft(draftOf(body.settings))
-          setDefaults(body.defaults)
         }
         setProviders(body.providers ?? [])
         setAutomaticModel(body.automaticModel)
@@ -366,21 +365,17 @@ export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps)
           onChange={event => { update('denyList', event.target.value, true) }}
           onBlur={() => { queue.flush() }} />
       </div>
-      <div className={css.group}>{t('autoApprove.systemPrompt')}</div>
-      <div className={css.field}>
-        <textarea className={css.textarea} rows={8} aria-label={t('autoApprove.systemPrompt')}
-          value={draft.systemPrompt}
-          onChange={event => { update('systemPrompt', event.target.value, true) }}
-          onBlur={() => { queue.flush() }} />
+      <div className={css.group}>
+        <div className={css.readonlyPromptHeader}>
+          <span>{t('autoApprove.systemPrompt')}</span>
+          <span className={css.readonlyPromptBadge}>{t('autoApprove.systemPromptBadge')}</span>
+        </div>
       </div>
-      <div className={css.actions}>
-        <button type="button" className={css.textButton} disabled={defaults === undefined || draft.systemPrompt === defaults.systemPrompt}
-          onClick={() => {
-            if (defaults === undefined) return
-            update('systemPrompt', defaults.systemPrompt)
-          }}>
-          {t('autoApprove.resetPrompt')}
-        </button>
+      <div className={css.field}>
+        <p className={css.fieldNote}>{t('autoApprove.systemPromptHint')}</p>
+        <pre className={css.readonlyPrompt} aria-label={t('autoApprove.systemPrompt')}>
+          {approvalSystemPromptFor(t('locale.code'))}
+        </pre>
       </div>
     </div>
   )

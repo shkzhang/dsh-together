@@ -402,6 +402,7 @@ export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, lo
       <div className={css.row}>
         <div className={css.rowText}>
           <span className={css.rowTitle}>{t('manage.memory.rowTitle')}</span>
+          <span className={css.rowDesc}>{t('manage.memory.rowDesc')}</span>
         </div>
         <Switch checked={settings.rememberSelection !== false} disabled={disabled}
           label={t('manage.memory.rowTitle')}
