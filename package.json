@@ -1,6 +1,6 @@
 {
   "name": "dsh-harness-together",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "icon": "./assets/together-color.svg",
   "description": "Switch between native coding agents in one DeepSeek Harness conversation.",
   "author": "shkzhang",
