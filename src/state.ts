@@ -1,5 +1,6 @@
 import { clearCompaction, isCompactMode, nativeCommands } from './session-commands.ts'
 import { EXTERNAL_HARNESS_IDS, isHarness, isExternalHarness } from './harness-ids.ts'
+import { codexTurnForNativeItem } from './codex-fork.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -328,35 +329,24 @@ export class FederatedStateStore {
     }))
   }
 
-  /**
-   * Find the native binding a seeded fork continues when its inherited history
-   * contains the parent's last projected native item and its recorded event
-   * watermark. A native reply id alone cannot account for subsequent steering.
-   * @param session - Seeded Session whose sidecar is still empty.
-   * @param harness - External Harness the fork routes to.
-   * @param nativeItemId - Newest native item id in the inherited history.
-   * @returns The unique parent binding, or undefined when none or several match.
-   */
-  async inheritedBinding(
-    session: Session,
-    harness: ExternalHarnessId,
-    nativeItemId: string,
-  ): Promise<HarnessBinding | undefined> {
+  /** Read the bindings other Sessions of this handoff root recorded for one Harness. */
+  private async siblingBindings(session: Session, harness: ExternalHarnessId): Promise<HarnessBinding[]> {
     const directory = this.handoffDirectoryFor(session.header.cwd ?? '', session.id)
+    const root = resolve(directory, '..')
     let entries
     try {
-      entries = await readdir(resolve(directory, '..'))
+      entries = await readdir(root)
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
     const own = sessionComponent(session.id)
-    const matches: HarnessBinding[] = []
-    for (const entry of entries) {
+    const bindings: HarnessBinding[] = []
+    for (const entry of entries.sort()) {
       if (entry === own) continue
       let raw: string
       try {
-        raw = await readFile(join(resolve(directory, '..'), entry, 'state.v1.json'), 'utf8')
+        raw = await readFile(join(root, entry, 'state.v1.json'), 'utf8')
       } catch (error: unknown) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') continue
@@ -381,23 +371,67 @@ export class FederatedStateStore {
         continue
       }
       const binding = parsed.bindings[harness]
-      if (binding === undefined) continue
-      if (binding.lastUuid !== nativeItemId && binding.promptUuid !== nativeItemId) continue
-      if (binding.projectedEvents === undefined || binding.projectedEvents > Number(session.inheritedEventCount)) continue
-      matches.push(binding)
+      if (binding !== undefined) bindings.push(binding)
     }
+    return bindings
+  }
+
+  /**
+   * Find the native binding a seeded fork continues when its inherited history
+   * contains the parent's last projected native item and its recorded event
+   * watermark. A native reply id alone cannot account for subsequent steering.
+   * @param session - Seeded Session whose sidecar is still empty.
+   * @param harness - External Harness the fork routes to.
+   * @param nativeItemId - Newest native item id in the inherited history.
+   * @returns The unique parent binding, or undefined when none or several match.
+   */
+  async inheritedBinding(
+    session: Session,
+    harness: ExternalHarnessId,
+    nativeItemId: string,
+  ): Promise<HarnessBinding | undefined> {
+    const matches = (await this.siblingBindings(session, harness)).filter(binding =>
+      (binding.lastUuid === nativeItemId || binding.promptUuid === nativeItemId)
+      && binding.projectedEvents !== undefined
+      && binding.projectedEvents <= Number(session.inheritedEventCount))
     return matches.length === 1 ? matches[0] : undefined
   }
 
   /**
-   * Persist the binding a seeded fork continues in place, replacing the
+   * Find the Codex thread and completed turn that close a seeded fork's
+   * inherited history. Sidecars do not record a Codex item id, so each sibling
+   * binding's own rollout is the evidence. Earlier forks copy the same turn
+   * ids; every match must name the same turn, and ties prefer the oldest
+   * (UUIDv7-ordered) original thread.
+   * @param session - Seeded Session whose sidecar is still empty.
+   * @param nativeItemId - Codex native message id closing the inherited prefix.
+   * @returns The parent thread and inclusive cut turn, or undefined.
+   */
+  async codexInheritedFork(
+    session: Session,
+    nativeItemId: string,
+  ): Promise<{ readonly threadId: string; readonly lastTurnId: string } | undefined> {
+    const matches: Array<{ readonly threadId: string; readonly lastTurnId: string }> = []
+    for (const binding of await this.siblingBindings(session, 'codex')) {
+      if (binding.transcriptPath === undefined) continue
+      const lastTurnId = await codexTurnForNativeItem(binding.transcriptPath, binding.nativeSessionId, nativeItemId)
+      if (lastTurnId !== undefined) matches.push({ threadId: binding.nativeSessionId, lastTurnId })
+    }
+    const first = matches[0]
+    if (first === undefined) return undefined
+    if (matches.some(match => match.lastTurnId !== first.lastTurnId)) return undefined
+    return matches.reduce((oldest, match) => match.threadId < oldest.threadId ? match : oldest)
+  }
+
+  /**
+   * Persist the binding a seeded fork continues or creates, replacing the
    * handoff its empty sidecar would otherwise require.
    * @param session - Seeded Session adopting the binding.
    * @param harness - Harness the binding belongs to.
-   * @param binding - Binding discovered from the fork parent.
+   * @param binding - Inherited or newly forked native thread.
    * @returns The persisted state.
    */
-  adoptInheritedBinding(
+  adoptBinding(
     session: Session,
     harness: ExternalHarnessId,
     binding: HarnessBinding,

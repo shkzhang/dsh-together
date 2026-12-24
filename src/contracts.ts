@@ -619,6 +619,8 @@ export interface HarnessProvider {
   listSkills?(cwd: string): Promise<readonly HarnessSkill[]>
   /** Compact a bound native thread in place, without a model prompt. */
   compactThread?(thread: string, cwd: string, signal: AbortSignal): Promise<void>
+  /** Fork a bound native thread into an independent thread through one completed turn. */
+  forkThread?(thread: string, lastTurnId: string, cwd: string, signal: AbortSignal, model?: string): Promise<HarnessBinding>
   /** Reject rotation while an attached runner still owns background output. */
   canRotate?(session: SessionId): boolean
   /** Drain idle native connections and discard account-specific quota before a host switch. */

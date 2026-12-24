@@ -1,5 +1,6 @@
 import { codexSkills } from './codex-skills.ts'
 import { compactCodexThread } from './codex-compact.ts'
+import { forkCodexThread } from './codex-fork.ts'
 import { NativeQuotaCache, codexQuota, type NativeQuotaSlot } from '../native-quota.ts'
 import { nativeHarnessError } from '../harness-errors.ts'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -13,6 +14,7 @@ import { codexModelsFromList } from '../catalog.ts'
 import type {
   HarnessProvider,
   HarnessProviderInfo,
+  HarnessBinding,
   HarnessSkill,
   HarnessModelInfo,
   HarnessTurnRequest,
@@ -501,6 +503,11 @@ export class CodexManagedProvider implements HarnessProvider {
   async compactThread(thread: string, cwd: string, signal: AbortSignal): Promise<void> {
     return this.utility(cwd, AbortSignal.any([signal, AbortSignal.timeout(this.config.recoverDeadlineMs)]),
       (transport, version, deadline) => compactCodexThread(transport, version, thread, cwd, deadline))
+  }
+
+  forkThread(thread: string, lastTurnId: string, cwd: string, signal: AbortSignal, model?: string): Promise<HarnessBinding> {
+    return this.utility(cwd, AbortSignal.any([signal, AbortSignal.timeout(this.config.recoverDeadlineMs)]),
+      (transport, version, deadline) => forkCodexThread(transport, version, thread, lastTurnId, cwd, deadline, model))
   }
 
   private async utility<T>(cwd: string, signal: AbortSignal,

@@ -1,0 +1,4 @@
+# Bilingual-pair consistency record for this plugin's Agent Note pair.
+# Both language files carry equal authority; update both before recording new hashes.
+2026-12-23-codex-fork-native-thread.md: c0dc795c5117b732ad1ae3ac22ce5f683e42da99
+2026-12-23-codex-fork-native-thread.zh.md: 5537ce0b30a69593e5c27b408467d03ae22601d1
