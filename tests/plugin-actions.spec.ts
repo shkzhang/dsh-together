@@ -385,6 +385,7 @@ describe('settings plugin actions & persistent self-update modal', () => {
       '@harness-together/smart-titles@0.1.3 was published at 2026-12-24T07:54:58.284Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
     ].join('\n')
 
+    let hostEnabled = true
     const exemptRequests: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === PLUGIN_RELEASES_ROUTE) {
@@ -395,6 +396,7 @@ describe('settings plugin actions & persistent self-update modal', () => {
         })
       }
       if (url === PLUGIN_RELEASE_AGE_EXEMPT_ROUTE) {
+        if (!hostEnabled) return new Response('Not Found', { status: 404 })
         exemptRequests.push(JSON.parse(String(init?.body)))
         return catalogResponse({
           ok: true,
@@ -409,9 +411,15 @@ describe('settings plugin actions & persistent self-update modal', () => {
     }))
 
     let attempts = 0
+    const setBundleEnabled = vi.fn(async (_name: string, enabled: boolean) => {
+      hostEnabled = enabled
+      return { ok: true as const, value: { application: 'applied', changed: true } }
+    })
     const updateBundle = vi.fn(async () => {
       attempts += 1
       if (attempts === 1) {
+        // Real DSH `removeBundle` disables/unloads Together BEFORE running `pnpm remove`.
+        hostEnabled = false
         return {
           ok: true as const,
           value: {
@@ -452,12 +460,13 @@ describe('settings plugin actions & persistent self-update modal', () => {
       manager: {
         listBundles: async () => ({
           ok: true as const,
-          value: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+          value: [{ name: PLUGIN_PACKAGE_NAME, enabled: hostEnabled, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
         }),
         listVersions,
+        setBundleEnabled,
         updateBundle: updateBundle as never,
       },
-      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: hostEnabled, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
     })
 
     const zhT = ((key: keyof typeof zh, params?: Record<string, unknown>) =>

@@ -458,7 +458,7 @@ export function registerControlRoutes(
           return
         }
         const status = result.code === 'profile-not-found'
-          ? 404
+          ? 422
           : result.code === 'no-eligible-entries'
             ? 409
             : 500

@@ -452,24 +452,33 @@ it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPE
     '@harness-together/smart-titles@0.1.3 was published at 2026-12-24T07:54:58.284Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
   ].join('\n')
 
+  let bundleEnabled = true
   const removeBundle = vi.fn()
   const installBundle = vi.fn()
-  const updateBundle = vi.fn(async () => ok({
-    from: '0.1.27-beta.5',
-    to: '0.1.27-beta.6',
-    step: 'remove',
-    result: {
-      application: 'failed',
-      changed: true,
-      error: { code: 'operation-error', diagnostic: violationDiag },
-    },
-  }))
-  const listBundles = vi.fn(async () => ok([selfBundle]))
+  const setBundleEnabled = vi.fn(async (_pkg: string, enabled: boolean) => {
+    bundleEnabled = enabled
+    return ok({ application: 'applied', changed: true })
+  })
+  const updateBundle = vi.fn(async () => {
+    // Faithful DSH `removeBundle` behavior: disables & unloads the bundle BEFORE running `pnpm remove`.
+    bundleEnabled = false
+    return ok({
+      from: '0.1.27-beta.5',
+      to: '0.1.27-beta.6',
+      step: 'remove',
+      result: {
+        application: 'failed',
+        changed: true,
+        error: { code: 'operation-error', diagnostic: violationDiag },
+      },
+    })
+  })
+  const listBundles = vi.fn(async () => ok([{ ...selfBundle, enabled: bundleEnabled }]))
 
   const upgradeRes = await applySelfUpdate(
     async () => ({
-      manager: { listBundles, updateBundle, removeBundle, installBundle },
-      bundles: [selfBundle],
+      manager: { listBundles, updateBundle, removeBundle, installBundle, setBundleEnabled },
+      bundles: [{ ...selfBundle, enabled: bundleEnabled }],
     }),
     {
       packageName: 'dsh-harness-together',
@@ -483,6 +492,8 @@ it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPE
 
   expect(upgradeRes.status).toBe('failed')
   if (upgradeRes.status !== 'failed') return
+  expect(setBundleEnabled).toHaveBeenCalledWith('dsh-harness-together', true)
+  expect(bundleEnabled).toBe(true)
   expect(upgradeRes.needsManualRecovery).toBeUndefined()
   expect(upgradeRes.restoredFrom).toBe('0.1.27-beta.5')
   expect(upgradeRes.releaseAgeFailure?.code).toBe('ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION')
@@ -494,16 +505,19 @@ it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPE
   expect(installBundle).not.toHaveBeenCalled()
   expect(noSleep).not.toHaveBeenCalled()
 
-  // Downgrade path also stops immediately without 3x retry or false manual recovery.
-  const downgradeRemove = vi.fn(async () => ok({
-    application: 'failed',
-    changed: true,
-    error: { code: 'operation-error', diagnostic: violationDiag },
-  }))
+  // Downgrade path also stops immediately without 3x retry, re-enables bundle, and avoids false manual recovery.
+  const downgradeRemove = vi.fn(async () => {
+    bundleEnabled = false
+    return ok({
+      application: 'failed',
+      changed: true,
+      error: { code: 'operation-error', diagnostic: violationDiag },
+    })
+  })
   const downgradeRes = await applySelfUpdate(
     async () => ({
-      manager: { listBundles, updateBundle, removeBundle: downgradeRemove, installBundle },
-      bundles: [selfBundle],
+      manager: { listBundles, updateBundle, removeBundle: downgradeRemove, installBundle, setBundleEnabled },
+      bundles: [{ ...selfBundle, enabled: bundleEnabled }],
     }),
     {
       packageName: 'dsh-harness-together',
@@ -515,12 +529,42 @@ it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPE
     { requestId: 'rel-age-2', sleep: noSleep },
   )
   expect(downgradeRemove).toHaveBeenCalledTimes(1)
+  expect(bundleEnabled).toBe(true)
   expect(downgradeRes.status).toBe('failed')
   if (downgradeRes.status === 'failed') {
     expect(downgradeRes.restoredFrom).toBe('0.1.27-beta.5')
     expect(downgradeRes.needsManualRecovery).toBeUndefined()
     expect(downgradeRes.releaseAgeFailure?.packages).toHaveLength(2)
   }
+})
+
+it('re-enables host plugin and retries when release-age exemption endpoint transiently returns 404', async () => {
+  let hostLoaded = false
+  const ensureHostEnabled = vi.fn(async () => { hostLoaded = true })
+  const fetcher = vi.fn(async () => {
+    if (!hostLoaded) return new Response('Not Found', { status: 404 })
+    return new Response(JSON.stringify({
+      ok: true,
+      profileDir: '/tmp/profile',
+      workspaceFile: '/tmp/profile/pnpm-workspace.yaml',
+      added: ['@harness-together/goal-plus@0.1.3'],
+      alreadyExcluded: [],
+      skipped: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+
+  const res = await exemptReleaseAgeBlockers(
+    [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+    {
+      targetSpec: { name: 'dsh-harness-together', version: '0.1.27-beta.8' },
+      fetcher: fetcher as typeof fetch,
+      ensureHostEnabled,
+      sleep: async () => {},
+    },
+  )
+  expect(ensureHostEnabled).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(res.ok).toBe(true)
 })
 
 it('sends authenticated POST to exempt release-age blockers and decodes responses', async () => {

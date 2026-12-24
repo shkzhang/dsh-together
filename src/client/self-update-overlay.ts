@@ -1517,6 +1517,13 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
           const result = await exemptReleaseAgeBlockers(exemptionEntries, {
             targetSpec: { name: PLUGIN_PACKAGE_NAME, version: retryTargetVersion },
             ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+            ...(resultView.data.hostManager?.setBundleEnabled
+              ? {
+                  ensureHostEnabled: async () => {
+                    await resultView.data.hostManager?.setBundleEnabled?.(PLUGIN_PACKAGE_NAME, true)
+                  },
+                }
+              : {}),
           })
           if (closed || view.kind !== 'result') return
           if (!result.ok) {

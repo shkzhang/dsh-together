@@ -313,49 +313,68 @@ export async function exemptReleaseAgeBlockers(
   options?: {
     readonly targetSpec?: ReleaseAgeExemptEntry
     readonly fetcher?: typeof fetch
+    readonly ensureHostEnabled?: () => Promise<void>
+    readonly sleep?: (ms: number) => Promise<void>
   },
 ): Promise<ExemptReleaseAgeResult> {
   if (entries.length === 0) {
     return { ok: false, error: 'No package versions specified for exemption.' }
   }
   const fetcher = options?.fetcher ?? fetch
-  try {
-    const response = await fetcher(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE, {
-      method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: {
-        'content-type': 'application/json',
-        [DESKTOP_RUNTIME_PATH_HEADER]: '1',
-      },
-      body: JSON.stringify({
-        entries,
-        ...(options?.targetSpec ? { targetSpec: options.targetSpec } : {}),
-      }),
-    })
-    let payload: unknown
-    try { payload = await response.json() } catch { payload = undefined }
-    if (!response.ok) {
-      const record = payload && typeof payload === 'object' ? payload as Record<string, unknown> : undefined
-      const errText = typeof record?.error === 'string'
-        ? record.error
-        : `HTTP ${response.status}`
-      const code = typeof record?.code === 'string' ? record.code : undefined
-      return {
-        ok: false,
-        error: errText,
-        status: response.status,
-        ...(code ? { code } : {}),
+  const sleep = options?.sleep ?? defaultSleep
+  let triedReenable = false
+  const body = JSON.stringify({
+    entries,
+    ...(options?.targetSpec ? { targetSpec: options.targetSpec } : {}),
+  })
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetcher(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'content-type': 'application/json',
+          [DESKTOP_RUNTIME_PATH_HEADER]: '1',
+        },
+        body,
+      })
+      let payload: unknown
+      try { payload = await response.json() } catch { payload = undefined }
+      if (!response.ok) {
+        // If DSH's `removeBundle` unloaded Together's Host plugin before pnpm failed (or HMR
+        // route registration is still settling), re-enable the bundle and retry briefly.
+        if (response.status === 404 && attempt < 2) {
+          if (!triedReenable && options?.ensureHostEnabled) {
+            triedReenable = true
+            try { await options.ensureHostEnabled() } catch { /* best-effort */ }
+          }
+          await sleep(300 * (attempt + 1))
+          continue
+        }
+        const record = payload && typeof payload === 'object' ? payload as Record<string, unknown> : undefined
+        const errText = typeof record?.error === 'string'
+          ? record.error
+          : `HTTP ${response.status}`
+        const code = typeof record?.code === 'string' ? record.code : undefined
+        return {
+          ok: false,
+          error: errText,
+          status: response.status,
+          ...(code ? { code } : {}),
+        }
       }
+      const parsed = releaseAgeExemptResponseSchema.safeParse(payload)
+      if (!parsed.success) {
+        return { ok: false, error: 'Invalid host response while updating pnpm-workspace.yaml.' }
+      }
+      return { ok: true, data: parsed.data }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
-    const parsed = releaseAgeExemptResponseSchema.safeParse(payload)
-    if (!parsed.success) {
-      return { ok: false, error: 'Invalid host response while updating pnpm-workspace.yaml.' }
-    }
-    return { ok: true, data: parsed.data }
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
+  return { ok: false, error: 'HTTP 404', status: 404 }
 }
 
 function isNewerStable(current: string, candidate: string | undefined): candidate is string {
@@ -809,7 +828,14 @@ async function installBundleWithRetry(
   return last
 }
 
-async function verifyBundleIntact(
+/**
+ * Verify that `packageName@expectedVersion` is still installed without errors.
+ * DSH's `removeBundle` disables and unloads the bundle (`selectBundle(name, false)` + `reload()`)
+ * BEFORE running `pnpm remove`. If `pnpm remove` then fails (e.g. `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`),
+ * the bundle remains installed on disk with `enabled: false` and its Host HTTP routes are unloaded.
+ * Re-enabling it via `setBundleEnabled(name, true)` does not run pnpm and immediately remounts Host routes.
+ */
+async function ensureBundleIntactAndEnabled(
   manager: Manager,
   packageName: string,
   expectedVersion: string,
@@ -817,7 +843,17 @@ async function verifyBundleIntact(
   try {
     const bundles = await callListBundles(manager)
     const found = bundles.find(item => item.name === packageName)
-    return Boolean(found && found.enabled && !found.error && found.version === expectedVersion)
+    if (!found || found.error || found.version !== expectedVersion) {
+      return false
+    }
+    if (found.enabled) {
+      return true
+    }
+    if (!manager.setBundleEnabled) {
+      return false
+    }
+    const reenabled = await unwrap(manager.setBundleEnabled(packageName, true))
+    return reenabled.application === 'applied' || reenabled.application === 'restart-required'
   } catch {
     return false
   }
@@ -844,7 +880,7 @@ async function switchViaRemoveAndInstall(
     const detail = changeDetail(removed)
     const releaseAgeFailure = parseReleaseAgeFailure(detail)
     const intact = (!removeMutated || releaseAgeFailure !== undefined)
-      && await verifyBundleIntact(manager, plan.packageName, plan.installed)
+      && await ensureBundleIntactAndEnabled(manager, plan.packageName, plan.installed)
     if (intact) {
       return removed.application === 'cancelled'
         ? { status: 'cancelled', restoredFrom: plan.installed }
@@ -1008,12 +1044,13 @@ export async function applySelfUpdate(
 
     const restored = outcome.restore?.application === 'applied' || outcome.restore?.application === 'restart-required'
     // When pnpm aborts during `remove` due to minimumReleaseAge lockfile verification,
-    // verify whether the installed bundle is still intact before flagging manual recovery.
+    // DSH has already disabled/unloaded the bundle before `pnpm remove` failed. Verify it
+    // is still installed and re-enable it so Host routes remount and no false recovery is shown.
     const intactAfterReleaseAge = !restored
       && outcome.result.application === 'failed'
       && outcome.step === 'remove'
       && releaseAgeFailure !== undefined
-      && await verifyBundleIntact(manager, plan.packageName, plan.installed)
+      && await ensureBundleIntactAndEnabled(manager, plan.packageName, plan.installed)
     const needsRecovery = !restored && !intactAfterReleaseAge && (outcome.step === 'install' || (outcome.step === 'remove' && Boolean(outcome.result.changed)))
     if (outcome.result.application === 'cancelled') {
       return {
