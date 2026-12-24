@@ -4,18 +4,18 @@ import { createLlmError } from '../src/harness-errors.ts'
 import { dshToolCatalog } from '../src/shared-tool-catalog.ts'
 import { fetchDshModelCatalog } from '../src/client/index.tsx'
 
-describe('DSH 0.2.x, 0.3.x, and 0.4.x compatibility', () => {
-  it('declares engines.dsh and peerDependencies covering 0.2.2-rc.5 through 0.4.x', () => {
+describe('DSH 0.2.x, 0.3.x, and 0.4.0-* compatibility', () => {
+  it('declares engines.dsh and peerDependencies covering 0.2.2-rc.5 through 0.4.0-* prereleases', () => {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       engines?: { dsh?: string }
       peerDependencies?: Record<string, string>
     }
-    expect(manifest.engines?.dsh).toBe('>=0.2.2-rc.5 <0.5.0-0')
+    expect(manifest.engines?.dsh).toBe('>=0.2.2-rc.5 <0.4.0-0 || >=0.4.0-0 <0.4.0')
     const dshPeers = Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
     expect(dshPeers.length).toBeGreaterThan(0)
     for (const [name, range] of dshPeers) {
-      expect(range, `${name} should allow 0.4.x`).toContain('<0.5.0-0')
-      expect(range, `${name} should not cap at <0.4.0-0`).not.toContain('<0.4.0-0')
+      expect(range, `${name} should allow 0.4.0-* prereleases`).toContain('>=0.4.0-0 <0.4.0')
+      expect(range, `${name} should not open all of 0.4.x`).not.toContain('<0.5.0-0')
       expect(range, `${name} should not cap at <0.3.0-0`).not.toContain('<0.3.0-0')
     }
   })
