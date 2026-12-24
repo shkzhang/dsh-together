@@ -1,12 +1,10 @@
 /**
- * Inspect and persist Together's preference for DSH's `session-query-sqlite`
- * full-text index across DSH versions.
+ * Inspect and persist Together's preference for session full-text search.
  *
- * Persists to `$DSH_HOME/federated-harness/session-search.json` instead of
- * editing `cordis.patch.yml` at runtime, because remounting
- * `session-query-sqlite` cascades a Cordis disposal of `SessionController` and
- * interrupts active sessions. The saved preference is applied at boot by the
- * `permission-preset` `internal/config` hook.
+ * Together now serves `dsh_session_query(action="search")` via its own
+ * incremental low-memory SQLite FTS5 index (`together-session-search.sqlite`)
+ * instead of official `session-query-sqlite`, so toggling search applies
+ * immediately without restarting DSH or touching `cordis.patch.yml`.
  * @module dsh-federated-harness/session-search-config
  */
 import { randomUUID } from 'node:crypto'
@@ -15,8 +13,9 @@ import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { defaultTogetherSearchDbPath } from './session-search-index.ts'
 
-/** SQLite full-text index opening phases supported by DSH 0.2.2+ / 0.3+. */
+/** SQLite full-text index opening phases retained for status shape compatibility. */
 export type SessionSearchOpenAt = 'startup' | 'first-search' | 'never'
 
 /** Reasons why Together cannot toggle full-text session search. */
@@ -29,11 +28,11 @@ export type SessionSearchUnavailableReason =
 /** Live host capability and saved preference for full-text session search. */
 export interface SessionSearchStatus {
   readonly available: boolean
-  /** Desired state (saved Together preference if present, otherwise current runtime state). */
+  /** Desired state (saved Together preference if present, otherwise default enabled). */
   readonly enabled: boolean
-  /** Current running process's SQLite index state (`openAt !== 'never'`). */
+  /** Current running process's Together search state (applies immediately). */
   readonly activeEnabled: boolean
-  /** True when the saved preference differs from the running process and takes effect on restart. */
+  /** Always false for Together's built-in index because changes apply live. */
   readonly restartRequired: boolean
   readonly configurable: boolean
   readonly reason?: SessionSearchUnavailableReason
@@ -41,49 +40,10 @@ export interface SessionSearchStatus {
   readonly path?: string
 }
 
-interface LoaderEntryLike {
-  readonly options?: {
-    readonly id?: string
-    readonly name?: string
-    readonly config?: Record<string, unknown>
-  }
-  readonly fiber?: {
-    readonly config?: Record<string, unknown>
-  }
-}
-
-interface LoaderLike {
-  entries?(): Iterable<LoaderEntryLike>
-}
-
-const SQLITE_ENTRY_ID = 'session-query-sqlite'
-const SQLITE_PACKAGE_NAME = '@deepseek-ai/dsh-session-query-sqlite'
-
-function isOpenAt(value: unknown): value is SessionSearchOpenAt {
-  return value === 'startup' || value === 'first-search' || value === 'never'
-}
-
-function isSqliteEntry(entry: LoaderEntryLike): boolean {
-  return entry.options?.id === SQLITE_ENTRY_ID || entry.options?.name === SQLITE_PACKAGE_NAME
-}
-
-function loaderOf(ctx: Context): LoaderLike | undefined {
-  return (ctx as unknown as { loader?: LoaderLike }).loader
-}
-
-function findSqliteEntry(ctx: Context): LoaderEntryLike | undefined {
-  const loader = loaderOf(ctx)
-  if (typeof loader?.entries !== 'function') return undefined
-  for (const entry of loader.entries()) {
-    if (isSqliteEntry(entry)) return entry
-  }
-  return undefined
-}
-
-function readConfigField(entry: LoaderEntryLike, key: string): unknown {
-  if (entry.fiber?.config !== undefined && key in entry.fiber.config) return entry.fiber.config[key]
-  if (entry.options?.config !== undefined && key in entry.options.config) return entry.options.config[key]
-  return undefined
+function hasSessionBackend(ctx: Context): boolean {
+  const getter = (ctx as unknown as { get?(key: string): unknown }).get
+  if (typeof getter !== 'function') return false
+  return getter.call(ctx, 'sessionPersistence') !== undefined || getter.call(ctx, 'sessionQuery') !== undefined
 }
 
 /**
@@ -98,14 +58,11 @@ export function sessionSearchPreferencePath(dshHome?: string): string {
 
 /**
  * Resolve Together's default on-disk SQLite index path for session full-text search.
- * Using a persistent derived index avoids rebuilding the full corpus from scratch
- * in memory after every DSH restart.
  * @param dshHome - Optional DSH home override; defaults to `DSH_HOME` or `~/.dsh`.
- * @returns Absolute path to `session-query.sqlite`.
+ * @returns Absolute path to `together-session-search.sqlite`.
  */
 export function defaultSessionSearchDbPath(dshHome?: string): string {
-  const root = dshHome ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')
-  return join(root, 'federated-harness', 'session-query.sqlite')
+  return defaultTogetherSearchDbPath(dshHome)
 }
 
 /**
@@ -121,7 +78,7 @@ export function readSessionSearchPreference(dshHome?: string): boolean | undefin
       return (raw as { enabled: boolean }).enabled
     }
   } catch {
-    // Missing or unreadable preference file falls back to the host profile's own config.
+    // Missing or unreadable preference file falls back to enabled by default.
   }
   return undefined
 }
@@ -129,7 +86,7 @@ export function readSessionSearchPreference(dshHome?: string): boolean | undefin
 /**
  * Atomically persist Together's session full-text search preference without
  * touching `cordis.patch.yml` or triggering a Loader hot reload.
- * @param enabled - Whether full-text session search should be enabled on boot.
+ * @param enabled - Whether Together's full-text session search should be enabled.
  * @param dshHome - Optional DSH home override.
  */
 export async function writeSessionSearchPreference(enabled: boolean, dshHome?: string): Promise<void> {
@@ -147,14 +104,11 @@ export async function writeSessionSearchPreference(enabled: boolean, dshHome?: s
 }
 
 /**
- * Inspect whether full-text session search is currently active, whether a saved
- * preference is pending restart, and whether the host supports toggling `openAt`.
+ * Inspect whether Together's built-in full-text session search is available and enabled.
  * @param ctx - Plugin context.
- * @returns Current runtime and configured status, safe on DSH 0.2.x, 0.3.x, and minimal profiles.
  */
 export function readSessionSearchStatus(ctx: Context): SessionSearchStatus {
-  const hasSessionQuery = (ctx as unknown as { get?(key: string): unknown }).get?.('sessionQuery') !== undefined
-  if (!hasSessionQuery) {
+  if (!hasSessionBackend(ctx)) {
     return {
       available: false,
       enabled: false,
@@ -164,86 +118,37 @@ export function readSessionSearchStatus(ctx: Context): SessionSearchStatus {
       reason: 'no-session-query',
     }
   }
-  const entry = findSqliteEntry(ctx)
-  if (entry === undefined) {
-    return {
-      available: true,
-      enabled: true,
-      activeEnabled: true,
-      restartRequired: false,
-      configurable: false,
-      reason: 'no-sqlite-entry',
-    }
-  }
-  const rawOpenAt = readConfigField(entry, 'openAt')
-  const rawPath = readConfigField(entry, 'path')
-  const path = typeof rawPath === 'string' && rawPath !== '' ? rawPath : undefined
-  // DSH 0.2.2+ / 0.3+ session-query-sqlite resolves `openAt` into fiber.config (defaulting to 'startup').
-  // Older releases without `openAt` leave fiber.config without that field and always allow search.
-  const hasFiberConfig = entry.fiber?.config !== undefined
-  if (rawOpenAt === undefined && hasFiberConfig && !('openAt' in entry.fiber.config)) {
-    return {
-      available: true,
-      enabled: true,
-      activeEnabled: true,
-      restartRequired: false,
-      configurable: false,
-      reason: 'unsupported-dsh-version',
-      ...(path === undefined ? {} : { path }),
-    }
-  }
-  const openAt: SessionSearchOpenAt = isOpenAt(rawOpenAt) ? rawOpenAt : 'startup'
-  const activeEnabled = openAt !== 'never'
-  const saved = readSessionSearchPreference()
-  const enabled = saved ?? activeEnabled
-  const restartRequired = saved !== undefined && saved !== activeEnabled
+  const enabled = readSessionSearchPreference() !== false
   return {
     available: true,
     enabled,
-    activeEnabled,
-    restartRequired,
+    activeEnabled: enabled,
+    restartRequired: false,
     configurable: true,
-    openAt,
-    ...(path === undefined ? {} : { path }),
+    openAt: enabled ? 'first-search' : 'never',
+    path: defaultTogetherSearchDbPath(),
   }
 }
 
 /**
  * Determine whether `dsh_session_query` should expose `action: "search"` right now.
- *
- * Returns `false` when the running SQLite index has `openAt: "never"` (so models
- * never hit `SESSION_QUERY_SEARCH_DISABLED` before a restart) or when the user
- * has disabled search in Together (hiding `search` immediately without hot-reloading).
  * @param ctx - Plugin context.
- * @returns Whether `action: "search"` is currently safe and enabled to advertise.
  */
 export function isSessionSearchEnabled(ctx: Context): boolean {
-  const entry = findSqliteEntry(ctx)
-  if (entry === undefined) return true
-  const rawOpenAt = readConfigField(entry, 'openAt')
-  if (rawOpenAt === 'never') return false
+  if (!hasSessionBackend(ctx)) return false
   return readSessionSearchPreference() !== false
 }
 
 /**
- * Persist Together's session full-text search preference (`first-search` vs `never`)
- * for the next DSH boot without remounting `session-query-sqlite` or disrupting
- * active sessions.
+ * Persist Together's session full-text search preference. Takes effect immediately
+ * on the live `dsh_session_query` tool without restarting DSH.
  * @param ctx - Plugin context.
  * @param enabled - Whether full-text session search should be enabled.
- * @returns Updated status including `restartRequired`.
  */
 export async function setSessionSearchEnabled(ctx: Context, enabled: boolean): Promise<SessionSearchStatus> {
   const status = readSessionSearchStatus(ctx)
   if (!status.available) {
-    throw new Error('Current DSH profile does not provide the sessionQuery service.')
-  }
-  if (!status.configurable) {
-    throw new Error(
-      status.reason === 'unsupported-dsh-version'
-        ? 'Current DSH version does not support toggling session-query-sqlite openAt.'
-        : 'Current DSH profile does not support toggling session-query-sqlite.',
-    )
+    throw new Error('Current DSH profile does not provide a session persistence or query service.')
   }
   await writeSessionSearchPreference(enabled)
   return readSessionSearchStatus(ctx)

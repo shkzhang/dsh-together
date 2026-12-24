@@ -42,16 +42,27 @@ export function sharedPlanExitNote(mode: string, harness: string, lease: SharedT
     ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dt_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
     : ''
 }
+/** Default bound for draining in-flight shared tool calls when an external turn closes. */
+export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 2_000
+
 export class SharedToolLease {
   readonly turnId = randomUUID()
   readonly pending = new Set<Promise<unknown>>()
   accepting = false
   publishedTools: ReadonlySet<string> = new Set()
   admission: ToolAdmission | undefined
+  private readonly controller = new AbortController()
   private closing: Promise<void> | undefined
   readonly sessionId: string
   readonly directory: string
-  constructor(sessionId: string, directory: string) { this.sessionId = sessionId; this.directory = directory }
+  private readonly closeDrainTimeoutMs: number
+  constructor(sessionId: string, directory: string, closeDrainTimeoutMs = DEFAULT_CLOSE_DRAIN_TIMEOUT_MS) {
+    this.sessionId = sessionId
+    this.directory = directory
+    this.closeDrainTimeoutMs = closeDrainTimeoutMs
+  }
+  /** Aborted when `close()` drain times out (or completes) so orphaned shared tool calls cannot hang forever. */
+  get signal(): AbortSignal { return this.controller.signal }
   // track() stops new intake; work already accepted may validate after close begins.
   assertAcceptedRequest(request: { sessionId?: unknown; turnId?: unknown }): void {
     if (request.sessionId !== this.sessionId || request.turnId !== this.turnId) {
@@ -68,7 +79,33 @@ export class SharedToolLease {
   close(): Promise<void> {
     this.accepting = false
     return this.closing ??= (async () => {
-      await Promise.allSettled([...this.pending])
+      if (this.pending.size > 0) {
+        const drained = Promise.allSettled([...this.pending])
+        if (this.closeDrainTimeoutMs > 0 && Number.isFinite(this.closeDrainTimeoutMs)) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([
+              drained,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  if (!this.controller.signal.aborted) {
+                    this.controller.abort(new Error('external tool turn has ended'))
+                  }
+                  resolve()
+                }, this.closeDrainTimeoutMs)
+                timer.unref?.()
+              }),
+            ])
+          } finally {
+            if (timer !== undefined) clearTimeout(timer)
+          }
+        } else {
+          await drained
+        }
+      }
+      if (!this.controller.signal.aborted) {
+        this.controller.abort(new Error('external tool turn has ended'))
+      }
       try { this.admission?.dispose() }
       finally { invalidateTurnManifest(this.directory, this.turnId) }
     })()

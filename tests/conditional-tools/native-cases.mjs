@@ -124,7 +124,7 @@ test('current native guard still refuses admitted bridge calls before the real t
   const turn = await f.harness.prepareSharedToolTurn(owner, f.directory('a'), f.signal, f.selection)
   let guarded = 0
   const lift = f.tools.guard(exec => {
-    assert.equal(exec.agent, owner); assert.equal(exec.signal, f.signal)
+    assert.equal(exec.agent, owner); assert.ok(exec.signal instanceof AbortSignal); assert.equal(exec.signal.aborted, f.signal.aborted)
     guarded++
     return 'v4 native guard denial'
   })
@@ -309,9 +309,15 @@ test('sessions and toolSets are isolated; disposed or foreign sets admit nothing
 
 test('poller dispatch keeps originating driver, Agent and signal instead of the poller caller', async t => {
   const f = await setup(t), storage = new AsyncLocalStorage(), agent = f.agent('a')
-  const turn = await storage.run('origin-A', () => f.harness.prepareSharedToolTurn(agent, f.directory('a'), f.signal, f.selection))
+  const originController = new AbortController()
+  const turn = await storage.run('origin-A', () => f.harness.prepareSharedToolTurn(agent, f.directory('a'), originController.signal, f.selection))
   const seen = []
-  f.setBody(async (_args, exec) => { seen.push([storage.getStore(), exec.agent === agent, exec.signal === f.signal]); return {} })
+  f.setBody(async (_args, exec) => {
+    const beforeAbort = exec.signal.aborted
+    originController.abort()
+    seen.push([storage.getStore(), exec.agent === agent, exec.signal instanceof AbortSignal && !beforeAbort && exec.signal.aborted])
+    return {}
+  })
   const dir = join(turn.directory, 'dsh-tool-requests'); mkdirSync(dir)
   writeFileSync(join(dir, 'driver.request.json'), JSON.stringify({ id: 'driver', tool: 'team_task_list', source: 'session-bound', sessionId: 'a', turnId: turn.lease.turnId }))
   await storage.run('unrelated-B', () => f.harness.drainToolRequests())

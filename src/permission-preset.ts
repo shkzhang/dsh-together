@@ -1,10 +1,8 @@
-/** Add Together's permission preset and session-search boot overrides to the host's composed config at startup. */
+/** Add Together's permission preset defaults to the host's composed config at startup. */
 import { Fiber, type Context } from '@deepseek-ai/cordis'
 import { AUTO_APPROVE_PRESET_ID, DEFAULT_APPROVAL, DEFAULT_SANDBOX } from './permissions.ts'
-import { defaultSessionSearchDbPath, readSessionSearchPreference } from './session-search-config.ts'
 
 const permissionPlugin = '@deepseek-ai/dsh-permission-presets'
-const sessionQuerySqlitePlugin = '@deepseek-ai/dsh-session-query-sqlite'
 const label = '自动审批'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -19,35 +17,11 @@ function isTogetherDisabled(ctx: Context): boolean {
   return mainEntries.length > 0 && !mainEntries.some(entry => !entry.disabled)
 }
 
-function applySessionSearchConfig(fiber: Fiber, raw: unknown): unknown {
-  const preferred = readSessionSearchPreference()
-  if (preferred === undefined) return raw
-  if (raw !== undefined && !isRecord(raw)) return raw
-  const base = raw ?? {}
-  const existingPath = typeof base.path === 'string' && base.path !== '' ? base.path : undefined
-  const resolvedPath = preferred
-    ? (existingPath !== undefined && existingPath !== ':memory:' ? existingPath : defaultSessionSearchDbPath())
-    : (existingPath ?? ':memory:')
-  const candidate: Record<string, unknown> = {
-    ...base,
-    path: resolvedPath,
-    openAt: preferred ? 'first-search' : 'never',
-  }
-  // On older DSH releases whose `session-query-sqlite` schema predates `openAt`,
-  // leave the host's config untouched rather than injecting an unknown field.
-  if (!('openAt' in base)) {
-    const validated = fiber.runtime?.Config?.['~standard'].validate(candidate)
-    if (validated !== undefined) {
-      if ('then' in validated || validated.issues || !isRecord(validated.value) || !('openAt' in validated.value)) {
-        return raw
-      }
-    }
-  }
-  return candidate
-}
-
 /**
- * Register the config hook before releasing startup dependencies on `permission` and `session-query-sqlite`.
+ * Register the config hook before releasing startup dependencies on `permission`.
+ * Official `session-query-sqlite` is intentionally left untouched (at the host's
+ * own default) because Together serves `dsh_session_query(action="search")`
+ * through its own incremental low-memory SQLite FTS5 index.
  * @param ctx - Cordis context of the bundle's startup entry.
  */
 export function apply(ctx: Context): void {
@@ -57,9 +31,6 @@ export function apply(ctx: Context): void {
     const fiber = config instanceof Fiber ? config : this
     if (!fiber || fiber.parent.fiber?.entry === fiber.entry) return raw
     const pluginName = fiber.entry?.options.name
-    if (pluginName === sessionQuerySqlitePlugin) {
-      return isTogetherDisabled(ctx) ? raw : applySessionSearchConfig(fiber, raw)
-    }
     if (pluginName !== permissionPlugin) return raw
     if (isTogetherDisabled(ctx)) return raw
     if (raw !== undefined && !isRecord(raw)) return raw

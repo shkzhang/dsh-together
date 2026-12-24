@@ -42,7 +42,7 @@ async function mount(t, withTools = true) {
       output: { schema: { type: 'object', properties: {}, additionalProperties: false }, render: () => [{ type: 'text', text: 'owned result' }] },
       execute: async (_args, execution) => {
         const control = controls.get(String(execution.agent.id))
-        assert.equal(execution.agent, control.agent); assert.equal(execution.signal, control.controller.signal)
+        assert.equal(execution.agent, control.agent); assert.ok(execution.signal instanceof AbortSignal); assert.equal(execution.signal.aborted, control.controller.signal.aborted)
         assert.equal(driver.getStore(), control.agent)
         control.entered.resolve()
         await control.body.promise

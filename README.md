@@ -46,6 +46,15 @@
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · 共享工具与搜索稳定性升级，适配 DSH 0.4.0 预览版</strong></summary>
+        <ul>
+          <li><strong>共享工具与后台任务稳定性</strong>：修复 Steering 误中断运行中工具及孤儿工具卡死「运行态」的问题，完善后台任务（<code>dsh_job_run</code>）异步唤醒链路，并精简 MCP 命名空间为 <code>dsh</code>。</li>
+          <li><strong>高性能本地会话搜索</strong>：内置流式 SQLite FTS5 磁盘索引接管 <code>dsh_session_query(search)</code>，支持当前工作区与跨工作区快速检索，规避大历史会话库全库扫描导致的超时与 OOM 闪退。</li>
+          <li><strong>DSH 0.4.0 预览版兼容与 Codex 分叉修复</strong>：支持 DSH <code>0.4.0-*</code> 预览版与新版压缩契约；感谢 <a href="https://github.com/dayisi">@dayisi</a> 修复 DSH 分叉对话时 Codex 独立线程切点问题（<a href="https://github.com/shkzhang/dsh-together/pull/17">PR #17</a>）。</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-23 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.24"><code>v0.1.24</code></a> · 扩展功能上新「外观风格（Style Plus）」</strong></summary>
         <p>在<strong>设置 → 智能体引擎 → 扩展功能</strong>中即可一键安装并启用<a href="https://www.npmjs.com/package/@harness-together/style-plus"><strong>外观风格（Style Plus）</strong></a>，全方位升级 DSH 与 Together 的视觉层次和桌面交互体验：</p>
         <ul>
@@ -55,7 +64,7 @@
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-18 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.20"><code>v0.1.20</code></a> · 接入 Kimi Code，模型信息更丰富</strong></summary>
         <p>现在可以在同一条对话里切换到 <strong>Kimi Code</strong> 继续工作。选模型时，还能查看上下文长度、支持的输入类型和可选的思考强度。</p>
         <p>手动修改引擎路径后，点击「检测并刷新」即可使用新路径，无需重启。</p>

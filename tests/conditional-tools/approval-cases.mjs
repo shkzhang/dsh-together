@@ -29,7 +29,7 @@ export function registerApprovalCases(test) {
       f.ctx.on('tools/pre-execute', async exec => {
         gates.push(exec)
         assert.equal(exec.agent, owner); assert.deepEqual(exec.arguments, action)
-        assert.equal(exec.toolSet, turn.lease.admission); assert.equal(exec.signal, controller.signal)
+        assert.equal(exec.toolSet, turn.lease.admission); assert.ok(exec.signal instanceof AbortSignal); assert.equal(exec.signal.aborted, controller.signal.aborted)
         return { kind: 'ask', reason: 'approval regression probe' }
       })
       let reviewer, release, entered
@@ -56,7 +56,7 @@ export function registerApprovalCases(test) {
       }
       if (!['no-answerer', 'no-service'].includes(outcome)) f.ctx.on('approval/request', async req => {
         asks.push(req)
-        assert.equal(req.agent, owner); assert.equal(req.signal, controller.signal)
+        assert.equal(req.agent, owner); assert.ok(req.signal instanceof AbortSignal); assert.equal(req.signal.aborted, controller.signal.aborted)
         assert.equal(driver.getStore(), id)
         entered()
         if (outcome === 'signal-abort') { await held; return 'allowed-once' }

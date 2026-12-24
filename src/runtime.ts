@@ -93,6 +93,24 @@ import type { MemberTurnResult } from './team-adapter.ts'
 import { memberToolCallId, type MemberActivity, type MemberActivitySnapshot } from './team-activity.ts'
 import { actionText } from './tool-gate.ts'
 
+/**
+ * Async DSH subsystem notices injected into `inbox.nextStep` with `wakeup = false`
+ * while an external turn is active. They must not interrupt in-flight external
+ * turns via mid-turn steering; instead they wake a clean follow-up turn once
+ * the current external turn settles.
+ */
+const ASYNC_WAKE_NOTICE_KINDS: ReadonlySet<string> = new Set(['tool-jobs', 'subagent', 'schedule'])
+/** Upper bound for one host-side shared tool request, matching federated-mcp.mjs (120s). */
+
+function pendingAsyncWakeNotice(agent: Agent): UserMessage | undefined {
+  const step = agent.inbox.nextStep
+  for (let index = step.length - 1; index >= 0; index--) {
+    const candidate = step[index]!
+    if (ASYNC_WAKE_NOTICE_KINDS.has(candidate.source?.kind ?? '')) return candidate
+  }
+  return undefined
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     federatedHarness: FederatedHarnessRuntime
@@ -1800,7 +1818,7 @@ export class FederatedHarnessRuntime extends Service {
     const webOrigin = this.webOrigin()
     const toolTurn = await this.prepareSharedToolTurn(payload.agent, handoffDirectory, payload.signal,
       payload.modelSelection, state.selected.mode === 'plan' ? { harness } : undefined)
-    return await runAdmittedTurn<SharedToolTurn, PreStepDecision>(toolTurn, async () => {
+    const externalDecision = await runAdmittedTurn<SharedToolTurn, PreStepDecision>(toolTurn, async () => {
     this.materializeDshSkills(payload.agent, payload.signal)
     // 活跃会话记录：静态配置的 MCP 服务器按此文件动态解析当前会话目录。
     const sessionsRoot = dirname(handoffDirectory)
@@ -1971,6 +1989,10 @@ export class FederatedHarnessRuntime extends Service {
       const sink = steer
       if (sink === undefined) return
       const message = event.message
+      // Only human steering input interrupts an active external turn.
+      // Async notices (`tool-jobs`, `subagent`, `schedule`, `federated-harness`,
+      // etc.) wait in `inbox.nextStep` instead of cancelling in-flight tools.
+      if (message.source?.kind !== 'user') return
       if (!payload.agent.inbox.nextStep.some(pending => pending.id === message.id)) return
       const forwarding = (async () => {
         try {
@@ -2181,29 +2203,6 @@ export class FederatedHarnessRuntime extends Service {
         await extension.completed(payload.agent.session, payload.turn, payload.signal)
         payload.signal.throwIfAborted()
       }
-      // The loop treats a zero-message pre-step result as "turn complete" and
-      // returns without the queue-continuation check (the step-0 early return
-      // in agent.ts, still present in rc.2) — the external leg runs inside
-      // this pre-step, so queued messages would never auto-send after it.
-      // Once this driver winds down, re-enqueue the next queued message as a
-      // fresh followup: the wake opens the next turn, which routes back here.
-      if (payload.agent.inbox.nextTurn.length > 0 && !payload.signal.aborted) {
-        const agent = payload.agent
-        void (async () => {
-          try {
-            await agent.whenIdle()
-            const next = agent.inbox.nextTurn[0]
-            if (next === undefined) return
-            agent.inbox.remove(next.id)
-            agent.followup(next)
-          } catch (error: unknown) {
-            this.ctx.logger.warn(
-              'federated-harness: queued-message wake failed: %s',
-              error instanceof Error ? error.message : String(error),
-            )
-          }
-        })()
-      }
       this.ctx.logger.info(
         'federated-harness: external leg finished for session %s turn %s; ending the turn as rejected',
         String(payload.agent.session.id), String(payload.turn),
@@ -2215,7 +2214,8 @@ export class FederatedHarnessRuntime extends Service {
       // corrupting the stored turn. A reject passes every pre-step listener
       // through unchanged whatever the ordering, and the loop ends the turn
       // the same way it ends the empty-enter one — no native model step, the
-      // queue-continuation wake above still carries queued messages.
+      // queue-continuation wake below still carries queued messages and async
+      // subsystem notices.
       return { kind: 'reject' }
     } catch (error: unknown) {
       steer = undefined
@@ -2259,6 +2259,33 @@ export class FederatedHarnessRuntime extends Service {
       sidechainSink?.dispose()
     }
     }, turn => this.closeSharedToolTurn(turn))
+    // The loop treats a rejected pre-step result as "turn complete" and returns
+    // without the queue-continuation check — the external leg runs inside this
+    // pre-step, so queued `nextTurn` messages and async `nextStep` notices
+    // (such as `tool-jobs` completions injected with `wakeup = false` during
+    // the turn or its teardown) would otherwise stay parked until the user
+    // sends another message. Once this driver winds down and the agent returns
+    // to idle, promote one queued message or the latest async notice via
+    // `followup()` so DSH opens the next turn (and `inbox.claim('next-turn')`
+    // drains any earlier pending `nextStep` notices in chronological order).
+    if (!payload.signal.aborted && (payload.agent.inbox.nextTurn.length > 0 || pendingAsyncWakeNotice(payload.agent) !== undefined)) {
+      const agent = payload.agent
+      void (async () => {
+        try {
+          await agent.whenIdle()
+          const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
+          if (next === undefined) return
+          agent.inbox.remove(next.id)
+          agent.followup(next)
+        } catch (error: unknown) {
+          this.ctx.logger.warn(
+            'federated-harness: queued-message wake failed: %s',
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      })()
+    }
+    return externalDecision
   }
 
   /** Deployment handoff mode folded with the settings document's override. */
@@ -2578,6 +2605,31 @@ export class FederatedHarnessRuntime extends Service {
     requestPath: string,
     responsePath: string,
   ): Promise<void> {
+    const requestController = new AbortController()
+    const cleanups: (() => void)[] = []
+    const propagateAbort = (source: AbortSignal): void => {
+      if (!requestController.signal.aborted) {
+        requestController.abort(source.reason ?? new Error('shared tool request aborted'))
+      }
+    }
+    for (const parent of [turn.signal, turn.lease.signal]) {
+      if (parent === undefined) continue
+      if (parent.aborted) {
+        propagateAbort(parent)
+        break
+      }
+      const onAbort = () => { propagateAbort(parent) }
+      parent.addEventListener('abort', onAbort, { once: true })
+      cleanups.push(() => { parent.removeEventListener('abort', onAbort) })
+    }
+    const requestTimeoutMs = 120_000
+    const timeoutTimer = setTimeout(() => {
+      if (!requestController.signal.aborted) {
+        requestController.abort(new Error(`shared tool request timed out after ${Math.round(requestTimeoutMs / 1000)}s`))
+      }
+    }, requestTimeoutMs)
+    timeoutTimer.unref?.()
+    const requestSignal = requestController.signal
     try {
       const request = JSON.parse(await readFile(requestPath, 'utf8')) as {
         readonly id: string
@@ -2590,7 +2642,7 @@ export class FederatedHarnessRuntime extends Service {
       if (this.turnAgents.get(sessionKey) !== turn) throw new Error('the external tool turn has ended')
       turn.lease.assertAcceptedRequest(request)
       if (request.source !== 'session-bound' && request.source !== 'static') throw new Error('shared tool request has no known MCP connection source')
-      turn.signal?.throwIfAborted()
+      requestSignal.throwIfAborted()
       if (request.tool === SESSION_QUERY_TOOL && (request.source !== 'session-bound' || !turn.lease.publishedTools.has(SESSION_QUERY_TOOL))) {
         throw new Error('session query is not available to this connection and turn')
       }
@@ -2613,7 +2665,7 @@ export class FederatedHarnessRuntime extends Service {
           agent: turn.agent,
           ...(turn.lease.admission instanceof StepAdmission ? { toolSet: turn.lease.admission } : {}),
           args: request.arguments ?? {},
-          signal: turn.signal ?? new AbortController().signal,
+          signal: requestSignal,
           callId: `dsh-shared-${request.id}`,
         })
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
@@ -2623,7 +2675,7 @@ export class FederatedHarnessRuntime extends Service {
         // 技能全文读取：目录行只带一句话描述，工具按名字取完整技能体。
         const name = String((request.arguments as { name?: unknown } | undefined)?.name ?? '')
         const outcome = await readDshSkill(this.ctx, name, {
-          cwd: turn.agent.session.header.cwd, scope: turn.agent, signal: turn.signal,
+          cwd: turn.agent.session.header.cwd, scope: turn.agent, signal: requestSignal,
         })
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
         return
@@ -2637,7 +2689,7 @@ export class FederatedHarnessRuntime extends Service {
         args: request.arguments ?? {},
         agent: turn.agent,
         ...(turn.lease.admission instanceof StepAdmission ? { toolSet: turn.lease.admission } : {}),
-        signal: turn.signal ?? new AbortController().signal,
+        signal: requestSignal,
         callId: `dsh-shared-${request.id}`,
       })
       if (jobOutcome !== undefined) {
@@ -2663,7 +2715,6 @@ export class FederatedHarnessRuntime extends Service {
       if (request.tool !== 'present' && request.tool !== SESSION_QUERY_TOOL && !memberTools.includes(request.tool) && !alwaysShared && !shared && !planExitBridge && !teamTaskBridge) {
         throw new Error(`tool "${request.tool}" is not shared to this harness`)
       }
-      const controller = new AbortController()
       const outcome = await executeDshTool(this.ctx as unknown as ServiceLookup, {
         name: request.tool,
         arguments: request.arguments ?? {},
@@ -2672,7 +2723,7 @@ export class FederatedHarnessRuntime extends Service {
         // while DSH 0.3+ dispatches against the captured turn step.
         ...(request.source === 'session-bound' || turn.lease.admission instanceof StepAdmission
           ? { toolSet: turn.lease.admission } : {}),
-        signal: turn.signal ?? controller.signal,
+        signal: requestSignal,
         callId: `dsh-shared-${request.id}`,
       })
       // Persist before answering so a new process can resolve the exact result.
@@ -2691,6 +2742,8 @@ export class FederatedHarnessRuntime extends Service {
       await writeFile(responsePath, `${JSON.stringify({ ok: false, error: describeFailure(error) }, null, 2)}\n`, 'utf8')
         .catch(() => {})
     } finally {
+      clearTimeout(timeoutTimer)
+      for (const cleanup of cleanups) cleanup()
       await rm(requestPath, { force: true }).catch(() => {})
     }
   }

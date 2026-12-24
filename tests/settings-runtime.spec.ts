@@ -159,7 +159,8 @@ describe('settings on external turns', () => {
         await vi.waitFor(async () => {
           expect(JSON.parse(await readFile(join(requests, 'scoped-skill.response.json'), 'utf8'))).toEqual({ ok: true, text: '# GenUI Plus fixture' })
         }, { timeout: 5000 })
-        expect(seen?.signal).toBe(request.signal)
+        expect(seen?.signal).toBeInstanceOf(AbortSignal)
+        expect(seen?.signal?.aborted).toBe(false)
         return complete(request)
       },
     })
@@ -270,7 +271,7 @@ describe('settings on external turns', () => {
           expect(JSON.parse(await readFile(join(requests, 'interrupt.response.json'), 'utf8'))).toMatchObject({ ok: true })
         }, { timeout: 5000 })
         expect(fixture.tools.execute).toHaveBeenCalledWith({
-          calls: [{ id: 'dsh-shared-interrupt', name: 'interrupt_team_member', arguments: { id: 'member-1' } }], agent: fixture.agent, signal: request.signal, toolSet: expect.any(Object),
+          calls: [{ id: 'dsh-shared-interrupt', name: 'interrupt_team_member', arguments: { id: 'member-1' } }], agent: fixture.agent, signal: expect.any(AbortSignal), toolSet: expect.any(Object),
         })
         return complete(request)
       },

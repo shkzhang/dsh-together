@@ -453,4 +453,113 @@ describe('mid-turn steering', () => {
     expect(rowIndex('first mid-turn note')).toBeLessThan(rowIndex('second mid-turn note'))
     expect(events.slice(rowIndex('second mid-turn note')).some(event => event.type === 'assistant/message')).toBe(true)
   })
+
+  it('does not steer on mid-turn tool-jobs notices and wakes a follow-up turn once idle', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const registered = deferred<void>()
+    const finishTurn = deferred<void>()
+    const steered: string[] = []
+    ctx.federatedHarness.register(provider(async (request) => {
+      request.steering(async (message) => { steered.push(message.text) })
+      registered.resolve()
+      await finishTurn.promise
+      request.emit({
+        type: 'assistant',
+        id: 'answer',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Initial turn completed cleanly.' }],
+      })
+      return {
+        status: 'completed',
+        binding: { nativeSessionId: 'thread-jobs', cursor: 1, updatedAt: '2026-12-24T00:00:00.000Z' },
+      }
+    }))
+
+    const session = testSession(cwd, 'runtime-tool-jobs-no-steer')
+    const base = inboxAgent(ctx, session)
+    const followups: UserMessage[] = []
+    const idle = deferred<void>()
+    const agent: Agent = {
+      ...base.agent,
+      whenIdle: () => idle.promise,
+      followup: (message) => { followups.push(message) },
+    }
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    session.append('turn/start', { turn: 1 })
+    const running = runStep(ctx, agent, input('run parallel tools'))
+    await registered.promise
+
+    const jobNotice1 = createUserMessage({
+      content: [{ type: 'text', text: 'Background job 1 finished.' }],
+      source: { kind: 'tool-jobs', form: 'notice', summary: 'job 1 completed' },
+    })
+    const jobNotice2 = createUserMessage({
+      content: [{ type: 'text', text: 'Background job 2 finished.' }],
+      source: { kind: 'tool-jobs', form: 'notice', summary: 'job 2 completed' },
+    })
+    agent.inbox.append('next-step', jobNotice1)
+    agent.inbox.append('next-step', jobNotice2)
+    // Allow microtasks to run so any accidental watchSteer forwarding would fire.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(steered).toEqual([])
+
+    finishTurn.resolve()
+    await expect(running).resolves.toEqual({ kind: 'reject' })
+    expect(steered).toEqual([])
+    expect(followups).toEqual([])
+
+    idle.resolve()
+    await vi.waitFor(() => { expect(followups).toEqual([jobNotice2]) })
+    // Earlier notice remains in nextStep so DSH's inbox.claim('next-turn') delivers [jobNotice1, jobNotice2] in order.
+    expect(agent.inbox.nextStep).toEqual([jobNotice1])
+  })
+
+  it('ignores mid-turn federated-harness approval notices for both steering and follow-up wake', async () => {
+    const cwd = await workspace()
+    const ctx = await mount()
+    const registered = deferred<void>()
+    const finishTurn = deferred<void>()
+    const steered: string[] = []
+    ctx.federatedHarness.register(provider(async (request) => {
+      request.steering(async (message) => { steered.push(message.text) })
+      registered.resolve()
+      await finishTurn.promise
+      request.emit({
+        type: 'assistant',
+        id: 'answer',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Handled rejection.' }],
+      })
+      return {
+        status: 'completed',
+        binding: { nativeSessionId: 'thread-notice', cursor: 1, updatedAt: '2026-12-24T00:00:00.000Z' },
+      }
+    }))
+
+    const session = testSession(cwd, 'runtime-approval-notice-no-steer')
+    const base = inboxAgent(ctx, session)
+    const followups: UserMessage[] = []
+    const agent: Agent = {
+      ...base.agent,
+      followup: (message) => { followups.push(message) },
+    }
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    session.append('turn/start', { turn: 1 })
+    const running = runStep(ctx, agent, input('call guarded tool'))
+    await registered.promise
+
+    const approvalNotice = createUserMessage({
+      content: [{ type: 'text', text: 'Approval rejected for remote_devices: denied' }],
+      source: { kind: 'federated-harness', form: 'notice', summary: 'Approval rejected for remote_devices' },
+    })
+    agent.inbox.append('next-step', approvalNotice)
+    finishTurn.resolve()
+
+    await expect(running).resolves.toEqual({ kind: 'reject' })
+    await Promise.resolve()
+    expect(steered).toEqual([])
+    expect(followups).toEqual([])
+  })
 })

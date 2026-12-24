@@ -40,7 +40,7 @@ const SERVER_PREFIXES = [
 ] as const
 const CUA_TOOL = 'mcp__cua_repl__js'
 const tools = {
-  dsh_session_query: [IconContextInjectionOutlineRegular, ['action', 'query', 'sessionId', 'role']],
+  dsh_session_query: [IconContextInjectionOutlineRegular, ['action', 'query', 'scope', 'cwd', 'sessionId', 'role']],
   dsh_context_read: [IconContextInjectionOutlineRegular, ['offset', 'limit']],
   dsh_notes_read: [IconBrowseOutlineRegular, ['query', 'scope']],
   dsh_notes_write: [IconEditOutlineRegular, ['scope', 'content']],

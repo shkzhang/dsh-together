@@ -46,6 +46,15 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · Shared Tool &amp; Session Search Reliability, DSH 0.4.0 Prerelease Support</strong></summary>
+        <ul>
+          <li><strong>Shared Tool &amp; Background Job Reliability</strong>: Fixed steering prematurely cancelling active tools and orphaned tool calls sticking in the running state, hardened async background-job (<code>dsh_job_run</code>) wakeup delivery, and shortened the MCP namespace to <code>dsh</code>.</li>
+          <li><strong>High-Performance Local Session Search</strong>: Built a streaming on-disk SQLite FTS5 index for <code>dsh_session_query(search)</code> supporting both workspace-scoped and cross-workspace queries without triggering timeouts or Desktop OOM crashes on large histories.</li>
+          <li><strong>DSH 0.4.0 Prerelease Compatibility &amp; Codex Fork Fix</strong>: Added compatibility with DSH <code>0.4.0-*</code> prereleases and updated handoff compaction; thanks to <a href="https://github.com/dayisi">@dayisi</a> for creating an isolated native Codex thread on DSH conversation forks (<a href="https://github.com/shkzhang/dsh-together/pull/17">PR #17</a>).</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-23 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.24"><code>v0.1.24</code></a> · New Extension: Style Plus</strong></summary>
         <p>Install and enable <a href="https://www.npmjs.com/package/@harness-together/style-plus"><strong>Style Plus</strong></a> in one click under <strong>Settings → Agent Engine → Extensions</strong> to upgrade visual hierarchy and desktop ergonomics across DSH and Together:</p>
         <ul>
@@ -55,7 +64,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-18 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.20"><code>v0.1.20</code></a> · Kimi Code and richer model details</strong></summary>
         <p>Switch to <strong>Kimi Code</strong> without leaving your conversation. The model picker now shows context length, supported input types and available reasoning effort levels.</p>
         <p>After editing an engine path, select <strong>Detect and refresh</strong> to use the new path without restarting.</p>

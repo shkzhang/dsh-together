@@ -208,7 +208,7 @@ describe('Together auto-approval preset on a composed host', () => {
     }
   })
 
-  it('applies Together session-search preference to session-query-sqlite at boot without mutating legacy schemas', async () => {
+  it('leaves official session-query-sqlite untouched regardless of Together session-search preference', async () => {
     const ctx = await boot()
     const [hook] = ctx.events.dispatch('waterfall', ['internal/config'])
     const sqliteFiber = Object.assign(Object.create(Fiber.prototype), {
@@ -223,35 +223,12 @@ describe('Together auto-approval preset on a composed host', () => {
       },
     })
     const baseCfg = { path: ':memory:', openAt: 'never' }
-    // Without a saved Together preference, leave host config untouched.
     expect(hook(sqliteFiber, () => baseCfg)).toBe(baseCfg)
 
-    // Saved enabled=true upgrades ':memory:' (or omitted path) to Together's on-disk SQLite path and first-search.
-    const expectedDbPath = join(root!, 'federated-harness', 'session-query.sqlite')
     await writeFile(join(root!, 'federated-harness', 'session-search.json'), JSON.stringify({ enabled: true }))
-    expect(hook(sqliteFiber, () => baseCfg)).toEqual({ path: expectedDbPath, openAt: 'first-search' })
-    expect(hook(sqliteFiber, () => ({ openAt: 'never' }))).toEqual({ path: expectedDbPath, openAt: 'first-search' })
-    // Explicit custom on-disk paths configured by the host profile are preserved.
-    expect(hook(sqliteFiber, () => ({ path: '/tmp/custom-idx.db', openAt: 'never' }))).toEqual({ path: '/tmp/custom-idx.db', openAt: 'first-search' })
+    expect(hook(sqliteFiber, () => baseCfg)).toBe(baseCfg)
 
-    // Saved enabled=false switches openAt to never without creating a persistent DB path.
     await writeFile(join(root!, 'federated-harness', 'session-search.json'), JSON.stringify({ enabled: false }))
-    expect(hook(sqliteFiber, () => baseCfg)).toEqual({ path: ':memory:', openAt: 'never' })
-    expect(hook(sqliteFiber, () => ({ path: '/tmp/idx.db', openAt: 'first-search' }))).toEqual({ path: '/tmp/idx.db', openAt: 'never' })
-
-    // Older DSH schema without openAt stays untouched.
-    const legacyFiber = Object.assign(Object.create(Fiber.prototype), {
-      entry: { options: { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite' } },
-      parent: { fiber: {} },
-      runtime: {
-        Config: {
-          '~standard': {
-            validate: (input: Record<string, unknown>) => ({ value: { path: input.path ?? ':memory:' } }),
-          },
-        },
-      },
-    })
-    const legacyCfg = { path: ':memory:' }
-    expect(hook(legacyFiber, () => legacyCfg)).toBe(legacyCfg)
+    expect(hook(sqliteFiber, () => baseCfg)).toBe(baseCfg)
   })
 })
