@@ -46,6 +46,14 @@
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.26"><code>v0.1.26</code></a> · 修复 Windows 下 <code>dsh_job_run</code> 后台作业适配</strong></summary>
+        <ul>
+          <li><strong>Windows 后台作业自动路由 <code>pwsh</code></strong>：<code>dsh_job_run</code> 改为按当前平台及 DSH 工具注册表动态解析底层 Shell 工具（Windows 优先 <code>pwsh</code>、Unix 优先 <code>bash</code> 并支持互相回退），修复 Windows 上硬编码 <code>bash</code> 导致报错 <code>unknown tool "bash"</code> 的问题。</li>
+          <li><strong>Windows PowerShell 命令提示</strong>：在 Windows 下自动将 <code>dsh_job_run</code> 的 MCP 参数描述切换为 PowerShell 命令提示，避免外部引擎传入仅 Bash 可用的语法。</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · 共享工具与搜索稳定性升级，适配 DSH 0.4.0 预览版</strong></summary>
         <ul>
           <li><strong>共享工具与后台任务稳定性</strong>：修复 Steering 误中断运行中工具及孤儿工具卡死「运行态」的问题，完善后台任务（<code>dsh_job_run</code>）异步唤醒链路，并精简 MCP 命名空间为 <code>dsh</code>。</li>
@@ -54,7 +62,7 @@
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-23 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.24"><code>v0.1.24</code></a> · 扩展功能上新「外观风格（Style Plus）」</strong></summary>
         <p>在<strong>设置 → 智能体引擎 → 扩展功能</strong>中即可一键安装并启用<a href="https://www.npmjs.com/package/@harness-together/style-plus"><strong>外观风格（Style Plus）</strong></a>，全方位升级 DSH 与 Together 的视觉层次和桌面交互体验：</p>
         <ul>

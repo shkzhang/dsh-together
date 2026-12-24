@@ -2693,7 +2693,7 @@ export class FederatedHarnessRuntime extends Service {
         callId: `dsh-shared-${request.id}`,
       })
       if (jobOutcome !== undefined) {
-        // 后台作业三件套：run 经注册表 bash 的 background 形态启动 DSH 侧作
+        // 后台作业三件套：run 经当前平台注册表 Shell（Unix: bash / Windows: pwsh）的 background 形态启动 DSH 侧作
         // 业（owner = 本回合 agent），完成通知由 tool-jobs 投递并唤醒本会话；
         // output/kill 透传注册表作业工具。自动注入组不受共享开关约束。
         await writeFile(responsePath, `${JSON.stringify(jobOutcome, null, 2)}\n`, 'utf8')

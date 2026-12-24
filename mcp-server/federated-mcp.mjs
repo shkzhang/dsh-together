@@ -365,11 +365,18 @@ const TOOLS = [
   ),
   ...toolEntry(
     "dsh_job_run",
-    "在 DSH 工作区启动一个后台命令，立即返回作业 id 后你就能继续别的步骤（后台作业）。命令在 DSH 侧执行（受审批与沙盒约束）；完成后 DSH 会以新回合通知你，届时用 dsh_job_output 读取输出。适合耗时的构建、测试、下载。 / Start a background command in the DSH workspace (background job); the call returns a job id at once and DSH notifies you in a later turn on completion — collect output with dsh_job_output. Suited to long builds, tests, and downloads.",
+    process.platform === "win32"
+      ? "在 DSH 工作区启动一个后台 PowerShell 命令，立即返回作业 id 后你就能继续别的步骤（后台作业）。命令在 DSH 侧通过 pwsh 执行（受审批与沙盒约束）；完成后 DSH 会以新回合通知你，届时用 dsh_job_output 读取输出。适合耗时的构建、测试、下载。 / Start a background PowerShell command in the DSH workspace (background job) via pwsh; the call returns a job id at once and DSH notifies you in a later turn on completion — collect output with dsh_job_output. Suited to long builds, tests, and downloads."
+      : "在 DSH 工作区启动一个后台命令，立即返回作业 id 后你就能继续别的步骤（后台作业）。命令在 DSH 侧执行（受审批与沙盒约束）；完成后 DSH 会以新回合通知你，届时用 dsh_job_output 读取输出。适合耗时的构建、测试、下载。 / Start a background command in the DSH workspace (background job); the call returns a job id at once and DSH notifies you in a later turn on completion — collect output with dsh_job_output. Suited to long builds, tests, and downloads.",
     {
       type: "object",
       properties: {
-        command: { type: "string", description: "要后台执行的命令 / The command to run in the background." },
+        command: {
+          type: "string",
+          description: process.platform === "win32"
+            ? "要后台执行的 PowerShell 命令 / The PowerShell command to run in the background."
+            : "要后台执行的命令 / The command to run in the background.",
+        },
         description: { type: "string", description: "一句话说明用途（缺省取命令前 80 字符）/ Short purpose label; defaults to the first 80 characters of the command." },
         workdir: { type: "string", description: "可选工作目录，相对会话工作区解析 / Optional working directory, relative to the session workspace." },
       },

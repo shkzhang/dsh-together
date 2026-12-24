@@ -145,6 +145,28 @@ describe('DSH 0.3 ToolStep admission compatibility', () => {
     expect(service.executed[2]).toMatchObject({
       toolStep: expect.any(FakeToolStep),
     })
+
+    const winService = new FakeToolsService([
+      { name: 'pwsh', description: 'PowerShell', parameters: { type: 'object', properties: {} } },
+      { name: 'job_output', description: 'Job output', parameters: { type: 'object', properties: {} } },
+    ])
+    const winLookup = { get: (name: string) => name === 'tools' ? winService : undefined }
+    const winAdmission = await resolveDshToolAdmission(winLookup, fakeAgent, undefined, new AbortController().signal, loader)
+    expect(winAdmission).toBeInstanceOf(StepAdmission)
+    const winJob = await executeSharedJobTool(winLookup, {
+      tool: 'dsh_job_run',
+      agent: fakeAgent,
+      args: { command: 'Write-Output hi' },
+      signal: new AbortController().signal,
+      callId: 'c4',
+      toolSet: winAdmission,
+      platform: 'win32',
+    })
+    expect(winJob).toMatchObject({ ok: true, text: 'ok:pwsh' })
+    expect(winService.executed[0]).toMatchObject({
+      calls: [expect.objectContaining({ name: 'pwsh', arguments: expect.objectContaining({ run_in_background: true }) })],
+      toolStep: expect.any(FakeToolStep),
+    })
   })
 
   it('degrades cleanly when ToolRegistryUnavailableError occurs during StepAdmission capture or un-admitted catalog read', async () => {

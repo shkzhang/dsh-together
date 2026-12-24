@@ -46,6 +46,14 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.26"><code>v0.1.26</code></a> · Fix Windows <code>dsh_job_run</code> Background Job Routing</strong></summary>
+        <ul>
+          <li><strong>Dynamic Shell Tool Resolution on Windows</strong>: <code>dsh_job_run</code> now detects the active shell tool from the DSH tool registry (preferring <code>pwsh</code> on Windows and <code>bash</code> on Unix with cross-fallback), fixing <code>unknown tool "bash"</code> errors when external harnesses launch background jobs on Windows.</li>
+          <li><strong>Windows PowerShell Parameter Hints</strong>: Updated the MCP schema copy for <code>dsh_job_run</code> on Windows so external harnesses pass PowerShell-compatible commands.</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · Shared Tool &amp; Session Search Reliability, DSH 0.4.0 Prerelease Support</strong></summary>
         <ul>
           <li><strong>Shared Tool &amp; Background Job Reliability</strong>: Fixed steering prematurely cancelling active tools and orphaned tool calls sticking in the running state, hardened async background-job (<code>dsh_job_run</code>) wakeup delivery, and shortened the MCP namespace to <code>dsh</code>.</li>
@@ -54,7 +62,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-23 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.24"><code>v0.1.24</code></a> · New Extension: Style Plus</strong></summary>
         <p>Install and enable <a href="https://www.npmjs.com/package/@harness-together/style-plus"><strong>Style Plus</strong></a> in one click under <strong>Settings → Agent Engine → Extensions</strong> to upgrade visual hierarchy and desktop ergonomics across DSH and Together:</p>
         <ul>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { executeSharedJobTool } from '../src/job-tools.ts'
+import { executeSharedJobTool, resolveBackgroundShellTool } from '../src/job-tools.ts'
 import type { ServiceLookup } from '../src/permissions.ts'
 
 const AGENT = { id: 'agent-1', status: 'running' }
@@ -12,7 +12,10 @@ interface ExecutedCall {
 }
 
 /** A lookup whose tools service records the registry dispatch. */
-function lookupWith(result: { readonly isError?: boolean; readonly text: string }): {
+function lookupWith(
+  result: { readonly isError?: boolean; readonly text: string },
+  registeredTools?: readonly string[],
+): {
   lookup: ServiceLookup
   executed: ExecutedCall[]
 } {
@@ -21,6 +24,17 @@ function lookupWith(result: { readonly isError?: boolean; readonly text: string 
     get(name: string) {
       if (name !== 'tools') return undefined
       return {
+        ...(registeredTools === undefined
+          ? {}
+          : {
+              schemas() {
+                return registeredTools.map(toolName => ({
+                  name: toolName,
+                  description: toolName,
+                  parameters: { type: 'object', properties: {} },
+                }))
+              },
+            }),
         // The service settles a batch; a shared call is one element of it.
         execute(input: { calls: { id: string; name: string; arguments: unknown }[]; agent: unknown }) {
           const call = input.calls[0]
@@ -40,6 +54,34 @@ function lookupWith(result: { readonly isError?: boolean; readonly text: string 
 
 const OUTCOME = { text: 'started background job job-1' }
 
+describe('resolveBackgroundShellTool', () => {
+  it('picks pwsh on Windows when registered, and falls back to bash if only bash is registered', () => {
+    const winPwsh = lookupWith(OUTCOME, ['pwsh', 'job_output', 'job_kill'])
+    expect(resolveBackgroundShellTool(winPwsh.lookup, AGENT, undefined, 'win32')).toBe('pwsh')
+
+    const winBoth = lookupWith(OUTCOME, ['bash', 'pwsh', 'job_output'])
+    expect(resolveBackgroundShellTool(winBoth.lookup, AGENT, undefined, 'win32')).toBe('pwsh')
+
+    const winBashOnly = lookupWith(OUTCOME, ['bash', 'job_output'])
+    expect(resolveBackgroundShellTool(winBashOnly.lookup, AGENT, undefined, 'win32')).toBe('bash')
+  })
+
+  it('picks bash on Unix when registered, and falls back to pwsh if only pwsh is registered', () => {
+    const macBash = lookupWith(OUTCOME, ['bash', 'job_output', 'job_kill'])
+    expect(resolveBackgroundShellTool(macBash.lookup, AGENT, undefined, 'darwin')).toBe('bash')
+
+    const macPwshOnly = lookupWith(OUTCOME, ['pwsh', 'job_output'])
+    expect(resolveBackgroundShellTool(macPwshOnly.lookup, AGENT, undefined, 'darwin')).toBe('pwsh')
+  })
+
+  it('uses platform default when the tool registry exposes no catalog', () => {
+    const bare = lookupWith(OUTCOME)
+    expect(resolveBackgroundShellTool(bare.lookup, AGENT, undefined, 'win32')).toBe('pwsh')
+    expect(resolveBackgroundShellTool(bare.lookup, AGENT, undefined, 'darwin')).toBe('bash')
+    expect(resolveBackgroundShellTool(bare.lookup, AGENT, undefined, 'linux')).toBe('bash')
+  })
+})
+
 describe('executeSharedJobTool', () => {
   it('passes unknown tools through as undefined so the poller falls through', async () => {
     const { lookup } = lookupWith(OUTCOME)
@@ -57,10 +99,10 @@ describe('executeSharedJobTool', () => {
     expect(executed).toEqual([])
   })
 
-  it('starts a background bash job with a default description derived from the command', async () => {
-    const { lookup, executed } = lookupWith(OUTCOME)
+  it('starts a background bash job with a default description derived from the command on Unix', async () => {
+    const { lookup, executed } = lookupWith(OUTCOME, ['bash', 'job_output', 'job_kill'])
     const outcome = await executeSharedJobTool(lookup, {
-      tool: 'dsh_job_run', args: { command: 'pnpm run build' }, agent: AGENT, signal: SIGNAL, callId: 'call-1',
+      tool: 'dsh_job_run', args: { command: 'pnpm run build' }, agent: AGENT, signal: SIGNAL, callId: 'call-1', platform: 'darwin',
     })
     expect(outcome).toEqual({ ok: true, text: 'started background job job-1', content: [{ type: 'text', text: 'started background job job-1' }] })
     expect(executed).toEqual([{
@@ -70,8 +112,26 @@ describe('executeSharedJobTool', () => {
     }])
   })
 
+  it('dispatches dsh_job_run to pwsh on Windows registries', async () => {
+    const { lookup, executed } = lookupWith({ text: 'started background job pwsh-1' }, ['pwsh', 'job_output', 'job_kill'])
+    const outcome = await executeSharedJobTool(lookup, {
+      tool: 'dsh_job_run',
+      args: { command: 'Write-Output "ok"', description: 'check windows job', workdir: 'sub' },
+      agent: AGENT,
+      signal: SIGNAL,
+      callId: 'call-win-1',
+      platform: 'win32',
+    })
+    expect(outcome).toEqual({ ok: true, text: 'started background job pwsh-1', content: [{ type: 'text', text: 'started background job pwsh-1' }] })
+    expect(executed).toEqual([{
+      name: 'pwsh',
+      arguments: { command: 'Write-Output "ok"', description: 'check windows job', run_in_background: true, workdir: 'sub' },
+      agent: AGENT,
+    }])
+  })
+
   it('forwards the description and workdir on a run', async () => {
-    const { lookup, executed } = lookupWith(OUTCOME)
+    const { lookup, executed } = lookupWith(OUTCOME, ['bash'])
     await executeSharedJobTool(lookup, {
       tool: 'dsh_job_run',
       args: { command: 'make test', description: 'suite', workdir: 'sub/dir' },
