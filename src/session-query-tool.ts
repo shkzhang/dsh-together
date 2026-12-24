@@ -42,10 +42,15 @@ const inputReadOnly = z.strictObject({
 })
 const readCursor = z.tuple([sessionId, z.enum(['all', 'user', 'assistant']), z.number().int().nonnegative(), z.number().int().nonnegative()])
 const searchCursor = z.tuple([z.string(), z.enum(['all', 'user', 'assistant']), z.string()])
+const fallbackAnchor = z.object({ id: sessionId, createdAt: z.number().finite() })
 const output = z.object({ text: z.string() })
 const MAX_PAGE_BYTES = 12 * 1024
 const MAX_EXCERPT_BYTES = 512
+const MAX_FALLBACK_SCAN_SESSIONS = 40
+const INDEX_RETRY_COOLDOWN_MS = 60_000
+const FALLBACK_CURSOR_PREFIX = 'fallback:'
 const unavailable = (): Error => new Error('Session unavailable on this DSH instance.')
+const indexFailedAt = new WeakMap<SessionQuerySource, number>()
 
 /** Subset of the official sessionQuery service used by the plugin. */
 export interface SessionQuerySource {
@@ -59,17 +64,30 @@ export interface SessionQuerySource {
     items: readonly { header: SessionHeader }[]
     nextCursor?: string
   }>
+  filterSessions?(
+    filters: readonly { kind: 'cwd'; values: readonly string[] }[],
+    signal?: AbortSignal,
+  ): Promise<readonly { header: SessionHeader }[]>
   readTitleSnapshot(id: SessionId, signal: AbortSignal): Promise<{ session: SessionHeader; title?: { title: string } }>
   readSession(id: SessionId): Promise<{ session: SessionHeader; events: readonly SessionEvent[] }>
 }
 
 type Role = 'user' | 'assistant'
+type MatchedMessage = { seq: number; role: Role; text: string; offset: number }
+type SearchHitItem = { sessionId: SessionId; title?: string; seq: number; role: Role; excerpt: string }
+
 function message(event: SessionEvent, wanted: Role | 'all'): { seq: number; role: Role; text: string } | undefined {
-  const candidate = event.type === 'user/message' && event.data.source.kind === 'user' ? event.data
+  const candidate = event.type === 'user/message' && event.data.source?.kind === 'user' ? event.data
     : event.type === 'assistant/message' ? event.data.message : undefined
   if (!candidate || (wanted !== 'all' && candidate.role !== wanted)) return undefined
   const text = candidate.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
   return text.length === 0 ? undefined : { seq: event.seq, role: candidate.role, text }
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined
 }
 
 function pack(value: readonly unknown[]): string {
@@ -79,6 +97,19 @@ function pack(value: readonly unknown[]): string {
 function unpack(cursor: string): unknown {
   try { return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) }
   catch { throw new Error('Invalid cursor; copy nextCursor from the preceding page.') }
+}
+
+function encodeFallbackCursor(header: SessionHeader): string {
+  return `${FALLBACK_CURSOR_PREFIX}${Buffer.from(JSON.stringify({ id: header.id, createdAt: header.createdAt }), 'utf8').toString('base64url')}`
+}
+
+function decodeFallbackCursor(token: string): { id: string; createdAt: number } {
+  try {
+    const raw = JSON.parse(Buffer.from(token.slice(FALLBACK_CURSOR_PREFIX.length), 'base64url').toString('utf8'))
+    return fallbackAnchor.parse(raw)
+  } catch {
+    throw new Error('Invalid cursor; copy nextCursor from the preceding page.')
+  }
 }
 
 // Charge the encoded representation, not just the visible characters: control characters expand in JSON.
@@ -92,15 +123,136 @@ function boundedText(text: string, bytes: number): string {
   return text.slice(0, length)
 }
 
+function findLatestMatch(events: readonly SessionEvent[], wanted: Role | 'all', needle: string): MatchedMessage | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const row = message(events[index]!, wanted)
+    if (!row) continue
+    const offset = row.text.toLowerCase().indexOf(needle)
+    if (offset >= 0) return { ...row, offset }
+  }
+  return undefined
+}
+
+async function readVerifiedHit(
+  source: SessionQuerySource,
+  cwd: string,
+  header: SessionHeader,
+  wanted: Role | 'all',
+  needle: string,
+  signal: AbortSignal,
+): Promise<{ readonly status: 'matched'; readonly item: SearchHitItem } | { readonly status: 'unmatched' } | { readonly status: 'unreadable' }> {
+  signal.throwIfAborted()
+  if (header.cwd !== cwd) return { status: 'unreadable' }
+  let observed: { session: SessionHeader; events: readonly SessionEvent[] }
+  try {
+    observed = await source.readSession(header.id)
+  } catch {
+    signal.throwIfAborted()
+    return { status: 'unreadable' }
+  }
+  signal.throwIfAborted()
+  if (observed.session.id !== header.id || observed.session.cwd !== cwd) return { status: 'unreadable' }
+  // The index can match generated user-role context and tool-call arguments.
+  // Verify the authorized log so neither generates a false hit or an excerpt.
+  const match = findLatestMatch(observed.events, wanted, needle)
+  if (!match) return { status: 'unmatched' }
+  let label: string | undefined
+  try {
+    const title = await source.readTitleSnapshot(header.id, signal)
+    label = title.session.cwd === cwd && title.session.id === header.id ? title.title?.title : undefined
+  } catch {
+    signal.throwIfAborted()
+  }
+  return {
+    status: 'matched',
+    item: {
+      sessionId: header.id,
+      ...(label === undefined ? {} : { title: boundedText(label, 192) }),
+      seq: match.seq,
+      role: match.role,
+      excerpt: boundedText(match.text.slice(Math.max(0, match.offset - 48)), MAX_EXCERPT_BYTES),
+    },
+  }
+}
+
+async function fallbackSearchSessions(
+  source: SessionQuerySource,
+  cwd: string,
+  query: string,
+  wanted: Role | 'all',
+  limit: number,
+  cursorToken: string | undefined,
+  signal: AbortSignal,
+  maxScanSessions: number,
+): Promise<string> {
+  if (typeof source.filterSessions !== 'function') {
+    throw new Error('Session search unavailable. The current profile must provide a session search index.')
+  }
+  const anchor = cursorToken === undefined ? undefined : decodeFallbackCursor(cursorToken)
+  const records = await source.filterSessions([{ kind: 'cwd', values: [cwd] }], signal)
+  signal.throwIfAborted()
+  let startIndex = 0
+  if (anchor !== undefined) {
+    const exactIndex = records.findIndex(record => record.header.id === anchor.id)
+    if (exactIndex >= 0) {
+      startIndex = exactIndex + 1
+    } else {
+      const olderIndex = records.findIndex(record => record.header.createdAt < anchor.createdAt)
+      startIndex = olderIndex >= 0 ? olderIndex : records.length
+    }
+  }
+  const items: SearchHitItem[] = []
+  let skipped = 0
+  let scanned = 0
+  let lastScannedIndex = startIndex - 1
+  const needle = query.toLowerCase()
+  for (let index = startIndex; index < records.length; index++) {
+    signal.throwIfAborted()
+    if (items.length >= limit || scanned >= maxScanSessions) break
+    const record = records[index]!
+    lastScannedIndex = index
+    scanned++
+    const result = await readVerifiedHit(source, cwd, record.header, wanted, needle, signal)
+    if (result.status === 'matched') {
+      items.push(result.item)
+    } else if (result.status === 'unreadable') {
+      skipped++
+    }
+  }
+  const nextCursor = lastScannedIndex >= startIndex && lastScannedIndex + 1 < records.length
+    ? pack([query, wanted, encodeFallbackCursor(records[lastScannedIndex]!.header)])
+    : undefined
+  return JSON.stringify({ items, skipped, nextCursor })
+}
+
+function shouldFallbackFromIndexError(error: unknown): boolean {
+  const code = errorCodeOf(error)
+  if (code === 'SESSION_QUERY_SEARCH_DISABLED'
+    || code === 'SESSION_QUERY_ABORTED'
+    || code === 'SESSION_QUERY_INVALID_CURSOR'
+    || code === 'SESSION_QUERY_STALE_CURSOR'
+    || code === 'SESSION_QUERY_INVALID_QUERY'
+    || code === 'SESSION_QUERY_INVALID_FILTER') {
+    return false
+  }
+  return true
+}
+
 /** @param source Official session-query service. @param caller Active caller's DSH header. @param args Model arguments. @param signal Call cancellation. @param options Optional feature flags. @returns A bounded JSON page, without storage paths. */
 export async function querySessions(
   source: SessionQuerySource,
   caller: SessionHeader,
   args: unknown,
   signal: AbortSignal,
-  options?: { readonly searchEnabled?: boolean },
+  options?: {
+    readonly searchEnabled?: boolean
+    readonly fallbackScanLimit?: number
+    readonly indexRetryCooldownMs?: number
+  },
 ): Promise<string> {
   const searchEnabled = options?.searchEnabled ?? true
+  const maxFallbackScan = options?.fallbackScanLimit ?? MAX_FALLBACK_SCAN_SESSIONS
+  const cooldownMs = options?.indexRetryCooldownMs ?? 0
   const parsed = (searchEnabled ? inputWithSearch : inputReadOnly).parse(args)
   const wanted = parsed.role ?? 'all'
   signal.throwIfAborted()
@@ -109,36 +261,55 @@ export async function querySessions(
       if (!caller.cwd) throw unavailable()
       const cursor = parsed.cursor === undefined ? undefined : searchCursor.parse(unpack(parsed.cursor))
       if (cursor && (cursor[0] !== parsed.query || cursor[1] !== wanted)) throw new Error('Cursor does not match this search.')
-      const page = await source.searchSessions({ query: parsed.query,
-        sessionFilters: [{ kind: 'cwd', values: [caller.cwd] }],
-        eventFilters: [{ kind: 'type', values: wanted === 'user' ? ['user/message'] : wanted === 'assistant' ? ['assistant/message'] : ['user/message', 'assistant/message'] }],
-        limit: parsed.limit ?? 6, ...(cursor === undefined ? {} : { cursor: cursor[2] }),
-      }, { signal })
-      const items = []
+      const limit = parsed.limit ?? 6
+      const providerCursor = cursor?.[2]
+      const isFallbackCursor = providerCursor?.startsWith(FALLBACK_CURSOR_PREFIX) === true
+      const lastFailure = cooldownMs > 0 ? indexFailedAt.get(source) : undefined
+      const inCooldown = lastFailure !== undefined && Date.now() - lastFailure < cooldownMs
+      if (isFallbackCursor || (providerCursor === undefined && inCooldown && typeof source.filterSessions === 'function')) {
+        return await fallbackSearchSessions(
+          source,
+          caller.cwd,
+          parsed.query,
+          wanted,
+          limit,
+          isFallbackCursor ? providerCursor : undefined,
+          signal,
+          maxFallbackScan,
+        )
+      }
+      let page: { items: readonly { header: SessionHeader }[]; nextCursor?: string }
+      try {
+        page = await source.searchSessions({ query: parsed.query,
+          sessionFilters: [{ kind: 'cwd', values: [caller.cwd] }],
+          eventFilters: [{ kind: 'type', values: wanted === 'user' ? ['user/message'] : wanted === 'assistant' ? ['assistant/message'] : ['user/message', 'assistant/message'] }],
+          limit, ...(providerCursor === undefined ? {} : { cursor: providerCursor }),
+        }, { signal })
+      } catch (searchError: unknown) {
+        signal.throwIfAborted()
+        if (providerCursor === undefined && typeof source.filterSessions === 'function' && shouldFallbackFromIndexError(searchError)) {
+          if (cooldownMs > 0) indexFailedAt.set(source, Date.now())
+          return await fallbackSearchSessions(
+            source,
+            caller.cwd,
+            parsed.query,
+            wanted,
+            limit,
+            undefined,
+            signal,
+            maxFallbackScan,
+          )
+        }
+        throw searchError
+      }
+      if (cooldownMs > 0) indexFailedAt.delete(source)
+      const items: SearchHitItem[] = []
       let skipped = 0
       const needle = parsed.query.toLowerCase()
       for (const hit of page.items) {
-        signal.throwIfAborted()
-        if (hit.header.cwd !== caller.cwd) { skipped++; continue }
-        const observed = await source.readSession(hit.header.id)
-        signal.throwIfAborted()
-        if (observed.session.id !== hit.header.id || observed.session.cwd !== caller.cwd) { skipped++; continue }
-        // The index can match generated user-role context and tool-call arguments.
-        // Verify the authorized log so neither generates a false hit or an excerpt.
-        let matched = false
-        for (let index = observed.events.length - 1; index >= 0; index--) {
-          const row = message(observed.events[index]!, wanted)
-          if (!row) continue
-          const offset = row.text.toLowerCase().indexOf(needle)
-          if (offset < 0) continue
-          const title = await source.readTitleSnapshot(hit.header.id, signal)
-          const label = title.session.cwd === caller.cwd && title.session.id === hit.header.id ? title.title?.title : undefined
-          items.push({ sessionId: hit.header.id, title: label === undefined ? undefined : boundedText(label, 192),
-            seq: row.seq, role: row.role, excerpt: boundedText(row.text.slice(Math.max(0, offset - 48)), MAX_EXCERPT_BYTES) })
-          matched = true
-          break
-        }
-        if (!matched) skipped++
+        const result = await readVerifiedHit(source, caller.cwd, hit.header, wanted, needle, signal)
+        if (result.status === 'matched') items.push(result.item)
+        else skipped++
       }
       return JSON.stringify({ items, skipped, nextCursor: page.nextCursor === undefined ? undefined : pack([parsed.query, wanted, page.nextCursor]) })
     }
@@ -181,6 +352,16 @@ export async function querySessions(
     // Do not reveal log paths or whether an unauthorized id exists.
     if (parsed.action === 'read') throw unavailable()
     if (!caller.cwd) throw new Error('Session search requires a working directory.')
+    const code = errorCodeOf(error)
+    if (code === 'SESSION_QUERY_SEARCH_DISABLED') {
+      throw new Error('Session search is disabled by the current DSH profile (openAt: never).')
+    }
+    if (code === 'SESSION_QUERY_INVALID_CURSOR' || code === 'SESSION_QUERY_STALE_CURSOR') {
+      throw new Error('Invalid cursor; copy nextCursor from the preceding page.')
+    }
+    if (code === 'SESSION_QUERY_INVALID_QUERY' || code === 'SESSION_QUERY_INVALID_FILTER') {
+      throw new Error('Invalid session search query.')
+    }
     throw new Error('Session search unavailable. The current profile must provide a session search index.')
   }
 }
@@ -197,7 +378,12 @@ export function sessionQueryDefinition(ctx: Context, options?: { readonly search
     execute: async (args, exec) => {
       const source = ctx.get('sessionQuery') as SessionQuerySource | undefined
       if (!source || !exec.agent) throw new Error('Session query is unavailable without an active DSH agent and session-query service.')
-      return { text: await querySessions(source, exec.agent.session.header, args, exec.signal, { searchEnabled }) }
+      return {
+        text: await querySessions(source, exec.agent.session.header, args, exec.signal, {
+          searchEnabled,
+          indexRetryCooldownMs: INDEX_RETRY_COOLDOWN_MS,
+        }),
+      }
     },
   }
 }

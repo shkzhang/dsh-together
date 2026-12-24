@@ -109,6 +109,87 @@ describe('session query', () => {
     const page = JSON.parse(await querySessions(source, caller, { action: 'read', sessionId: target.id }, signal, { searchEnabled: false }))
     expect(page.items).toHaveLength(1)
   })
+
+  it('falls back to workspace-scoped filterSessions when the SQLite index fails on an unreadable persisted session', async () => {
+    const s1: SessionHeader = { ...caller, id: SessionId('s-newest'), createdAt: 300 }
+    const sBroken: SessionHeader = { ...caller, id: SessionId('s-broken'), createdAt: 200 }
+    const s2: SessionHeader = { ...caller, id: SessionId('s-older'), createdAt: 100 }
+    const eventsById = new Map<string, readonly SessionEvent[]>([
+      [s1.id, [event(0, user('First keyword match')), event(1, injected)]],
+      [s2.id, [event(0, user('Second keyword match'))]],
+    ])
+    const persistenceError = Object.assign(
+      new Error('session-search persistence observation failed: /private/path/session.v3.jsonl.zstd'),
+      { code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+    )
+    const searchSessions = vi.fn<SessionQuerySource['searchSessions']>(async () => { throw persistenceError })
+    const filterSessions = vi.fn<NonNullable<SessionQuerySource['filterSessions']>>(async () => [
+      { header: s1 },
+      { header: other },
+      { header: sBroken },
+      { header: s2 },
+    ])
+    const readSession = vi.fn<SessionQuerySource['readSession']>(async id => {
+      if (id === sBroken.id) throw new Error('v3->v4 migration refused: /private/path')
+      const header = id === s1.id ? s1 : s2
+      return { session: header, events: eventsById.get(id) ?? [] }
+    })
+    const readTitleSnapshot = vi.fn<SessionQuerySource['readTitleSnapshot']>(async id => {
+      if (id === s2.id) throw new Error('title unreadable')
+      return { session: s1, title: { title: 'Newest title' } }
+    })
+    const source: SessionQuerySource = { searchSessions, filterSessions, readSession, readTitleSnapshot }
+
+    const first = JSON.parse(await querySessions(source, caller, { action: 'search', query: 'keyword', limit: 1 }, signal, { indexRetryCooldownMs: 60_000 }))
+    expect(searchSessions).toHaveBeenCalledTimes(1)
+    expect(filterSessions).toHaveBeenCalledWith([{ kind: 'cwd', values: ['/repo'] }], signal)
+    expect(first.items).toEqual([{ sessionId: s1.id, title: 'Newest title', seq: 0, role: 'user', excerpt: 'First keyword match' }])
+    expect(first.skipped).toBe(0)
+    expect(typeof first.nextCursor).toBe('string')
+
+    // Page 2 uses the fallback cursor directly without retrying the failing SQLite index.
+    const second = JSON.parse(await querySessions(source, caller, { action: 'search', query: 'keyword', limit: 2, cursor: first.nextCursor }, signal, { indexRetryCooldownMs: 60_000 }))
+    expect(searchSessions).toHaveBeenCalledTimes(1)
+    expect(second.items).toEqual([{ sessionId: s2.id, seq: 0, role: 'user', excerpt: 'Second keyword match' }])
+    // `other` (wrong cwd) + `sBroken` (readSession threw) are skipped without aborting search.
+    expect(second.skipped).toBe(2)
+    expect(second.nextCursor).toBeUndefined()
+
+    // A fresh search during the cooldown skips the broken index and hits fallback directly.
+    const third = JSON.parse(await querySessions(source, caller, { action: 'search', query: 'keyword', limit: 2 }, signal, { indexRetryCooldownMs: 60_000 }))
+    expect(searchSessions).toHaveBeenCalledTimes(1)
+    expect(third.items).toHaveLength(2)
+  })
+
+  it('does not fall back when full-text search is explicitly disabled (SESSION_QUERY_SEARCH_DISABLED)', async () => {
+    const disabledError = Object.assign(
+      new Error('session search is disabled: openAt "never"'),
+      { code: 'SESSION_QUERY_SEARCH_DISABLED' },
+    )
+    const filterSessions = vi.fn<NonNullable<SessionQuerySource['filterSessions']>>(async () => [{ header: target }])
+    const source: SessionQuerySource = {
+      ...fixture([event(0, user('hello'))]),
+      searchSessions: vi.fn(async () => { throw disabledError }),
+      filterSessions,
+    }
+    await expect(querySessions(source, caller, { action: 'search', query: 'hello' }, signal)).rejects.toThrow(/openAt: never/)
+    expect(filterSessions).not.toHaveBeenCalled()
+  })
+
+  it('skips individual unreadable hits returned by the primary index instead of failing the page', async () => {
+    const broken: SessionHeader = { ...caller, id: SessionId('broken-hit') }
+    const source: SessionQuerySource = {
+      searchSessions: vi.fn(async () => ({ items: [{ header: broken }, { header: target }] })),
+      readSession: vi.fn(async id => {
+        if (id === broken.id) throw new Error('corrupt session log')
+        return { session: target, events: [event(0, user('Recovered match'))] }
+      }),
+      readTitleSnapshot: vi.fn(async () => ({ session: target, title: { title: 'Recovered' } })),
+    }
+    const page = JSON.parse(await querySessions(source, caller, { action: 'search', query: 'recovered' }, signal))
+    expect(page.items).toEqual([{ sessionId: target.id, title: 'Recovered', seq: 0, role: 'user', excerpt: 'Recovered match' }])
+    expect(page.skipped).toBe(1)
+  })
 })
 
 describe('session search config and version compatibility', () => {
