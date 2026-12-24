@@ -1,7 +1,24 @@
 import { expect, it, vi } from 'vitest'
 import {
-  OFFICIAL_NPM_REGISTRY, applyExtension, applySelfUpdate, checkSelfUpdate, checkUpdate,
-  extensions, findExtension, inspectPublished, inspectLocal, listExtensions, publishedPackageName,
+  NPM_MIRROR_REGISTRY,
+  OFFICIAL_NPM_REGISTRY,
+  applyExtension,
+  applyExtensionDetailed,
+  applySelfUpdate,
+  checkSelfUpdate,
+  checkUpdate,
+  extensions,
+  findExtension,
+  inspectLocal,
+  inspectPublished,
+  listExtensions,
+  loadSelfUpdateDialogData,
+  pickSmartRegistry,
+  publishedPackageName,
+  readPreviousVersion,
+  recordRunningVersion,
+  recoverSelfBundle,
+  rememberPreviousVersion,
 } from '../src/client/extension-manager.ts'
 
 const name = 'dsh-side-chat'
@@ -179,4 +196,156 @@ it('detects pending restarts, incompatible releases, profile changes, and automa
     .rejects.toThrow('profile-changed')
   await expect(applySelfUpdate(async () => ({ manager: { listBundles, updateBundle }, bundles: [olderBundle] }), plan))
     .resolves.toEqual({ status: 'failed', detail: 'ERR_PNPM_FETCH_500', restoredFrom: '0.1.12' })
+})
+
+it('tracks previous version history and selects mirror registry automatically when synced', () => {
+  const store = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v) },
+  }
+  expect(recordRunningVersion('0.1.25', storage)).toBeUndefined()
+  expect(readPreviousVersion('0.1.25', storage)).toBeUndefined()
+  expect(recordRunningVersion('0.1.26', storage)).toBe('0.1.25')
+  expect(readPreviousVersion('0.1.26', storage)).toBe('0.1.25')
+  rememberPreviousVersion('0.1.26', '0.1.27-beta.1', storage)
+  expect(readPreviousVersion('0.1.27-beta.1', storage)).toBe('0.1.26')
+
+  expect(pickSmartRegistry('0.1.26', { mirrorSynced: { '0.1.26': true }, preferredRegistry: OFFICIAL_NPM_REGISTRY })).toBe(NPM_MIRROR_REGISTRY)
+  expect(pickSmartRegistry('0.1.27-beta.1', { mirrorSynced: { '0.1.27-beta.1': false }, preferredRegistry: OFFICIAL_NPM_REGISTRY })).toBe(OFFICIAL_NPM_REGISTRY)
+})
+
+it('builds 3 selectable channels (previous, stable default, beta) and supports safe downgrade with automatic restore', async () => {
+  const store = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v) },
+  }
+  recordRunningVersion('0.1.24', storage)
+  recordRunningVersion('0.1.25', storage)
+
+  const selfBundle = { name: 'dsh-harness-together', enabled: true, version: '0.1.25', source: '0.1.25', update: 'registry' as const }
+  const listVersions = vi.fn(async () => ok({
+    status: 'listed' as const,
+    registry: OFFICIAL_NPM_REGISTRY,
+    installed: '0.1.25',
+    versions: [
+      { version: '0.1.27-beta.1', bundle: true, prerelease: true },
+      { version: '0.1.26', bundle: true, prerelease: false },
+    ],
+  }))
+  const removeBundle = vi.fn(async () => ok({ application: 'applied' }))
+  const installBundle = vi.fn(async () => ok({ application: 'applied' }))
+  const updateBundle = vi.fn(async () => ok({ from: '0.1.25', to: '0.1.26', step: 'install', result: { application: 'applied' } }))
+  const manager = { listBundles, listVersions, updateBundle, removeBundle, installBundle }
+  const load = async () => ({ manager, bundles: [selfBundle] })
+
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+    latestStable: '0.1.26',
+    latestBeta: '0.1.27-beta.1',
+    mirrorSynced: { '0.1.24': true, '0.1.26': true, '0.1.27-beta.1': false },
+    releases: [
+      { version: '0.1.27-beta.1', tag: 'v0.1.27-beta.1', prerelease: true, summary: 'Beta notes', source: 'github' },
+      { version: '0.1.26', tag: 'v0.1.26', prerelease: false, summary: 'Stable notes', source: 'github' },
+      { version: '0.1.24', tag: 'v0.1.24', prerelease: false, summary: 'Old notes', source: 'github' },
+    ],
+  })))
+
+  const dialog = await loadSelfUpdateDialogData({
+    currentVersion: '0.1.25',
+    loadExtensions: load,
+    fetcher,
+    storage,
+  })
+  expect(dialog.defaultSelection).toBe('stable')
+  expect(dialog.canSelfUpdate).toBe(true)
+  expect(dialog.canDowngrade).toBe(true)
+  expect(dialog.options.map(o => [o.channel, o.version, o.relation, o.registry])).toEqual([
+    ['previous', '0.1.24', 'downgrade', NPM_MIRROR_REGISTRY],
+    ['stable', '0.1.26', 'upgrade', NPM_MIRROR_REGISTRY],
+    ['beta', '0.1.27-beta.1', 'upgrade', OFFICIAL_NPM_REGISTRY],
+  ])
+
+  // Downgrade invokes removeBundle + installBundle(exact)
+  const steps: string[] = []
+  const down = await applySelfUpdate(load, {
+    packageName: 'dsh-harness-together',
+    version: '0.1.24',
+    installed: '0.1.25',
+    registry: NPM_MIRROR_REGISTRY,
+    source: '0.1.25',
+  }, { requestId: 'req-down', onStep: s => steps.push(s) })
+  expect(down).toEqual({ status: 'applied', version: '0.1.24' })
+  expect(steps).toEqual(['removing', 'installing'])
+  expect(removeBundle).toHaveBeenCalledWith('dsh-harness-together')
+  expect(installBundle).toHaveBeenCalledWith('dsh-harness-together@0.1.24', expect.objectContaining({
+    registry: NPM_MIRROR_REGISTRY,
+    saveExact: true,
+    enabled: true,
+    requestId: 'req-down',
+  }))
+
+  // Failed downgrade restores previous version automatically
+  installBundle
+    .mockResolvedValueOnce({ ok: true, value: { application: 'failed', error: { code: 'network', diagnostic: 'ECONNRESET' } } })
+    .mockResolvedValueOnce({ ok: true, value: { application: 'applied' } })
+  const failedDown = await applySelfUpdate(load, {
+    packageName: 'dsh-harness-together',
+    version: '0.1.24',
+    installed: '0.1.25',
+    registry: NPM_MIRROR_REGISTRY,
+    source: '0.1.25',
+  })
+  expect(failedDown).toEqual({ status: 'failed', detail: 'ECONNRESET', restoredFrom: '0.1.25' })
+
+  // Failed downgrade + failed auto-restore signals needsManualRecovery, recoverable via recoverSelfBundle
+  installBundle
+    .mockResolvedValueOnce({ ok: true, value: { application: 'failed', error: { code: 'network', diagnostic: 'ETIMEDOUT' } } })
+    .mockResolvedValueOnce({ ok: true, value: { application: 'failed', error: { code: 'network' } } })
+  const lost = await applySelfUpdate(load, {
+    packageName: 'dsh-harness-together',
+    version: '0.1.24',
+    installed: '0.1.25',
+    registry: NPM_MIRROR_REGISTRY,
+    source: '0.1.25',
+  })
+  expect(lost).toEqual({ status: 'failed', detail: 'ETIMEDOUT', needsManualRecovery: true })
+
+  installBundle.mockResolvedValueOnce({ ok: true, value: { application: 'applied' } })
+  expect(await recoverSelfBundle(manager, '0.1.25', { registry: OFFICIAL_NPM_REGISTRY, requestId: 'req-rec' }))
+    .toEqual({ status: 'applied', version: '0.1.25' })
+  expect(installBundle).toHaveBeenLastCalledWith('dsh-harness-together@0.1.25', {
+    registry: OFFICIAL_NPM_REGISTRY,
+    saveExact: true,
+    enabled: true,
+    requestId: 'req-rec',
+  })
+})
+
+it('exposes rollback and cancel details in applyExtensionDetailed', async () => {
+  const registryBundle = { ...bundle, name: '@harness-together/side-chat', source: '0.1.0', version: '0.1.0', update: 'registry' as const }
+  const updateBundle = vi.fn()
+    .mockResolvedValueOnce(ok({
+      from: '0.1.0',
+      to: '0.2.0',
+      result: { application: 'failed', error: { code: 'err', diagnostic: 'BROKEN' } },
+      restore: { application: 'applied' },
+    }))
+    .mockResolvedValueOnce(ok({
+      from: '0.1.0',
+      to: '0.2.0',
+      result: { application: 'cancelled' },
+      restore: { application: 'applied' },
+    }))
+  const load = async () => ({ manager: { listBundles, updateBundle }, bundles: [registryBundle] })
+  const plan = { name, packageName: '@harness-together/side-chat', kind: 'update' as const, version: '0.2.0', registry: null, installed: '0.1.0', source: '0.1.0' }
+  expect(await applyExtensionDetailed(load, plan, { requestId: 'ext-1' })).toEqual({
+    status: 'failed',
+    detail: 'BROKEN',
+    restoredFrom: '0.1.0',
+  })
+  expect(await applyExtensionDetailed(load, plan, { requestId: 'ext-2' })).toEqual({
+    status: 'cancelled',
+    restoredFrom: '0.1.0',
+  })
 })

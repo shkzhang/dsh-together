@@ -11,8 +11,9 @@
  *
  * Usage:
  *   pnpm run release                         # Auto patch bump (or resume unfinished current tag)
+ *   pnpm run release -- beta                 # Publish a beta prerelease (0.1.26 -> 0.1.27-beta.1 -> 0.1.27-beta.2)
  *   pnpm run release -- minor                # Bump minor (e.g. 0.1.2 -> 0.2.0)
- *   pnpm run release -- 0.2.0                # Explicit target version
+ *   pnpm run release -- 0.2.0                # Explicit target version (or 0.2.0-beta.1)
  *   pnpm run release -- -m "feat: ..."       # Auto-commit working tree changes first, then release
  *   pnpm run release -- --otp=123456         # Pass npm 2FA OTP code
  *   pnpm run release -- --skip-npm           # Only push GitHub + publish GitHub Release
@@ -90,7 +91,7 @@ function parseArgs(argv) {
     if (arg === '-h' || arg === '--help') {
       console.log(
         [
-          'Usage: pnpm run release [-- <patch|minor|major|current|X.Y.Z>] [options]',
+          'Usage: pnpm run release [-- <patch|minor|major|beta|current|X.Y.Z|X.Y.Z-beta.N>] [options]',
           '',
           'Options:',
           '  -m, --message <msg>      Stage and commit all local changes before releasing',
@@ -142,16 +143,30 @@ function parseArgs(argv) {
 }
 
 function bumpSemver(version, kind) {
-  const m = /^(\d+)\.(\d+)\.(\d+)(?:-.+)?$/u.exec(version)
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u.exec(version)
   if (!m) fail(`Unsupported current version format in package.json: ${version}`)
   const major = Number(m[1])
   const minor = Number(m[2])
   const patch = Number(m[3])
+  const prerelease = m[4]
+  if (kind === 'beta') {
+    if (prerelease) {
+      const betaMatch = /^beta\.(\d+)$/u.exec(prerelease)
+      if (betaMatch) return `${major}.${minor}.${patch}-beta.${Number(betaMatch[1]) + 1}`
+      return `${major}.${minor}.${patch}-beta.1`
+    }
+    return `${major}.${minor}.${patch + 1}-beta.1`
+  }
   if (kind === 'major') return `${major + 1}.0.0`
   if (kind === 'minor') return `${major}.${minor + 1}.0`
-  if (kind === 'patch') return `${major}.${minor}.${patch + 1}`
+  if (kind === 'patch') return prerelease ? `${major}.${minor}.${patch}` : `${major}.${minor}.${patch + 1}`
   if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/u.test(kind)) return kind
-  fail(`Invalid version target "${kind}". Expected patch, minor, major, current, or X.Y.Z`)
+  fail(`Invalid version target "${kind}". Expected patch, minor, major, beta, current, or X.Y.Z[-prerelease]`)
+}
+
+function npmDistTagFor(version) {
+  if (!version.includes('-')) return 'latest'
+  return /-beta(?:\.|$)/u.test(version) ? 'beta' : 'next'
 }
 
 function parseGithubRepo() {
@@ -244,6 +259,7 @@ function generateReleaseNotes(pkgName, version, prevTag, customNotes) {
   }
 
   const tarballName = `${pkgName}-${version}.tgz`
+  const installSpec = version.includes('-') ? `${pkgName}@${version}` : pkgName
   return [
     `## What's Changed`,
     '',
@@ -253,7 +269,7 @@ function generateReleaseNotes(pkgName, version, prevTag, customNotes) {
     '',
     '**方式一：DSH 命令行一键安装 / Install via DSH CLI**',
     '```sh',
-    `dsh plugin add ${pkgName}`,
+    `dsh plugin add ${installSpec}`,
     '```',
     '',
     '**方式二：离线安装包 / Install from Release `.tgz`**',
@@ -513,7 +529,7 @@ async function main() {
         } catch {
           warn('当前未检测到 npm 登录态，如需登录请先运行 `npm login` 后再重试 `pnpm run release`。')
         }
-        const publishArgs = ['publish', tarballPath, '--access', 'public']
+        const publishArgs = ['publish', tarballPath, '--access', 'public', '--tag', npmDistTagFor(targetVersion)]
         if (opts.otp) publishArgs.push(`--otp=${opts.otp}`)
         const pub = spawnSync('npm', publishArgs, {
           cwd: ROOT,

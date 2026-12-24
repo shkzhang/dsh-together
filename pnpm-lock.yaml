@@ -11,18 +11,9 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.346
         version: 0.3.346(@anthropic-ai/sdk@0.125.0(zod@4.4.3))(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(zod@4.4.3)
-      '@modelcontextprotocol/sdk':
-        specifier: 1.30.0
-        version: 1.30.0(zod@4.4.3)
       undici:
         specifier: 7.28.0
         version: 7.28.0
-      vscode-jsonrpc:
-        specifier: 8.2.1
-        version: 8.2.1
-      zod:
-        specifier: 4.4.3
-        version: 4.4.3
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: link:../../vendor/cordis
@@ -165,6 +156,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: link:../../vendor/schemastery
         version: link:../../vendor/schemastery
+      '@modelcontextprotocol/sdk':
+        specifier: 1.30.0
+        version: 1.30.0(zod@4.4.3)
       '@openai/codex':
         specifier: 0.153.4
         version: 0.153.4
@@ -195,6 +189,12 @@ importers:
       vitest:
         specifier: ^4.1.8
         version: 4.1.11(@types/node@22.20.2)(vite@8.3.0(@types/node@22.20.2)(esbuild@0.25.12))
+      vscode-jsonrpc:
+        specifier: 8.2.1
+        version: 8.2.1
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
 packages:
 

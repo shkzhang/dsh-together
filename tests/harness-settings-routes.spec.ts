@@ -15,7 +15,7 @@ import {
 } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
-import { PLUGIN_UPDATE_ROUTE, type PluginRelease } from '../src/plugin-update-contract.ts'
+import { PLUGIN_RELEASES_ROUTE, PLUGIN_UPDATE_ROUTE, type PluginRelease, type PluginReleaseCatalog } from '../src/plugin-update-contract.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import { MEMBER_TOOLS, MEMBER_CONTROL_TOOLS, TEMPLATE_TOOLS, INTERRUPT_MEMBER_TOOL } from '../src/team-settings.ts'
 
@@ -77,6 +77,7 @@ describe('Harness settings routes', () => {
   const cliPlan = vi.fn(async (): Promise<CliInstallPlan> => ({ kind: 'manual', reason: 'platform', url: 'https://cursor.com' }))
   const cliInstall = vi.fn(async (): Promise<CliInstallResult> => ({ status: 'ready', version: '1.2.3' }))
   const checkPluginUpdate = vi.fn<() => Promise<PluginRelease>>()
+  const listPluginReleases = vi.fn<() => Promise<PluginReleaseCatalog>>()
 
   const modelsChanged = vi.fn()
   const refreshClaudeDiscovery = vi.fn(async () => {})
@@ -91,6 +92,11 @@ describe('Harness settings routes', () => {
     cliPlan.mockClear()
     cliInstall.mockClear()
     checkPluginUpdate.mockReset().mockResolvedValue({ tag: 'v1.2.3' })
+    listPluginReleases.mockReset().mockResolvedValue({
+      latestStable: '1.2.3',
+      latestBeta: '1.2.4-beta.1',
+      releases: [{ version: '1.2.3', tag: 'v1.2.3', prerelease: false, source: 'github' }],
+    })
     host = new WebHost(ctx)
     catalog = new CatalogTools(ctx)
     reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(root, 'approvals.json')), {
@@ -101,6 +107,7 @@ describe('Harness settings routes', () => {
       network: createDownloadNetwork(root, 1000),
       cliInstaller: { plan: cliPlan, install: cliInstall, pending: async () => null, progress: () => null },
       checkPluginUpdate,
+      listPluginReleases,
       refreshClaudeDiscovery,
       refreshRuntimeDiscovery: async id => { await refreshRuntimeDiscovery(id) },
       canSetRuntimePath: id => id === 'codex' || id === 'zcode' || id === 'antigravity' })
@@ -213,6 +220,27 @@ describe('Harness settings routes', () => {
       status: 503, body: { error: 'PLUGIN_UPDATE_CHECK_FAILED' },
     })
     expect((await call(PLUGIN_UPDATE_ROUTE, 'GET', undefined, local)).status).toBe(200)
+  })
+
+  it('serves the multi-version release catalog only for an authenticated browser GET', async () => {
+    new Connection(ctx)
+    expect(listPluginReleases).not.toHaveBeenCalled()
+    expect((await call(PLUGIN_RELEASES_ROUTE, 'GET', undefined, localBrowser)).status).toBe(403)
+    const local = { ...localBrowser, headers: { ...localBrowser.headers, cookie: 'session=allowed' } }
+    expect((await call(PLUGIN_RELEASES_ROUTE, 'POST', undefined, local)).status).toBe(405)
+    expect(await call(PLUGIN_RELEASES_ROUTE, 'GET', undefined, local)).toEqual({
+      status: 200,
+      body: {
+        latestStable: '1.2.3',
+        latestBeta: '1.2.4-beta.1',
+        releases: [{ version: '1.2.3', tag: 'v1.2.3', prerelease: false, source: 'github' }],
+      },
+    })
+    listPluginReleases.mockRejectedValueOnce(new Error('secret'))
+    expect(await call(PLUGIN_RELEASES_ROUTE, 'GET', undefined, local)).toEqual({
+      status: 503,
+      body: { error: 'PLUGIN_RELEASES_LOOKUP_FAILED' },
+    })
   })
 
   it('returns host discovery without allowing the client to change or store it', async () => {

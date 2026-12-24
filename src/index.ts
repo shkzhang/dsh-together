@@ -1,6 +1,6 @@
 import { createDownloadNetwork } from './public-download.ts'
 import { CliInstaller } from './cli-install.ts'
-import { checkPluginUpdate } from './plugin-update.ts'
+import { checkPluginUpdate, fetchPluginReleaseCatalog } from './plugin-update.ts'
 import { installedCliVersion, verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
@@ -12,7 +12,8 @@ import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 
@@ -1075,6 +1076,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       modelInsights,
       network,
       checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs, network.fetcher),
+      listPluginReleases: () => fetchPluginReleaseCatalog(resolved.pluginUpdateTimeoutMs, network.fetcher, {
+        packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+      }),
       listPromptSections: async () => runtime.extensionPromptCatalog(await promptSections.listSections()),
       listAlwaysSharedTools: () => runtime.listAlwaysSharedTools(),
       onSessionSearchChanged: () => { refreshSessionQueryTool?.() },

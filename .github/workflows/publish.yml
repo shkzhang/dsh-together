@@ -166,7 +166,9 @@ jobs:
           VERSION: ${{ steps.asset.outputs.version }}
         run: |
           TAG_ARG="--tag latest"
-          if [[ "${VERSION}" == *-* ]]; then
+          if [[ "${VERSION}" == *-beta* ]]; then
+            TAG_ARG="--tag beta"
+          elif [[ "${VERSION}" == *-* ]]; then
             TAG_ARG="--tag next"
           fi
           npm publish "${TARBALL}" --access public --provenance ${TAG_ARG} --registry=https://registry.npmjs.org

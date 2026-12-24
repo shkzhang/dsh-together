@@ -2,7 +2,15 @@ import { installCompactPicker } from './compact-command.ts'
 import { installSlashMenu } from './SlashMenu.ts'
 import type { HarnessSkill } from '../contracts.ts'
 import type { CommandDiscovery } from '../session-commands.ts'
-import { listExtensions } from './extension-manager.ts'
+import {
+  listExtensions,
+  recordRunningVersion,
+  type PluginInstallLogChunk,
+  type PluginInstallProgress,
+  type PluginUpdateProgress,
+  type SubscribePluginManagerEvents,
+} from './extension-manager.ts'
+import { PLUGIN_VERSION } from '../plugin-update-contract.ts'
 import { createExtensionSettingsSource, TOGETHER_EXTENSION_SETTINGS_SLOT } from './extension-settings-contract.ts'
 import type { NativeQuota } from '../native-quota.ts'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
@@ -425,7 +433,32 @@ export function apply(ctx: ClientContext): void {
       const reset = scope.on('connection/reset', listener)
       return () => { unsubscribe(); reset() }
     }
-    const loadExtensions = () => listExtensions(key => scope.get(key as never))
+    recordRunningVersion(PLUGIN_VERSION)
+    const rootCtx = ((scope as { readonly root?: typeof scope }).root ?? scope) as typeof scope
+    const loadExtensions = () => listExtensions(key => rootCtx.get(key as never))
+    const subscribePluginEvents: SubscribePluginManagerEvents = handlers => {
+      const remote = (rootCtx.remote ?? scope.remote) as {
+        readonly $on?: (event: string, listener: (payload: unknown) => void) => () => void
+      } | undefined
+      if (!remote?.$on) return () => undefined
+      const disposers: Array<() => void> = []
+      if (handlers.onUpdateState) {
+        disposers.push(remote.$on('plugin-manager/update-state', payload => {
+          if (payload && typeof payload === 'object') handlers.onUpdateState?.(payload as PluginUpdateProgress)
+        }))
+      }
+      if (handlers.onInstallState) {
+        disposers.push(remote.$on('plugin-manager/install-state', payload => {
+          if (payload && typeof payload === 'object') handlers.onInstallState?.(payload as PluginInstallProgress)
+        }))
+      }
+      if (handlers.onInstallLog) {
+        disposers.push(remote.$on('plugin-manager/install-log', payload => {
+          if (payload && typeof payload === 'object') handlers.onInstallLog?.(payload as PluginInstallLogChunk)
+        }))
+      }
+      return () => { for (const dispose of disposers) dispose() }
+    }
     const openPlugins = () => {
       const navigation: unknown = scope.get('pluginNavigation' as never)
       if (navigation && typeof navigation === 'object' && 'openList' in navigation && typeof navigation.openList === 'function') {
@@ -459,6 +492,7 @@ export function apply(ctx: ClientContext): void {
       },
       inject: () => ({
         loadExtensions,
+        subscribePluginEvents,
         openPlugins,
         openPluginBundle,
         extensionSettings,

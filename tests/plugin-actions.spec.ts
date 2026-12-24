@@ -4,18 +4,49 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginActions } from '../src/client/PluginActions.tsx'
-import { OFFICIAL_NPM_REGISTRY, type ExtensionActions } from '../src/client/extension-manager.ts'
+import {
+  NPM_MIRROR_REGISTRY,
+  OFFICIAL_NPM_REGISTRY,
+  type ExtensionActions,
+  type PluginManagerEventHandlers,
+  type SubscribePluginManagerEvents,
+} from '../src/client/extension-manager.ts'
+import { closeSelfUpdateOverlay } from '../src/client/self-update-overlay.ts'
 import { zh, en } from '../src/client/locales.ts'
-import { PLUGIN_FEEDBACK_URL, PLUGIN_PACKAGE_NAME, PLUGIN_REPOSITORY_URL, PLUGIN_UPDATE_ROUTE, PLUGIN_VERSION } from '../src/plugin-update-contract.ts'
+import {
+  PLUGIN_FEEDBACK_URL,
+  PLUGIN_PACKAGE_NAME,
+  PLUGIN_RELEASES_ROUTE,
+  PLUGIN_REPOSITORY_URL,
+  PLUGIN_VERSION,
+} from '../src/plugin-update-contract.ts'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
-  const { Button } = await import('../../../packages/client/ui-primitives/src/Button.tsx')
-  return { Button, IconLinkOutlineRegular: () => null, IconRefreshOutlineRegular: () => null, LinkIconRegular: () => null }
-})
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+  Button: ({ children, onClick, disabled, type = 'button', className }: Record<string, unknown>) =>
+    createElement('button', { type, onClick, disabled, className }, children as never),
+  IconLinkOutlineRegular: () => null,
+  IconRefreshOutlineRegular: () => null,
+  LinkIconRegular: () => null,
+}))
 
-function response(tag: string) { return new Response(JSON.stringify({ tag })) }
+function bumpMajor(delta: number): string {
+  const [major = '0'] = PLUGIN_VERSION.split('.')
+  return `${Number(major) + delta}.0.0`
+}
 
-describe('settings plugin actions', () => {
+function catalogResponse(body: object) {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+describe('settings plugin actions & persistent self-update modal', () => {
   let container: HTMLDivElement
   let root: Root
   let mounted: boolean
@@ -25,29 +56,52 @@ describe('settings plugin actions', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     fetcher.mockReset()
     vi.stubGlobal('fetch', fetcher)
+    window.localStorage.clear()
+    closeSelfUpdateOverlay()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
     mounted = true
   })
+
   afterEach(async () => {
+    closeSelfUpdateOverlay()
     if (mounted) await act(async () => { root.unmount() })
     container.remove()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  async function render(locale: typeof zh | typeof en = zh, loadExtensions?: ExtensionActions['loadExtensions']) {
+  async function render(
+    locale: typeof zh | typeof en = zh,
+    loadExtensions?: ExtensionActions['loadExtensions'],
+    subscribePluginEvents?: SubscribePluginManagerEvents,
+  ) {
     const t: PropsLocale<'federatedHarness'>['t'] = (key, params) => Object.entries(params ?? {}).reduce(
-      (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), locale[key as keyof typeof locale] ?? key)
-    await act(async () => { root.render(createElement(PluginActions, { t, saveStatus: createElement('span', null, 'saved'), ...(loadExtensions && { loadExtensions }) })) })
+      (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+      locale[key as keyof typeof locale] ?? key,
+    )
+    await act(async () => {
+      root.render(createElement(PluginActions, {
+        t,
+        saveStatus: createElement('span', null, 'saved'),
+        ...(loadExtensions ? { loadExtensions } : {}),
+        ...(subscribePluginEvents ? { subscribePluginEvents } : {}),
+      }))
+    })
   }
+
   function buttons() { return [...container.querySelectorAll<HTMLButtonElement>('button')] }
   function checkButton() { return buttons()[2]! }
+  function overlay() { return document.body.querySelector<HTMLElement>('[data-together-self-update-overlay="true"]') }
   function status() { return container.querySelector('[role="status"]')?.textContent ?? '' }
-  async function check() { await act(async () => { checkButton().click() }) }
 
-  it('renders the version and three actions without requesting updates on mount', async () => {
+  async function openModal() {
+    await act(async () => { checkButton().click() })
+    await flush()
+  }
+
+  it('renders the version and three actions without querying updates on mount', async () => {
     await render()
     expect(container.querySelector('h2')?.textContent).toBe(zh['settings.title'])
     expect(container.textContent).toContain(`v${PLUGIN_VERSION}`)
@@ -62,186 +116,193 @@ describe('settings plugin actions', () => {
     ])
   })
 
-  it('keeps one request in flight and displays the running version when current', async () => {
-    let complete!: (value: Response) => void
-    fetcher.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
-    await render()
-    await check()
-    expect(checkButton().disabled).toBe(true)
-    expect(checkButton().textContent).toBe('检查中…')
-    await check()
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(fetcher).toHaveBeenCalledWith(PLUGIN_UPDATE_ROUTE, expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
-    await act(async () => { complete(response(`v${PLUGIN_VERSION}`)) })
-    expect(status()).toContain(`当前已是最新正式版本 v${PLUGIN_VERSION}`)
-    expect(checkButton().disabled).toBe(false)
+  it('opens the modal with 3 channels (previous, stable default, beta) and relative changelogs', async () => {
+    const older = '0.0.1'
+    const stable = bumpMajor(1)
+    const beta = `${bumpMajor(2)}-beta.1`
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: stable,
+      latestBeta: beta,
+      mirrorSynced: { [older]: true, [stable]: true, [beta]: false },
+      releases: [
+        { version: beta, tag: `v${beta}`, prerelease: true, summary: 'Beta 调试浮层', summaryEn: 'Beta debug modal', source: 'github' },
+        { version: stable, tag: `v${stable}`, prerelease: false, summary: '正式版性能提升', summaryEn: 'Stable speed boost', source: 'github' },
+        { version: PLUGIN_VERSION, tag: `v${PLUGIN_VERSION}`, prerelease: false, summary: '当前版本说明', summaryEn: 'Current release notes', source: 'github' },
+        { version: older, tag: `v${older}`, prerelease: false, summary: '历史旧版本', summaryEn: 'Older release', source: 'github' },
+      ],
+    }))
+
+    const loadExtensions = vi.fn(async () => ({
+      manager: {
+        listBundles: async () => ({ ok: true as const, value: [] }),
+        listVersions: async () => ({
+          ok: true as const,
+          value: {
+            status: 'listed' as const,
+            registry: OFFICIAL_NPM_REGISTRY,
+            installed: PLUGIN_VERSION,
+            versions: [
+              { version: beta, bundle: true, prerelease: true },
+              { version: stable, bundle: true, prerelease: false },
+            ],
+          },
+        }),
+        updateBundle: vi.fn(),
+        removeBundle: vi.fn(),
+        installBundle: vi.fn(),
+      },
+      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+    }))
+
+    await render(zh, loadExtensions)
+    await openModal()
+
+    expect(fetcher).toHaveBeenCalledWith(PLUGIN_RELEASES_ROUTE, expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
+    const modal = overlay()!
+    expect(modal).not.toBeNull()
+
+    const prevCard = modal.querySelector<HTMLButtonElement>('[data-channel="previous"]')!
+    const stableCard = modal.querySelector<HTMLButtonElement>('[data-channel="stable"]')!
+    const betaCard = modal.querySelector<HTMLButtonElement>('[data-channel="beta"]')!
+
+    expect(prevCard.textContent).toContain(`v${older}`)
+    expect(stableCard.textContent).toContain(`v${stable}`)
+    expect(betaCard.textContent).toContain(`v${beta}`)
+    // Latest stable is selected by default
+    expect(stableCard.getAttribute('aria-pressed')).toBe('true')
+    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('正式版性能提升')
+    expect(modal.querySelector<HTMLSelectElement>('[data-role="registry-select"]')?.value).toBe(NPM_MIRROR_REGISTRY)
+    expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`更新到 v${stable}`)
+
+    // Switching to previous shows rollback relative changelog (changes in current version that will be reverted)
+    await act(async () => { prevCard.click() })
+    expect(modal.querySelector('[data-channel="previous"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('回退说明')
+    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('当前版本说明')
+    expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`回退到 v${older}`)
+
+    // Switching to beta switches registry to official npm (since mirrorSynced[beta] is false) and shows beta notes
+    await act(async () => { modal.querySelector<HTMLButtonElement>('[data-channel="beta"]')!.click() })
+    expect(modal.querySelector('[data-channel="beta"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('Beta 调试浮层')
+    expect(modal.querySelector<HTMLSelectElement>('[data-role="registry-select"]')?.value).toBe(OFFICIAL_NPM_REGISTRY)
+    expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`安装 Beta v${beta}`)
   })
 
-  it('links a newer release to the fixed repository and preserves the save indicator', async () => {
-    const [major = '0'] = PLUGIN_VERSION.split('.')
-    const latest = `${Number(major) + 1}.0.0`
-    fetcher.mockResolvedValueOnce(response(`v${latest}`))
-    await render()
-    await check()
-    expect(status()).toContain(`发现新版本 v${latest}（当前 v${PLUGIN_VERSION}）`)
-    const link = container.querySelector<HTMLAnchorElement>('[role="status"] a')!
-    expect(link.href).toBe(`${PLUGIN_REPOSITORY_URL}/releases/tag/v${latest}`)
-    expect(link.rel).toBe('noopener noreferrer')
-    expect(container.textContent).toContain('saved')
-  })
+  it('survives settings unmount (HMR unload), streams progress/logs, and supports cancel & emergency recovery', async () => {
+    const stable = bumpMajor(1)
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: stable,
+      mirrorSynced: { [stable]: true },
+      releases: [{ version: stable, tag: `v${stable}`, prerelease: false, summary: 'Upgrade notes', source: 'github' }],
+    }))
 
-  it('distinguishes a build ahead of the published release', async () => {
-    fetcher.mockResolvedValueOnce(response('v0.0.0'))
-    await render()
-    await check()
-    expect(status()).toContain(`当前版本 v${PLUGIN_VERSION} 高于最新正式版本 v0.0.0`)
-  })
+    let handlers: PluginManagerEventHandlers | undefined
+    const subscribePluginEvents: SubscribePluginManagerEvents = h => {
+      handlers = h
+      return () => { handlers = undefined }
+    }
 
-  it.each(['http', 'network', 'malformed'] as const)('keeps a %s failure retryable', async failure => {
-    if (failure === 'http') fetcher.mockResolvedValueOnce(new Response('{}', { status: 503 }))
-    else if (failure === 'network') fetcher.mockRejectedValueOnce(new TypeError('offline'))
-    else fetcher.mockResolvedValueOnce(response('https://untrusted.example'))
-    fetcher.mockResolvedValueOnce(response(PLUGIN_VERSION))
-    await render()
-    await check()
-    expect(status()).toBe(zh['settings.plugin.failed'])
-    expect(container.querySelector('[role="status"] a')).toBeNull()
-    expect(checkButton().disabled).toBe(false)
-    await check()
-    expect(status()).toContain('当前已是最新正式版本')
-  })
+    let resolveUpdate!: (reply: { ok: true; value: { from: string; to: string; step: string; result: { application: string; error?: { code: string; diagnostic?: string } } } }) => void
+    const updateBundle = vi.fn((_name: string, _ver: string, opts: { requestId: string }) => {
+      void opts
+      return new Promise<Awaited<ReturnType<NonNullable<Awaited<ReturnType<NonNullable<ExtensionActions['loadExtensions']>>>['manager']['updateBundle']>>>>(resolve => {
+        resolveUpdate = resolve as never
+      })
+    })
+    const cancelInstall = vi.fn(async () => ({ ok: true as const, value: { status: 'cancelled' as const } }))
+    const installBundle = vi.fn(async () => ({ ok: true as const, value: { application: 'applied' } }))
 
-  it('aborts a pending check when settings close', async () => {
-    let complete!: (value: Response) => void
-    fetcher.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
-    await render()
-    await check()
-    const signal = fetcher.mock.calls[0]?.[1]?.signal
+    const loadExtensions = vi.fn(async () => ({
+      manager: {
+        listBundles: async () => ({ ok: true as const, value: [] }),
+        listVersions: async () => ({
+          ok: true as const,
+          value: { status: 'listed' as const, registry: OFFICIAL_NPM_REGISTRY, installed: PLUGIN_VERSION, versions: [{ version: stable, bundle: true, prerelease: false }] },
+        }),
+        updateBundle,
+        cancelInstall,
+        installBundle,
+      },
+      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+    }))
+
+    await render(zh, loadExtensions, subscribePluginEvents)
+    await openModal()
+
+    // Start self-update
+    const applyBtn = overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!
+    await act(async () => { applyBtn.click() })
+    await flush()
+
+    const requestId = updateBundle.mock.calls[0]?.[2]?.requestId as string
+    expect(requestId).toBeTruthy()
+
+    // Simulate Together HMR unloading the entire React settings tree mid-update!
     await act(async () => { root.unmount() })
     mounted = false
-    expect(signal?.aborted).toBe(true)
-    await act(async () => { complete(response(PLUGIN_VERSION)) })
-    expect(container.childElementCount).toBe(0)
-  })
 
-  it('records the English actions and failure copy', async () => {
-    fetcher.mockResolvedValueOnce(new Response('{}', { status: 429 }))
-    await render(en)
-    await check()
-    expect({ title: container.querySelector('h2')?.textContent, actions: buttons().map(button => button.textContent), status: status() })
-      .toMatchInlineSnapshot(`
-        {
-          "actions": [
-            "GitHub",
-            "Report an issue",
-            "Check for updates",
-          ],
-          "status": "Could not check for updates. Check your connection and try again.",
-          "title": "Harness collaboration",
-        }
-      `)
-  })
+    // Persistent overlay on document.body MUST remain alive and update live steps & logs
+    expect(overlay()).not.toBeNull()
+    handlers?.onUpdateState?.({ requestId, step: 'removing' })
+    expect(overlay()!.querySelector('[data-step="removing"]')?.getAttribute('data-state')).toBe('active')
 
-  it('delegates one-click self-update to the host plugin manager without probing on mount', async () => {
-    const [major = '0'] = PLUGIN_VERSION.split('.')
-    const latest = `${Number(major) + 1}.0.0`
-    const listVersions = vi.fn(async () => ({
-      ok: true as const,
-      value: {
-        status: 'listed' as const,
-        registry: OFFICIAL_NPM_REGISTRY,
-        installed: PLUGIN_VERSION,
-        versions: [{ version: latest, bundle: true, prerelease: false }],
-      },
-    }))
-    const updateBundle = vi.fn(async () => ({
-      ok: true as const,
-      value: { from: PLUGIN_VERSION, to: latest, step: 'install', result: { application: 'restart-required' } },
-    }))
-    const loadExtensions = vi.fn(async () => ({
-      manager: { listBundles: async () => ({ ok: true as const, value: [] }), listVersions, updateBundle },
-      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
-    }))
-    fetcher.mockResolvedValueOnce(response(`v${latest}`))
+    handlers?.onUpdateState?.({ requestId, step: 'installing' })
+    handlers?.onInstallState?.({ requestId, phase: 'installing', attempt: { registry: NPM_MIRROR_REGISTRY, index: 1, total: 2 } })
+    handlers?.onInstallLog?.({ requestId, jobId: 'j1', argv: ['pnpm'], cwd: '/tmp', stream: 'stdout', text: 'Progress: resolved 3, reused 2\n' })
 
-    await render(zh, loadExtensions)
-    expect(loadExtensions).not.toHaveBeenCalled()
-    await check()
-    expect(fetcher).not.toHaveBeenCalled()
-    expect(listVersions).toHaveBeenCalledWith(PLUGIN_PACKAGE_NAME, { registry: OFFICIAL_NPM_REGISTRY })
-    const updateButton = buttons().find(button => button.textContent === `更新到 v${latest}`)
-    expect(updateButton).toBeDefined()
-    await act(async () => { updateButton!.click() })
-    expect(updateBundle).toHaveBeenCalledWith(PLUGIN_PACKAGE_NAME, latest, expect.objectContaining({
-      registry: OFFICIAL_NPM_REGISTRY,
-      requestId: expect.any(String),
-    }))
-    expect(status()).toContain(`已更新到 v${latest}，重启 DSH 后生效。`)
-  })
+    // Toggle logs open & verify log line
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="toggle-logs"]')!.click()
+    expect(overlay()!.textContent).toContain('Progress: resolved 3, reused 2')
 
-  it('reports host rollback without requiring a GitHub lookup', async () => {
-    const [major = '0'] = PLUGIN_VERSION.split('.')
-    const latest = `${Number(major) + 1}.0.0`
-    const listVersions = vi.fn(async () => ({
-      ok: true as const,
-      value: {
-        status: 'listed' as const,
-        registry: OFFICIAL_NPM_REGISTRY,
-        installed: PLUGIN_VERSION,
-        versions: [{ version: latest, bundle: true, prerelease: false }],
-      },
-    }))
-    const updateBundle = vi.fn(async () => ({
-      ok: true as const,
+    // Click Cancel button
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="cancel-install"]')!.click()
+    expect(cancelInstall).toHaveBeenCalledWith(requestId)
+
+    // Simulate catastrophic failure where both target install AND auto-restore failed
+    resolveUpdate({
+      ok: true,
       value: {
         from: PLUGIN_VERSION,
-        to: latest,
+        to: stable,
         step: 'install',
-        result: { application: 'failed', error: { code: 'operation-error', diagnostic: 'STRICT_MIN_RELEASE_AGE' } },
-        restore: { application: 'applied' },
+        result: { application: 'failed', error: { code: 'operation-error', diagnostic: 'ECONNRESET' } },
       },
-    }))
-    const loadExtensions = vi.fn(async () => ({
-      manager: { listBundles: async () => ({ ok: true as const, value: [] }), listVersions, updateBundle },
-      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
-    }))
-    fetcher.mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    })
+    await flush()
 
-    await render(zh, loadExtensions)
-    await check()
-    const updateButton = buttons().find(button => button.textContent === `更新到 v${latest}`)
-    expect(updateButton).toBeDefined()
-    await act(async () => { updateButton!.click() })
-    expect(status()).toContain(`更新失败，已自动回退到 v${PLUGIN_VERSION}：STRICT_MIN_RELEASE_AGE`)
-    expect(container.querySelector('[role="status"]')?.getAttribute('data-error')).toBe('true')
+    // Emergency recovery UI appears with one-click restore buttons!
+    expect(overlay()!.textContent).toContain('ECONNRESET')
+    const recoverMirror = overlay()!.querySelector<HTMLButtonElement>('[data-role="recover-mirror"]')!
+    expect(recoverMirror.textContent).toContain(`一键恢复 v${PLUGIN_VERSION}`)
+    recoverMirror.click()
+    await flush()
+
+    expect(installBundle).toHaveBeenCalledWith(`${PLUGIN_PACKAGE_NAME}@${PLUGIN_VERSION}`, expect.objectContaining({
+      registry: NPM_MIRROR_REGISTRY,
+      saveExact: true,
+      enabled: true,
+    }))
+    expect(overlay()!.textContent).toContain(`已成功切换到 v${PLUGIN_VERSION}`)
   })
 
-  it('queries GitHub only for non-registry installs when npm has a definitive answer', async () => {
-    const [major = '0'] = PLUGIN_VERSION.split('.')
-    const latest = `${Number(major) + 1}.0.0`
-    const listVersions = vi.fn(async () => ({
-      ok: true as const,
-      value: { status: 'listed' as const, registry: OFFICIAL_NPM_REGISTRY, installed: PLUGIN_VERSION, versions: [] },
+  it('shows retryable load error on failure and supports English copy', async () => {
+    fetcher.mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: PLUGIN_VERSION,
+      releases: [{ version: PLUGIN_VERSION, tag: `v${PLUGIN_VERSION}`, prerelease: false, summaryEn: 'English summary', source: 'github' }],
     }))
-    const updateBundle = vi.fn()
 
-    fetcher.mockResolvedValueOnce(response(`v${latest}`))
-    await render(zh, async () => ({
-      manager: { listBundles: async () => ({ ok: true as const, value: [] }), listVersions, updateBundle },
-      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: 'file:/tmp/together.tgz' }],
-    }))
-    await check()
-    expect(status()).toContain(zh['settings.plugin.unsupported'])
-    expect(buttons().some(button => button.textContent?.includes('更新到'))).toBe(false)
+    await render(en)
+    expect(buttons().map(b => b.textContent)).toEqual(['GitHub', 'Report an issue', 'Check for updates'])
+    await openModal()
 
-    fetcher.mockResolvedValueOnce(response(`v${latest}`))
-    await render(zh, async () => ({
-      manager: { listBundles: async () => ({ ok: true as const, value: [] }), listVersions, updateBundle },
-      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
-    }))
-    await check()
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(status()).toContain(PLUGIN_VERSION)
-    expect(buttons().some(button => button.textContent?.includes('更新到'))).toBe(false)
+    expect(overlay()!.textContent).toContain(en['settings.plugin.modal.loadError'])
+    const retryBtn = [...overlay()!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Retry')!
+    await act(async () => { retryBtn.click() })
+    await flush()
+
+    expect(overlay()!.textContent).toContain('English summary')
+    expect(status()).toBe('')
   })
 })

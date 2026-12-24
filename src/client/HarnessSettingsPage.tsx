@@ -118,6 +118,7 @@ export function HarnessSettingsPage({
   close,
   renderSlot,
   loadExtensions,
+  subscribePluginEvents,
   openPlugins,
   openPluginBundle,
   extensionSettings,
@@ -277,8 +278,13 @@ export function HarnessSettingsPage({
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
   return (
     <div className={css.page} ref={page} data-reduced-motion={reduced || undefined}>
-      <PluginActions t={t} {...(loadExtensions && { loadExtensions })} saveStatus={<SaveStatus t={t} onRetry={model.retry}
-        state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />} />
+      <PluginActions
+        t={t}
+        {...(loadExtensions && { loadExtensions })}
+        {...(subscribePluginEvents && { subscribePluginEvents })}
+        saveStatus={<SaveStatus t={t} onRetry={model.retry}
+          state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />}
+      />
       <div className={css.tabStripWrap} ref={tabWrapRef}>
         <SegmentedTabs className={css.tabStrip} items={items} value={active} onChange={pickTab} label={t('perm.nav')} />
         <span className={css.tabIndicator} ref={indicatorRef} aria-hidden="true" />
@@ -299,6 +305,7 @@ export function HarnessSettingsPage({
               t={t}
               expEnabled={experiments(model.settings).expEnabled}
               {...(loadExtensions && { loadExtensions })}
+              {...(subscribePluginEvents && { subscribePluginEvents })}
               {...(openPluginsWithClose && { openPlugins: openPluginsWithClose })}
               {...(openPluginBundleWithClose && { openPluginBundle: openPluginBundleWithClose })}
               {...(extensionSettings && { extensionSettings })}

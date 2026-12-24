@@ -234,4 +234,84 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     expect(container.querySelector('[data-extension-intro="dsh-orbit"]')).toBeNull()
     expect(container.textContent).not.toContain('Orbit 调度台')
   })
+
+  it('streams live progress/logs and reports automatic rollback during extension updates', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+    let handlers: {
+      onUpdateState?: (p: { requestId: string; step: 'checking' | 'removing' | 'installing' | 'restoring' }) => void
+      onInstallLog?: (c: { requestId?: string; jobId: string; argv: string[]; cwd: string; stream: 'stdout' | 'stderr'; text: string }) => void
+    } | undefined
+
+    let finishUpdate!: (v: unknown) => void
+    const updateBundle = vi.fn(() => new Promise(resolve => { finishUpdate = resolve }))
+    const cancelInstall = vi.fn(async () => ({ ok: true as const, value: { status: 'cancelled' as const } }))
+    const manager = {
+      listBundles: async () => ({ ok: true as const, value: [] }),
+      listVersions: async () => ({
+        ok: true as const,
+        value: {
+          status: 'listed' as const,
+          registry: 'https://registry.npmmirror.com/',
+          installed: '0.1.0',
+          versions: [{ version: '0.2.0', bundle: true, prerelease: false }],
+        },
+      }),
+      updateBundle,
+      cancelInstall,
+    }
+
+    const tWithParams = (key: LocaleKey, params?: Record<string, string | number>) =>
+      Object.entries(params ?? {}).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), zh[key] ?? key)
+
+    await act(async () => {
+      root.render(createElement(ExtensionsPanel, {
+        t: tWithParams as never,
+        loadExtensions: async () => ({
+          manager,
+          bundles: [{ name: '@harness-together/side-chat', enabled: true, version: '0.1.0', source: '0.1.0', update: 'registry' as const }],
+        }),
+        subscribePluginEvents: h => {
+          handlers = h
+          return () => { handlers = undefined }
+        },
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+
+    const checkBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '检查更新')!
+    await click(checkBtn)
+    await act(async () => { await Promise.resolve() })
+
+    const confirmUpdate = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '确认更新')!
+    await click(confirmUpdate)
+    await act(async () => { await Promise.resolve() })
+
+    const requestId = (updateBundle.mock.calls[0] as unknown as [string, string, { requestId: string }])?.[2]?.requestId
+    expect(requestId).toBeTruthy()
+
+    await act(async () => {
+      handlers?.onUpdateState?.({ requestId, step: 'installing' })
+      handlers?.onInstallLog?.({ requestId, jobId: 'ext-1', argv: ['pnpm'], cwd: '/tmp', stream: 'stdout', text: 'Downloading @harness-together/side-chat@0.2.0\n' })
+    })
+    expect(container.textContent).toContain('正在下载安装…')
+    const showLogsBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '查看安装日志')!
+    await click(showLogsBtn)
+    expect(container.textContent).toContain('Downloading @harness-together/side-chat@0.2.0')
+
+    await act(async () => {
+      finishUpdate({
+        ok: true,
+        value: {
+          from: '0.1.0',
+          to: '0.2.0',
+          result: { application: 'failed', error: { code: 'err', diagnostic: 'TIMEOUT' } },
+          restore: { application: 'applied' },
+        },
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('更新失败，已自动回退到 v0.1.0：TIMEOUT')
+  })
 })

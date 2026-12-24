@@ -51,7 +51,12 @@ import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
 import { createModelInsightStore } from './model-insight-store.ts'
-import { PLUGIN_UPDATE_ROUTE, type PluginRelease } from './plugin-update-contract.ts'
+import {
+  PLUGIN_RELEASES_ROUTE,
+  PLUGIN_UPDATE_ROUTE,
+  type PluginRelease,
+  type PluginReleaseCatalog,
+} from './plugin-update-contract.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -157,6 +162,7 @@ interface ControlRouteOptions {
   readonly network?: ReturnType<typeof createDownloadNetwork>
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install' | 'pending' | 'progress'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
+  readonly listPluginReleases?: () => Promise<PluginReleaseCatalog>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
   readonly onSessionSearchChanged?: () => void
@@ -373,6 +379,19 @@ export function registerControlRoutes(
       catch (error) {
         ctx.logger.debug('federated-harness: plugin release check failed: %s', error)
         json(response, 503, { error: 'PLUGIN_UPDATE_CHECK_FAILED' })
+      }
+    },
+  }))
+  const listPluginReleases = options?.listPluginReleases
+  if (listPluginReleases !== undefined) disposers.push(webServer.register({
+    kind: 'exact', path: PLUGIN_RELEASES_ROUTE,
+    handler: async (request, response, peer) => {
+      if (request.method !== 'GET') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!admittedBrowser(ctx, request, peer)) { json(response, 403, { error: 'Authenticated browser required' }); return }
+      try { json(response, 200, await listPluginReleases()) }
+      catch (error) {
+        ctx.logger.debug('federated-harness: plugin release catalog lookup failed: %s', error)
+        json(response, 503, { error: 'PLUGIN_RELEASES_LOOKUP_FAILED' })
       }
     },
   }))

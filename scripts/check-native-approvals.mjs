@@ -20,7 +20,8 @@ const packages = [
 ]
 const dependencies = Object.fromEntries(packages.map(name => [`@deepseek-ai/dsh-${name}`, version]))
 for (const name of ['@modelcontextprotocol/sdk', 'vscode-jsonrpc', 'zod', 'undici']) {
-  if (manifest.dependencies[name]) dependencies[name] = manifest.dependencies[name]
+  const spec = manifest.dependencies[name] ?? manifest.devDependencies[name]
+  if (spec) dependencies[name] = spec
 }
 for (const name of ['croner', 'imapflow', 'jsep']) {
   if (manifest.devDependencies[name]) dependencies[name] = manifest.devDependencies[name]

@@ -1,6 +1,16 @@
 /** Optional DSH management Remote; each operation resolves the currently mounted services. */
 import type { ReactNode } from 'react'
-import { PLUGIN_PACKAGE_NAME, pluginReleaseSchema, pluginUpdateState } from '../plugin-update-contract.ts'
+import {
+  PLUGIN_PACKAGE_NAME,
+  PLUGIN_RELEASES_ROUTE,
+  comparePluginVersions,
+  isPrereleaseVersion,
+  normalizePluginVersion,
+  pluginReleaseCatalogSchema,
+  pluginUpdateState,
+  type PluginReleaseCatalog,
+  type PluginReleaseEntry,
+} from '../plugin-update-contract.ts'
 import type { ExtensionSettingsSource, TogetherExtensionSettingsOwnerProps } from './extension-settings-contract.ts'
 
 export const extensions = ['dsh-orbit', 'dsh-side-chat', 'dsh-smart-titles', 'dsh-goal-plus', 'dsh-intelligent-ui', 'dsh-style-plus'] as const
@@ -24,33 +34,81 @@ export function publishedPackageName(name: Extension): string {
 export function isExperimentalExtension(name: Extension): boolean {
   return name === 'dsh-orbit'
 }
+
 export const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
+export const NPM_MIRROR_REGISTRY = 'https://registry.npmmirror.com/'
 const npmRegistry = OFFICIAL_NPM_REGISTRY
-const npmMirror = 'https://registry.npmmirror.com/'
-interface Bundle {
+const npmMirror = NPM_MIRROR_REGISTRY
+
+const VERSION_HISTORY_STORAGE_KEY = 'dsh-together:version-history'
+
+export interface Bundle {
   name: string; enabled: boolean; version?: string; source?: string; update?: 'registry' | 'git'
   readOnlyReason?: string; error?: { code: string; diagnostic?: string }
 }
-interface Change { application: string; error?: { code: string; diagnostic?: string } }
-interface Version { version: string; bundle: boolean; prerelease: boolean; incompatible?: object; deprecated?: string }
-type VersionList = { status: 'refused'; reason: string } | { status: 'listed'; registry: string | null; installed: string; versions: Version[] }
-interface UpdateReply { from?: string; to?: string; step?: string; result: Change; restore?: Change }
-interface Manager {
+export interface Change {
+  application: string
+  error?: { code: string; diagnostic?: string }
+  pendingBuilds?: readonly string[]
+  failedAt?: string
+  registries?: readonly (string | null)[]
+}
+export interface HostVersionEntry {
+  version: string; bundle: boolean; prerelease: boolean; incompatible?: object; deprecated?: string
+  publishedAt?: string; tags?: readonly string[]
+}
+export type VersionList =
+  | { status: 'refused'; reason: string }
+  | { status: 'listed'; registry: string | null; installed: string; versions: HostVersionEntry[] }
+export interface UpdateReply { from?: string; to?: string; step?: string; result: Change; restore?: Change }
+
+export type PluginUpdateStep = 'checking' | 'removing' | 'installing' | 'restoring'
+export type PluginInstallPhase = 'installing' | 'cancelling' | 'applying'
+export interface PluginUpdateProgress {
+  readonly requestId: string
+  readonly step: PluginUpdateStep
+}
+export interface PluginInstallProgress {
+  readonly requestId: string
+  readonly phase: PluginInstallPhase
+  readonly attempt?: { readonly registry: string | null; readonly index: number; readonly total: number }
+}
+export interface PluginInstallLogChunk {
+  readonly requestId?: string
+  readonly jobId: string
+  readonly argv: readonly string[]
+  readonly cwd: string
+  readonly stream: 'stdout' | 'stderr'
+  readonly text: string
+  readonly exitCode?: number | null
+}
+export interface PluginManagerEventHandlers {
+  readonly onUpdateState?: (progress: PluginUpdateProgress) => void
+  readonly onInstallState?: (progress: PluginInstallProgress) => void
+  readonly onInstallLog?: (chunk: PluginInstallLogChunk) => void
+}
+export type SubscribePluginManagerEvents = (handlers: PluginManagerEventHandlers) => () => void
+
+export interface Manager {
   listBundles(options?: { readonly names?: readonly string[] }): Reply<Bundle[]>
   setBundleEnabled?(name: string, enabled: boolean): Reply<Change>
   inspect?(spec: string, options: object, signal: AbortSignal): Reply<{ status: string; problem?: string; reason?: string; registry?: string | null; kind?: string; name?: string; version?: string; bundle?: boolean; description?: string }>
-  installBundle?(spec: string, options: { registry?: string; saveExact?: boolean; enabled: boolean; requestId: string; expected?: { name: string; version: string } }): Reply<Change>
+  installBundle?(spec: string, options: { registry?: string | null; saveExact?: boolean; enabled: boolean; requestId: string; expected?: { name: string; version: string }; approvedBuilds?: readonly string[] }): Reply<Change>
+  removeBundle?(name: string): Reply<Change>
+  cancelInstall?(requestId: string): Reply<{ status: 'not-running' | 'cancelled' | 'too-late' }>
   listVersions?(name: string, options: { registry?: string | null }): Reply<VersionList>
-  updateBundle?(name: string, version: string, options: { registry: string | null; requestId: string }): Reply<UpdateReply>
+  updateBundle?(name: string, version: string, options: { registry: string | null; requestId: string; approvedBuilds?: readonly string[] }): Reply<UpdateReply>
 }
 interface Inventory { list(): Reply<{ managementAvailable: boolean }> }
 export interface ExtensionActions {
   loadExtensions?: () => Promise<{ manager: Manager; bundles: Bundle[] }>
+  subscribePluginEvents?: SubscribePluginManagerEvents
   openPlugins?: () => void
   openPluginBundle?: (packageName: string) => void
   extensionSettings?: ExtensionSettingsSource
   renderExtensionSettings?: (entryKey: string, owner: TogetherExtensionSettingsOwnerProps) => ReactNode
 }
+
 async function unwrap<T>(answer: Reply<T>) {
   const result = await answer
   if (!result.ok) throw new Error(result.error.message)
@@ -122,29 +180,79 @@ export async function checkUpdate(manager: Manager, name: Extension, bundle: Bun
   return { name, packageName: bundle.name, kind: 'update', version: next.version, registry: list.registry, installed: list.installed, source: bundle.source }
 }
 
-/** Recheck the profile before applying a confirmed operation. */
-export async function applyExtension(load: ExtensionActions['loadExtensions'], action: Plan | { kind: 'toggle'; name: Extension; packageName: string; enabled: boolean }) {
+export interface ExtensionApplyOutcome {
+  readonly status: 'applied' | 'restart-required' | 'cancelled' | 'failed'
+  readonly detail?: string
+  readonly restoredFrom?: string
+}
+
+/**
+ * Recheck the profile before applying a confirmed extension operation, exposing requestId,
+ * rollback status, and cancellation cleanly for rich progress UIs.
+ */
+export async function applyExtensionDetailed(
+  load: ExtensionActions['loadExtensions'],
+  action: Plan | { kind: 'toggle'; name: Extension; packageName: string; enabled: boolean },
+  options?: { readonly requestId?: string; readonly registryOverride?: string | null },
+): Promise<ExtensionApplyOutcome> {
   if (!load) throw new Error('management-unavailable')
   const { manager, bundles } = await load()
   const name = action.packageName
   const current = findExtension(bundles, action.name)
   if (current && current.name !== name) throw new Error('profile-changed')
-  let change: Change
+  const requestId = options?.requestId ?? crypto.randomUUID()
   if (action.kind === 'toggle' && current && !current.readOnlyReason && manager.setBundleEnabled) {
-    change = await unwrap(manager.setBundleEnabled(name, action.enabled))
-  } else if (action.kind === 'install' && !current && !bundles.some(item => item.name === name) && manager.installBundle) {
+    const change = await unwrap(manager.setBundleEnabled(name, action.enabled))
+    if (change.application === 'applied' || change.application === 'restart-required') {
+      return { status: change.application }
+    }
+    return { status: 'failed', detail: change.error?.diagnostic ?? change.error?.code ?? change.application }
+  }
+  if (action.kind === 'install' && !current && !bundles.some(item => item.name === name) && manager.installBundle) {
+    const registry = options?.registryOverride !== undefined ? options.registryOverride : action.registry
     // Omit `expected` (matching DSH's official Plugin Manager UI): DSH's `expected` guard
     // rolls back the install with `unexpected-package` whenever `pnpm add` reconciles any
     // unrelated direct dependency in the profile, causing the first install to fail and the
     // second install (after rollback's repair `pnpm install`) to succeed. Registry specs are
     // already pinned to an exact version with `saveExact: true`, and DSH still validates the
     // installed bundle manifest, compatibility, and overlay patches.
-    change = await unwrap(manager.installBundle(action.spec, { ...(action.registry && { registry: action.registry, saveExact: true }), enabled: false, requestId: crypto.randomUUID() }))
-  } else if (action.kind === 'update' && name === published[action.name] && current?.update === 'registry' && !current.readOnlyReason && current.version === action.installed && current.source === action.source && manager.updateBundle) {
-    change = (await unwrap(manager.updateBundle(name, action.version, { registry: action.registry, requestId: crypto.randomUUID() }))).result
-  } else throw new Error('profile-changed')
-  if (change.application !== 'applied' && change.application !== 'restart-required') throw new Error(change.error?.diagnostic ?? change.error?.code ?? change.application)
-  return change.application
+    const change = await unwrap(manager.installBundle(action.spec, {
+      ...(registry ? { registry, saveExact: true } : action.registry ? { saveExact: true } : {}),
+      enabled: false,
+      requestId,
+    }))
+    if (change.application === 'applied' || change.application === 'restart-required' || change.application === 'cancelled') {
+      return { status: change.application }
+    }
+    return { status: 'failed', detail: change.error?.diagnostic ?? change.error?.code ?? change.application }
+  }
+  if (action.kind === 'update' && name === published[action.name] && current?.update === 'registry' && !current.readOnlyReason && current.version === action.installed && current.source === action.source && manager.updateBundle) {
+    const registry = options?.registryOverride !== undefined ? options.registryOverride : action.registry
+    const reply = await unwrap(manager.updateBundle(name, action.version, { registry, requestId }))
+    const change = reply.result
+    if (change.application === 'applied' || change.application === 'restart-required') {
+      return { status: change.application }
+    }
+    const restored = reply.restore?.application === 'applied' || reply.restore?.application === 'restart-required'
+    if (change.application === 'cancelled') {
+      return { status: 'cancelled', ...(restored ? { restoredFrom: reply.from || action.installed } : {}) }
+    }
+    return {
+      status: 'failed',
+      detail: change.error?.diagnostic ?? change.error?.code ?? change.application,
+      ...(restored ? { restoredFrom: reply.from || action.installed } : {}),
+    }
+  }
+  throw new Error('profile-changed')
+}
+
+/** Recheck the profile before applying a confirmed operation (legacy throwing helper). */
+export async function applyExtension(load: ExtensionActions['loadExtensions'], action: Plan | { kind: 'toggle'; name: Extension; packageName: string; enabled: boolean }) {
+  const outcome = await applyExtensionDetailed(load, action)
+  if (outcome.status !== 'applied' && outcome.status !== 'restart-required') {
+    throw new Error(outcome.detail ?? outcome.status)
+  }
+  return outcome.status
 }
 
 /** Exact registry update plan for Together itself, delegated to DSH's host plugin manager. */
@@ -165,15 +273,133 @@ export type SelfUpdateCheck =
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'unavailable'; readonly reason?: string }
 
-/** Result of delegating Together's self-update to `remote.pluginManager.updateBundle`. */
+/** Result of delegating Together's self-update or rollback to DSH's host plugin manager. */
 export type SelfUpdateOutcome =
   | { readonly status: 'applied'; readonly version: string }
   | { readonly status: 'restart-required'; readonly version: string }
-  | { readonly status: 'failed'; readonly detail: string; readonly restoredFrom?: string }
+  | { readonly status: 'cancelled'; readonly restoredFrom?: string; readonly needsManualRecovery?: boolean }
+  | { readonly status: 'failed'; readonly detail: string; readonly restoredFrom?: string; readonly needsManualRecovery?: boolean }
 
 function isNewerStable(current: string, candidate: string | undefined): candidate is string {
-  if (!candidate || !pluginReleaseSchema.safeParse({ tag: candidate }).success) return false
-  return pluginUpdateState(current, candidate) === 'available'
+  const normalized = candidate ? normalizePluginVersion(candidate) : undefined
+  if (!normalized || isPrereleaseVersion(normalized)) return false
+  return pluginUpdateState(current, normalized) === 'available'
+}
+
+/** Record the currently running Together version and remember the last distinct version for rollback. */
+export function recordRunningVersion(currentVersion: string, storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = safeLocalStorage()): string | undefined {
+  const current = normalizePluginVersion(currentVersion)
+  if (!current || !storage) return undefined
+  try {
+    const raw = storage.getItem(VERSION_HISTORY_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) as { current?: string; previous?: string } : undefined
+    const prevCurrent = parsed?.current ? normalizePluginVersion(parsed.current) : undefined
+    const storedPrevious = parsed?.previous ? normalizePluginVersion(parsed.previous) : undefined
+    if (prevCurrent && prevCurrent !== current) {
+      storage.setItem(VERSION_HISTORY_STORAGE_KEY, JSON.stringify({
+        current,
+        previous: prevCurrent,
+        updatedAt: Date.now(),
+      }))
+      return prevCurrent
+    }
+    if (!prevCurrent) {
+      storage.setItem(VERSION_HISTORY_STORAGE_KEY, JSON.stringify({
+        current,
+        ...(storedPrevious && storedPrevious !== current ? { previous: storedPrevious } : {}),
+        updatedAt: Date.now(),
+      }))
+    }
+    return storedPrevious && storedPrevious !== current ? storedPrevious : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Explicitly persist the version we are migrating away from right before applying a version change. */
+export function rememberPreviousVersion(fromVersion: string, toVersion: string, storage: Pick<Storage, 'setItem'> | undefined = safeLocalStorage()): void {
+  const from = normalizePluginVersion(fromVersion)
+  const to = normalizePluginVersion(toVersion)
+  if (!from || !to || from === to || !storage) return
+  try {
+    storage.setItem(VERSION_HISTORY_STORAGE_KEY, JSON.stringify({
+      current: to,
+      previous: from,
+      updatedAt: Date.now(),
+    }))
+  } catch {
+    // Ignore private-mode / quota storage failures.
+  }
+}
+
+/** Read the previously installed version if one was recorded. */
+export function readPreviousVersion(currentVersion: string, storage: Pick<Storage, 'getItem'> | undefined = safeLocalStorage()): string | undefined {
+  const current = normalizePluginVersion(currentVersion)
+  if (!current || !storage) return undefined
+  try {
+    const raw = storage.getItem(VERSION_HISTORY_STORAGE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as { current?: string; previous?: string }
+    const prev = parsed.previous ? normalizePluginVersion(parsed.previous) : undefined
+    if (prev && prev !== current) return prev
+    const prevCurrent = parsed.current ? normalizePluginVersion(parsed.current) : undefined
+    if (prevCurrent && prevCurrent !== current) return prevCurrent
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function safeLocalStorage(): Storage | undefined {
+  try { return typeof window !== 'undefined' ? window.localStorage : undefined }
+  catch { return undefined }
+}
+
+/** Pick the fastest registry that already has `targetVersion` available. */
+export function pickSmartRegistry(
+  targetVersion: string,
+  options: {
+    readonly mirrorSynced?: Readonly<Record<string, boolean>>
+    readonly preferredRegistry?: string | null
+  },
+): string | null {
+  if (options.mirrorSynced?.[targetVersion] === true) {
+    return NPM_MIRROR_REGISTRY
+  }
+  if (options.preferredRegistry !== undefined) {
+    return options.preferredRegistry
+  }
+  return OFFICIAL_NPM_REGISTRY
+}
+
+export type VersionChannelKind = 'previous' | 'stable' | 'beta'
+
+export interface SelectableVersionOption {
+  readonly channel: VersionChannelKind
+  readonly version: string
+  readonly prerelease: boolean
+  readonly relation: 'upgrade' | 'downgrade' | 'current'
+  readonly incompatible: boolean
+  readonly publishedAt?: string
+  readonly url?: string
+  readonly registry: string | null
+  readonly mirrorSynced?: boolean
+  readonly fromHistory?: boolean
+}
+
+export interface SelfUpdateDialogData {
+  readonly currentVersion: string
+  readonly installedVersion: string
+  readonly restartPendingVersion?: string
+  readonly canSelfUpdate: boolean
+  readonly canDowngrade: boolean
+  readonly unsupportedReason?: 'non-registry' | 'unavailable'
+  readonly bundleSource?: string
+  readonly defaultRegistry: string | null
+  readonly catalog: PluginReleaseCatalog
+  readonly options: readonly SelectableVersionOption[]
+  readonly defaultSelection?: VersionChannelKind
+  readonly hostManager?: Manager
 }
 
 /**
@@ -226,6 +452,170 @@ export async function checkSelfUpdate(
 }
 
 /**
+ * Load all data needed for the interactive multi-version self-update modal:
+ * - Host bundle eligibility + compatibility versions (`listVersions`)
+ * - Multi-version release & changelog catalog (`PLUGIN_RELEASES_ROUTE`, with graceful fallback)
+ * - Smart selection of up to 3 channels: previous (rollback), latest stable (default), and latest beta.
+ */
+export async function loadSelfUpdateDialogData(params: {
+  readonly currentVersion: string
+  readonly loadExtensions?: ExtensionActions['loadExtensions']
+  readonly fetcher?: typeof fetch
+  readonly signal?: AbortSignal
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem'>
+}): Promise<SelfUpdateDialogData> {
+  const currentVersion = normalizePluginVersion(params.currentVersion) ?? params.currentVersion
+  const fetcher = params.fetcher ?? fetch
+  const recordedPrevious = readPreviousVersion(currentVersion, params.storage)
+
+  const [catalogResult, hostResult] = await Promise.allSettled([
+    (async () => {
+      const response = await fetcher(PLUGIN_RELEASES_ROUTE, {
+        ...(params.signal ? { signal: params.signal } : {}),
+        cache: 'no-store',
+        credentials: 'same-origin',
+      })
+      if (!response.ok) throw new Error(`Release catalog HTTP ${response.status}`)
+      return pluginReleaseCatalogSchema.parse(await response.json())
+    })(),
+    params.loadExtensions ? params.loadExtensions() : Promise.resolve(undefined),
+  ])
+
+  const catalog: PluginReleaseCatalog = catalogResult.status === 'fulfilled'
+    ? catalogResult.value
+    : { releases: [] }
+
+  const hostLoaded = hostResult.status === 'fulfilled' ? hostResult.value : undefined
+  const hostManager = hostLoaded?.manager
+  const selfBundle = hostLoaded?.bundles.find(item => item.name === PLUGIN_PACKAGE_NAME)
+  const installedVersion = normalizePluginVersion(selfBundle?.version ?? '') ?? currentVersion
+  const restartPendingVersion = comparePluginVersions(installedVersion, currentVersion) !== 0 ? installedVersion : undefined
+
+  const isRegistryBundle = Boolean(
+    selfBundle
+    && selfBundle.update === 'registry'
+    && !selfBundle.readOnlyReason
+    && hostManager?.updateBundle,
+  )
+  const canDowngrade = Boolean(isRegistryBundle && hostManager?.removeBundle && hostManager?.installBundle)
+
+  let hostVersionList: Extract<VersionList, { status: 'listed' }> | undefined
+  if (isRegistryBundle && hostManager?.listVersions) {
+    try {
+      const mirrorFirst = await unwrap(hostManager.listVersions(selfBundle!.name, {})).catch(() => undefined)
+      const official = await unwrap(hostManager.listVersions(selfBundle!.name, { registry: OFFICIAL_NPM_REGISTRY })).catch(() => undefined)
+      if (official?.status === 'listed') hostVersionList = official
+      else if (mirrorFirst?.status === 'listed') hostVersionList = mirrorFirst
+    } catch {
+      // Fall back to catalog-only version info
+    }
+  }
+
+  if (catalogResult.status === 'rejected' && !hostVersionList) {
+    throw catalogResult.reason instanceof Error
+      ? catalogResult.reason
+      : new Error(String(catalogResult.reason))
+  }
+
+  const hostVersionMap = new Map<string, HostVersionEntry>()
+  for (const item of hostVersionList?.versions ?? []) {
+    const ver = normalizePluginVersion(item.version)
+    if (ver) hostVersionMap.set(ver, item)
+  }
+
+  const releaseMap = new Map<string, PluginReleaseEntry>()
+  for (const entry of catalog.releases) {
+    releaseMap.set(entry.version, entry)
+  }
+
+  const defaultRegistry = hostVersionList?.registry ?? OFFICIAL_NPM_REGISTRY
+  const mirrorSynced = catalog.mirrorSynced
+
+  // Resolve latest stable version from host + catalog.
+  const hostLatestStable = hostVersionList?.versions.find(v => v.bundle && !v.prerelease && !v.incompatible && v.deprecated === undefined)?.version
+  const catalogLatestStable = catalog.latestStable
+    ?? catalog.releases.find(entry => !entry.prerelease)?.version
+  const latestStable = pickHighestVersion(hostLatestStable, catalogLatestStable, isPrereleaseVersion(currentVersion) ? undefined : currentVersion)
+
+  // Resolve latest beta/prerelease version from host + catalog.
+  const hostLatestBeta = hostVersionList?.versions.find(v => v.bundle && v.prerelease && !v.incompatible && v.deprecated === undefined)?.version
+  const catalogLatestBeta = catalog.latestBeta
+    ?? catalog.releases.find(entry => entry.prerelease)?.version
+  const latestBeta = pickHighestVersion(hostLatestBeta, catalogLatestBeta, isPrereleaseVersion(currentVersion) ? currentVersion : undefined)
+
+  // Resolve previous/rollback version: recorded history first, else highest stable strictly older than currentVersion.
+  const fallbackPrevious = catalog.releases.find(entry =>
+    !entry.prerelease && comparePluginVersions(entry.version, currentVersion) < 0,
+  )?.version
+  const previousVersion = (recordedPrevious && recordedPrevious !== currentVersion && (releaseMap.has(recordedPrevious) || comparePluginVersions(recordedPrevious, currentVersion) < 0))
+    ? recordedPrevious
+    : fallbackPrevious
+
+  const makeOption = (channel: VersionChannelKind, version: string, fromHistory?: boolean): SelectableVersionOption => {
+    const release = releaseMap.get(version)
+    const hostInfo = hostVersionMap.get(version)
+    const cmp = comparePluginVersions(version, currentVersion)
+    const relation: SelectableVersionOption['relation'] = cmp > 0 ? 'upgrade' : cmp < 0 ? 'downgrade' : 'current'
+    const registry = pickSmartRegistry(version, {
+      ...(mirrorSynced ? { mirrorSynced } : {}),
+      preferredRegistry: defaultRegistry,
+    })
+    const publishedAt = release?.publishedAt ?? hostInfo?.publishedAt
+    return {
+      channel,
+      version,
+      prerelease: release?.prerelease ?? hostInfo?.prerelease ?? isPrereleaseVersion(version),
+      relation,
+      incompatible: hostInfo?.incompatible !== undefined,
+      ...(publishedAt ? { publishedAt } : {}),
+      ...(release?.url ? { url: release.url } : {}),
+      registry,
+      ...(mirrorSynced && version in mirrorSynced ? { mirrorSynced: mirrorSynced[version] } : {}),
+      ...(fromHistory ? { fromHistory: true } : {}),
+    }
+  }
+
+  const options: SelectableVersionOption[] = []
+  if (previousVersion) options.push(makeOption('previous', previousVersion, previousVersion === recordedPrevious))
+  if (latestStable) options.push(makeOption('stable', latestStable))
+  if (latestBeta) options.push(makeOption('beta', latestBeta))
+
+  const defaultSelection: VersionChannelKind | undefined =
+    options.some(o => o.channel === 'stable') ? 'stable' : options[0]?.channel
+
+  const unsupportedReason = isRegistryBundle
+    ? undefined
+    : hostLoaded === undefined
+      ? 'unavailable'
+      : 'non-registry'
+
+  return {
+    currentVersion,
+    installedVersion,
+    ...(restartPendingVersion ? { restartPendingVersion } : {}),
+    canSelfUpdate: isRegistryBundle,
+    canDowngrade,
+    ...(unsupportedReason ? { unsupportedReason } : {}),
+    ...(selfBundle?.source ? { bundleSource: selfBundle.source } : {}),
+    defaultRegistry,
+    catalog,
+    options,
+    ...(defaultSelection ? { defaultSelection } : {}),
+    ...(hostManager ? { hostManager } : {}),
+  }
+}
+
+function pickHighestVersion(...candidates: readonly (string | undefined)[]): string | undefined {
+  let best: string | undefined
+  for (const raw of candidates) {
+    const normalized = raw ? normalizePluginVersion(raw) : undefined
+    if (!normalized) continue
+    if (!best || comparePluginVersions(normalized, best) > 0) best = normalized
+  }
+  return best
+}
+
+/**
  * Reverify the installed bundle and delegate Together's update to DSH's host plugin manager.
  * Passing an exact version bypasses pnpm's default non-strict minimumReleaseAge downgrade while
  * preserving DSH's file locking, compatibility checks, and automatic rollback on failure.
@@ -236,6 +626,11 @@ export async function checkSelfUpdate(
 export async function applySelfUpdate(
   load: ExtensionActions['loadExtensions'],
   plan: SelfUpdatePlan,
+  options?: {
+    readonly requestId?: string
+    readonly registryOverride?: string | null
+    readonly onStep?: (step: PluginUpdateStep) => void
+  },
 ): Promise<SelfUpdateOutcome> {
   if (!load) throw new Error('management-unavailable')
   const { manager, bundles } = await load()
@@ -246,22 +641,125 @@ export async function applySelfUpdate(
     || current.readOnlyReason
     || current.version !== plan.installed
     || current.source !== plan.source
-    || !manager.updateBundle
   ) {
     throw new Error('profile-changed')
   }
-  const outcome = await unwrap(manager.updateBundle(plan.packageName, plan.version, {
-    registry: plan.registry,
-    requestId: crypto.randomUUID(),
-  }))
-  if (outcome.result.application === 'applied' || outcome.result.application === 'restart-required') {
-    return { status: outcome.result.application, version: plan.version }
+
+  const requestId = options?.requestId ?? crypto.randomUUID()
+  const registry = options?.registryOverride !== undefined ? options.registryOverride : plan.registry
+  const direction = comparePluginVersions(plan.version, plan.installed)
+
+  if (direction === 0) {
+    return { status: 'applied', version: plan.version }
   }
-  const detail = outcome.result.error?.diagnostic ?? outcome.result.error?.code ?? outcome.result.application
-  const restored = outcome.restore?.application === 'applied' || outcome.restore?.application === 'restart-required'
+
+  // Remember the version we're switching away from so the user can roll back later.
+  rememberPreviousVersion(plan.installed, plan.version)
+
+  // Upgrade (including upgrading to a newer beta): delegate to DSH's native `updateBundle`.
+  if (direction > 0) {
+    if (!manager.updateBundle) throw new Error('management-unavailable')
+    const outcome = await unwrap(manager.updateBundle(plan.packageName, plan.version, {
+      registry,
+      requestId,
+    }))
+    if (outcome.result.application === 'applied' || outcome.result.application === 'restart-required') {
+      return { status: outcome.result.application, version: plan.version }
+    }
+    const restored = outcome.restore?.application === 'applied' || outcome.restore?.application === 'restart-required'
+    if (outcome.result.application === 'cancelled') {
+      return {
+        status: 'cancelled',
+        ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: outcome.step === 'install' }),
+      }
+    }
+    const detail = outcome.result.error?.diagnostic ?? outcome.result.error?.code ?? outcome.result.application
+    return {
+      status: 'failed',
+      detail,
+      ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: outcome.step === 'install' }),
+    }
+  }
+
+  // Downgrade / rollback (DSH `updateBundle` refuses `!semver.gt(target, from)`):
+  // run `removeBundle` + `installBundle(pkg@target)` with automatic restore on failure.
+  if (!manager.removeBundle || !manager.installBundle) {
+    throw new Error('downgrade-unavailable')
+  }
+  options?.onStep?.('removing')
+  const removed = await unwrap(manager.removeBundle(plan.packageName))
+  if (removed.application === 'failed' || removed.application === 'cancelled') {
+    const detail = removed.error?.diagnostic ?? removed.error?.code ?? removed.application
+    return { status: 'failed', detail, restoredFrom: plan.installed }
+  }
+
+  options?.onStep?.('installing')
+  const installed = await unwrap(manager.installBundle(`${plan.packageName}@${plan.version}`, {
+    registry,
+    saveExact: true,
+    enabled: true,
+    requestId,
+  }))
+  if (installed.application === 'applied' || installed.application === 'restart-required') {
+    return { status: installed.application, version: plan.version }
+  }
+
+  // Install failed or cancelled after removal -> automatically restore previous version.
+  options?.onStep?.('restoring')
+  let restored = false
+  try {
+    const restoreChange = await unwrap(manager.installBundle(`${plan.packageName}@${plan.installed}`, {
+      registry: registry ?? NPM_MIRROR_REGISTRY,
+      saveExact: true,
+      enabled: true,
+      requestId: crypto.randomUUID(),
+    }))
+    restored = restoreChange.application === 'applied' || restoreChange.application === 'restart-required'
+  } catch {
+    restored = false
+  }
+
+  if (installed.application === 'cancelled') {
+    return {
+      status: 'cancelled',
+      ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
+    }
+  }
+  const detail = installed.error?.diagnostic ?? installed.error?.code ?? installed.application
   return {
     status: 'failed',
     detail,
-    ...(restored ? { restoredFrom: outcome.from || plan.installed } : {}),
+    ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
   }
+}
+
+/**
+ * Emergency recovery when both the target install and automatic restore failed, leaving Together uninstalled.
+ * Uses the surviving root-context `pluginManager.installBundle` without `expected` guard so the user can
+ * always bring back a working version directly from the surviving floating modal.
+ */
+export async function recoverSelfBundle(
+  manager: Manager,
+  version: string,
+  options?: { readonly registry?: string | null; readonly requestId?: string },
+): Promise<SelfUpdateOutcome> {
+  if (!manager.installBundle) throw new Error('management-unavailable')
+  const normalized = normalizePluginVersion(version)
+  if (!normalized) throw new Error(`Invalid recovery version: ${version}`)
+  const requestId = options?.requestId ?? crypto.randomUUID()
+  const registry = options?.registry !== undefined ? options.registry : NPM_MIRROR_REGISTRY
+  const change = await unwrap(manager.installBundle(`${PLUGIN_PACKAGE_NAME}@${normalized}`, {
+    registry,
+    saveExact: true,
+    enabled: true,
+    requestId,
+  }))
+  if (change.application === 'applied' || change.application === 'restart-required') {
+    return { status: change.application, version: normalized }
+  }
+  if (change.application === 'cancelled') {
+    return { status: 'cancelled', needsManualRecovery: true }
+  }
+  const detail = change.error?.diagnostic ?? change.error?.code ?? change.application
+  return { status: 'failed', detail, needsManualRecovery: true }
 }

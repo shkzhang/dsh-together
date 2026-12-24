@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  applyExtension,
+  applyExtensionDetailed,
   checkUpdate,
   extensions,
   findExtension,
@@ -14,6 +14,10 @@ import {
   type Extension,
   type ExtensionActions,
   type Plan,
+  type PluginInstallLogChunk,
+  type PluginInstallProgress,
+  type PluginUpdateProgress,
+  type PluginUpdateStep,
 } from './extension-manager.ts'
 import { EMPTY_EXTENSION_SETTINGS_SNAPSHOT } from './extension-settings-contract.ts'
 import { ExtensionIntroView } from './ExtensionIntroView.tsx'
@@ -22,12 +26,30 @@ import css from './ExtensionsPanel.module.css'
 import rows from './SettingsRows.module.css'
 
 type Profile = Awaited<ReturnType<NonNullable<ExtensionActions['loadExtensions']>>>
-type Notice = { name: Extension; text: string; error?: boolean }
+type Notice = { name: Extension; text: string; error?: boolean; logs?: readonly string[] }
+interface ActiveExtensionOp {
+  readonly name: Extension
+  readonly requestId: string
+  readonly step: PluginUpdateStep | 'applying'
+  readonly attempt?: PluginInstallProgress['attempt']
+  readonly cancelling: boolean
+  readonly logs: readonly string[]
+  readonly logsExpanded: boolean
+}
 interface ActiveSettingsView {
   readonly key: string
   readonly title: string
   readonly extension?: Extension
   readonly packageName?: string
+}
+
+const MAX_EXT_LOG_LINES = 150
+function appendExtLogs(buf: string[], chunk: PluginInstallLogChunk): void {
+  for (const line of chunk.text.replace(/\r\n/gu, '\n').replace(/\r/gu, '\n').split('\n')) {
+    const trimmed = line.trimEnd()
+    if (trimmed) buf.push(trimmed)
+  }
+  if (buf.length > MAX_EXT_LOG_LINES) buf.splice(0, buf.length - MAX_EXT_LOG_LINES)
 }
 
 function message(error: unknown) { return error instanceof Error ? error.message : String(error) }
@@ -101,6 +123,7 @@ export interface ExtensionsPanelProps extends PropsLocale<'federatedHarness'>, E
 export function ExtensionsPanel({
   t,
   loadExtensions,
+  subscribePluginEvents,
   openPlugins,
   openPluginBundle,
   extensionSettings,
@@ -113,10 +136,12 @@ export function ExtensionsPanel({
   const [ready, setReady] = useState<Partial<Record<Extension, boolean>>>({})
   const [revision, refresh] = useState(0)
   const [notice, setNotice] = useState<Notice>()
+  const [noticeLogsExpanded, setNoticeLogsExpanded] = useState(false)
   const [editing, setEditing] = useState<Extension>()
   const [path, setPath] = useState('')
   const [plan, setPlan] = useState<Plan>()
   const [busy, setBusy] = useState<Extension>()
+  const [activeOp, setActiveOp] = useState<ActiveExtensionOp>()
   const [activeSettings, setActiveSettings] = useState<ActiveSettingsView>()
   const [activeIntro, setActiveIntro] = useState<Extension>()
   const pending = useRef<AbortController>()
@@ -206,19 +231,149 @@ export function ExtensionsPanel({
     if (pending.current) return
     const controller = new AbortController()
     pending.current = controller
-    setBusy(name); setNotice(undefined)
+    setBusy(name); setNotice(undefined); setNoticeLogsExpanded(false)
     try { await work(controller.signal) }
     catch (error) { setNotice({ name, text: `${t('extensions.failed')} · ${message(error)}`, error: true }) }
     finally {
-      pending.current = undefined; setBusy(undefined)
+      pending.current = undefined; setBusy(undefined); setActiveOp(undefined)
       if (write) { reset(); setProfile(undefined); refresh(n => n + 1) }
     }
   }
-  function apply(action: Parameters<typeof applyExtension>[1]) {
+  function apply(action: Parameters<typeof applyExtensionDetailed>[1]) {
     void run(action.name, async () => {
-      const result = await applyExtension(loadExtensions, action)
-      if (result === 'restart-required') setNotice({ name: action.name, text: t('extensions.restart') })
+      if (action.kind === 'toggle') {
+        const outcome = await applyExtensionDetailed(loadExtensions, action)
+        if (outcome.status === 'restart-required') setNotice({ name: action.name, text: t('extensions.restart') })
+        else if (outcome.status === 'failed') {
+          setNotice({ name: action.name, text: `${t('extensions.failed')} · ${outcome.detail ?? outcome.status}`, error: true })
+        }
+        return
+      }
+
+      const requestId = crypto.randomUUID()
+      const logsBuf: string[] = []
+      setActiveOp({
+        name: action.name,
+        requestId,
+        step: action.kind === 'update' ? 'checking' : 'installing',
+        cancelling: false,
+        logs: [],
+        logsExpanded: false,
+      })
+
+      const dispose = subscribePluginEvents?.({
+        onUpdateState(progress: PluginUpdateProgress) {
+          if (progress.requestId !== requestId) return
+          setActiveOp(curr => (curr && curr.requestId === requestId ? { ...curr, step: progress.step } : curr))
+        },
+        onInstallState(progress: PluginInstallProgress) {
+          if (progress.requestId !== requestId) return
+          setActiveOp(curr => {
+            if (!curr || curr.requestId !== requestId) return curr
+            const nextStep = progress.phase === 'applying' ? 'applying' : curr.step === 'restoring' ? 'restoring' : 'installing'
+            return {
+              ...curr,
+              step: nextStep,
+              cancelling: progress.phase === 'cancelling' ? true : curr.cancelling,
+              ...(progress.attempt ? { attempt: progress.attempt } : {}),
+            }
+          })
+        },
+        onInstallLog(chunk: PluginInstallLogChunk) {
+          if (chunk.requestId && chunk.requestId !== requestId) return
+          appendExtLogs(logsBuf, chunk)
+          const snapshot = [...logsBuf]
+          setActiveOp(curr => (curr && curr.requestId === requestId ? { ...curr, logs: snapshot } : curr))
+        },
+      })
+
+      try {
+        const outcome = await applyExtensionDetailed(loadExtensions, action, { requestId })
+        if (outcome.status === 'restart-required') {
+          setNotice({ name: action.name, text: t('extensions.restart') })
+        } else if (outcome.status === 'cancelled') {
+          setNotice({
+            name: action.name,
+            text: outcome.restoredFrom
+              ? t('extensions.progress.cancelledRestored', { from: outcome.restoredFrom })
+              : t('extensions.progress.cancelled'),
+            ...(logsBuf.length > 0 ? { logs: [...logsBuf] } : {}),
+          })
+        } else if (outcome.status === 'failed') {
+          setNotice({
+            name: action.name,
+            text: outcome.restoredFrom
+              ? t('extensions.progress.failedRestored', { from: outcome.restoredFrom, detail: outcome.detail ?? '' })
+              : `${t('extensions.failed')} · ${outcome.detail ?? outcome.status}`,
+            error: true,
+            ...(logsBuf.length > 0 ? { logs: [...logsBuf] } : {}),
+          })
+        }
+      } finally {
+        dispose?.()
+      }
     }, true)
+  }
+  async function cancelActiveOp() {
+    if (!activeOp || activeOp.cancelling || !profile?.manager.cancelInstall) return
+    const { requestId } = activeOp
+    setActiveOp(curr => (curr && curr.requestId === requestId ? { ...curr, cancelling: true } : curr))
+    try { await profile.manager.cancelInstall(requestId) }
+    catch { /* host settles the active operation */ }
+  }
+  function renderProgressBox(name: Extension) {
+    if (!activeOp || activeOp.name !== name) return null
+    const stepText = t(`extensions.progress.${activeOp.step}`)
+    const attemptText = activeOp.attempt?.registry
+      ? ` · ${activeOp.attempt.registry} (${activeOp.attempt.index}/${activeOp.attempt.total})`
+      : ''
+    const canCancel = Boolean(profile?.manager.cancelInstall && (activeOp.step === 'installing' || activeOp.step === 'checking'))
+    return <div className={css.progressBox} role="status" aria-live="polite">
+      <div className={css.progressRow}>
+        <span className={css.progressLabel}>{stepText}{attemptText}</span>
+        <div className={css.controls}>
+          {activeOp.logs.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setActiveOp(curr => (curr ? { ...curr, logsExpanded: !curr.logsExpanded } : curr))}
+            >
+              {t(activeOp.logsExpanded ? 'extensions.progress.logsHide' : 'extensions.progress.logsShow')}
+            </Button>
+          )}
+          {canCancel && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={activeOp.cancelling}
+              onClick={() => { void cancelActiveOp() }}
+            >
+              {t(activeOp.cancelling ? 'extensions.progress.cancelling' : 'extensions.progress.cancel')}
+            </Button>
+          )}
+        </div>
+      </div>
+      {activeOp.logsExpanded && (
+        <pre className={css.progressLogs}>{activeOp.logs.join('\n')}</pre>
+      )}
+    </div>
+  }
+  function renderNoticeContent(item: Notice) {
+    return <>
+      <span className={item.error ? css.error : undefined}>{item.text}</span>
+      {item.logs && item.logs.length > 0 && (
+        <div className={css.progressBox}>
+          <div className={css.progressRow}>
+            <Button type="button" size="sm" variant="outline" onClick={() => setNoticeLogsExpanded(open => !open)}>
+              {t(noticeLogsExpanded ? 'extensions.progress.logsHide' : 'extensions.progress.logsShow')}
+            </Button>
+          </div>
+          {noticeLogsExpanded && <pre className={css.progressLogs}>{item.logs.join('\n')}</pre>}
+        </div>
+      )}
+    </>
   }
   function openBundleSafe(packageName: string) {
     if (!openPluginBundle) return
@@ -364,7 +519,8 @@ export function ExtensionsPanel({
           <div className={css.controls}><Button size="sm" disabled={locked} onClick={reset}>{t('extensions.cancel')}</Button>
             <Button size="sm" disabled={locked} onClick={() => apply(plan)}>{t(plan.kind === 'install' ? 'extensions.confirm' : 'extensions.update')}</Button></div>
         </div>}
-        {notice?.name === name && <div className={css.introActionBox} role={notice.error ? 'alert' : 'status'}><span className={notice.error ? css.error : undefined}>{notice.text}</span></div>}
+        {activeOp?.name === name && <div className={css.introActionBox}>{renderProgressBox(name)}</div>}
+        {notice?.name === name && <div className={css.introActionBox} role={notice.error ? 'alert' : 'status'}>{renderNoticeContent(notice)}</div>}
         <div className={css.subviewBody}>
           <ExtensionIntroView
             extension={name}
@@ -477,7 +633,8 @@ export function ExtensionsPanel({
           <div className={css.controls}><Button size="sm" disabled={locked} onClick={reset}>{t('extensions.cancel')}</Button>
             <Button size="sm" disabled={locked} onClick={() => apply(plan)}>{t(plan.kind === 'install' ? 'extensions.confirm' : 'extensions.update')}</Button></div>
         </div>}
-        {notice?.name === name && <div className={css.extra} role={notice.error ? 'alert' : 'status'}><span className={notice.error ? css.error : undefined}>{notice.text}</span></div>}
+        {activeOp?.name === name && <div className={css.extra}>{renderProgressBox(name)}</div>}
+        {notice?.name === name && <div className={css.extra} role={notice.error ? 'alert' : 'status'}>{renderNoticeContent(notice)}</div>}
       </div>
     })}
     {customEntries.length > 0 && renderExtensionSettings && (
