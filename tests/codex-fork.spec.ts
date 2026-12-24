@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { codexForkSeedItem, codexTurnForNativeItem } from '../src/codex-fork.ts'
@@ -128,6 +128,23 @@ describe('Codex rollout item to turn mapping', () => {
     await expect(codexTurnForNativeItem(join(await workspace(), 'rollout-missing-x.jsonl'), 'x', 'msg_a'))
       .resolves.toBeUndefined()
   })
+
+  it('only JSON-parses lines that match the byte needle instead of scanning every trailing line', async () => {
+    const root = await workspace()
+    const path = join(root, 'rollout-2026-12-23T22-55-03-thread-scan.jsonl')
+    const rows = [
+      JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn-1', item: { type: 'AgentMessage', id: 'msg_hit' } } }),
+      ...Array.from({ length: 50 }, (_, idx) => JSON.stringify({ type: 'response_item', idx, text: `unrelated-${idx}` })),
+    ]
+    await writeFile(path, rows.join('\n') + '\n')
+    const spy = vi.spyOn(JSON, 'parse')
+    try {
+      await expect(codexTurnForNativeItem(path, 'thread-scan', 'msg_hit')).resolves.toBe('turn-1')
+      expect(spy).toHaveBeenCalledTimes(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('Codex inherited fork discovery', () => {
@@ -181,6 +198,20 @@ describe('Codex inherited fork discovery', () => {
       bindings: { codex: { ...first.bindings.codex, nativeSessionId: 'thread-2', transcriptPath: otherPath } },
     }))
     await expect(store.codexInheritedFork(child, 'msg_cut')).resolves.toBeUndefined()
+  })
+
+  it('resolves parentSession directly in O(1) without scanning unrelated siblings', async () => {
+    const { root, store, parentId } = await mount()
+    const unrelatedDir = join(root, '.federated', 'unrelated-session')
+    await mkdir(unrelatedDir, { recursive: true })
+    await writeFile(join(unrelatedDir, 'state.v1.json'), 'not-json')
+    const childWithParent = {
+      id: 'fork-child-direct',
+      header: { cwd: root, isSeeded: true, parentSession: parentId },
+      inheritedEventCount: 8,
+    } as unknown as Session
+    const found = await store.codexInheritedFork(childWithParent, 'msg_cut')
+    expect(found).toEqual({ threadId: 'thread-1', lastTurnId: 'cut-turn' })
   })
 })
 

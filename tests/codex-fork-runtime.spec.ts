@@ -1,7 +1,7 @@
 /**
- * rc.4 integration check for Codex seeded forks: real Session/SessionData,
- * Together runtime pre-step, a fake Codex provider that records forkThread
- * and runTurn. Uses the installed 0.3.0-rc.4 packages from node_modules.
+ * Integration check for Codex seeded forks: real DSH SessionStore.fork,
+ * Together runtime pre-step, and a fake Codex provider that records forkThread
+ * and runTurn.
  */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,10 +11,8 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId, type Session } from '@deepseek-ai/dsh-session'
-import { ArraySessionData, buildForkCreation, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { Session as ConcreteSession } from '@deepseek-ai/dsh-session-store'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import type { HarnessTurnRequest } from '../src/contracts.ts'
@@ -25,15 +23,6 @@ const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
-
-class MemoryDataService extends SessionDataService {
-  protected async createData(header: any, options: any) {
-    const { checkSessionLog, SessionLogOffset } = await import('@deepseek-ai/dsh-session')
-    const log = checkSessionLog(header.id, header, options.seed, options.inheritedEventCount ?? SessionLogOffset(0), 'snapshot')
-    return new ArraySessionData(log, this)
-  }
-  async open() { throw new Error('open is unused in this fixture') }
-}
 
 function user(text: string) {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
@@ -52,13 +41,12 @@ function codexAnswer(id: string) {
   }
 }
 
-describe('Codex seeded fork runtime (installed DSH 0.3.0-rc.4)', () => {
+describe('Codex seeded fork runtime', () => {
   async function setup(options: { failFork?: boolean } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'together-codex-fork-runtime-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const ctx = new Context()
     cleanups.push(() => ctx.fiber.dispose())
-    new MemoryDataService(ctx)
     await ctx.plugin(SessionStore)
     await ctx.plugin(CommandRuntime)
     await ctx.plugin(SessionProjectionRegistry)
@@ -69,7 +57,7 @@ describe('Codex seeded fork runtime (installed DSH 0.3.0-rc.4)', () => {
         maxHistoryMessages: 20, remoteSettingsPath: join(root, 'settings.json'),
       })
     })
-    const forkThread = vi.fn(async (thread: string, lastTurnId: string, cwd: string, signal: AbortSignal, model?: string) => {
+    const forkThread = vi.fn(async (_thread: string, _lastTurnId: string, _cwd: string, _signal: AbortSignal, _model?: string) => {
       if (options.failFork === true) throw new Error('app-server refused thread/fork')
       return {
         nativeSessionId: 'thread-forked', cursor: 0, updatedAt: new Date().toISOString(),
@@ -89,12 +77,7 @@ describe('Codex seeded fork runtime (installed DSH 0.3.0-rc.4)', () => {
       runTurn: runTurn as never,
     })
     // Parent DSH session with a completed Codex turn.
-    const parentData = await (ctx.get('sessionData') as MemoryDataService).create(
-      SessionId('fork-parent'), { cwd: root, delegationDepth: 0 }, {},
-    )
-    const parent = ConcreteSession.fromData(parentData, {
-      mode: 'create', projections: (ctx.sessions as unknown as { messageProjections: never }).messageProjections,
-    }) as unknown as Session
+    const parent = ctx.sessions.create(SessionId('fork-parent'), { meta: { cwd: root, delegationDepth: 0 } })
     parent.append('turn/start', { turn: 1 })
     parent.append('user/message', user('parent question'), { surfaceOp: 'append' })
     parent.append('step/start', { turn: 1, step: 1 })
@@ -119,11 +102,7 @@ describe('Codex seeded fork runtime (installed DSH 0.3.0-rc.4)', () => {
       lastRunHarness: 'codex', handoffRequired: false, updatedAt: '2026-12-23T00:00:00.000Z',
     }))
     // A real DSH fork of that session: inherited prefix through turn/end.
-    const creation = buildForkCreation(parentData as never, SessionId('fork-child'), { at: (parent.seq - 1) as never })
-    const childData = await (ctx.get('sessionData') as MemoryDataService).create(creation.header, creation.options)
-    const child = ConcreteSession.fromData(childData, {
-      mode: 'create', projections: (ctx.sessions as unknown as { messageProjections: never }).messageProjections,
-    }) as unknown as Session
+    const child = ctx.sessions.fork(parent, undefined, SessionId('fork-child'))
     // The user's first prompt in the branch, outside the inherited prefix.
     child.append('turn/start', { turn: 2 })
     child.append('user/message', user('branch question'), { surfaceOp: 'append' })

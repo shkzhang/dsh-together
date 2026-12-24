@@ -87,8 +87,7 @@ export async function codexTurnForNativeItem(
   for (let hit = raw.indexOf(needle); hit !== -1;) {
     const start = raw.lastIndexOf(0x0a, hit) + 1
     const end = raw.indexOf(0x0a, hit)
-    if (end !== -1) hit = end + 1
-    else hit = -1
+    hit = end !== -1 ? raw.indexOf(needle, end + 1) : -1
     try {
       const row = JSON.parse(raw.toString('utf8', start, end === -1 ? raw.length : end)) as CodexRolloutLine
       const payload = row.payload

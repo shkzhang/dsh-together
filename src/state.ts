@@ -329,6 +329,41 @@ export class FederatedStateStore {
     }))
   }
 
+  /** Read one sibling Session's binding for a Harness from a handoff root. */
+  private async readSiblingBinding(
+    root: string,
+    entry: string,
+    harness: ExternalHarnessId,
+  ): Promise<HarnessBinding | undefined> {
+    let raw: string
+    try {
+      raw = await readFile(join(root, entry, 'state.v1.json'), 'utf8')
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') return undefined
+      throw error
+    }
+    let owner: unknown
+    try {
+      owner = (JSON.parse(raw) as { dshSessionId?: unknown }).dshSessionId
+    } catch {
+      // Unreadable JSON names no reusable thread; the fork hands off.
+      return undefined
+    }
+    if (typeof owner !== 'string') return undefined
+    let parsed: FederatedSessionState
+    try {
+      // Validate the document against the Session it claims to belong to —
+      // this sidecar belongs to the fork parent, not to the fork.
+      parsed = parseFederatedState(JSON.parse(raw), owner)
+    } catch {
+      // A sidecar this build cannot read names no reusable thread; the fork
+      // hands off instead of failing the turn.
+      return undefined
+    }
+    return parsed.bindings[harness]
+  }
+
   /** Read the bindings other Sessions of this handoff root recorded for one Harness. */
   private async siblingBindings(session: Session, harness: ExternalHarnessId): Promise<HarnessBinding[]> {
     const directory = this.handoffDirectoryFor(session.header.cwd ?? '', session.id)
@@ -344,33 +379,7 @@ export class FederatedStateStore {
     const bindings: HarnessBinding[] = []
     for (const entry of entries.sort()) {
       if (entry === own) continue
-      let raw: string
-      try {
-        raw = await readFile(join(root, entry, 'state.v1.json'), 'utf8')
-      } catch (error: unknown) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') continue
-        throw error
-      }
-      let parsed: FederatedSessionState
-      let owner: unknown
-      try {
-        owner = (JSON.parse(raw) as { dshSessionId?: unknown }).dshSessionId
-      } catch {
-        // Unreadable JSON names no reusable thread; the fork hands off.
-        continue
-      }
-      if (typeof owner !== 'string') continue
-      try {
-        // Validate the document against the Session it claims to belong to —
-        // this sidecar belongs to the fork parent, not to the fork.
-        parsed = parseFederatedState(JSON.parse(raw), owner)
-      } catch {
-        // A sidecar this build cannot read names no reusable thread; the fork
-        // hands off instead of failing the turn.
-        continue
-      }
-      const binding = parsed.bindings[harness]
+      const binding = await this.readSiblingBinding(root, entry, harness)
       if (binding !== undefined) bindings.push(binding)
     }
     return bindings
@@ -399,10 +408,10 @@ export class FederatedStateStore {
 
   /**
    * Find the Codex thread and completed turn that close a seeded fork's
-   * inherited history. Sidecars do not record a Codex item id, so each sibling
-   * binding's own rollout is the evidence. Earlier forks copy the same turn
-   * ids; every match must name the same turn, and ties prefer the oldest
-   * (UUIDv7-ordered) original thread.
+   * inherited history. When DSH records `parentSession`, check that parent's
+   * rollout directly in O(1); otherwise fall back to scanning sibling Codex
+   * rollouts (deduplicated by path, refusing conflicting turn evidence and
+   * preferring the oldest UUIDv7 thread on ties).
    * @param session - Seeded Session whose sidecar is still empty.
    * @param nativeItemId - Codex native message id closing the inherited prefix.
    * @returns The parent thread and inclusive cut turn, or undefined.
@@ -411,9 +420,26 @@ export class FederatedStateStore {
     session: Session,
     nativeItemId: string,
   ): Promise<{ readonly threadId: string; readonly lastTurnId: string } | undefined> {
+    const parentId = session.header.parentSession
+    if (parentId !== undefined && parentId !== session.id) {
+      const root = resolve(this.handoffDirectoryFor(session.header.cwd ?? '', session.id), '..')
+      const parentBinding = await this.readSiblingBinding(root, sessionComponent(parentId), 'codex')
+      if (parentBinding?.transcriptPath !== undefined) {
+        const lastTurnId = await codexTurnForNativeItem(
+          parentBinding.transcriptPath, parentBinding.nativeSessionId, nativeItemId,
+        )
+        if (lastTurnId !== undefined) {
+          return { threadId: parentBinding.nativeSessionId, lastTurnId }
+        }
+      }
+    }
     const matches: Array<{ readonly threadId: string; readonly lastTurnId: string }> = []
+    const seenPaths = new Set<string>()
     for (const binding of await this.siblingBindings(session, 'codex')) {
       if (binding.transcriptPath === undefined) continue
+      const key = `${binding.nativeSessionId}\0${binding.transcriptPath}`
+      if (seenPaths.has(key)) continue
+      seenPaths.add(key)
       const lastTurnId = await codexTurnForNativeItem(binding.transcriptPath, binding.nativeSessionId, nativeItemId)
       if (lastTurnId !== undefined) matches.push({ threadId: binding.nativeSessionId, lastTurnId })
     }
