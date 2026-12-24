@@ -5,6 +5,7 @@ import { createLlmError, federatedError } from './harness-errors.ts'
 import { harnessAvailable, modelAvailable } from './selection-availability.ts'
 import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
 import { beginHandoffDelivery } from './handoff-delivery.ts'
+import { codexForkSeedItem } from './codex-fork.ts'
 /**
  * Session-scoped Harness selection and external-turn projection into DSH.
  * @module dsh-together/runtime
@@ -1501,6 +1502,40 @@ export class FederatedHarnessRuntime extends Service {
   private preStepDisposer: (() => void) | undefined
 
   /**
+   * Give a seeded Codex fork its own native thread copied through the completed
+   * turn that closes its inherited prefix. An inexact cut or a refused fork
+   * returns undefined so the caller keeps the handoff fallback.
+   */
+  private async forkInheritedCodex(
+    session: Agent['session'],
+    provider: HarnessProvider,
+    model: string | undefined,
+    cwd: string,
+    signal: AbortSignal,
+  ): Promise<HarnessBinding | undefined> {
+    if (provider.forkThread === undefined) return undefined
+    const item = codexForkSeedItem(session)
+    if (item === undefined || item !== lastProjectedNativeItem(session, 'codex')) return undefined
+    const parent = await this.state.codexInheritedFork(session, item)
+    if (parent === undefined) return undefined
+    try {
+      const forked = await provider.forkThread(parent.threadId, parent.lastTurnId, cwd, signal, model)
+      this.ctx.logger.info(
+        'federated-harness: fork session %s created native Codex thread %s from %s at turn %s',
+        String(session.id), forked.nativeSessionId, parent.threadId, parent.lastTurnId,
+      )
+      return { ...forked, projectedEvents: Number(session.seq) }
+    } catch (error: unknown) {
+      if (signal.aborted) throw error
+      this.ctx.logger.warn(
+        'federated-harness: native Codex fork for session %s failed (%s); falling back to a handoff',
+        String(session.id), error instanceof Error ? error.message : String(error),
+      )
+      return undefined
+    }
+  }
+
+  /**
    * Register the pre-step listener at the head of the chain. Prepend order is
    * registration order, so base fibers that boot after this plugin compose
    * inside `next()`; their appends ride the leg prompt and its logged rows.
@@ -1658,22 +1693,28 @@ export class FederatedHarnessRuntime extends Service {
       throw new Error('federated-harness: external Harness turns require a Session workspace')
     }
     // A seeded fork inherits its parent's transcript but no sidecar, so it has
-    // no native binding of its own. When the fork point is that parent's last
-    // projected native item, the fork simply continues the same native thread
-    // and the empty binding must not be read as "the product never saw this
-    // conversation" — otherwise continuing a Claude Code conversation inside
-    // Claude Code would build a handoff and start a second native session.
+    // no native binding of its own. Codex forks a new thread at the completed
+    // turn closing the prefix; other Harnesses keep the same-thread path when
+    // the cut is the parent's last projected native item. Anything inexact
+    // falls through to a handoff, as an empty binding must not be read as "the
+    // product never saw this conversation".
     if (state.bindings[harness] === undefined && payload.agent.session.header.isSeeded) {
-      const nativeItem = lastProjectedNativeItem(payload.agent.session, harness)
-      const inherited = nativeItem === undefined
-        ? undefined
-        : await this.state.inheritedBinding(payload.agent.session, harness, nativeItem)
-      if (inherited !== undefined) {
-        state = await this.state.adoptInheritedBinding(payload.agent.session, harness, inherited)
-        this.ctx.logger.info(
-          'federated-harness: fork session %s continues native session %s from its parent',
-          String(payload.agent.session.id), inherited.nativeSessionId,
-        )
+      if (harness === 'codex') {
+        const forked = await this.forkInheritedCodex(
+          payload.agent.session, provider, state.selected.model, cwd, payload.signal)
+        if (forked !== undefined) state = await this.state.adoptBinding(payload.agent.session, harness, forked)
+      } else {
+        const nativeItem = lastProjectedNativeItem(payload.agent.session, harness)
+        const inherited = nativeItem === undefined
+          ? undefined
+          : await this.state.inheritedBinding(payload.agent.session, harness, nativeItem)
+        if (inherited !== undefined) {
+          state = await this.state.adoptBinding(payload.agent.session, harness, inherited)
+          this.ctx.logger.info(
+            'federated-harness: fork session %s continues native session %s from its parent',
+            String(payload.agent.session.id), inherited.nativeSessionId,
+          )
+        }
       }
     }
     // A restore or rewind feature can move the DSH log back past the turns a
