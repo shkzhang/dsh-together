@@ -1,9 +1,11 @@
+import { createServer } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
+import { exemptReleaseAgeBlockers } from '../src/client/extension-manager.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
 import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
 import {
@@ -240,19 +242,32 @@ describe('resolveActiveProfileDir & exemptProfileReleaseAgeBlockers', () => {
     }
   }
 
-  it('resolves Tier 1 profileContext safely even when child ctx throws Cordis 4.2 strict inject error', async () => {
+  it('resolves Tier 1 profileContext safely even when child ctx throws Cordis 4.2 strict inject error on .root, .baseDir, and .profileContext', async () => {
     const profileDir = join(root, 'profiles', 'desktop')
     await seedProfile(profileDir)
-    const rootCtx = { profileContext: { dir: profileDir } }
-    const strictChildCtx = {
-      root: rootCtx,
-      get profileContext() {
-        throw new Error('property profileContext is not registered in inject')
+    const services = new Map<string, unknown>([['profileContext', { dir: profileDir }]])
+    const strictProxyCtx = new Proxy({ get: (key: string) => services.get(key) }, {
+      get(target, prop, receiver) {
+        if (prop === 'get') return Reflect.get(target, prop, receiver)
+        if (typeof prop === 'symbol') return undefined
+        throw new Error(`cannot get property "${String(prop)}" without inject`)
       },
-    }
+    })
 
-    const resolved = resolveActiveProfileDir({ ctx: strictChildCtx, env: {}, homeDir: root })
-    expect(resolved).toEqual({ dir: profileDir, source: 'profileContext' })
+    expect(resolveActiveProfileDir({ ctx: strictProxyCtx, env: {}, homeDir: root }))
+      .toEqual({ dir: profileDir, source: 'profileContext' })
+
+    // When profileContext is absent, every strict trap (.root, .loader, .baseDir, .dshHomePath)
+    // must be swallowed so moduleFilePath / env fallbacks still resolve cleanly.
+    services.clear()
+    const hoistedFile = join(profileDir, 'node_modules', 'dsh-harness-together', 'dist', 'index.js')
+    await mkdir(join(profileDir, 'node_modules', 'dsh-harness-together', 'dist'), { recursive: true })
+    expect(resolveActiveProfileDir({
+      ctx: strictProxyCtx,
+      moduleFilePath: hoistedFile,
+      env: {},
+      homeDir: root,
+    })).toEqual({ dir: profileDir, source: 'moduleAncestor' })
   })
 
   it('resolves Tier 2 loader.baseDir and Tier 3 DSH_PROFILE_DIR / DSH_HOME+DSH_PROFILE', async () => {
@@ -513,5 +528,172 @@ describe('POST plugin-release-age-exempt route auth & DSH version compatibility'
     }), { id: 'peer-1' })
     expect(bad.status).toBe(400)
     expect(exemptReleaseAge).not.toHaveBeenCalled()
+  })
+
+  it('end-to-end: real Cordis ctx.inject([webServer]) + real HTTP server + real exemptReleaseAgeBlockers client retry across 404 unload -> re-enable -> 200 write', async () => {
+    const profileDir = join(root, 'profiles', 'desktop')
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(join(profileDir, 'package.json'), JSON.stringify({
+      dsh: { profile: 'desktop' },
+      dependencies: {
+        'dsh-harness-together': '0.1.27-beta.9',
+        '@harness-together/goal-plus': '0.1.3',
+        '@harness-together/smart-titles': '0.1.3',
+      },
+    }, null, 2))
+    await writeFile(join(profileDir, 'pnpm-lock.yaml'), [
+      "lockfileVersion: '9.0'",
+      'packages:',
+      "  '@harness-together/goal-plus@0.1.3':",
+      '    resolution: {integrity: sha512-abc}',
+      "  '@harness-together/smart-titles@0.1.3':",
+      '    resolution: {integrity: sha512-def}',
+      '',
+    ].join('\n'))
+    await writeFile(join(profileDir, 'pnpm-workspace.yaml'), [
+      'packages:',
+      '  - .',
+      'minimumReleaseAgeExclude:',
+      '  - dsh-harness-together@0.1.27-beta.9',
+      'onlyBuiltDependencies:',
+      '  - node-pty',
+      '',
+    ].join('\n'))
+
+    const realCtx = new Context()
+    const realWeb = new WebHost(realCtx)
+    realCtx.provide('profileContext', { dir: profileDir })
+    const realReviewer = new AutoApproveReviewer(realCtx, new AutoApproveSettingsStore(join(root, 'real-approvals.json')), {
+      autoApprovePresets: [],
+      permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      presets: () => undefined,
+    }, join(root, 'real-audit.jsonl'))
+
+    let mountedDisposers: readonly (() => void)[] = []
+    const mountPluginRoutes = () => {
+      realCtx.inject(['webServer'], (routeCtx) => {
+        mountedDisposers = registerControlRoutes(routeCtx, realReviewer, {
+          onCatalogSettingsChanged: vi.fn(),
+          federatedRoot: join(root, 'federated-harness'),
+          exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
+            ctx: routeCtx,
+            env: {},
+            homeDir: root,
+          }),
+        })
+      })
+    }
+
+    // Start with routes unloaded (simulating DSH removeBundle unloading Together before pnpm failed).
+    const server = createServer((req, res) => {
+      const route = realWeb.routes.get(req.url ?? '')
+      if (!route) {
+        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.end('Not Found')
+        return
+      }
+      void route.handler(req as unknown as RouteRequest, res, { id: 'desktop-peer' })
+    })
+    await new Promise<void>(resolveListen => { server.listen(0, '127.0.0.1', () => resolveListen()) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected TCP server address')
+    const baseUrl = `http://127.0.0.1:${address.port}`
+
+    try {
+      let enabledCalls = 0
+      const result = await exemptReleaseAgeBlockers(
+        [
+          { name: '@harness-together/goal-plus', version: '0.1.3' },
+          { name: '@harness-together/smart-titles', version: '0.1.3' },
+        ],
+        {
+          targetSpec: { name: 'dsh-harness-together', version: '0.1.27-beta.10' },
+          fetcher: (input, init) => fetch(`${baseUrl}${String(input)}`, init),
+          ensureHostEnabled: async () => {
+            enabledCalls += 1
+            mountPluginRoutes()
+          },
+          sleep: async () => {},
+        },
+      )
+
+      expect(enabledCalls).toBe(1)
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.data.profileDir).toBe(profileDir)
+      expect(result.data.added).toEqual([
+        '@harness-together/goal-plus@0.1.3',
+        '@harness-together/smart-titles@0.1.3',
+      ])
+
+      const written = await readFile(join(profileDir, 'pnpm-workspace.yaml'), 'utf8')
+      expect(written).toContain("  - '@harness-together/goal-plus@0.1.3'\n")
+      expect(written).toContain("  - '@harness-together/smart-titles@0.1.3'\n")
+      expect(written).toContain('onlyBuiltDependencies:\n  - node-pty\n')
+    } finally {
+      for (const release of mountedDisposers) release()
+      await new Promise<void>(resolveClose => { server.close(() => resolveClose()) })
+      await realReviewer.dispose()
+      await realCtx.fiber.dispose()
+    }
+  })
+
+  it('real Cordis ctx.inject([webServer]) without profileContext never throws on routeCtx.baseDir/loader and falls back cleanly', async () => {
+    const profileDir = join(root, 'fallback-profile')
+    await mkdir(join(profileDir, 'node_modules', 'dsh-harness-together', 'dist'), { recursive: true })
+    await writeFile(join(profileDir, 'package.json'), JSON.stringify({
+      dsh: { profile: 'desktop' },
+      dependencies: {
+        'dsh-harness-together': '0.1.27-beta.9',
+        '@harness-together/goal-plus': '0.1.3',
+      },
+    }, null, 2))
+    await writeFile(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n')
+
+    const realCtx = new Context()
+    const realWeb = new WebHost(realCtx)
+    const realReviewer = new AutoApproveReviewer(realCtx, new AutoApproveSettingsStore(join(root, 'fb-approvals.json')), {
+      autoApprovePresets: [],
+      permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      presets: () => undefined,
+    }, join(root, 'fb-audit.jsonl'))
+
+    let disposers: readonly (() => void)[] = []
+    await new Promise<void>(resolveMounted => {
+      realCtx.inject(['webServer'], (routeCtx) => {
+        disposers = registerControlRoutes(routeCtx, realReviewer, {
+          onCatalogSettingsChanged: vi.fn(),
+          federatedRoot: join(root, 'federated-harness'),
+          exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
+            ctx: routeCtx,
+            moduleFilePath: join(profileDir, 'node_modules', 'dsh-harness-together', 'dist', 'index.js'),
+            env: {},
+            homeDir: root,
+          }),
+        })
+        resolveMounted()
+      })
+    })
+
+    try {
+      const route = realWeb.routes.get(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE)!
+      const res = await invokeRoute(route, makeRequest('POST', {
+        entries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+      }, {
+        host: '127.0.0.1:49216',
+        'content-type': 'application/json',
+        [DESKTOP_RUNTIME_PATH_HEADER]: '1',
+      }), { id: 'peer-1' })
+
+      expect(res.status).toBe(200)
+      expect(res.body?.ok).toBe(true)
+      expect(res.body?.profileDir).toBe(profileDir)
+      const written = await readFile(join(profileDir, 'pnpm-workspace.yaml'), 'utf8')
+      expect(written).toContain("  - '@harness-together/goal-plus@0.1.3'\n")
+    } finally {
+      for (const release of disposers) release()
+      await realReviewer.dispose()
+      await realCtx.fiber.dispose()
+    }
   })
 })

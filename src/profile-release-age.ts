@@ -112,39 +112,48 @@ function hasProfileMarker(dir: string): boolean {
   return hasDshProfileField(readJsonRecord(join(dir, 'package.json')))
 }
 
+function safeReadProp(obj: unknown, key: PropertyKey): unknown {
+  if (typeof obj !== 'object' || obj === null) return undefined
+  try {
+    return (obj as Record<PropertyKey, unknown>)[key]
+  } catch {
+    // Cordis 4.2+ context proxies throw `cannot get property "<key>" without inject`
+    // for uninjected string property reads (including `.root` and `.baseDir`).
+    return undefined
+  }
+}
+
 function safeContextGet(ctx: unknown, key: string): unknown {
   if (typeof ctx !== 'object' || ctx === null) return undefined
-  const record = ctx as Record<PropertyKey, unknown>
   const candidates: unknown[] = [ctx]
-  if (typeof record.root === 'object' && record.root !== null) candidates.push(record.root)
-  if (typeof record[CORDIS_ROOT_SYMBOL] === 'object' && record[CORDIS_ROOT_SYMBOL] !== null) {
-    candidates.push(record[CORDIS_ROOT_SYMBOL])
+  // Prefer Cordis's symbol-keyed root pointer first (never hits string-property inject traps),
+  // then fall back to `.root` behind `safeReadProp`.
+  for (const rootKey of [CORDIS_ROOT_SYMBOL, 'root'] as const) {
+    const rootObj = safeReadProp(ctx, rootKey)
+    if (typeof rootObj === 'object' && rootObj !== null && !candidates.includes(rootObj)) {
+      candidates.push(rootObj)
+    }
   }
   for (const candidate of candidates) {
-    const getter = (candidate as { get?: (name: string) => unknown }).get
+    const getter = safeReadProp(candidate, 'get')
     if (typeof getter === 'function') {
       try {
-        const value = getter.call(candidate, key)
+        const value = (getter as (name: string) => unknown).call(candidate, key)
         if (value !== undefined) return value
       } catch {
-        // Cordis 4.2+ throws when reading an undeclared service from a scoped child context.
+        // Ignore strict/unmounted context lookup errors.
       }
     }
-    try {
-      const direct = (candidate as Record<string, unknown>)[key]
-      if (direct !== undefined) return direct
-    } catch {
-      // Ignore strict getter traps.
-    }
+    const direct = safeReadProp(candidate, key)
+    if (direct !== undefined) return direct
   }
   return undefined
 }
 
 function extractProfileContextDir(profileContext: unknown): string | undefined {
   if (typeof profileContext !== 'object' || profileContext === null) return undefined
-  const record = profileContext as Record<string, unknown>
   for (const key of ['dir', 'profileDir'] as const) {
-    const value = record[key]
+    const value = safeReadProp(profileContext, key)
     if (typeof value === 'string' && value.trim() !== '') {
       return value.trim()
     }
@@ -201,12 +210,8 @@ export function resolveActiveProfileDir(options: ResolveProfileDirOptions = {}):
 
   // 2. Cordis `loader.baseDir` or `ctx.baseDir` when it carries profile markers.
   const loader = safeContextGet(options.ctx, 'loader')
-  const loaderBaseDir = typeof loader === 'object' && loader !== null
-    ? (loader as { baseDir?: unknown }).baseDir
-    : undefined
-  const ctxBaseDir = typeof options.ctx === 'object' && options.ctx !== null
-    ? (options.ctx as { baseDir?: unknown }).baseDir
-    : undefined
+  const loaderBaseDir = safeReadProp(loader, 'baseDir')
+  const ctxBaseDir = safeReadProp(options.ctx, 'baseDir')
   for (const candidate of [loaderBaseDir, ctxBaseDir]) {
     if (typeof candidate === 'string' && candidate.trim() !== '' && hasProfileMarker(candidate.trim())) {
       return { dir: resolve(candidate.trim()), source: 'loaderBaseDir' }
@@ -241,6 +246,10 @@ export function resolveActiveProfileDir(options: ResolveProfileDirOptions = {}):
 
   // 5. Verified default fallback (`desktop`, then `web`) under DSH home and platform app-data roots.
   const homes = new Set<string>([dshHome])
+  const ctxDshHome = safeContextGet(options.ctx, 'dshHomePath')
+  if (typeof ctxDshHome === 'string' && ctxDshHome.trim() !== '') {
+    homes.add(resolve(expandHome(ctxDshHome, home)))
+  }
   for (const extraRoot of [env.APPDATA, env.LOCALAPPDATA]) {
     if (extraRoot && extraRoot.trim() !== '') {
       homes.add(join(extraRoot.trim(), 'dsh'))
