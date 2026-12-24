@@ -75,6 +75,27 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 const NS = 'federatedHarness'
 
+const CORDIS_ROOT_SYMBOL = Symbol.for('cordis.root')
+
+/**
+ * Resolve the application's root Cordis context across Cordis 4.0.x (`ctx.root`)
+ * and Cordis 4.2+ (`ctx[Context.root]` = `Symbol.for('cordis.root')`).
+ * Cordis 4.2+ removed the string `.root` property and throws synchronously on
+ * uninjected string property reads through the Context proxy, so symbol lookup
+ * must happen first and any fallback `.root` read must be guarded.
+ */
+export function resolveRootContext<T extends object>(scope: T): T {
+  const bySymbol = (scope as Record<PropertyKey, unknown>)[CORDIS_ROOT_SYMBOL]
+  if (bySymbol && typeof bySymbol === 'object') return bySymbol as T
+  try {
+    const byProp = (scope as { readonly root?: unknown }).root
+    if (byProp && typeof byProp === 'object') return byProp as T
+  } catch {
+    // Cordis 4.2+ rejects uninjected string reads like `.root` on child contexts.
+  }
+  return scope
+}
+
 export const inject = ['slots', 'locale', 'sessions', 'uiConversation', 'remote', 'remote.commands', 'remote.session', 'modelDirectories']
 
 /**
@@ -434,10 +455,10 @@ export function apply(ctx: ClientContext): void {
       return () => { unsubscribe(); reset() }
     }
     recordRunningVersion(PLUGIN_VERSION)
-    const rootCtx = ((scope as { readonly root?: typeof scope }).root ?? scope) as typeof scope
+    const rootCtx = resolveRootContext(scope)
     const loadExtensions = () => listExtensions(key => rootCtx.get(key as never))
     const subscribePluginEvents: SubscribePluginManagerEvents = handlers => {
-      const remote = (rootCtx.remote ?? scope.remote) as {
+      const remote = (rootCtx.get('remote' as never) ?? scope.get('remote' as never)) as {
         readonly $on?: (event: string, listener: (payload: unknown) => void) => () => void
       } | undefined
       if (!remote?.$on) return () => undefined
