@@ -97,6 +97,18 @@ export function sessionSearchPreferencePath(dshHome?: string): string {
 }
 
 /**
+ * Resolve Together's default on-disk SQLite index path for session full-text search.
+ * Using a persistent derived index avoids rebuilding the full corpus from scratch
+ * in memory after every DSH restart.
+ * @param dshHome - Optional DSH home override; defaults to `DSH_HOME` or `~/.dsh`.
+ * @returns Absolute path to `session-query.sqlite`.
+ */
+export function defaultSessionSearchDbPath(dshHome?: string): string {
+  const root = dshHome ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return join(root, 'federated-harness', 'session-query.sqlite')
+}
+
+/**
  * Read Together's saved session full-text search preference.
  * @param dshHome - Optional DSH home override.
  * @returns Saved boolean preference, or `undefined` when unset or unreadable.

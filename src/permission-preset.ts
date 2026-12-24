@@ -1,7 +1,7 @@
 /** Add Together's permission preset and session-search boot overrides to the host's composed config at startup. */
 import { Fiber, type Context } from '@deepseek-ai/cordis'
 import { AUTO_APPROVE_PRESET_ID, DEFAULT_APPROVAL, DEFAULT_SANDBOX } from './permissions.ts'
-import { readSessionSearchPreference } from './session-search-config.ts'
+import { defaultSessionSearchDbPath, readSessionSearchPreference } from './session-search-config.ts'
 
 const permissionPlugin = '@deepseek-ai/dsh-permission-presets'
 const sessionQuerySqlitePlugin = '@deepseek-ai/dsh-session-query-sqlite'
@@ -24,9 +24,13 @@ function applySessionSearchConfig(fiber: Fiber, raw: unknown): unknown {
   if (preferred === undefined) return raw
   if (raw !== undefined && !isRecord(raw)) return raw
   const base = raw ?? {}
+  const existingPath = typeof base.path === 'string' && base.path !== '' ? base.path : undefined
+  const resolvedPath = preferred
+    ? (existingPath !== undefined && existingPath !== ':memory:' ? existingPath : defaultSessionSearchDbPath())
+    : (existingPath ?? ':memory:')
   const candidate: Record<string, unknown> = {
     ...base,
-    ...(typeof base.path === 'string' && base.path !== '' ? {} : { path: ':memory:' }),
+    path: resolvedPath,
     openAt: preferred ? 'first-search' : 'never',
   }
   // On older DSH releases whose `session-query-sqlite` schema predates `openAt`,
