@@ -5,6 +5,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   applyExtensionDetailed,
   checkUpdate,
+  exemptReleaseAgeBlockers,
   extensions,
   findExtension,
   inspectLocal,
@@ -19,6 +20,12 @@ import {
   type PluginUpdateProgress,
   type PluginUpdateStep,
 } from './extension-manager.ts'
+import {
+  normalizePluginVersion,
+  parseReleaseAgeFailure,
+  type ReleaseAgeExemptEntry,
+  type ReleaseAgeFailureInfo,
+} from '../plugin-update-contract.ts'
 import { EMPTY_EXTENSION_SETTINGS_SNAPSHOT } from './extension-settings-contract.ts'
 import { ExtensionIntroView } from './ExtensionIntroView.tsx'
 import { SettingsSubviewLead } from './SettingsSubviewLead.tsx'
@@ -26,7 +33,16 @@ import css from './ExtensionsPanel.module.css'
 import rows from './SettingsRows.module.css'
 
 type Profile = Awaited<ReturnType<NonNullable<ExtensionActions['loadExtensions']>>>
-type Notice = { name: Extension; text: string; error?: boolean; logs?: readonly string[] }
+type Notice = {
+  name: Extension
+  text: string
+  error?: boolean
+  logs?: readonly string[]
+  releaseAgeFailure?: ReleaseAgeFailureInfo
+  retryAction?: Plan
+  exempting?: boolean
+  exemptError?: string
+}
 interface ActiveExtensionOp {
   readonly name: Extension
   readonly requestId: string
@@ -300,6 +316,22 @@ export function ExtensionsPanel({
             ...(logsBuf.length > 0 ? { logs: [...logsBuf] } : {}),
           })
         } else if (outcome.status === 'failed') {
+          const combinedText = [outcome.detail ?? '', ...logsBuf].filter(Boolean).join('\n')
+          const parsedFailure = parseReleaseAgeFailure(combinedText)
+          const mergedFailure = outcome.releaseAgeFailure && parsedFailure
+            ? {
+                code: outcome.releaseAgeFailure.code,
+                packages: [
+                  ...outcome.releaseAgeFailure.packages,
+                  ...parsedFailure.packages.filter(
+                    pkg => !outcome.releaseAgeFailure!.packages.some(existing => existing.spec === pkg.spec),
+                  ),
+                ],
+                ...(outcome.releaseAgeFailure.cutoff ?? parsedFailure.cutoff
+                  ? { cutoff: outcome.releaseAgeFailure.cutoff ?? parsedFailure.cutoff }
+                  : {}),
+              }
+            : outcome.releaseAgeFailure ?? parsedFailure
           setNotice({
             name: action.name,
             text: outcome.restoredFrom
@@ -307,6 +339,7 @@ export function ExtensionsPanel({
               : `${t('extensions.failed')} · ${outcome.detail ?? outcome.status}`,
             error: true,
             ...(logsBuf.length > 0 ? { logs: [...logsBuf] } : {}),
+            ...(mergedFailure ? { releaseAgeFailure: mergedFailure, retryAction: action } : {}),
           })
         }
       } finally {
@@ -360,9 +393,67 @@ export function ExtensionsPanel({
       )}
     </div>
   }
+  function releaseAgeEntriesForNotice(item: Notice): ReleaseAgeExemptEntry[] {
+    const listed = item.releaseAgeFailure?.packages.map(pkg => ({ name: pkg.name, version: pkg.version })) ?? []
+    if (listed.length > 0) return listed
+    if (item.retryAction) {
+      const normalized = normalizePluginVersion(item.retryAction.version)
+      if (normalized) return [{ name: item.retryAction.packageName, version: normalized }]
+    }
+    return []
+  }
+  async function exemptAndRetryNotice(item: Notice) {
+    if (!item.retryAction || item.exempting || busy !== undefined) return
+    const entries = releaseAgeEntriesForNotice(item)
+    if (entries.length === 0) return
+    const targetVersion = normalizePluginVersion(item.retryAction.version)
+    setNotice(curr => {
+      if (!curr || curr.name !== item.name) return curr
+      const { exemptError: _prev, ...rest } = curr
+      return { ...rest, exempting: true }
+    })
+    const result = await exemptReleaseAgeBlockers(entries, {
+      ...(targetVersion ? { targetSpec: { name: item.retryAction.packageName, version: targetVersion } } : {}),
+    })
+    if (!result.ok) {
+      setNotice(curr => (curr && curr.name === item.name
+        ? { ...curr, exempting: false, exemptError: result.error }
+        : curr))
+      return
+    }
+    apply(item.retryAction)
+  }
   function renderNoticeContent(item: Notice) {
+    const entries = item.releaseAgeFailure && item.retryAction ? releaseAgeEntriesForNotice(item) : []
     return <>
-      <span className={item.error ? css.error : undefined}>{item.text}</span>
+      {item.releaseAgeFailure && item.retryAction && entries.length > 0 ? (
+        <div className={css.releaseAgeBox} data-release-age-notice={item.name}>
+          <div className={css.releaseAgeTitle}>{t('extensions.releaseAge.title')}</div>
+          <div className={css.releaseAgeChips}>
+            {entries.map(entry => (
+              <code key={`${entry.name}@${entry.version}`} className={css.releaseAgeChip}>
+                {entry.name}@{entry.version}
+              </code>
+            ))}
+          </div>
+          <div className={css.releaseAgeNote}>{t('extensions.releaseAge.scopeNote')}</div>
+          {item.exemptError && (
+            <div className={css.error}>{t('extensions.releaseAge.failed', { detail: item.exemptError })}</div>
+          )}
+          <div className={css.controls}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={Boolean(item.exempting) || busy !== undefined}
+              onClick={() => { void exemptAndRetryNotice(item) }}
+            >
+              {t(item.exempting ? 'extensions.releaseAge.applying' : 'extensions.releaseAge.action')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <span className={item.error ? css.error : undefined}>{item.text}</span>
+      )}
       {item.logs && item.logs.length > 0 && (
         <div className={css.progressBox}>
           <div className={css.progressRow}>

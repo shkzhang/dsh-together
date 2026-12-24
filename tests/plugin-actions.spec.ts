@@ -16,6 +16,7 @@ import { zh, en } from '../src/client/locales.ts'
 import {
   PLUGIN_FEEDBACK_URL,
   PLUGIN_PACKAGE_NAME,
+  PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
   PLUGIN_RELEASES_ROUTE,
   PLUGIN_REPOSITORY_URL,
   PLUGIN_VERSION,
@@ -374,5 +375,124 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(overlay()!.textContent).not.toContain('settings.plugin.modal.')
     expect(overlay()!.textContent).toContain(`已成功切换到 v${stable}`)
     expect(overlay()!.textContent).toContain('关闭')
+  })
+
+  it('shows Scheme B release-age blocker list and allows user-confirmed exemption + immediate retry', async () => {
+    const stable = bumpMajor(1)
+    const violationDiag = [
+      '[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION] 2 lockfile entries failed verification:',
+      '@harness-together/goal-plus@0.1.3 was published at 2026-12-24T07:51:37.409Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+      '@harness-together/smart-titles@0.1.3 was published at 2026-12-24T07:54:58.284Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+    ].join('\n')
+
+    const exemptRequests: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === PLUGIN_RELEASES_ROUTE) {
+        return catalogResponse({
+          latestStable: stable,
+          releases: [{ version: stable, tag: `v${stable}`, prerelease: false, source: 'github' }],
+          mirrorSynced: { [stable]: true },
+        })
+      }
+      if (url === PLUGIN_RELEASE_AGE_EXEMPT_ROUTE) {
+        exemptRequests.push(JSON.parse(String(init?.body)))
+        return catalogResponse({
+          ok: true,
+          profileDir: '/tmp/profile',
+          workspaceFile: '/tmp/profile/pnpm-workspace.yaml',
+          added: ['@harness-together/goal-plus@0.1.3', '@harness-together/smart-titles@0.1.3'],
+          alreadyExcluded: [],
+          skipped: [],
+        })
+      }
+      return new Response('', { status: 404 })
+    }))
+
+    let attempts = 0
+    const updateBundle = vi.fn(async () => {
+      attempts += 1
+      if (attempts === 1) {
+        return {
+          ok: true as const,
+          value: {
+            from: PLUGIN_VERSION,
+            to: stable,
+            step: 'remove',
+            result: {
+              application: 'failed',
+              changed: true,
+              error: { code: 'operation-error', diagnostic: violationDiag },
+            },
+          },
+        }
+      }
+      return {
+        ok: true as const,
+        value: {
+          from: PLUGIN_VERSION,
+          to: stable,
+          step: 'install',
+          result: { application: 'applied' },
+        },
+      }
+    })
+    const listVersions = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        status: 'listed' as const,
+        registry: NPM_MIRROR_REGISTRY,
+        installed: PLUGIN_VERSION,
+        versions: [
+          { version: stable, bundle: true, prerelease: false },
+          { version: PLUGIN_VERSION, bundle: true, prerelease: false },
+        ],
+      },
+    }))
+    const loadExtensions: ExtensionActions['loadExtensions'] = async () => ({
+      manager: {
+        listBundles: async () => ({
+          ok: true as const,
+          value: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+        }),
+        listVersions,
+        updateBundle: updateBundle as never,
+      },
+      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+    })
+
+    const zhT = ((key: keyof typeof zh, params?: Record<string, unknown>) =>
+      (zh[key] ?? key).replace(/\{(\w+)\}/g, (_, k: string) => String(params?.[k] ?? ''))) as PropsLocale<'federatedHarness'>['t']
+
+    await act(async () => {
+      root.render(createElement(PluginActions, { t: zhT, loadExtensions }))
+    })
+    await openModal()
+
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!.click()
+    await flush()
+
+    // Calm Scheme B warning banner with exact blocker chips; NO false "插件当前可能已从列表移除" message or auto-exemption.
+    expect(exemptRequests).toHaveLength(0)
+    expect(overlay()!.querySelector('[data-role="release-age-banner"]')).not.toBeNull()
+    expect(overlay()!.textContent).toContain('@harness-together/goal-plus@0.1.3')
+    expect(overlay()!.textContent).toContain('@harness-together/smart-titles@0.1.3')
+    expect(overlay()!.textContent).not.toContain('插件当前可能已从列表移除')
+    expect(overlay()!.querySelector('[data-role="recover-mirror"]')).toBeNull()
+
+    // User clicks "放行上述版本并重试" -> POSTs exemption -> immediately retries updateBundle -> succeeds!
+    const exemptBtn = overlay()!.querySelector<HTMLButtonElement>('[data-role="exempt-release-age-retry"]')!
+    expect(exemptBtn).not.toBeNull()
+    exemptBtn.click()
+    await flush()
+
+    expect(exemptRequests).toEqual([{
+      entries: [
+        { name: '@harness-together/goal-plus', version: '0.1.3' },
+        { name: '@harness-together/smart-titles', version: '0.1.3' },
+      ],
+      targetSpec: { name: PLUGIN_PACKAGE_NAME, version: stable },
+    }])
+    expect(updateBundle).toHaveBeenCalledTimes(2)
+    expect(overlay()!.textContent).toContain(`已成功切换到 v${stable}`)
   })
 })

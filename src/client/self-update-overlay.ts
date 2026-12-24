@@ -12,13 +12,17 @@ import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   PLUGIN_PACKAGE_NAME,
   PLUGIN_REPOSITORY_URL,
+  parseReleaseAgeFailure,
   summarizeChangelogBetween,
   type PluginReleaseEntry,
+  type ReleaseAgeExemptEntry,
+  type ReleaseAgeFailureInfo,
 } from '../plugin-update-contract.ts'
 import {
   NPM_MIRROR_REGISTRY,
   OFFICIAL_NPM_REGISTRY,
   applySelfUpdate,
+  exemptReleaseAgeBlockers,
   loadSelfUpdateDialogData,
   recoverSelfBundle,
   type ExtensionActions,
@@ -92,6 +96,8 @@ type OverlayView =
       readonly outcome: SelfUpdateOutcome
       readonly logs: string[]
       readonly logsExpanded: boolean
+      readonly exempting?: boolean
+      readonly exemptError?: string
     }
 
 interface GlobalOverlayStore {
@@ -414,6 +420,44 @@ function ensureStyles(): void {
   background: rgba(239, 68, 68, 0.1);
   color: var(--dsw-alias-label-error, #b91c1c);
 }
+.together-su-release-age {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.together-su-release-age-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-blockers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.together-su-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-primary, #1f2328);
+  word-break: break-all;
+}
+.together-su-release-age-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-release-age-error {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-error, #b91c1c);
+}
 .together-su-steps {
   display: flex;
   flex-direction: column;
@@ -607,6 +651,38 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function resolveResultReleaseAgeFailure(
+  outcome: SelfUpdateOutcome,
+  logs: readonly string[],
+): ReleaseAgeFailureInfo | undefined {
+  if (outcome.status !== 'failed') return undefined
+  const combined = logs.length > 0 ? `${outcome.detail}\n${logs.join('\n')}` : outcome.detail
+  const parsed = parseReleaseAgeFailure(combined)
+  const direct = outcome.releaseAgeFailure
+  if (!direct) return parsed
+  if (!parsed) return direct
+  const merged = new Map<string, ReleaseAgeFailureInfo['packages'][number]>()
+  for (const item of direct.packages) merged.set(item.spec, item)
+  for (const item of parsed.packages) {
+    if (!merged.has(item.spec)) merged.set(item.spec, item)
+  }
+  return {
+    code: direct.code,
+    packages: [...merged.values()],
+    ...(direct.cutoff ?? parsed.cutoff ? { cutoff: direct.cutoff ?? parsed.cutoff } : {}),
+  }
+}
+
+function buildExemptionEntries(
+  failure: ReleaseAgeFailureInfo,
+  fallbackTargetVersion: string,
+): ReleaseAgeExemptEntry[] {
+  if (failure.packages.length > 0) {
+    return failure.packages.map(pkg => ({ name: pkg.name, version: pkg.version }))
+  }
+  return [{ name: PLUGIN_PACKAGE_NAME, version: fallbackTargetVersion }]
+}
+
 /** Close any active standalone self-update overlay (useful for tests and cleanup). */
 export function closeSelfUpdateOverlay(): void {
   const store = getGlobalStore()
@@ -648,7 +724,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
   let logToggleBtn: HTMLButtonElement | null = null
 
   function isBusy(): boolean {
-    return view.kind === 'running'
+    return view.kind === 'running' || (view.kind === 'result' && Boolean(view.exempting))
   }
 
   function stopRuntimeSubscriptions(): void {
@@ -837,6 +913,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     }
 
     if (closed) return
+    const releaseAgeDetected = resolveResultReleaseAgeFailure(outcome, logs) !== undefined
     view = {
       kind: 'result',
       data,
@@ -846,7 +923,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       registry,
       outcome,
       logs,
-      logsExpanded: outcome.status === 'failed',
+      logsExpanded: outcome.status === 'failed' && !releaseAgeDetected,
     }
     render()
     options.onOutcome?.(outcome)
@@ -909,6 +986,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     }
 
     if (closed) return
+    const releaseAgeDetected = resolveResultReleaseAgeFailure(outcome, logs) !== undefined
     view = {
       kind: 'result',
       data,
@@ -918,7 +996,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       registry,
       outcome,
       logs,
-      logsExpanded: outcome.status === 'failed',
+      logsExpanded: outcome.status === 'failed' && !releaseAgeDetected,
     }
     render()
     options.onOutcome?.(outcome)
@@ -1327,38 +1405,82 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     // Result & Fail-Safe Recovery View
     const resultView = view
     const { outcome } = resultView
+    const needsRecovery = (outcome.status === 'failed' || outcome.status === 'cancelled') && Boolean(outcome.needsManualRecovery)
+    const releaseAgeFailure = resolveResultReleaseAgeFailure(outcome, resultView.logs)
+    const retryTargetVersion = needsRecovery ? resultView.fromVersion : resultView.targetVersion
+    const exemptionEntries = releaseAgeFailure
+      ? buildExemptionEntries(releaseAgeFailure, retryTargetVersion)
+      : []
+
     dialog.appendChild(renderHeader(
       outcome.status === 'applied' ? outcome.version : resultView.data.currentVersion,
-      true,
+      !resultView.exempting,
     ))
     const body = el('div', 'together-su-body')
 
-    let bannerText: string
-    let bannerTone: 'success' | 'warn' | 'danger'
-    if (outcome.status === 'applied') {
-      bannerText = t('settings.plugin.modal.result.applied', { version: outcome.version })
-      bannerTone = 'success'
-    } else if (outcome.status === 'restart-required') {
-      bannerText = t('settings.plugin.modal.result.restart', { version: outcome.version })
-      bannerTone = 'success'
-    } else if (outcome.status === 'cancelled') {
-      bannerText = outcome.restoredFrom
-        ? t('settings.plugin.modal.result.cancelledRestored', { from: outcome.restoredFrom })
-        : t('settings.plugin.modal.result.cancelledLost', { from: resultView.fromVersion })
-      bannerTone = outcome.needsManualRecovery ? 'danger' : 'warn'
-    } else {
-      bannerText = outcome.restoredFrom
-        ? t('settings.plugin.modal.result.failedRestored', { from: outcome.restoredFrom, detail: outcome.detail })
-        : outcome.needsManualRecovery
-          ? t('settings.plugin.modal.result.failedLost', { from: resultView.fromVersion, detail: outcome.detail })
-          : t('settings.plugin.updateFailed', { detail: outcome.detail })
-      bannerTone = 'danger'
-    }
+    if (releaseAgeFailure) {
+      const banner = el('div', 'together-su-banner')
+      banner.dataset.tone = needsRecovery ? 'danger' : 'warn'
+      banner.dataset.role = 'release-age-banner'
+      banner.setAttribute('role', 'alert')
 
-    const banner = el('div', 'together-su-banner', bannerText)
-    banner.dataset.tone = bannerTone
-    banner.setAttribute('role', bannerTone === 'danger' ? 'alert' : 'status')
-    body.appendChild(banner)
+      const content = el('div', 'together-su-release-age')
+      content.appendChild(el('div', 'together-su-release-age-title', t('settings.plugin.modal.releaseAge.title')))
+      content.appendChild(el(
+        'div',
+        undefined,
+        needsRecovery
+          ? t('settings.plugin.modal.releaseAge.bodyLost')
+          : t('settings.plugin.modal.releaseAge.body', {
+              from: (outcome.status === 'failed' ? outcome.restoredFrom : undefined) ?? resultView.fromVersion,
+            }),
+      ))
+
+      const chips = el('div', 'together-su-blockers')
+      for (const entry of exemptionEntries) {
+        chips.appendChild(el('code', 'together-su-chip', `${entry.name}@${entry.version}`))
+      }
+      content.appendChild(chips)
+      content.appendChild(el('div', 'together-su-release-age-note', t('settings.plugin.modal.releaseAge.scopeNote')))
+
+      if (resultView.exemptError) {
+        content.appendChild(el(
+          'div',
+          'together-su-release-age-error',
+          t('settings.plugin.modal.releaseAge.failed', { detail: resultView.exemptError }),
+        ))
+      }
+
+      banner.appendChild(content)
+      body.appendChild(banner)
+    } else {
+      let bannerText: string
+      let bannerTone: 'success' | 'warn' | 'danger'
+      if (outcome.status === 'applied') {
+        bannerText = t('settings.plugin.modal.result.applied', { version: outcome.version })
+        bannerTone = 'success'
+      } else if (outcome.status === 'restart-required') {
+        bannerText = t('settings.plugin.modal.result.restart', { version: outcome.version })
+        bannerTone = 'success'
+      } else if (outcome.status === 'cancelled') {
+        bannerText = outcome.restoredFrom
+          ? t('settings.plugin.modal.result.cancelledRestored', { from: outcome.restoredFrom })
+          : t('settings.plugin.modal.result.cancelledLost', { from: resultView.fromVersion })
+        bannerTone = outcome.needsManualRecovery ? 'danger' : 'warn'
+      } else {
+        bannerText = outcome.restoredFrom
+          ? t('settings.plugin.modal.result.failedRestored', { from: outcome.restoredFrom, detail: outcome.detail })
+          : outcome.needsManualRecovery
+            ? t('settings.plugin.modal.result.failedLost', { from: resultView.fromVersion, detail: outcome.detail })
+            : t('settings.plugin.updateFailed', { detail: outcome.detail })
+        bannerTone = 'danger'
+      }
+
+      const banner = el('div', 'together-su-banner', bannerText)
+      banner.dataset.tone = bannerTone
+      banner.setAttribute('role', bannerTone === 'danger' ? 'alert' : 'status')
+      body.appendChild(banner)
+    }
 
     if (resultView.logs.length > 0) {
       body.appendChild(renderLogsSection(resultView.logs, resultView.logsExpanded, () => {
@@ -1372,7 +1494,46 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     const footer = el('div', 'together-su-footer')
     const actions = el('div', 'together-su-footer-actions')
 
-    const needsRecovery = (outcome.status === 'failed' || outcome.status === 'cancelled') && outcome.needsManualRecovery
+    if (releaseAgeFailure && exemptionEntries.length > 0) {
+      const exemptBtn = el(
+        'button',
+        'together-su-btn',
+        resultView.exempting
+          ? t('settings.plugin.modal.releaseAge.applying')
+          : needsRecovery
+            ? t('settings.plugin.modal.releaseAge.actionRecover', { version: retryTargetVersion })
+            : t('settings.plugin.modal.releaseAge.action', { version: retryTargetVersion }),
+      )
+      exemptBtn.type = 'button'
+      exemptBtn.dataset.variant = 'primary'
+      exemptBtn.dataset.role = 'exempt-release-age-retry'
+      exemptBtn.disabled = Boolean(resultView.exempting)
+      exemptBtn.addEventListener('click', () => {
+        if (closed || view.kind !== 'result' || view.exempting) return
+        const { exemptError: _prevError, ...restView } = view
+        view = { ...restView, exempting: true }
+        render()
+        void (async () => {
+          const result = await exemptReleaseAgeBlockers(exemptionEntries, {
+            targetSpec: { name: PLUGIN_PACKAGE_NAME, version: retryTargetVersion },
+            ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+          })
+          if (closed || view.kind !== 'result') return
+          if (!result.ok) {
+            view = { ...view, exempting: false, exemptError: result.error }
+            render()
+            return
+          }
+          if (needsRecovery) {
+            void startRecovery(resultView.data, resultView.fromVersion, resultView.registry, resultView.fromVersion)
+          } else {
+            void startSwitch(resultView.data, resultView.targetVersion, resultView.registry)
+          }
+        })()
+      })
+      actions.appendChild(exemptBtn)
+    }
+
     if (needsRecovery) {
       const recoverMirrorBtn = el(
         'button',
@@ -1380,8 +1541,9 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         t('settings.plugin.modal.action.recoverMirror', { version: resultView.fromVersion }),
       )
       recoverMirrorBtn.type = 'button'
-      recoverMirrorBtn.dataset.variant = 'danger'
+      if (!releaseAgeFailure) recoverMirrorBtn.dataset.variant = 'danger'
       recoverMirrorBtn.dataset.role = 'recover-mirror'
+      recoverMirrorBtn.disabled = Boolean(resultView.exempting)
       recoverMirrorBtn.addEventListener('click', () => {
         void startRecovery(resultView.data, resultView.fromVersion, NPM_MIRROR_REGISTRY, resultView.fromVersion)
       })
@@ -1393,6 +1555,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       )
       recoverOfficialBtn.type = 'button'
       recoverOfficialBtn.dataset.role = 'recover-official'
+      recoverOfficialBtn.disabled = Boolean(resultView.exempting)
       recoverOfficialBtn.addEventListener('click', () => {
         void startRecovery(resultView.data, resultView.fromVersion, OFFICIAL_NPM_REGISTRY, resultView.fromVersion)
       })
@@ -1409,6 +1572,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       )
       retryOtherBtn.type = 'button'
       retryOtherBtn.dataset.role = 'retry-other-registry'
+      retryOtherBtn.disabled = Boolean(resultView.exempting)
       retryOtherBtn.addEventListener('click', () => {
         if (needsRecovery) {
           void startRecovery(resultView.data, resultView.targetVersion, nextRegistry, resultView.fromVersion)
@@ -1421,6 +1585,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       if (!needsRecovery) {
         const backBtn = el('button', 'together-su-btn', t('settings.plugin.modal.action.back'))
         backBtn.type = 'button'
+        backBtn.disabled = Boolean(resultView.exempting)
         backBtn.addEventListener('click', () => { void refreshCatalog() })
         actions.appendChild(backBtn)
       }
@@ -1428,10 +1593,11 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
 
     const closeBtn = el('button', 'together-su-btn', t('settings.plugin.modal.close'))
     closeBtn.type = 'button'
+    closeBtn.disabled = Boolean(resultView.exempting)
     if (outcome.status === 'applied' || outcome.status === 'restart-required') {
       closeBtn.dataset.variant = 'primary'
     }
-    closeBtn.addEventListener('click', () => close())
+    closeBtn.addEventListener('click', () => { if (!isBusy()) close() })
     actions.appendChild(closeBtn)
 
     footer.appendChild(actions)

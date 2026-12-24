@@ -52,11 +52,15 @@ import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
 import { createModelInsightStore } from './model-insight-store.ts'
 import {
+  PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
   PLUGIN_RELEASES_ROUTE,
   PLUGIN_UPDATE_ROUTE,
+  releaseAgeExemptRequestSchema,
   type PluginRelease,
   type PluginReleaseCatalog,
+  type ReleaseAgeExemptRequest,
 } from './plugin-update-contract.ts'
+import type { ExemptReleaseAgeResult } from './profile-release-age.ts'
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -163,6 +167,7 @@ interface ControlRouteOptions {
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install' | 'pending' | 'progress'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
   readonly listPluginReleases?: () => Promise<PluginReleaseCatalog>
+  readonly exemptReleaseAge?: (request: ReleaseAgeExemptRequest) => Promise<ExemptReleaseAgeResult>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
   readonly onSessionSearchChanged?: () => void
@@ -181,13 +186,44 @@ function admittedBrowser(ctx: Context, request: RouteRequest, peer?: unknown): b
   // DSH 0.3.0+ authorizes routes in webServer and passes the admitted Peer as the third handler argument;
   // invoking connection.admit() from a context that only injects `webServer` throws on 0.3.0+.
   if (isAdmittedPeer(peer)) return true
-  const connection: { admit?(request: { headers: IncomingHttpHeaders }): { peer: object } | { rejection: number } } | undefined = ctx.get('connection')
+  const connection: {
+    admit?(request: { headers: IncomingHttpHeaders }): { peer: object } | { rejection: number }
+    requestRejection?(request: { headers: IncomingHttpHeaders }): number | undefined
+  } | undefined = ctx.get('connection')
   try {
-    const admission = connection?.admit?.({ headers: request.headers ?? {} })
-    return admission !== undefined && 'peer' in admission
+    if (typeof connection?.admit === 'function') {
+      const admission = connection.admit({ headers: request.headers ?? {} })
+      return admission !== undefined && 'peer' in admission
+    }
+    if (typeof connection?.requestRejection === 'function') {
+      return connection.requestRejection({ headers: request.headers ?? {} }) === undefined
+    }
+    return false
   } catch {
     return false
   }
+}
+
+/**
+ * Same-origin / authenticated-Desktop CSRF check for host mutations that may be invoked
+ * from either official Desktop (where the proxy strips Origin) or local/LAN `dsh web`.
+ */
+function isAuthenticatedSameOriginJsonPost(ctx: Context, request: RouteRequest, peer?: unknown): boolean {
+  const { host, origin, 'content-type': contentType, 'sec-fetch-site': fetchSite } = request.headers ?? {}
+  if (typeof contentType !== 'string'
+    || contentType.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    return false
+  }
+  if (fetchSite !== undefined && fetchSite !== 'same-origin') return false
+  if (!admittedBrowser(ctx, request, peer)) return false
+  if (origin === undefined) {
+    // Desktop's authenticated proxy strips Origin and Sec-Fetch-Site; require the explicit client header.
+    return request.headers?.[DESKTOP_RUNTIME_PATH_HEADER] === '1'
+  }
+  if (typeof origin !== 'string' || typeof host !== 'string') return false
+  const parsed = URL.parse(origin)
+  return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    && parsed.origin === origin && parsed.host === host
 }
 
 /** Runtime paths determine which code the Host launches later. */
@@ -392,6 +428,44 @@ export function registerControlRoutes(
       catch (error) {
         ctx.logger.debug('federated-harness: plugin release catalog lookup failed: %s', error)
         json(response, 503, { error: 'PLUGIN_RELEASES_LOOKUP_FAILED' })
+      }
+    },
+  }))
+  const exemptReleaseAge = options?.exemptReleaseAge
+  if (exemptReleaseAge !== undefined) disposers.push(webServer.register({
+    kind: 'exact', path: PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
+    handler: async (request, response, peer) => {
+      if (request.method !== 'POST') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!isAuthenticatedSameOriginJsonPost(ctx, request, peer)) {
+        json(response, 403, { error: 'Authenticated same-origin request required' })
+        return
+      }
+      let input: unknown
+      try { input = await readBody(request, 16 * 1024) }
+      catch (error: unknown) {
+        json(response, 400, { error: error instanceof Error ? error.message : 'Invalid request body' })
+        return
+      }
+      const parsed = releaseAgeExemptRequestSchema.safeParse(input)
+      if (!parsed.success) {
+        json(response, 400, { error: 'Invalid release-age exemption request' })
+        return
+      }
+      try {
+        const result = await exemptReleaseAge(parsed.data)
+        if (result.ok) {
+          json(response, 200, result)
+          return
+        }
+        const status = result.code === 'profile-not-found'
+          ? 404
+          : result.code === 'no-eligible-entries'
+            ? 409
+            : 500
+        json(response, status, { error: result.error, code: result.code })
+      } catch (error) {
+        ctx.logger.debug('federated-harness: release-age exemption failed: %s', error)
+        json(response, 500, { error: error instanceof Error ? error.message : String(error) })
       }
     },
   }))

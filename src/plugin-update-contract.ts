@@ -15,6 +15,8 @@ export const PLUGIN_FEEDBACK_URL = `${PLUGIN_REPOSITORY_URL}/issues`
 export const PLUGIN_UPDATE_ROUTE = '/api/federated-harness/plugin-update'
 /** Authenticated GET endpoint for multi-version release & changelog catalog lookup. */
 export const PLUGIN_RELEASES_ROUTE = '/api/federated-harness/plugin-releases'
+/** Authenticated POST endpoint to add user-confirmed exact versions to `minimumReleaseAgeExclude`. */
+export const PLUGIN_RELEASE_AGE_EXEMPT_ROUTE = '/api/federated-harness/plugin-release-age-exempt'
 
 const STABLE_SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u
 const FULL_SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/u
@@ -195,4 +197,128 @@ export function summarizeChangelogBetween(
     return true
   })
   return { direction: 'downgrade', from, to, entries }
+}
+
+/** Valid npm package name (scoped or unscoped, no wildcards or path traversal). */
+export const NPM_PACKAGE_NAME_RE = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/u
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/gu
+const RELEASE_AGE_CODES = [
+  'ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION',
+  'ERR_PNPM_NO_MATURE_MATCHING_VERSION',
+  'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED',
+] as const
+
+export type ReleaseAgeErrorCode = (typeof RELEASE_AGE_CODES)[number]
+
+export interface ReleaseAgeViolation {
+  readonly name: string
+  readonly version: string
+  readonly spec: string
+  readonly publishedAt?: string
+}
+
+export interface ReleaseAgeFailureInfo {
+  readonly code: ReleaseAgeErrorCode
+  readonly packages: readonly ReleaseAgeViolation[]
+  readonly cutoff?: string
+}
+
+/** Exact `name@version` entry submitted for user-confirmed `minimumReleaseAgeExclude` exemption. */
+export const releaseAgeExemptEntrySchema = z.object({
+  name: z.string().regex(NPM_PACKAGE_NAME_RE, 'Invalid npm package name'),
+  version: pluginSemverSchema.transform(value => value.replace(/^v/u, '')),
+})
+
+export type ReleaseAgeExemptEntry = z.infer<typeof releaseAgeExemptEntrySchema>
+
+/** Request payload for `PLUGIN_RELEASE_AGE_EXEMPT_ROUTE`. */
+export const releaseAgeExemptRequestSchema = z.object({
+  entries: z.array(releaseAgeExemptEntrySchema).min(1).max(50),
+  targetSpec: releaseAgeExemptEntrySchema.optional(),
+})
+
+export type ReleaseAgeExemptRequest = z.infer<typeof releaseAgeExemptRequestSchema>
+
+/** Response payload returned by `PLUGIN_RELEASE_AGE_EXEMPT_ROUTE`. */
+export const releaseAgeExemptResponseSchema = z.object({
+  ok: z.literal(true),
+  profileDir: z.string(),
+  workspaceFile: z.string(),
+  added: z.array(z.string()),
+  alreadyExcluded: z.array(z.string()),
+  skipped: z.array(z.string()),
+})
+
+export type ReleaseAgeExemptResponse = z.infer<typeof releaseAgeExemptResponseSchema>
+
+function normalizePnpmText(raw: string): string {
+  return raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/\\n/gu, '\n')
+    .replace(/\\"/gu, '"')
+    .replace(/\r\n/gu, '\n')
+}
+
+function addViolation(
+  out: ReleaseAgeViolation[],
+  seen: Set<string>,
+  rawName: string,
+  rawVersion: string,
+  publishedAt?: string,
+): void {
+  const name = rawName.trim().replace(/^['"`]|['"`]$/gu, '')
+  const version = normalizePluginVersion(rawVersion.trim().replace(/^['"`]|['"`]$/gu, ''))
+  if (!name || !version || !NPM_PACKAGE_NAME_RE.test(name)) return
+  const spec = `${name}@${version}`
+  if (seen.has(spec)) return
+  seen.add(spec)
+  out.push({
+    name,
+    version,
+    spec,
+    ...(publishedAt ? { publishedAt } : {}),
+  })
+}
+
+/**
+ * Detect pnpm 11/12 release-age supply-chain rejections from combined error detail / logs
+ * and extract every named `package@exactVersion` violation.
+ */
+export function parseReleaseAgeFailure(rawText: string | undefined): ReleaseAgeFailureInfo | undefined {
+  if (!rawText) return undefined
+  const text = normalizePnpmText(rawText)
+  const code = RELEASE_AGE_CODES.find(candidate => text.includes(candidate))
+  if (!code) return undefined
+
+  const packages: ReleaseAgeViolation[] = []
+  const seen = new Set<string>()
+
+  // Pattern 1 (pnpm 11.20+ lockfile supply-chain verification):
+  // `@harness-together/goal-plus@0.1.3 was published at 2026-12-24T07:51:37.409Z, within the minimumReleaseAge cutoff (...)`
+  const lockfileViolationRe = /((?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\s+was\s+published\s+at\s+([^\s,)]+)/giu
+  for (const match of text.matchAll(lockfileViolationRe)) {
+    addViolation(packages, seen, match[1] ?? '', match[2] ?? '', match[3]?.trim())
+  }
+
+  // Pattern 2 (pnpm resolver / exact-version age refusal):
+  // `Version 0.1.27-beta.6 (released ...) of dsh-harness-together does not meet the minimumReleaseAge constraint`
+  const versionOfRe = /Version\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\s*(?:\([^)]*\))?\s+of\s+((?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+)\s+does\s+not\s+meet\s+the\s+minimumReleaseAge/giu
+  for (const match of text.matchAll(versionOfRe)) {
+    addViolation(packages, seen, match[2] ?? '', match[1] ?? '')
+  }
+
+  // Pattern 3 (compact spec refusal):
+  // `<pkg>@<version> does not meet the minimumReleaseAge` or `<pkg>@<version> ... minimumReleaseAge`
+  const specConstraintRe = /((?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\s+(?:does\s+not\s+meet|violates|failed)\s+[^\n]*minimumReleaseAge/giu
+  for (const match of text.matchAll(specConstraintRe)) {
+    addViolation(packages, seen, match[1] ?? '', match[2] ?? '')
+  }
+
+  const cutoffMatch = /minimumReleaseAge\s+cutoff\s*\(([^)\s]+)\)/iu.exec(text)
+  return {
+    code,
+    packages,
+    ...(cutoffMatch?.[1] ? { cutoff: cutoffMatch[1] } : {}),
+  }
 }

@@ -1,0 +1,517 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context, Service } from '@deepseek-ai/cordis'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
+import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
+import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
+import {
+  PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
+  parseReleaseAgeFailure,
+} from '../src/plugin-update-contract.ts'
+import {
+  exemptProfileReleaseAgeBlockers,
+  mergeMinimumReleaseAgeExcludesInYaml,
+  readProfileLockedPackages,
+  resolveActiveProfileDir,
+} from '../src/profile-release-age.ts'
+
+type Route = Parameters<ControlRouteHost['register']>[0]
+type RouteRequest = Parameters<Route['handler']>[0]
+
+class WebHost extends Service {
+  readonly routes = new Map<string, Route>()
+  constructor(ctx: Context) { super(ctx, 'webServer') }
+  register(route: Route): () => void {
+    this.routes.set(route.path, route)
+    return () => { this.routes.delete(route.path) }
+  }
+}
+
+function makeRequest(
+  method: string,
+  body?: unknown,
+  headers?: Record<string, string | undefined>,
+  remoteAddress = '127.0.0.1',
+): RouteRequest {
+  const listeners = new Map<string, (value?: unknown) => void>()
+  return {
+    method,
+    headers: headers ?? {},
+    socket: { remoteAddress },
+    on(event, listener) {
+      listeners.set(event, listener)
+      if (event === 'end') {
+        queueMicrotask(() => {
+          if (body !== undefined) listeners.get('data')?.(JSON.stringify(body))
+          listeners.get('end')?.()
+        })
+      }
+    },
+  }
+}
+
+async function invokeRoute(route: Route, req: RouteRequest, peer?: unknown) {
+  let status = 0
+  let rawBody = ''
+  const response = {
+    writeHead(code: number) { status = code },
+    end(chunk?: string) { rawBody += chunk ?? '' },
+  }
+  await route.handler(req, response, peer)
+  return { status, body: rawBody ? JSON.parse(rawBody) as Record<string, unknown> : undefined }
+}
+
+describe('parseReleaseAgeFailure', () => {
+  it('parses pnpm lockfile supply-chain minimumReleaseAge violations with ANSI and multiple scoped packages', () => {
+    const raw = [
+      '\u001b[31m×\u001b[39m Lockfile failed supply-chain policy check (36 entries in 1.7s)',
+      '[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION] 2 lockfile entries failed verification:',
+      '  @harness-together/goal-plus@0.1.3 was published at 2026-12-24T07:51:37.409Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+      '  @harness-together/smart-titles@0.1.3 was published at 2026-12-24T07:54:58.284Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+    ].join('\r\n')
+
+    const parsed = parseReleaseAgeFailure(raw)
+    expect(parsed).toEqual({
+      code: 'ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION',
+      cutoff: '2026-12-23T14:19:06.189Z',
+      packages: [
+        {
+          name: '@harness-together/goal-plus',
+          version: '0.1.3',
+          spec: '@harness-together/goal-plus@0.1.3',
+          publishedAt: '2026-12-24T07:51:37.409Z',
+        },
+        {
+          name: '@harness-together/smart-titles',
+          version: '0.1.3',
+          spec: '@harness-together/smart-titles@0.1.3',
+          publishedAt: '2026-12-24T07:54:58.284Z',
+        },
+      ],
+    })
+  })
+
+  it('parses ERR_PNPM_NO_MATURE_MATCHING_VERSION and JSON-escaped logs', () => {
+    const raw = 'ERR_PNPM_NO_MATURE_MATCHING_VERSION\\nVersion 0.1.27-beta.6 of dsh-harness-together does not meet the minimumReleaseAge constraint'
+    const parsed = parseReleaseAgeFailure(raw)
+    expect(parsed).toEqual({
+      code: 'ERR_PNPM_NO_MATURE_MATCHING_VERSION',
+      packages: [
+        {
+          name: 'dsh-harness-together',
+          version: '0.1.27-beta.6',
+          spec: 'dsh-harness-together@0.1.27-beta.6',
+        },
+      ],
+    })
+  })
+
+  it('recognizes ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED even without named package lines', () => {
+    const parsed = parseReleaseAgeFailure('ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED: policy check failed')
+    expect(parsed).toEqual({
+      code: 'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED',
+      packages: [],
+    })
+  })
+
+  it('ignores non-release-age errors and invalid version tokens', () => {
+    expect(parseReleaseAgeFailure('EPERM: operation not permitted, rename package.json')).toBeUndefined()
+    const parsed = parseReleaseAgeFailure('ERR_PNPM_NO_MATURE_MATCHING_VERSION Version latest of dsh-harness-together does not meet the minimumReleaseAge')
+    expect(parsed).toEqual({
+      code: 'ERR_PNPM_NO_MATURE_MATCHING_VERSION',
+      packages: [],
+    })
+  })
+})
+
+describe('mergeMinimumReleaseAgeExcludesInYaml', () => {
+  it('creates a valid YAML block when file is empty', () => {
+    const result = mergeMinimumReleaseAgeExcludesInYaml('', [
+      { name: '@harness-together/goal-plus', version: '0.1.3' },
+      { name: 'dsh-harness-together', version: '0.1.27-beta.6' },
+    ], '\n')
+    expect(result.changed).toBe(true)
+    expect(result.added).toEqual(['@harness-together/goal-plus@0.1.3', 'dsh-harness-together@0.1.27-beta.6'])
+    expect(result.content).toBe(
+      "packages:\n  - .\nminimumReleaseAgeExclude:\n  - '@harness-together/goal-plus@0.1.3'\n  - dsh-harness-together@0.1.27-beta.6\n",
+    )
+  })
+
+  it('preserves CRLF line endings, comments, and trailing keys on Windows', () => {
+    const existing = [
+      '# DSH profile workspace',
+      'minimumReleaseAge: 1440',
+      'minimumReleaseAgeExclude:',
+      '  - dsh-harness-together@0.1.27-beta.5 # installed yesterday',
+      '',
+      '# Keep built dependencies section',
+      'onlyBuiltDependencies:',
+      '  - esbuild',
+      '',
+    ].join('\r\n')
+
+    const result = mergeMinimumReleaseAgeExcludesInYaml(existing, [
+      { name: 'dsh-harness-together', version: '0.1.27-beta.6' },
+      { name: '@harness-together/goal-plus', version: '0.1.3' },
+    ], '\r\n')
+
+    expect(result.changed).toBe(true)
+    expect(result.content).toContain('\r\n')
+    expect(result.content).not.toMatch(/(?<!\r)\n/u)
+    expect(result.content).toContain('  - dsh-harness-together@0.1.27-beta.5 || 0.1.27-beta.6 # installed yesterday\r\n')
+    expect(result.content).toContain("  - '@harness-together/goal-plus@0.1.3'\r\n")
+    expect(result.content).toContain('# Keep built dependencies section\r\nonlyBuiltDependencies:\r\n  - esbuild\r\n')
+  })
+
+  it('converts flow sequences (`[]` and `[a@1.0.0]`) and merges duplicate same-package rows (#883)', () => {
+    const emptyFlow = mergeMinimumReleaseAgeExcludesInYaml('minimumReleaseAgeExclude: []\n', [
+      { name: '@harness-together/smart-titles', version: '0.1.3' },
+    ])
+    expect(emptyFlow.content).toBe("minimumReleaseAgeExclude:\n  - '@harness-together/smart-titles@0.1.3'\n")
+
+    const duplicateRows = [
+      'minimumReleaseAgeExclude:',
+      '  - dsh-harness-together@0.1.26',
+      '  - dsh-harness-together@0.1.27-beta.4',
+      "  - '@harness-together/goal-plus@0.1.2'",
+      '',
+    ].join('\n')
+    const merged = mergeMinimumReleaseAgeExcludesInYaml(duplicateRows, [
+      { name: 'dsh-harness-together', version: '0.1.27-beta.5' },
+    ])
+    expect(merged.changed).toBe(true)
+    expect(merged.content).toBe([
+      'minimumReleaseAgeExclude:',
+      '  - dsh-harness-together@0.1.26 || 0.1.27-beta.4 || 0.1.27-beta.5',
+      "  - '@harness-together/goal-plus@0.1.2'",
+      '',
+    ].join('\n'))
+  })
+
+  it('recognizes bare-name, scope wildcard, global wildcard, and folded multi-line rules as already covered', () => {
+    const existing = [
+      'minimumReleaseAgeExclude:',
+      "  - '@harness-together/*'",
+      '  - dsh-harness-together@0.1.27-beta.4 ||',
+      '    0.1.27-beta.5',
+      '',
+    ].join('\n')
+
+    const res = mergeMinimumReleaseAgeExcludesInYaml(existing, [
+      { name: '@harness-together/goal-plus', version: '0.1.3' },
+      { name: 'dsh-harness-together', version: '0.1.27-beta.5' },
+    ])
+    expect(res.changed).toBe(false)
+    expect(res.content).toBe(existing)
+    expect(res.alreadyExcluded).toEqual([
+      '@harness-together/goal-plus@0.1.3',
+      'dsh-harness-together@0.1.27-beta.5',
+    ])
+  })
+})
+
+describe('resolveActiveProfileDir & exemptProfileReleaseAgeBlockers', () => {
+  let root: string
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'dsh-release-age-'))
+  })
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  async function seedProfile(dir: string, options?: { lockfile?: string; pkg?: Record<string, unknown>; workspace?: string }) {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify(options?.pkg ?? {
+      dsh: { profile: 'desktop' },
+      dependencies: {
+        'dsh-harness-together': '0.1.27-beta.5',
+        '@harness-together/goal-plus': '0.1.3',
+      },
+    }, null, 2))
+    if (options?.lockfile !== undefined) {
+      await writeFile(join(dir, 'pnpm-lock.yaml'), options.lockfile)
+    }
+    if (options?.workspace !== undefined) {
+      await writeFile(join(dir, 'pnpm-workspace.yaml'), options.workspace)
+    }
+  }
+
+  it('resolves Tier 1 profileContext safely even when child ctx throws Cordis 4.2 strict inject error', async () => {
+    const profileDir = join(root, 'profiles', 'desktop')
+    await seedProfile(profileDir)
+    const rootCtx = { profileContext: { dir: profileDir } }
+    const strictChildCtx = {
+      root: rootCtx,
+      get profileContext() {
+        throw new Error('property profileContext is not registered in inject')
+      },
+    }
+
+    const resolved = resolveActiveProfileDir({ ctx: strictChildCtx, env: {}, homeDir: root })
+    expect(resolved).toEqual({ dir: profileDir, source: 'profileContext' })
+  })
+
+  it('resolves Tier 2 loader.baseDir and Tier 3 DSH_PROFILE_DIR / DSH_HOME+DSH_PROFILE', async () => {
+    const loaderProfile = join(root, 'loader-profile')
+    await seedProfile(loaderProfile)
+    expect(resolveActiveProfileDir({
+      ctx: { loader: { baseDir: loaderProfile } },
+      env: {},
+      homeDir: root,
+    })).toEqual({ dir: loaderProfile, source: 'loaderBaseDir' })
+
+    const envProfile = join(root, 'custom-profile')
+    await seedProfile(envProfile)
+    expect(resolveActiveProfileDir({
+      env: { DSH_PROFILE_DIR: envProfile },
+      homeDir: root,
+    })).toEqual({ dir: envProfile, source: 'envProfileDir' })
+
+    const namedProfile = join(root, 'my-dsh', 'profiles', 'work')
+    await seedProfile(namedProfile)
+    expect(resolveActiveProfileDir({
+      env: { DSH_HOME: join(root, 'my-dsh'), DSH_PROFILE: 'work' },
+      homeDir: root,
+    })).toEqual({ dir: namedProfile, source: 'envProfileName' })
+  })
+
+  it('resolves Tier 4 modulePath for both hoisted node_modules and pnpm virtual store', async () => {
+    const profileDir = join(root, 'profiles', 'desktop')
+    await seedProfile(profileDir)
+
+    const hoistedFile = join(profileDir, 'node_modules', 'dsh-harness-together', 'dist', 'index.js')
+    await mkdir(join(profileDir, 'node_modules', 'dsh-harness-together', 'dist'), { recursive: true })
+    expect(resolveActiveProfileDir({
+      moduleFilePath: hoistedFile,
+      env: {},
+      homeDir: root,
+    })).toEqual({ dir: profileDir, source: 'moduleAncestor' })
+
+    const pnpmVirtualFile = join(
+      profileDir,
+      'node_modules',
+      '.pnpm',
+      'dsh-harness-together@0.1.27-beta.5',
+      'node_modules',
+      'dsh-harness-together',
+      'dist',
+      'index.js',
+    )
+    expect(resolveActiveProfileDir({
+      moduleFilePath: pnpmVirtualFile,
+      env: {},
+      homeDir: root,
+    })).toEqual({ dir: profileDir, source: 'moduleAncestor' })
+  })
+
+  it('verifies Tier 5 default fallback only accepts profiles referencing Together or requested entries', async () => {
+    const dshHome = join(root, '.dsh')
+    const unrelatedProfile = join(dshHome, 'profiles', 'desktop')
+    await seedProfile(unrelatedProfile, { pkg: { dependencies: { 'some-other-plugin': '1.0.0' } } })
+
+    expect(resolveActiveProfileDir({
+      env: { DSH_HOME: dshHome },
+      homeDir: root,
+      requiredEntries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+    })).toBeUndefined()
+
+    const matchingWeb = join(dshHome, 'profiles', 'web')
+    await seedProfile(matchingWeb)
+    expect(resolveActiveProfileDir({
+      env: { DSH_HOME: dshHome },
+      homeDir: root,
+      requiredEntries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+    })).toEqual({ dir: matchingWeb, source: 'defaultFallback' })
+  })
+
+  it('only exempts entries verified in pnpm-lock.yaml or Together targetSpec and skips arbitrary packages', async () => {
+    const profileDir = join(root, 'profiles', 'desktop')
+    const lockfile = [
+      'lockfileVersion: \'9.0\'',
+      'packages:',
+      '  \'@harness-together/goal-plus@0.1.3\':',
+      '    resolution: {integrity: sha512-abc}',
+      '  \'@harness-together/smart-titles@0.1.3\':',
+      '    resolution: {integrity: sha512-def}',
+      'snapshots:',
+      '  \'@harness-together/goal-plus@0.1.3(react@19.0.0)\': {}',
+      '',
+    ].join('\n')
+    await seedProfile(profileDir, {
+      lockfile,
+      workspace: 'onlyBuiltDependencies:\n  - esbuild\n',
+    })
+
+    const locked = readProfileLockedPackages(profileDir)
+    expect(locked.has('@harness-together/goal-plus@0.1.3')).toBe(true)
+    expect(locked.has('@harness-together/smart-titles@0.1.3')).toBe(true)
+
+    const result = await exemptProfileReleaseAgeBlockers(
+      {
+        entries: [
+          { name: '@harness-together/goal-plus', version: '0.1.3' },
+          { name: '@harness-together/smart-titles', version: '0.1.3' },
+          { name: 'dsh-harness-together', version: '0.1.27-beta.6' },
+          { name: 'evil-unrelated-pkg', version: '9.9.9' },
+        ],
+        targetSpec: { name: 'dsh-harness-together', version: '0.1.27-beta.6' },
+      },
+      { env: { DSH_PROFILE_DIR: profileDir }, homeDir: root },
+    )
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.added).toEqual([
+      '@harness-together/goal-plus@0.1.3',
+      '@harness-together/smart-titles@0.1.3',
+      'dsh-harness-together@0.1.27-beta.6',
+    ])
+    expect(result.skipped).toEqual(['evil-unrelated-pkg@9.9.9'])
+
+    const written = await readFile(join(profileDir, 'pnpm-workspace.yaml'), 'utf8')
+    expect(written).toContain('onlyBuiltDependencies:\n  - esbuild\n')
+    expect(written).toContain("  - '@harness-together/goal-plus@0.1.3'\n")
+    expect(written).toContain("  - '@harness-together/smart-titles@0.1.3'\n")
+    expect(written).toContain('  - dsh-harness-together@0.1.27-beta.6\n')
+    expect(written).not.toContain('evil-unrelated-pkg')
+  })
+})
+
+describe('POST plugin-release-age-exempt route auth & DSH version compatibility', () => {
+  let root: string
+  let ctx: Context
+  let host: WebHost
+  let reviewer: AutoApproveReviewer
+  let dispose: readonly (() => void)[]
+  const exemptReleaseAge = vi.fn()
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'dsh-release-age-route-'))
+    vi.stubEnv('DSH_HOME', root)
+    ctx = new Context()
+    host = new WebHost(ctx)
+    reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(root, 'approvals.json')), {
+      autoApprovePresets: [],
+      permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      presets: () => undefined,
+    }, join(root, 'audit.jsonl'))
+    exemptReleaseAge.mockReset().mockResolvedValue({
+      ok: true,
+      profileDir: join(root, 'profiles', 'desktop'),
+      workspaceFile: join(root, 'profiles', 'desktop', 'pnpm-workspace.yaml'),
+      added: ['@harness-together/goal-plus@0.1.3'],
+      alreadyExcluded: [],
+      skipped: [],
+    })
+    dispose = registerControlRoutes(ctx, reviewer, {
+      onCatalogSettingsChanged: vi.fn(),
+      federatedRoot: join(root, 'federated-harness'),
+      exemptReleaseAge,
+    })
+  })
+
+  afterEach(async () => {
+    for (const release of dispose) release()
+    await reviewer.dispose()
+    await ctx.fiber.dispose()
+    vi.unstubAllEnvs()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('admits DSH 0.3.0+ Desktop proxy via peer + desktop header and rejects missing header or cross-origin', async () => {
+    const route = host.routes.get(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE)!
+    expect(route).toBeDefined()
+
+    const payload = { entries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }] }
+
+    // DSH 0.3.0+: peer present, Desktop proxy strips Origin -> allowed with DESKTOP_RUNTIME_PATH_HEADER
+    const okDesktop = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:49216',
+      'content-type': 'application/json',
+      [DESKTOP_RUNTIME_PATH_HEADER]: '1',
+    }), { id: 'peer-1' })
+    expect(okDesktop.status).toBe(200)
+    expect(okDesktop.body?.ok).toBe(true)
+    expect(exemptReleaseAge).toHaveBeenCalledTimes(1)
+
+    // Missing Desktop header when Origin is absent -> 403
+    const noHeader = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:49216',
+      'content-type': 'application/json',
+    }), { id: 'peer-1' })
+    expect(noHeader.status).toBe(403)
+
+    // Cross-origin Origin -> 403
+    const crossOrigin = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:49216',
+      origin: 'https://evil.example',
+      'content-type': 'application/json',
+      [DESKTOP_RUNTIME_PATH_HEADER]: '1',
+    }), { id: 'peer-1' })
+    expect(crossOrigin.status).toBe(403)
+
+    // Remote authenticated dsh web (same-origin LAN host) -> 200
+    const lanBrowser = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '192.168.1.50:49216',
+      origin: 'http://192.168.1.50:49216',
+      'content-type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+    }, '192.168.1.10'), { id: 'peer-2' })
+    expect(lanBrowser.status).toBe(200)
+  })
+
+  it('supports DSH 0.2.2 connection.requestRejection and DSH 0.2.3 connection.admit', async () => {
+    const route = host.routes.get(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE)!
+    const payload = { entries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }] }
+
+    // DSH 0.2.2 style: connection.requestRejection(req) -> undefined means admitted, 401 means rejected
+    ctx.provide('connection', {
+      requestRejection: (req: RouteRequest) => (req.headers?.cookie === 'ok=1' ? undefined : 401),
+    })
+
+    const rejected = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:1234',
+      origin: 'http://127.0.0.1:1234',
+      'content-type': 'application/json',
+    }))
+    expect(rejected.status).toBe(403)
+
+    const admitted022 = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:1234',
+      origin: 'http://127.0.0.1:1234',
+      cookie: 'ok=1',
+      'content-type': 'application/json',
+    }))
+    expect(admitted022.status).toBe(200)
+
+    // DSH 0.2.3 style: connection.admit(req) -> { peer } or { rejection: 401 }
+    ctx.set('connection', {
+      admit: (req: RouteRequest) => (req.headers?.cookie === 'ok=2' ? { peer: {} } : { rejection: 401 }),
+    })
+
+    const admitted023 = await invokeRoute(route, makeRequest('POST', payload, {
+      host: '127.0.0.1:1234',
+      origin: 'http://127.0.0.1:1234',
+      cookie: 'ok=2',
+      'content-type': 'application/json',
+    }))
+    expect(admitted023.status).toBe(200)
+  })
+
+  it('rejects invalid payloads with 400', async () => {
+    const route = host.routes.get(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE)!
+    const bad = await invokeRoute(route, makeRequest('POST', {
+      entries: [{ name: '../etc/passwd', version: 'latest' }],
+    }, {
+      host: '127.0.0.1:49216',
+      'content-type': 'application/json',
+      [DESKTOP_RUNTIME_PATH_HEADER]: '1',
+    }), { id: 'peer-1' })
+    expect(bad.status).toBe(400)
+    expect(exemptReleaseAge).not.toHaveBeenCalled()
+  })
+})

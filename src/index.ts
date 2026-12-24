@@ -1,6 +1,7 @@
 import { createDownloadNetwork } from './public-download.ts'
 import { CliInstaller } from './cli-install.ts'
 import { checkPluginUpdate, fetchPluginReleaseCatalog } from './plugin-update.ts'
+import { exemptProfileReleaseAgeBlockers } from './profile-release-age.ts'
 import { installedCliVersion, verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
@@ -1078,6 +1079,10 @@ export function apply(ctx: Context, config: Config = {}): void {
       checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs, network.fetcher),
       listPluginReleases: () => fetchPluginReleaseCatalog(resolved.pluginUpdateTimeoutMs, network.fetcher, {
         packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+      }),
+      exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
+        ctx: routeCtx,
+        moduleFilePath: fileURLToPath(import.meta.url),
       }),
       listPromptSections: async () => runtime.extensionPromptCatalog(await promptSections.listSections()),
       listAlwaysSharedTools: () => runtime.listAlwaysSharedTools(),

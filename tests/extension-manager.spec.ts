@@ -7,6 +7,7 @@ import {
   applySelfUpdate,
   checkSelfUpdate,
   checkUpdate,
+  exemptReleaseAgeBlockers,
   extensions,
   findExtension,
   inspectLocal,
@@ -20,6 +21,8 @@ import {
   recoverSelfBundle,
   rememberPreviousVersion,
 } from '../src/client/extension-manager.ts'
+import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
+import { PLUGIN_RELEASE_AGE_EXEMPT_ROUTE } from '../src/plugin-update-contract.ts'
 
 const name = 'dsh-side-chat'
 const ok = <T>(value: T) => Promise.resolve({ ok: true as const, value })
@@ -432,4 +435,127 @@ it('retries Windows EPERM during removeBundle and heals half-removed dependencie
     saveExact: true,
     enabled: true,
   }))
+})
+
+it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPERM lock or lost plugin', async () => {
+  const noSleep = vi.fn(async () => {})
+  const selfBundle = {
+    name: 'dsh-harness-together',
+    enabled: true,
+    version: '0.1.27-beta.5',
+    source: '0.1.27-beta.5',
+    update: 'registry' as const,
+  }
+  const violationDiag = [
+    '[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION] 2 lockfile entries failed verification:',
+    '@harness-together/goal-plus@0.1.3 was published at 2026-12-24T07:51:37.409Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+    '@harness-together/smart-titles@0.1.3 was published at 2026-12-24T07:54:58.284Z, within the minimumReleaseAge cutoff (2026-12-23T14:19:06.189Z)',
+  ].join('\n')
+
+  const removeBundle = vi.fn()
+  const installBundle = vi.fn()
+  const updateBundle = vi.fn(async () => ok({
+    from: '0.1.27-beta.5',
+    to: '0.1.27-beta.6',
+    step: 'remove',
+    result: {
+      application: 'failed',
+      changed: true,
+      error: { code: 'operation-error', diagnostic: violationDiag },
+    },
+  }))
+  const listBundles = vi.fn(async () => ok([selfBundle]))
+
+  const upgradeRes = await applySelfUpdate(
+    async () => ({
+      manager: { listBundles, updateBundle, removeBundle, installBundle },
+      bundles: [selfBundle],
+    }),
+    {
+      packageName: 'dsh-harness-together',
+      version: '0.1.27-beta.6',
+      installed: '0.1.27-beta.5',
+      registry: OFFICIAL_NPM_REGISTRY,
+      source: '0.1.27-beta.5',
+    },
+    { requestId: 'rel-age-1', sleep: noSleep },
+  )
+
+  expect(upgradeRes.status).toBe('failed')
+  if (upgradeRes.status !== 'failed') return
+  expect(upgradeRes.needsManualRecovery).toBeUndefined()
+  expect(upgradeRes.restoredFrom).toBe('0.1.27-beta.5')
+  expect(upgradeRes.releaseAgeFailure?.code).toBe('ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION')
+  expect(upgradeRes.releaseAgeFailure?.packages.map(p => p.spec)).toEqual([
+    '@harness-together/goal-plus@0.1.3',
+    '@harness-together/smart-titles@0.1.3',
+  ])
+  expect(removeBundle).not.toHaveBeenCalled()
+  expect(installBundle).not.toHaveBeenCalled()
+  expect(noSleep).not.toHaveBeenCalled()
+
+  // Downgrade path also stops immediately without 3x retry or false manual recovery.
+  const downgradeRemove = vi.fn(async () => ok({
+    application: 'failed',
+    changed: true,
+    error: { code: 'operation-error', diagnostic: violationDiag },
+  }))
+  const downgradeRes = await applySelfUpdate(
+    async () => ({
+      manager: { listBundles, updateBundle, removeBundle: downgradeRemove, installBundle },
+      bundles: [selfBundle],
+    }),
+    {
+      packageName: 'dsh-harness-together',
+      version: '0.1.26',
+      installed: '0.1.27-beta.5',
+      registry: OFFICIAL_NPM_REGISTRY,
+      source: '0.1.27-beta.5',
+    },
+    { requestId: 'rel-age-2', sleep: noSleep },
+  )
+  expect(downgradeRemove).toHaveBeenCalledTimes(1)
+  expect(downgradeRes.status).toBe('failed')
+  if (downgradeRes.status === 'failed') {
+    expect(downgradeRes.restoredFrom).toBe('0.1.27-beta.5')
+    expect(downgradeRes.needsManualRecovery).toBeUndefined()
+    expect(downgradeRes.releaseAgeFailure?.packages).toHaveLength(2)
+  }
+})
+
+it('sends authenticated POST to exempt release-age blockers and decodes responses', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(input)).toBe(PLUGIN_RELEASE_AGE_EXEMPT_ROUTE)
+    expect(init?.method).toBe('POST')
+    expect(init?.credentials).toBe('same-origin')
+    expect((init?.headers as Record<string, string>)?.[DESKTOP_RUNTIME_PATH_HEADER]).toBe('1')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      entries: [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+      targetSpec: { name: 'dsh-harness-together', version: '0.1.27-beta.6' },
+    })
+    return new Response(JSON.stringify({
+      ok: true,
+      profileDir: '/tmp/profile',
+      workspaceFile: '/tmp/profile/pnpm-workspace.yaml',
+      added: ['@harness-together/goal-plus@0.1.3'],
+      alreadyExcluded: [],
+      skipped: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+
+  const res = await exemptReleaseAgeBlockers(
+    [{ name: '@harness-together/goal-plus', version: '0.1.3' }],
+    { targetSpec: { name: 'dsh-harness-together', version: '0.1.27-beta.6' }, fetcher: fetcher as typeof fetch },
+  )
+  expect(res).toEqual({
+    ok: true,
+    data: {
+      ok: true,
+      profileDir: '/tmp/profile',
+      workspaceFile: '/tmp/profile/pnpm-workspace.yaml',
+      added: ['@harness-together/goal-plus@0.1.3'],
+      alreadyExcluded: [],
+      skipped: [],
+    },
+  })
 })
