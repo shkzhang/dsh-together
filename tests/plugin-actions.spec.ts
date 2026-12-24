@@ -305,4 +305,74 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(overlay()!.textContent).toContain('English summary')
     expect(status()).toBe('')
   })
+
+  it('keeps localized modal copy intact even after host unregisters federatedHarness locale during HMR unload', async () => {
+    const stable = bumpMajor(1)
+    fetcher.mockResolvedValue(catalogResponse({
+      latestStable: stable,
+      mirrorSynced: { [stable]: true },
+      releases: [
+        { version: stable, tag: `v${stable}`, prerelease: false, summaryZh: '新版本修复', source: 'github' },
+      ],
+    }))
+
+    let localeUnloaded = false
+    const dynamicT = ((key: keyof typeof zh, params?: Record<string, unknown>) => {
+      if (localeUnloaded) return key
+      return (zh[key] ?? key).replace(/\{(\w+)\}/g, (_, k: string) => String(params?.[k] ?? ''))
+    }) as PropsLocale<'federatedHarness'>['t']
+
+    let resolveUpdate!: (value: unknown) => void
+    let handlers: PluginManagerEventHandlers | undefined
+    const updateBundle = vi.fn(() => new Promise(resolve => { resolveUpdate = resolve }))
+    const listVersions = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        status: 'listed' as const,
+        registry: NPM_MIRROR_REGISTRY,
+        installed: PLUGIN_VERSION,
+        versions: [
+          { version: stable, bundle: true, prerelease: false },
+          { version: PLUGIN_VERSION, bundle: true, prerelease: false },
+        ],
+      },
+    }))
+    const loadExtensions: ExtensionActions['loadExtensions'] = async () => ({
+      manager: {
+        listBundles: async () => ({ ok: true as const, value: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }] }),
+        listVersions,
+        updateBundle: updateBundle as never,
+      },
+      bundles: [{ name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }],
+    })
+    const subscribePluginEvents: SubscribePluginManagerEvents = h => {
+      handlers = h
+      return () => { handlers = undefined }
+    }
+
+    await act(async () => {
+      root.render(createElement(PluginActions, { t: dynamicT, loadExtensions, subscribePluginEvents }))
+    })
+    await openModal()
+
+    // Click apply, then immediately simulate DSH unloading Together's locale namespace!
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!.click()
+    await flush()
+    localeUnloaded = true
+
+    const requestId = (updateBundle.mock.calls[0]?.[2] as { requestId: string }).requestId
+    handlers?.onUpdateState?.({ requestId, step: 'installing' })
+
+    // Must show real Chinese copy, NEVER raw `settings.plugin.modal.*` keys!
+    expect(overlay()!.textContent).not.toContain('settings.plugin.modal.')
+    expect(overlay()!.textContent).toContain(zh['settings.plugin.modal.title'])
+    expect(overlay()!.textContent).toContain(`下载并安装 v${stable}`)
+
+    resolveUpdate({ ok: true, value: { from: PLUGIN_VERSION, to: stable, step: 'install', result: { application: 'applied' } } })
+    await flush()
+
+    expect(overlay()!.textContent).not.toContain('settings.plugin.modal.')
+    expect(overlay()!.textContent).toContain(`已成功切换到 v${stable}`)
+    expect(overlay()!.textContent).toContain('关闭')
+  })
 })

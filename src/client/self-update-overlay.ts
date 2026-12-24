@@ -8,6 +8,7 @@
  * survive the entire update lifecycle—even if both the install and auto-rollback fail.
  */
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   PLUGIN_PACKAGE_NAME,
   PLUGIN_REPOSITORY_URL,
@@ -109,10 +110,7 @@ function getGlobalStore(): GlobalOverlayStore {
 
 function ensureStyles(): void {
   if (typeof document === 'undefined') return
-  if (document.head.querySelector(`style[${STYLE_ATTR}]`)) return
-  const style = document.createElement('style')
-  style.setAttribute(STYLE_ATTR, '1')
-  style.textContent = `
+  const cssText = `
 .together-su-backdrop {
   position: fixed;
   inset: 0;
@@ -123,8 +121,19 @@ function ensureStyles(): void {
   padding: 20px;
   background: rgba(15, 23, 42, 0.56);
   backdrop-filter: blur(4px);
-  font-family: var(--dsw-font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  font-family: var(--dsw-font-family-sans, "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-backdrop *,
+.together-su-backdrop *::before,
+.together-su-backdrop *::after {
+  box-sizing: border-box;
+}
+.together-su-dialog,
+.together-su-title,
+.together-su-btn,
+.together-su-select {
+  font-family: inherit;
 }
 .together-su-dialog {
   width: min(740px, 100%);
@@ -488,7 +497,15 @@ function ensureStyles(): void {
   word-break: break-word;
 }
 `
-  document.head.appendChild(style)
+  let style = document.head.querySelector(`style[${STYLE_ATTR}]`) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.setAttribute(STYLE_ATTR, '1')
+    document.head.appendChild(style)
+  }
+  if (style.textContent !== cssText) {
+    style.textContent = cssText
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -538,6 +555,54 @@ function appendLogChunk(logs: string[], chunk: PluginInstallLogChunk): void {
   }
 }
 
+function formatFallbackMessage(
+  template: string,
+  params?: Record<string, unknown>,
+): string {
+  if (!params) return template
+  return template.replace(/\{(\w+)\}/g, (_match, name: string) =>
+    params[name] !== undefined ? String(params[name]) : `{${name}}`,
+  )
+}
+
+/**
+ * Wrap host `t` with a bundled local-dictionary fallback.
+ * During HMR self-update (`removeBundle`), DSH unregisters Together's `federatedHarness`
+ * locale namespace, causing the host `t(key)` to return raw key strings (`settings.plugin.modal.*`).
+ * Snapshotting the active language up front keeps every label readable across unload & recovery.
+ */
+export function createResilientTranslator(hostT: Translate): Translate {
+  let detectedEnglish = false
+  try {
+    const closeText = hostT('settings.plugin.modal.close')
+    if (closeText === en['settings.plugin.modal.close']) {
+      detectedEnglish = true
+    } else if (closeText === zh['settings.plugin.modal.close']) {
+      detectedEnglish = false
+    } else if (typeof document !== 'undefined' && document.documentElement?.lang) {
+      detectedEnglish = !/^zh\b/i.test(document.documentElement.lang)
+    } else if (typeof navigator !== 'undefined' && navigator.language) {
+      detectedEnglish = !/^zh\b/i.test(navigator.language)
+    }
+  } catch {
+    detectedEnglish = false
+  }
+  const fallback = detectedEnglish ? en : zh
+
+  return ((key: FederatedHarnessKey, params?: Record<string, unknown>) => {
+    try {
+      const translated = (hostT as (k: FederatedHarnessKey, p?: Record<string, unknown>) => string)(key, params)
+      if (translated && translated !== key && !translated.startsWith('federatedHarness.')) {
+        return translated
+      }
+    } catch {
+      // Fall back to bundled dictionary when host locale is unloaded.
+    }
+    const template = fallback[key] ?? en[key] ?? key
+    return formatFallbackMessage(template, params)
+  }) as Translate
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -562,7 +627,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     store.active.close()
   }
 
-  const { t } = options
+  const t = createResilientTranslator(options.t)
   const isEnglish = t('settings.plugin.modal.close') === 'Close'
   const backdrop = el('div', 'together-su-backdrop')
   backdrop.dataset.togetherSelfUpdateOverlay = 'true'

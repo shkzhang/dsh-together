@@ -349,3 +349,87 @@ it('exposes rollback and cancel details in applyExtensionDetailed', async () => 
     restoredFrom: '0.1.0',
   })
 })
+
+it('retries Windows EPERM during removeBundle and heals half-removed dependencies on rollback/recovery', async () => {
+  const noSleep = async () => undefined
+  const selfBundle = {
+    name: 'dsh-harness-together',
+    enabled: true,
+    version: '0.1.27-beta.4',
+    source: '0.1.27-beta.4',
+    update: 'registry' as const,
+  }
+
+  // Case 1: `removeBundle` hits Windows EPERM once (after disabling bundle), succeeds on retry, then install succeeds.
+  const removeBundle = vi.fn()
+    .mockResolvedValueOnce(ok({
+      application: 'failed',
+      changed: true,
+      error: { code: 'operation-error', diagnostic: "EPERM: operation not permitted, rename 'package.json.123' -> 'package.json'" },
+    }))
+    .mockResolvedValueOnce(ok({ application: 'applied', changed: true }))
+  const installBundle = vi.fn().mockResolvedValueOnce(ok({ application: 'applied' }))
+  const listSelfBundles = vi.fn(async () => ok([selfBundle]))
+  const manager = { listBundles: listSelfBundles, removeBundle, installBundle }
+  const load = async () => ({ manager, bundles: [selfBundle] })
+
+  const retrySuccess = await applySelfUpdate(load, {
+    packageName: 'dsh-harness-together',
+    version: '0.1.27-beta.3',
+    installed: '0.1.27-beta.4',
+    registry: NPM_MIRROR_REGISTRY,
+    source: '0.1.27-beta.4',
+  }, { requestId: 'win-retry-1', sleep: noSleep })
+  expect(retrySuccess).toEqual({ status: 'applied', version: '0.1.27-beta.3' })
+  expect(removeBundle).toHaveBeenCalledTimes(2)
+  expect(installBundle).toHaveBeenCalledTimes(1)
+
+  // Case 2: All removeBundle attempts fail with EPERM after `changed: true` AND auto-recovery also fails ->
+  // must NOT falsely report `restoredFrom`; must surface `needsManualRecovery: true`.
+  const brokenSelfBundle = { ...selfBundle, enabled: false, error: { code: 'missing', diagnostic: 'cannot resolve profile bundle' } }
+  const alwaysLockedRemove = vi.fn().mockResolvedValue(ok({
+    application: 'failed',
+    changed: true,
+    error: { code: 'operation-error', diagnostic: 'EPERM: operation not permitted, rename package.json' },
+  }))
+  const blockedInstall = vi.fn().mockResolvedValue(ok({
+    application: 'failed',
+    error: { code: 'already-installed', diagnostic: 'dsh-harness-together is already installed' },
+  }))
+  const brokenLoad = async () => ({
+    manager: {
+      listBundles: vi.fn(async () => ok([brokenSelfBundle])),
+      removeBundle: alwaysLockedRemove,
+      installBundle: blockedInstall,
+    },
+    bundles: [selfBundle],
+  })
+  const needsRecovery = await applySelfUpdate(brokenLoad, {
+    packageName: 'dsh-harness-together',
+    version: '0.1.27-beta.3',
+    installed: '0.1.27-beta.4',
+    registry: NPM_MIRROR_REGISTRY,
+    source: '0.1.27-beta.4',
+  }, { requestId: 'win-fail-1', sleep: noSleep })
+  expect(needsRecovery).toEqual({
+    status: 'failed',
+    detail: 'EPERM: operation not permitted, rename package.json',
+    needsManualRecovery: true,
+  })
+
+  // Case 3: `recoverSelfBundle` cleans up a stale half-removed `dependencies` entry before reinstalling.
+  const cleanupRemove = vi.fn().mockResolvedValue(ok({ application: 'applied', changed: true }))
+  const cleanInstall = vi.fn().mockResolvedValue(ok({ application: 'applied' }))
+  const recovered = await recoverSelfBundle({
+    listBundles: vi.fn(async () => ok([brokenSelfBundle])),
+    removeBundle: cleanupRemove,
+    installBundle: cleanInstall,
+  }, '0.1.27-beta.4', { registry: NPM_MIRROR_REGISTRY, requestId: 'rec-win-1', sleep: noSleep })
+  expect(recovered).toEqual({ status: 'applied', version: '0.1.27-beta.4' })
+  expect(cleanupRemove).toHaveBeenCalledWith('dsh-harness-together')
+  expect(cleanInstall).toHaveBeenCalledWith('dsh-harness-together@0.1.27-beta.4', expect.objectContaining({
+    registry: NPM_MIRROR_REGISTRY,
+    saveExact: true,
+    enabled: true,
+  }))
+})

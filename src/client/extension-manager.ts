@@ -48,6 +48,7 @@ export interface Bundle {
 }
 export interface Change {
   application: string
+  changed?: boolean
   error?: { code: string; diagnostic?: string }
   pendingBuilds?: readonly string[]
   failedAt?: string
@@ -615,6 +616,215 @@ function pickHighestVersion(...candidates: readonly (string | undefined)[]): str
   return best
 }
 
+const TRANSIENT_FS_LOCK_RE = /\b(?:EPERM|EBUSY|EACCES|ENOTEMPTY)\b|operation not permitted|resource busy or locked|being used by another process/i
+
+function changeDetail(change: Change): string {
+  return change.error?.diagnostic ?? change.error?.code ?? change.application
+}
+
+function isTransientFsLockError(detail: string | undefined): boolean {
+  return Boolean(detail && TRANSIENT_FS_LOCK_RE.test(detail))
+}
+
+function isAlreadyInstalledChange(change: Change): boolean {
+  return change.error?.code === 'already-installed'
+    || /already[- ]installed/i.test(change.error?.diagnostic ?? '')
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise(resolve => { setTimeout(resolve, ms) })
+}
+
+/**
+ * Remove a bundle with short backoff retries for transient Windows filesystem locks
+ * (e.g., `EPERM: rename package.json.<tmp> -> package.json` caused by antivirus or
+ * file watchers holding `package.json` right after `selectBundle(name, false)`).
+ */
+async function removeBundleWithRetry(
+  manager: Manager,
+  packageName: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<Change> {
+  if (!manager.removeBundle) throw new Error('downgrade-unavailable')
+  let last: Change = { application: 'failed', error: { code: 'operation-error', diagnostic: 'removeBundle unavailable' } }
+  let anyChanged = false
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      last = await unwrap(manager.removeBundle(packageName))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      last = { application: 'failed', changed: anyChanged, error: { code: 'operation-error', diagnostic: detail } }
+    }
+    if (last.changed) anyChanged = true
+    if (last.application === 'applied' || last.application === 'restart-required') {
+      return anyChanged ? { ...last, changed: true } : last
+    }
+    // A retry after a half-completed removal may observe the package already removed from `dependencies`.
+    if (attempt > 1 && last.error?.code === 'not-removable') {
+      return { application: 'applied', changed: true }
+    }
+    if (last.application === 'cancelled') {
+      return anyChanged ? { ...last, changed: true } : last
+    }
+    const detail = changeDetail(last)
+    if (attempt < 3 && (isTransientFsLockError(detail) || (attempt === 1 && anyChanged))) {
+      await sleep(1000 * attempt)
+      continue
+    }
+    break
+  }
+  return anyChanged ? { ...last, changed: true } : last
+}
+
+/**
+ * Install a bundle with resilience against transient Windows FS locks and stale
+ * half-removed `dependencies` entries (`already-installed`).
+ */
+async function installBundleWithRetry(
+  manager: Manager,
+  spec: string,
+  options: {
+    readonly registry?: string | null
+    readonly saveExact?: boolean
+    readonly enabled: boolean
+    readonly requestId: string
+  },
+  packageName: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<Change> {
+  if (!manager.installBundle) throw new Error('management-unavailable')
+  let last: Change = { application: 'failed', error: { code: 'operation-error', diagnostic: 'installBundle unavailable' } }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      last = await unwrap(manager.installBundle(spec, options))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      last = { application: 'failed', error: { code: 'operation-error', diagnostic: detail } }
+    }
+    if (last.application === 'applied' || last.application === 'restart-required' || last.application === 'cancelled') {
+      return last
+    }
+    if (attempt === 1 && isAlreadyInstalledChange(last) && manager.removeBundle) {
+      await sleep(600)
+      const cleaned = await removeBundleWithRetry(manager, packageName, sleep)
+      if (cleaned.application === 'applied' || cleaned.application === 'restart-required') {
+        continue
+      }
+      return last
+    }
+    if (attempt === 1 && isTransientFsLockError(changeDetail(last))) {
+      await sleep(1200)
+      continue
+    }
+    break
+  }
+  return last
+}
+
+async function verifyBundleIntact(
+  manager: Manager,
+  packageName: string,
+  expectedVersion: string,
+): Promise<boolean> {
+  try {
+    const bundles = await callListBundles(manager)
+    const found = bundles.find(item => item.name === packageName)
+    return Boolean(found && found.enabled && !found.error && found.version === expectedVersion)
+  } catch {
+    return false
+  }
+}
+
+async function switchViaRemoveAndInstall(
+  manager: Manager,
+  plan: SelfUpdatePlan,
+  options: {
+    readonly requestId: string
+    readonly registry: string | null
+    readonly onStep?: (step: PluginUpdateStep) => void
+    readonly sleep: (ms: number) => Promise<void>
+    readonly alreadyRemovedChanged?: boolean
+  },
+): Promise<SelfUpdateOutcome> {
+  if (!manager.removeBundle || !manager.installBundle) {
+    throw new Error('downgrade-unavailable')
+  }
+  options.onStep?.('removing')
+  const removed = await removeBundleWithRetry(manager, plan.packageName, options.sleep)
+  const removeMutated = Boolean(removed.changed || options.alreadyRemovedChanged)
+  if (removed.application === 'failed' || removed.application === 'cancelled') {
+    const detail = changeDetail(removed)
+    const intact = !removeMutated && await verifyBundleIntact(manager, plan.packageName, plan.installed)
+    if (intact) {
+      return removed.application === 'cancelled'
+        ? { status: 'cancelled', restoredFrom: plan.installed }
+        : { status: 'failed', detail, restoredFrom: plan.installed }
+    }
+    // `removeBundle` partially mutated disk state (e.g. disabled bundle + deleted node_modules
+    // before failing on Windows `EPERM` package.json rename): actively heal before returning.
+    options.onStep?.('restoring')
+    const recovered = await recoverSelfBundle(manager, plan.installed, {
+      registry: options.registry ?? NPM_MIRROR_REGISTRY,
+      sleep: options.sleep,
+    }).catch((): SelfUpdateOutcome => ({ status: 'failed', detail: 'restore-failed', needsManualRecovery: true }))
+    const restored = recovered.status === 'applied' || recovered.status === 'restart-required'
+    if (removed.application === 'cancelled') {
+      return {
+        status: 'cancelled',
+        ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
+      }
+    }
+    return {
+      status: 'failed',
+      detail,
+      ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
+    }
+  }
+
+  options.onStep?.('installing')
+  const installed = await installBundleWithRetry(
+    manager,
+    `${plan.packageName}@${plan.version}`,
+    {
+      registry: options.registry,
+      saveExact: true,
+      enabled: true,
+      requestId: options.requestId,
+    },
+    plan.packageName,
+    options.sleep,
+  )
+  if (installed.application === 'applied' || installed.application === 'restart-required') {
+    return { status: installed.application, version: plan.version }
+  }
+
+  // Install failed or cancelled after removal -> automatically restore previous version.
+  options.onStep?.('restoring')
+  let restored = false
+  try {
+    const restoreOutcome = await recoverSelfBundle(manager, plan.installed, {
+      registry: options.registry ?? NPM_MIRROR_REGISTRY,
+      sleep: options.sleep,
+    })
+    restored = restoreOutcome.status === 'applied' || restoreOutcome.status === 'restart-required'
+  } catch {
+    restored = false
+  }
+
+  if (installed.application === 'cancelled') {
+    return {
+      status: 'cancelled',
+      ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
+    }
+  }
+  const detail = changeDetail(installed)
+  return {
+    status: 'failed',
+    detail,
+    ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
+  }
+}
+
 /**
  * Reverify the installed bundle and delegate Together's update to DSH's host plugin manager.
  * Passing an exact version bypasses pnpm's default non-strict minimumReleaseAge downgrade while
@@ -630,6 +840,7 @@ export async function applySelfUpdate(
     readonly requestId?: string
     readonly registryOverride?: string | null
     readonly onStep?: (step: PluginUpdateStep) => void
+    readonly sleep?: (ms: number) => Promise<void>
   },
 ): Promise<SelfUpdateOutcome> {
   if (!load) throw new Error('management-unavailable')
@@ -647,6 +858,7 @@ export async function applySelfUpdate(
 
   const requestId = options?.requestId ?? crypto.randomUUID()
   const registry = options?.registryOverride !== undefined ? options.registryOverride : plan.registry
+  const sleep = options?.sleep ?? defaultSleep
   const direction = comparePluginVersions(plan.version, plan.installed)
 
   if (direction === 0) {
@@ -666,100 +878,105 @@ export async function applySelfUpdate(
     if (outcome.result.application === 'applied' || outcome.result.application === 'restart-required') {
       return { status: outcome.result.application, version: plan.version }
     }
+    const detail = changeDetail(outcome.result)
+    // On Windows, `updateBundle`'s internal `removeBundle` can fail mid-way with EPERM
+    // after disabling the bundle and deleting `node_modules`. Retry the removal and continue.
+    if (
+      outcome.result.application === 'failed'
+      && outcome.step === 'remove'
+      && (outcome.result.changed || isTransientFsLockError(detail))
+      && manager.removeBundle
+      && manager.installBundle
+    ) {
+      await sleep(1000)
+      return switchViaRemoveAndInstall(manager, plan, {
+        requestId,
+        registry,
+        ...(options?.onStep ? { onStep: options.onStep } : {}),
+        sleep,
+        alreadyRemovedChanged: Boolean(outcome.result.changed),
+      })
+    }
+
     const restored = outcome.restore?.application === 'applied' || outcome.restore?.application === 'restart-required'
+    const needsRecovery = !restored && (outcome.step === 'install' || (outcome.step === 'remove' && Boolean(outcome.result.changed)))
     if (outcome.result.application === 'cancelled') {
       return {
         status: 'cancelled',
-        ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: outcome.step === 'install' }),
+        ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: needsRecovery }),
       }
     }
-    const detail = outcome.result.error?.diagnostic ?? outcome.result.error?.code ?? outcome.result.application
     return {
       status: 'failed',
       detail,
-      ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: outcome.step === 'install' }),
+      ...(restored ? { restoredFrom: outcome.from || plan.installed } : { needsManualRecovery: needsRecovery }),
     }
   }
 
   // Downgrade / rollback (DSH `updateBundle` refuses `!semver.gt(target, from)`):
-  // run `removeBundle` + `installBundle(pkg@target)` with automatic restore on failure.
-  if (!manager.removeBundle || !manager.installBundle) {
-    throw new Error('downgrade-unavailable')
-  }
-  options?.onStep?.('removing')
-  const removed = await unwrap(manager.removeBundle(plan.packageName))
-  if (removed.application === 'failed' || removed.application === 'cancelled') {
-    const detail = removed.error?.diagnostic ?? removed.error?.code ?? removed.application
-    return { status: 'failed', detail, restoredFrom: plan.installed }
-  }
-
-  options?.onStep?.('installing')
-  const installed = await unwrap(manager.installBundle(`${plan.packageName}@${plan.version}`, {
-    registry,
-    saveExact: true,
-    enabled: true,
+  // run `removeBundle` (with Windows lock retries) + `installBundle(pkg@target)` with automatic restore on failure.
+  return switchViaRemoveAndInstall(manager, plan, {
     requestId,
-  }))
-  if (installed.application === 'applied' || installed.application === 'restart-required') {
-    return { status: installed.application, version: plan.version }
-  }
-
-  // Install failed or cancelled after removal -> automatically restore previous version.
-  options?.onStep?.('restoring')
-  let restored = false
-  try {
-    const restoreChange = await unwrap(manager.installBundle(`${plan.packageName}@${plan.installed}`, {
-      registry: registry ?? NPM_MIRROR_REGISTRY,
-      saveExact: true,
-      enabled: true,
-      requestId: crypto.randomUUID(),
-    }))
-    restored = restoreChange.application === 'applied' || restoreChange.application === 'restart-required'
-  } catch {
-    restored = false
-  }
-
-  if (installed.application === 'cancelled') {
-    return {
-      status: 'cancelled',
-      ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
-    }
-  }
-  const detail = installed.error?.diagnostic ?? installed.error?.code ?? installed.application
-  return {
-    status: 'failed',
-    detail,
-    ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
-  }
+    registry,
+    ...(options?.onStep ? { onStep: options.onStep } : {}),
+    sleep,
+  })
 }
 
 /**
- * Emergency recovery when both the target install and automatic restore failed, leaving Together uninstalled.
- * Uses the surviving root-context `pluginManager.installBundle` without `expected` guard so the user can
+ * Emergency recovery when both the target install and automatic restore failed, leaving Together uninstalled
+ * or half-removed (e.g. `dependencies` still present while `node_modules` was deleted on Windows EPERM).
+ * Uses the surviving root-context `pluginManager` handles without `expected` guard so the user can
  * always bring back a working version directly from the surviving floating modal.
  */
 export async function recoverSelfBundle(
   manager: Manager,
   version: string,
-  options?: { readonly registry?: string | null; readonly requestId?: string },
+  options?: {
+    readonly registry?: string | null
+    readonly requestId?: string
+    readonly sleep?: (ms: number) => Promise<void>
+  },
 ): Promise<SelfUpdateOutcome> {
   if (!manager.installBundle) throw new Error('management-unavailable')
   const normalized = normalizePluginVersion(version)
   if (!normalized) throw new Error(`Invalid recovery version: ${version}`)
   const requestId = options?.requestId ?? crypto.randomUUID()
   const registry = options?.registry !== undefined ? options.registry : NPM_MIRROR_REGISTRY
-  const change = await unwrap(manager.installBundle(`${PLUGIN_PACKAGE_NAME}@${normalized}`, {
-    registry,
-    saveExact: true,
-    enabled: true,
-    requestId,
-  }))
+  const sleep = options?.sleep ?? defaultSleep
+
+  // If a prior `removeBundle` failed mid-way (leaving `dependencies` intact while `node_modules`
+  // was deleted), clean up the stale dependency entry first so `installBundle` won't fail with `already-installed`.
+  if (manager.removeBundle) {
+    try {
+      const bundles = await callListBundles(manager)
+      const existing = bundles.find(item => item.name === PLUGIN_PACKAGE_NAME)
+      if (existing && (!existing.enabled || existing.error || existing.version !== normalized)) {
+        await removeBundleWithRetry(manager, PLUGIN_PACKAGE_NAME, sleep)
+      }
+    } catch {
+      // Fall through to `installBundleWithRetry`, which also handles `already-installed` reactively.
+    }
+  }
+
+  const change = await installBundleWithRetry(
+    manager,
+    `${PLUGIN_PACKAGE_NAME}@${normalized}`,
+    {
+      registry,
+      saveExact: true,
+      enabled: true,
+      requestId,
+    },
+    PLUGIN_PACKAGE_NAME,
+    sleep,
+  )
   if (change.application === 'applied' || change.application === 'restart-required') {
     return { status: change.application, version: normalized }
   }
   if (change.application === 'cancelled') {
     return { status: 'cancelled', needsManualRecovery: true }
   }
-  const detail = change.error?.diagnostic ?? change.error?.code ?? change.application
+  const detail = changeDetail(change)
   return { status: 'failed', detail, needsManualRecovery: true }
 }
