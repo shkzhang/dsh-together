@@ -171,7 +171,11 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
    * @param signal - transaction cancellation checked before and after preparation.
    * @returns token-budgeted summary blocks and their source metadata.
    */
-  protected override async summarize(input: { readonly messages: readonly Message[] }, agent: Agent, signal?: AbortSignal) {
+  protected override async summarize(
+    input: { readonly messages: readonly (Pick<Message, 'role' | 'content'> & { readonly source?: { readonly kind?: string } })[] },
+    agent: Agent,
+    signal?: AbortSignal,
+  ) {
     const pending = this.pending.get(agent)
     if (pending === undefined) throw new Error('native handoff: no envelope preparation is active')
     signal?.throwIfAborted()
@@ -186,7 +190,7 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
     const brief = envelope.brief === undefined ? [] : [`Handoff brief:\n${envelope.brief}`]
     const notes = envelope.notes === undefined ? [] : [`Shared notes${envelope.notes.stale ? ' (stale; verify)' : ''}:\n${envelope.notes.content}`]
     const lastAssistant = input.messages.findLastIndex(message => message.role === 'assistant')
-    const unanswered = input.messages.slice(lastAssistant + 1).flatMap(message => message.role === 'user' && message.source.kind === 'user'
+    const unanswered = input.messages.slice(lastAssistant + 1).flatMap(message => message.role === 'user' && message.source?.kind === 'user'
       ? [message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')]
       : []).filter(text => text.trim() !== '').reverse()
     const details = [
