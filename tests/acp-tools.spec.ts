@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { acpToolDisplay, acpToolReady, mergeAcpTool, type AcpToolState } from '../src/providers/acp-tools.ts'
 
@@ -10,9 +11,9 @@ describe('ACP tool cards', () => {
     expect(show({ kind: 'read', title: 'File ../../tmp/s01.png', rawInput: { Path: '/tmp/s01.png' } }))
       .toEqual({ name: 'read', arguments: { file_path: '/tmp/s01.png' } })
     expect(show({ title: 'File plugins/a/locales.ts', rawInput: { Path: 'plugins/a/locales.ts', StartLine: 10, EndLine: 29 } }))
-      .toEqual({ name: 'read', arguments: { file_path: '/work/repo/plugins/a/locales.ts', offset: 10, limit: 20 } })
+      .toEqual({ name: 'read', arguments: { file_path: resolve(cwd, 'plugins/a/locales.ts'), offset: 10, limit: 20 } })
     expect(show({ title: 'read_file', rawInput: { target_file: 'src/x.ts', limit: 40 } }))
-      .toEqual({ name: 'read', arguments: { file_path: '/work/repo/src/x.ts', limit: 40 } })
+      .toEqual({ name: 'read', arguments: { file_path: resolve(cwd, 'src/x.ts'), limit: 40 } })
     expect(show({ kind: 'read', title: 'Read SKILL.md', rawInput: { path: '/u/SKILL.md' } }))
       .toEqual({ name: 'read', arguments: { file_path: '/u/SKILL.md' } })
     expect(show({ kind: 'read', title: 'Viewing ...docs/architecture.md', rawInput: { path: '/w/docs/architecture.md', view_range: [5, 9] } }))
@@ -38,7 +39,7 @@ describe('ACP tool cards', () => {
     expect(show({ kind: 'execute', title: 'shell', rawInput: { command: ['git', 'status'], cwd: '/w' } }))
       .toEqual({ name: 'bash', arguments: { command: 'git status', workdir: '/w' } })
     expect(show({ kind: 'search', title: 'grep', rawInput: { pattern: 'TODO', path: 'src' } }))
-      .toEqual({ name: 'grep', arguments: { pattern: 'TODO', path: '/work/repo/src' } })
+      .toEqual({ name: 'grep', arguments: { pattern: 'TODO', path: resolve(cwd, 'src') } })
     expect(show({ kind: 'search', title: 'Find', rawInput: { pattern: '**/*.ts' } }))
       .toEqual({ name: 'glob', arguments: { pattern: '**/*.ts' } })
     expect(show({ kind: 'search', title: '"DeepSeek-V3 release date" on Web', rawInput: { query: 'DeepSeek-V3 release date' } }))

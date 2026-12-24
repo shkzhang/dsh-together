@@ -655,7 +655,10 @@ export class AutoApproveReviewer {
     const haystack = `${request.toolName} ${action ?? ''} ${subject.reason ?? ''}`
 
     const wire = request.bridgeRead === 'skill' ? 'dsh_skill_read' : request.bridgeRead
-    const denied = matches(settings.denyList, wire === undefined ? haystack : `${haystack} mcp__dsh_federated__${wire}`)
+    const denied = matches(
+      settings.denyList,
+      wire === undefined ? haystack : `${haystack} mcp__dsh__${wire} mcp__dsh_federated__${wire}`,
+    )
     if (denied !== undefined) {
       this.record({ ...base, status: 'denied', source: 'list', rationale: `deny list matched "${denied}"` })
       return { decision: 'deny', reason: `deny list matched "${denied}"` }

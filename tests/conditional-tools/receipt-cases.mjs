@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { fixture, receipts, sourcePaths, repositoryRoot } from './runtime-fixture.mjs'
 import { readyClient, waitRequest } from './mcp-cases.mjs'
 
@@ -24,7 +24,7 @@ export function registerReceiptCases(test) {
     assert.deepEqual(seen[2][1], { provider: 'member-native', model: 'member-model' })
     assert.equal(Object.hasOwn(seen[2][1], 'reasoningEffort'), false)
     assert.equal(sourcePaths.length, 5)
-    assert.ok(sourcePaths.every(path => path.startsWith(repositoryRoot + '/')))
+    assert.ok(sourcePaths.every(path => path.startsWith(repositoryRoot + sep)))
   })
 
   for (const ok of [true, false]) {
@@ -53,7 +53,7 @@ export function registerReceiptCases(test) {
       for (const [i, turn] of turns.entries()) {
         const client = await readyClient(t, ['--handoff', turn.directory, '--session', owners[i].id])
         const args = { request: owners[i].id }
-        const pending = client.rpc('tools/call', { name: 'dsh_tool_other', arguments: args })
+        const pending = client.rpc('tools/call', { name: 'dt_other', arguments: args })
         const envelope = await waitRequest(turn.directory)
         assert.equal(envelope.data.sessionId, owners[i].id)
         assert.equal(envelope.data.source, 'session-bound')
@@ -91,7 +91,7 @@ export function registerReceiptCases(test) {
         // Replay through the real mapper, after the earlier collector has gone out of scope.
         const mapper = new receipts.SharedToolEventMapper('codex', new Set(['other']),
           new receipts.SharedToolReceipts(turn.directory, owner.id, owner.events[0].data.turn), 'cold-owner')
-        mapper.accept({ type: 'tool-started', id: owner.id, name: 'mcp__dsh_federated__dsh_tool_other', arguments: { request: owner.id } })
+        mapper.accept({ type: 'tool-started', id: owner.id, name: 'mcp__dsh__dt_other', arguments: { request: owner.id } })
         // Exact same durable owner (cold-owner:<session>) may replay its own claim.
         const replay = mapper.accept({ type: 'tool-completed', id: owner.id, output: returned[i].markerText, isError: !ok })
         assert.deepEqual(replay[0].content, content)

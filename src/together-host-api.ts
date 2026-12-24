@@ -9,7 +9,13 @@ import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { HarnessCatalog } from './catalog.ts'
 import type { HarnessId, HarnessModelInfo } from './contracts.ts'
 import { HARNESS_IDS, isExternalHarness, isRouterHarness } from './harness-ids.ts'
-import { runIsolatedTurn, type IsolatedTurnRequest } from './isolated-session.ts'
+import {
+  openPersistentRouterSession,
+  runIsolatedTurn,
+  type IsolatedTurnRequest,
+  type PersistentRouterSessionConfig,
+  type PersistentRouterSessionHandle,
+} from './isolated-session.ts'
 import type { createModelInsightStore } from './model-insight-store.ts'
 import {
   blendedPrice,
@@ -120,6 +126,8 @@ export interface TogetherHostApi {
   withEphemeralEffort<T>(session: Agent['session'], run: () => Promise<T>): Promise<T>
   /** Execute an isolated, ephemeral tool-only turn on a router-capable Harness. */
   runIsolatedTurn(cwd: string, request: IsolatedTurnRequest): Promise<string>
+  /** Open a warm, reusable isolated tool-only Router session with mid-turn steering support. */
+  openPersistentRouterSession?(cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal): Promise<PersistentRouterSessionHandle>
 }
 
 export interface CreateTogetherHostApiDeps {
@@ -236,5 +244,7 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
       runtime.withEphemeralEffort(session, run),
     runIsolatedTurn: (cwd: string, request: IsolatedTurnRequest) =>
       runIsolatedTurn(ctx, runtime, cwd, request),
+    openPersistentRouterSession: (cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal) =>
+      openPersistentRouterSession(ctx, runtime, cwd, config, signal),
   })
 }

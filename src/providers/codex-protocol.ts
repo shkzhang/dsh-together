@@ -983,8 +983,10 @@ export class CodexAppServerProtocol {
   ): Promise<CodexProtocolResult> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
-    if (this.config.mcpServers?.includes('dsh_federated') === true) {
-      await this.waitForMcpReady('dsh_federated', 10_000)
+    for (const server of ['dsh', 'dsh_federated'] as const) {
+      if (this.config.mcpServers?.includes(server) === true) {
+        await this.waitForMcpReady(server, 10_000)
+      }
     }
     const collaborationMode = this.config.mode === 'plan' && this.model !== undefined
       ? {
@@ -1407,17 +1409,18 @@ export class CodexAppServerProtocol {
 
   /** Identify a read only on the injected bridge; strict or sensitive reviews stay with the reviewer. */
   private bridgeReadFields(params: JsonObject, meta: JsonObject): { bridgeRead?: ReadRule } {
-    if (!this.config.mcpServers?.includes('dsh_federated') || params.serverName !== 'dsh_federated' || params.mode !== 'form'
+    const server = params.serverName === 'dsh' || params.serverName === 'dsh_federated' ? params.serverName : undefined
+    if (server === undefined || !this.config.mcpServers?.includes(server) || params.mode !== 'form'
       || (meta.codex_sensitive_action !== undefined && meta.codex_sensitive_action !== false)
       || (meta.codex_strict_auto_review !== undefined && meta.codex_strict_auto_review !== false)) return {}
     const marker = typeof meta.tool_description === 'string'
       ? /^\[DSH reader: (dsh_[a-z_]+)\]\n/u.exec(meta.tool_description)?.[1] : undefined
     if (meta.tool_name !== undefined) {
       if (typeof meta.tool_name !== 'string' || (marker !== undefined && marker !== meta.tool_name)) return {}
-      return bridgeReadRule('dsh_federated', `mcp__dsh_federated__${meta.tool_name}`)
+      return bridgeReadRule(server, `mcp__${server}__${meta.tool_name}`)
     }
-    if (marker === undefined || params.message !== `Allow the dsh_federated MCP server to run tool "${marker}"?`) return {}
-    return bridgeReadRule('dsh_federated', `mcp__dsh_federated__${marker}`)
+    if (marker === undefined || params.message !== `Allow the ${server} MCP server to run tool "${marker}"?`) return {}
+    return bridgeReadRule(server, `mcp__${server}__${marker}`)
   }
 
   /** The in-flight mcpToolCall item id an elicitation asks about, when the turn streamed one. */

@@ -7,7 +7,7 @@ import { createUserMessage, ReasoningEffortId, type ToolSchema } from '@deepseek
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
-import type { HarnessId } from './contracts.ts'
+import type { HarnessBinding, HarnessId, HarnessSteerSink, HarnessTurnImage } from './contracts.ts'
 import { isRouterHarness } from './harness-ids.ts'
 import { openOrbitMcp } from './providers/acp-mcp-http.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
@@ -24,6 +24,32 @@ export interface IsolatedTurnRequest {
   execute(name: string, args: Readonly<Record<string, unknown>>): Promise<{ result: object; isError?: boolean }>
   readonly signal: AbortSignal
   onStream?(event: { readonly type: 'reasoning' | 'text'; readonly text: string }): void
+}
+
+/** Configuration for a warm, reusable isolated Router session. */
+export interface PersistentRouterSessionConfig {
+  readonly harness: HarnessId
+  readonly provider: string
+  readonly model: string
+  readonly effort?: string
+  readonly system: string
+  readonly tools: readonly ToolSchema[]
+}
+
+/** One turn executed inside an existing persistent Router session. */
+export interface PersistentRouterTurnRequest {
+  readonly input: string
+  readonly images?: readonly { readonly mediaType: string; readonly data: string; readonly name?: string }[]
+  execute(name: string, args: Readonly<Record<string, unknown>>): Promise<{ result: object; isError?: boolean }>
+  readonly signal: AbortSignal
+  onStream?(event: { readonly type: 'reasoning' | 'text'; readonly text: string }): void
+}
+
+/** Live handle to a warm persistent Router session across DSH or external Harnesses. */
+export interface PersistentRouterSessionHandle {
+  runTurn(request: PersistentRouterTurnRequest): Promise<string>
+  steer(message: string): Promise<boolean>
+  dispose(): Promise<void>
 }
 
 const owned = new WeakMap<Agent, Set<unknown>>()
@@ -166,5 +192,221 @@ export async function runIsolatedTurn(
     return streamedText || finalText
   } finally {
     try { await bridge?.close() } finally { await adapter.closeSession?.(dshSessionId) }
+  }
+}
+
+async function openDshPersistentSession(
+  ctx: Context,
+  cwd: string,
+  config: PersistentRouterSessionConfig,
+  signal?: AbortSignal,
+): Promise<PersistentRouterSessionHandle> {
+  const { provider, model, effort, system, tools: toolSchemas } = config
+  const agents = ctx.get('agents')
+  if (!agents) throw new Error('Persistent router: DSH agent service unavailable')
+  let activeTurn: PersistentRouterTurnRequest | undefined
+  let disposed = false
+  const handle = await agents.create({
+    sessionId: SessionId(randomUUID()),
+    meta: { cwd, origin: 'subagent' },
+    ...(signal ? { signal } : {}),
+    agentOptions: { provider, model, ...(effort && { reasoningEffort: ReasoningEffortId(effort) }) },
+    setup(scope, agent) {
+      const prompt = scope.get('systemPrompt')
+      const tools = scope.get('tools')
+      if (!prompt || !tools) throw new Error('Persistent router: DSH prompt or tool isolation unavailable')
+      const definitions = new Set<ToolDefinition>()
+      owned.set(agent, definitions)
+      prompt.section({ name: 'orbit-router', order: 0, text: system, complete: true, interpolate: false })
+      prompt.suppressRuntimeContext()
+      tools.restrict({ allow: [] })
+      for (const tool of toolSchemas) {
+        const definition: ToolDefinition = {
+          ...tool,
+          output,
+          execute: async (args, exec) => {
+            exec.signal.throwIfAborted()
+            const turn = activeTurn
+            if (!turn) return { text: JSON.stringify({ error: 'No active Orbit turn' }) }
+            const response = await turn.execute(tool.name, z.record(z.string(), z.unknown()).parse(args))
+            return { text: JSON.stringify(response.result) }
+          },
+        }
+        tools.register(definition)
+        definitions.add(definition)
+      }
+      scope.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+        if (subject !== agent || frame.type !== 'chunk') return
+        const chunk = frame.chunk
+        if (chunk.type === 'reasoning-delta' || chunk.type === 'text-delta') {
+          activeTurn?.onStream?.({ type: chunk.type === 'text-delta' ? 'text' : 'reasoning', text: chunk.text })
+        }
+      })
+    },
+  })
+  const { agent } = handle
+  return {
+    async runTurn(request) {
+      if (disposed) throw new Error('Persistent router session disposed')
+      request.signal.throwIfAborted()
+      activeTurn = request
+      const stop = () => agent.cancel({ kind: 'hook', reason: 'Orbit turn stopped' })
+      try {
+        request.signal.addEventListener('abort', stop, { once: true })
+        const start = agent.session.seq
+        agent.followup(createUserMessage({
+          source: { kind: 'federated-background', harness: 'dsh', form: 'notice', summary: 'Orbit' },
+          content: [{ type: 'text', text: request.input }],
+        }))
+        await agent.whenIdle()
+        request.signal.throwIfAborted()
+        const events = agent.session.snapshotEvents(start)
+        const end = events.findLast(e => e.type === 'turn/end')
+        if (!end) throw new Error('Persistent router: missing native turn result')
+        if (end.data.reason.kind === 'error') throw new Error(end.data.reason.error.message)
+        if (end.data.reason.kind !== 'completed') throw new Error(`Persistent router: ${end.data.reason.kind}`)
+        const last = events.findLast(e => e.type === 'assistant/message' && e.data.turn === end.data.turn && !e.data.interrupted)
+        return last?.type === 'assistant/message' ? last.data.message.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('\n') : ''
+      } finally {
+        request.signal.removeEventListener('abort', stop)
+        if (activeTurn === request) activeTurn = undefined
+      }
+    },
+    async steer(message) {
+      if (disposed || !activeTurn || agent.status !== 'running') return false
+      try {
+        agent.steer(createUserMessage({
+          source: { kind: 'federated-background', harness: 'dsh', form: 'notice', summary: 'Orbit Event Update' },
+          content: [{ type: 'text', text: message }],
+        }))
+        return true
+      } catch {
+        return false
+      }
+    },
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      const hadActive = activeTurn !== undefined
+      activeTurn = undefined
+      if (hadActive && agent.status === 'running') {
+        try { agent.cancel({ kind: 'hook', reason: 'Orbit session disposed' }) } catch { /* ignore */ }
+      }
+      try { await handle.dispose() } finally { owned.delete(agent) }
+    },
+  }
+}
+
+/**
+ * Open a warm, reusable isolated tool-only Router session on a router-capable Harness.
+ * Preserves KV prefix cache across consecutive turns and supports mid-turn steering.
+ */
+export async function openPersistentRouterSession(
+  ctx: Context,
+  runtime: FederatedHarnessRuntime,
+  cwd: string,
+  config: PersistentRouterSessionConfig,
+  signal?: AbortSignal,
+): Promise<PersistentRouterSessionHandle> {
+  signal?.throwIfAborted()
+  if (!isRouterHarness(config.harness)) throw new Error(`No isolated Router session for ${config.harness}`)
+  mkdirSync(cwd, { recursive: true, mode: 0o700 })
+  if (config.harness === 'dsh') return openDshPersistentSession(ctx, cwd, config, signal)
+  const adapter = runtime.provider(config.harness)
+  if (!adapter) throw new Error(`External router harness unavailable: ${config.harness}`)
+  const dshSessionId = SessionId(randomUUID())
+  const lifetime = new AbortController()
+  let activeTurn: PersistentRouterTurnRequest | undefined
+  let activeSteer: HarnessSteerSink | undefined
+  let binding: HarnessBinding | undefined
+  let disposed = false
+  const bridge = config.harness !== 'codex' && config.tools.length
+    ? await openOrbitMcp({
+      tools: config.tools,
+      execute: async (name, args) => {
+        const turn = activeTurn
+        if (!turn) return { isError: true, result: { error: 'No active Orbit turn' } }
+        return turn.execute(name, args)
+      },
+    }, lifetime.signal)
+    : undefined
+
+  return {
+    async runTurn(request) {
+      if (disposed) throw new Error('Persistent router session disposed')
+      request.signal.throwIfAborted()
+      activeTurn = request
+      activeSteer = undefined
+      let finalText = ''
+      let streamedText = ''
+      const images: HarnessTurnImage[] = (request.images ?? []).map(img => ({
+        mediaType: img.mediaType,
+        data: Buffer.from(img.data, 'base64'),
+        ...(img.name ? { name: img.name } : {}),
+      }))
+      const turnSignal = AbortSignal.any([lifetime.signal, request.signal])
+      try {
+        const outcome = await adapter.runTurn({
+          dshSessionId,
+          cwd,
+          mode: 'default',
+          allowSubagents: false,
+          permission: { sandbox: 'read-only', approval: 'never', network: false, autoApprove: false },
+          ...(config.model && { model: config.model }),
+          ...(config.effort && { effort: config.effort }),
+          ...(binding && { binding }),
+          unifiedPrompt: config.system,
+          prompt: request.input,
+          orbit: {
+            tools: config.tools,
+            execute: (name, args) => {
+              const turn = activeTurn
+              if (!turn) return Promise.resolve({ isError: true, result: { error: 'No active Orbit turn' } })
+              return turn.execute(name, args)
+            },
+            ...(bridge && { endpoint: bridge.entry }),
+          },
+          images,
+          currentMessages: [],
+          signal: turnSignal,
+          steering: sink => { activeSteer = sink },
+          interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
+          emit: event => {
+            if (event.type === 'assistant-delta') {
+              const type = event.channel === 'reasoning' ? 'reasoning' : 'text'
+              if (type === 'text') streamedText += event.text
+              request.onStream?.({ type, text: event.text })
+            } else if (event.type === 'assistant') {
+              finalText = event.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('')
+              streamedText = ''
+            }
+          },
+        })
+        request.signal.throwIfAborted()
+        if (outcome.status === 'interrupted') throw new Error(`Persistent router: ${config.harness} interrupted`)
+        binding = outcome.binding
+        return streamedText || finalText
+      } finally {
+        activeSteer = undefined
+        if (activeTurn === request) activeTurn = undefined
+      }
+    },
+    async steer(message) {
+      if (disposed || !activeSteer) return false
+      try {
+        await activeSteer({ text: message, images: [] })
+        return true
+      } catch {
+        return false
+      }
+    },
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      activeTurn = undefined
+      activeSteer = undefined
+      lifetime.abort()
+      try { await bridge?.close() } finally { await adapter.closeSession?.(dshSessionId) }
+    },
   }
 }

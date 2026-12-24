@@ -321,24 +321,109 @@ export async function executeDshTool(
   }
 }
 
-/** Server names the federated MCP bridge is registered under: Codex/ZCode use `dsh_federated`, Claude `dsh-federated`. */
-const SHARED_TOOL_PREFIXES = ['mcp__dsh_federated__dsh_tool_', 'mcp__dsh-federated__dsh_tool_',
-  'Run mcp_dsh-federated_dsh_tool_', 'mcp_dsh-federated_dsh_tool_',
-  'Run mcp_dsh_federated_dsh_tool_', 'mcp_dsh_federated_dsh_tool_'] as const
+/** Wire prefix for shared DSH native/plugin tools (`<prefix><name>`). */
+export const SHARED_TOOL_PREFIX = 'dt_'
+
+/** Wire prefix for shared DSH-bridged MCP tools (`mcp__<rest>` -> `dm_<rest>`). */
+export const SHARED_MCP_TOOL_PREFIX = 'dm_'
+
+/** Legacy wire prefix kept readable for older sessions, manifests, and approval logs. */
+export const LEGACY_SHARED_TOOL_PREFIX = 'dsh_tool_'
+
+/**
+ * Encode one DSH tool name onto the federated MCP wire using compact prefixes
+ * (`dt_<name>` for regular tools, `dm_<rest>` for `mcp__<rest>`) to stay below
+ * 64-character provider tool-name limits.
+ * @param dshTool - bare DSH tool name.
+ * @returns the wire tool name exposed by `dsh-federated`.
+ */
+export function sharedToolWireName(dshTool: string): string {
+  return dshTool.startsWith('mcp__') && dshTool.length > 'mcp__'.length
+    ? `${SHARED_MCP_TOOL_PREFIX}${dshTool.slice('mcp__'.length)}`
+    : `${SHARED_TOOL_PREFIX}${dshTool}`
+}
+
+/**
+ * Decode a bare federated wire tool name (`dt_*`, `dm_*`, or legacy `dsh_tool_*`)
+ * back to its original DSH tool name.
+ * @param wireName - wire name without an MCP server prefix.
+ * @returns the bare DSH tool name, or `undefined` when `wireName` is not a shared tool.
+ */
+export function unwrapSharedToolWireName(wireName: string): string | undefined {
+  if (wireName.startsWith(SHARED_MCP_TOOL_PREFIX) && wireName.length > SHARED_MCP_TOOL_PREFIX.length) {
+    return `mcp__${wireName.slice(SHARED_MCP_TOOL_PREFIX.length)}`
+  }
+  if (wireName.startsWith(SHARED_TOOL_PREFIX) && wireName.length > SHARED_TOOL_PREFIX.length) {
+    return wireName.slice(SHARED_TOOL_PREFIX.length)
+  }
+  if (wireName.startsWith(LEGACY_SHARED_TOOL_PREFIX) && wireName.length > LEGACY_SHARED_TOOL_PREFIX.length) {
+    return wireName.slice(LEGACY_SHARED_TOOL_PREFIX.length)
+  }
+  return undefined
+}
+
+/** Server prefixes harnesses attach to federated MCP tool names (`dsh` and legacy `dsh-federated`/`dsh_federated`). */
+const FEDERATED_SERVER_PREFIXES = [
+  'mcp__dsh__',
+  'Run mcp_dsh_',
+  'mcp_dsh_',
+  'mcp__dsh_federated__',
+  'mcp__dsh-federated__',
+  'Run mcp_dsh-federated_',
+  'mcp_dsh-federated_',
+  'Run mcp_dsh_federated_',
+  'mcp_dsh_federated_',
+] as const
+
+/** Builtin bridge tool names exposed directly without a `dt_`/`dm_` prefix. */
+export const FEDERATED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'dsh_session_query',
+  'dsh_context_read',
+  'dsh_notes_read',
+  'dsh_notes_write',
+  'dsh_notes_append',
+  'dsh_open_file',
+  'dsh_goal_update',
+  'dsh_skill_read',
+  'dsh_job_run',
+  'dsh_job_output',
+  'dsh_job_kill',
+])
+
+/**
+ * Strip a federated MCP server prefix (`mcp__dsh__`, `Run mcp_dsh_`, and legacy
+ * `dsh-federated`/`dsh_federated` forms) from a harness-reported tool name.
+ * @param name - call name as the harness reported it.
+ * @returns the wire tool name inside the federated server, or `undefined` when unprefixed.
+ */
+export function stripFederatedServerPrefix(name: string): string | undefined {
+  for (const prefix of FEDERATED_SERVER_PREFIXES) {
+    if (name.startsWith(prefix) && name.length > prefix.length) return name.slice(prefix.length)
+  }
+  return undefined
+}
+
+/**
+ * Resolve a builtin federated bridge tool (`dsh_session_query`, `dsh_skill_read`, …)
+ * from a server-qualified call name so the transcript renders its DSH card in place.
+ * @param name - call name as the harness reported it.
+ * @returns the bare builtin `dsh_*` tool name, or `undefined` when not a prefixed builtin.
+ */
+export function federatedBuiltinToolName(name: string): string | undefined {
+  const bare = stripFederatedServerPrefix(name)
+  return bare !== undefined && FEDERATED_BUILTIN_TOOL_NAMES.has(bare) ? bare : undefined
+}
 
 /**
  * Resolve the DSH tool a harness-reported call name invokes through the
- * federated bridge. Codex reports `mcp__dsh_federated__dsh_tool_<x>`, Claude
- * Code `mcp__dsh-federated__dsh_tool_<x>`, and ZCode the bare `dsh_tool_<x>`.
+ * federated bridge. Accepts both compact (`dt_*`, `dm_*`) and legacy
+ * (`dsh_tool_*`) wire names across Codex, Claude Code, ACP, and ZCode.
  * @param harness - harness that reported the call; only ZCode reports the bare form.
  * @param name - call name as the harness reported it.
  * @returns the bare DSH tool name, or `undefined` when the call is not a shared DSH tool.
  */
 export function sharedDshToolName(harness: ExternalHarnessId | 'dsh', name: string): string | undefined {
-  for (const prefix of SHARED_TOOL_PREFIXES) {
-    if (name.startsWith(prefix) && name.length > prefix.length) return name.slice(prefix.length)
-  }
-  return harness === 'zcode' && name.startsWith('dsh_tool_') && name.length > 'dsh_tool_'.length
-    ? name.slice('dsh_tool_'.length)
-    : undefined
+  const bare = stripFederatedServerPrefix(name)
+  if (bare !== undefined) return unwrapSharedToolWireName(bare)
+  return harness === 'zcode' ? unwrapSharedToolWireName(name) : undefined
 }

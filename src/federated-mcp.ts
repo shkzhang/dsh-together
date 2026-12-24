@@ -19,7 +19,10 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** MCP server id used in every harness's server configuration. */
-export const FEDERATED_MCP_ID = 'dsh_federated'
+export const FEDERATED_MCP_ID = 'dsh'
+
+/** Legacy MCP server ids kept readable for older sessions, approvals, and static configs. */
+export const LEGACY_FEDERATED_MCP_IDS = ['dsh_federated', 'dsh-federated'] as const
 
 /** Tool ids the MCP server can expose. */
 export const CONTEXT_TOOL = 'dsh_context_read'
@@ -185,7 +188,7 @@ Only call get_team_member_template or manage_team_member_template when the user 
 
 ## Choose and assign
 
-Keep the immediate blocking task local. Delegate only a bounded independent task that advances the user's request. Call list_team_members (dsh_tool_list_team_members on a bridge) and follow hasMore/nextCursor. These are configured templates, not running agents. Choose by description and route; copy the exact id into spawn_team_member.member. A unique exact display name is accepted, but duplicate names require an id. Never guess ids or silently substitute a different Harness/model.
+Keep the immediate blocking task local. Delegate only a bounded independent task that advances the user's request. Call list_team_members (dt_list_team_members on a bridge) and follow hasMore/nextCursor. These are configured templates, not running agents. Choose by description and route; copy the exact id into spawn_team_member.member. A unique exact display name is accepted, but duplicate names require an id. Never guess ids or silently substitute a different Harness/model.
 
 Write a self-contained task with objective, required context, owned files, excluded files, checks and expected deliverables. Tell writers they share the workspace and must preserve others' changes. Read-only tasks must say so. Do not overlap write scopes. A spawned task must not merely repeat your own work.
 
@@ -193,7 +196,7 @@ For blind review or explicit context isolation, use spawn_team_member with conte
 
 ## Track and reuse
 
-Keep the returned id for get_team_member_output and interrupt_team_member, and target for send_message. Interruption stops the current turn without deleting the session or queued messages. Each template limits new launches in the same team (default 1); wait for capacity instead of launching through a different route. list_agents shows the live roster; inactive means no turn is executing, not task success. Reuse an existing member for related follow-ups. Use the DSH-provided tools when available; bridge names have a dsh_tool_ prefix. Do not confuse them with a native Harness's unrelated team.
+Keep the returned id for get_team_member_output and interrupt_team_member, and target for send_message. Interruption stops the current turn without deleting the session or queued messages. Each template limits new launches in the same team (default 1); wait for capacity instead of launching through a different route. list_agents shows the live roster; inactive means no turn is executing, not task success. Reuse an existing member for related follow-ups. Use the DSH-provided tools when available; bridge names have a dt_ prefix (or dm_ for bridged MCP tools). Do not confuse them with a native Harness's unrelated team.
 
 While members work, do other non-overlapping work. wait_agent waits for a change; it does not start idle members or prove completion. After a completion notice or wait, read the member's bounded output and lastOutcome; follow cursor/hasMore as needed. Inspect changed files and run relevant checks before integrating or marking work complete. Report failed, cancelled and partial results honestly.
 

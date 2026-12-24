@@ -14,6 +14,12 @@ import {
   evaluateWorkspacePermission,
   isPathInsideWorkspace,
 } from '../src/workspace-permission.ts'
+import {
+  federatedBuiltinToolName,
+  sharedDshToolName,
+  sharedToolWireName,
+  unwrapSharedToolWireName,
+} from '../src/shared-tool-catalog.ts'
 import type { HarnessPermission } from '../src/permissions.ts'
 
 const tempDirs: string[] = []
@@ -118,5 +124,45 @@ describe('evaluateWorkspacePermission', () => {
       .toEqual({ decision: 'deny', reason: WORKSPACE_WRITE_OUTSIDE_DENY_REASON })
     expect(evaluateWorkspacePermission({ permission: unattended, cwd: workspace, toolName: 'Bash', arguments: { command: 'pnpm test' } }))
       .toEqual({ decision: 'deny', reason: WORKSPACE_WRITE_SPECIAL_DENY_REASON })
+  })
+
+  it('recognizes compact dt_/dm_ and legacy dsh_tool_ wire names across MCP server prefixes', async () => {
+    const { workspace } = await makeTempWorkspace()
+    const readOnly = perm({ sandbox: 'read-only', approval: 'ask' })
+
+    expect(sharedToolWireName('read')).toBe('dt_read')
+    expect(sharedToolWireName('mcp__paper_library__get_paper_page_image')).toBe('dm_paper_library__get_paper_page_image')
+    expect(unwrapSharedToolWireName('dt_read')).toBe('read')
+    expect(unwrapSharedToolWireName('dm_paper_library__get_paper_page_image')).toBe('mcp__paper_library__get_paper_page_image')
+    expect(unwrapSharedToolWireName('dsh_tool_read')).toBe('read')
+    expect(unwrapSharedToolWireName('dsh_tool_mcp__paper_library__get_paper_page_image')).toBe('mcp__paper_library__get_paper_page_image')
+
+    expect(sharedDshToolName('codex', 'mcp__dsh__dt_read')).toBe('read')
+    expect(sharedDshToolName('antigravity', 'mcp_dsh_dt_read')).toBe('read')
+    expect(sharedDshToolName('antigravity', 'Run mcp_dsh_dm_paper_library__get_paper_page_image')).toBe('mcp__paper_library__get_paper_page_image')
+    expect(sharedDshToolName('codex', 'mcp__dsh_federated__dt_read')).toBe('read')
+    expect(sharedDshToolName('antigravity', 'mcp_dsh-federated_dt_read')).toBe('read')
+    expect(sharedDshToolName('antigravity', 'mcp_dsh-federated_dm_paper_library__get_paper_page_image')).toBe('mcp__paper_library__get_paper_page_image')
+    expect(sharedDshToolName('claude', 'mcp__dsh-federated__dsh_tool_read')).toBe('read')
+    expect(sharedDshToolName('zcode', 'dt_read')).toBe('read')
+    expect(federatedBuiltinToolName('Run mcp_dsh_dsh_session_query')).toBe('dsh_session_query')
+    expect(federatedBuiltinToolName('Run mcp_dsh-federated_dsh_skill_read')).toBe('dsh_skill_read')
+    expect(federatedBuiltinToolName('mcp__dsh__dsh_notes_read')).toBe('dsh_notes_read')
+    expect(federatedBuiltinToolName('Run mcp_dsh_dt_read')).toBeUndefined()
+
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp_dsh_dt_list_team_members' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp__dsh__dt_job_status' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'Run mcp_dsh_dsh_session_query' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp_dsh-federated_dt_list_team_members' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp__dsh_federated__dt_job_status' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp__dsh_federated__dsh_tool_list_team_members' }))
+      .toEqual({ decision: 'allow' })
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp_dsh-federated_dsh_session_query' }))
+      .toEqual({ decision: 'allow' })
   })
 })

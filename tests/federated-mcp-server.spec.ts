@@ -562,4 +562,100 @@ describe('federated MCP server', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('publishes server instructions, writes .mcp-ready.json on tools/list, and dispatches dt_, dm_, and legacy dsh_tool_ names', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-compact',
+      tools: [
+        { name: 'dt_present', description: 'Deliver files', inputSchema: { type: 'object', properties: {} }, dshTool: 'present' },
+        { name: 'dm_paper_library__get_paper_page_image', description: 'Read page image', inputSchema: { type: 'object', properties: {} }, dshTool: 'mcp__paper_library__get_paper_page_image' },
+        { name: 'dsh_tool_legacy_tool', description: 'Legacy shared tool', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }), 'utf8')
+    const server = await launch(directory, 'dsh_context_read')
+    try {
+      const init = await server.request('initialize', { protocolVersion: '2025-06-18' })
+      const instructions = (init.result as { instructions?: string } | undefined)?.instructions ?? ''
+      expect(instructions).toContain('dsh_session_query')
+      expect(instructions).toContain('dt_<tool>')
+      expect(instructions).toContain('dm_<server>__<tool>')
+
+      const listed = await server.request('tools/list')
+      const names = (listed.result?.tools ?? []).map(t => t.name)
+      expect(names).toContain('dt_present')
+      expect(names).toContain('dm_paper_library__get_paper_page_image')
+      expect(names).toContain('dsh_tool_legacy_tool')
+
+      const ready = JSON.parse(await readFile(join(directory, '.mcp-ready.json'), 'utf8')) as { sessionId: string; turnId: string; ts: number }
+      expect(ready.sessionId).toBe('sess-test')
+      expect(ready.turnId).toBe('turn-compact')
+      expect(ready.ts).toBeGreaterThan(0)
+
+      const dispatch = async (wireName: string, expectedBare: string) => {
+        const requestsDir = join(directory, 'dsh-tool-requests')
+        const pendingCall = server.request('tools/call', { name: wireName, arguments: { ok: true } })
+        let reqFile: string | undefined
+        await vi.waitFor(async () => {
+          const files = await readdir(requestsDir).catch(() => [])
+          reqFile = files.find(f => f.endsWith('.request.json'))
+          expect(reqFile).toBeDefined()
+        }, { timeout: 3_000 })
+        const req = JSON.parse(await readFile(join(requestsDir, reqFile!), 'utf8')) as { id: string; tool: string }
+        expect(req.tool).toBe(expectedBare)
+        await rm(join(requestsDir, reqFile!), { force: true })
+        await writeFile(join(requestsDir, `${req.id}.response.json`), JSON.stringify({ ok: true, text: `ran:${req.tool}` }), 'utf8')
+        const reply = await pendingCall
+        expect(reply.result?.isError).toBe(false)
+        expect(reply.result?.content?.[0]?.text).toBe(`ran:${expectedBare}`)
+      }
+
+      await dispatch('dt_present', 'present')
+      await dispatch('dm_paper_library__get_paper_page_image', 'mcp__paper_library__get_paper_page_image')
+      await dispatch('dsh_tool_legacy_tool', 'legacy_tool')
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('uses manifest schema for dsh_session_query so disabled search hides action="search"', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-read-only',
+      tools: [
+        {
+          name: 'dsh_session_query',
+          description: 'Read a DSH session by exact id only.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['read'] },
+              sessionId: { type: 'string' },
+            },
+            required: ['action', 'sessionId'],
+            additionalProperties: false,
+          },
+          dshTool: 'dsh_session_query',
+        },
+      ],
+    }), 'utf8')
+    const server = await launch(directory, 'dsh_session_query')
+    try {
+      const listed = await server.request('tools/list')
+      const queryTool = (listed.result?.tools ?? []).find(tool => tool.name === 'dsh_session_query') as {
+        description?: string
+        inputSchema?: { properties?: Record<string, { enum?: unknown[] }>; required?: string[] }
+      } | undefined
+      expect(queryTool?.description).toBe('Read a DSH session by exact id only.')
+      expect(queryTool?.inputSchema?.properties?.action?.enum).toEqual(['read'])
+      expect(queryTool?.inputSchema?.properties?.query).toBeUndefined()
+      expect(queryTool?.inputSchema?.required).toEqual(['action', 'sessionId'])
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

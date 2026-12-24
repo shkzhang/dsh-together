@@ -2529,9 +2529,9 @@ describe('Harness settings interactions', () => {
     const panel = find<HTMLElement>(`[id="${selected.getAttribute('aria-controls') ?? ''}"]`)
     await click([...panel.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === '查看始终可用的工具')!)
-    expect(panel.querySelector('[title="dsh_tool_present"]')?.textContent).toBe('交付文件')
+    expect(panel.querySelector('[title="dt_present"]')?.textContent).toBe('交付文件')
     expect(panel.querySelector('[title="dsh_skill_read"] svg')).not.toBeNull()
-    expect(panel.textContent).not.toContain('dsh_tool_present')
+    expect(panel.textContent).not.toContain('dt_present')
     expect(panel.textContent).not.toMatch(/remote_exec|remote_read_file|远程工作区工具|远程工具模式/)
     expect(catalogReads).toBe(1)
   })

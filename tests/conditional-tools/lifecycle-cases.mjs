@@ -79,7 +79,7 @@ async function mount(t, withTools = true) {
       if (withTools) {
         const client = connect(['--handoff', directory, '--session', String(request.agent.id)])
         clients.push(client)
-        control.response = client.rpc('tools/call', { name: 'dsh_tool_team_task_list', arguments: { owner: String(request.agent.id) } })
+        control.response = client.rpc('tools/call', { name: 'dt_team_task_list', arguments: { owner: String(request.agent.id) } })
           .then(value => ({ value }), error => ({ error }))
       }
       await control.finish.promise

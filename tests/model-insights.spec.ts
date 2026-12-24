@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -176,7 +176,9 @@ source = {
 records, _ = mod.model_rows(source, {})
 print(json.dumps({k: v.get("price") for k, v in records.items()}))
 `
-    const output = execFileSync('python3', ['-B', '-c', script], {
+    const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0)
+    if (python === undefined) return
+    const output = execFileSync(python, ['-B', '-c', script], {
       cwd: join(import.meta.dirname, '..'),
       encoding: 'utf8',
     })

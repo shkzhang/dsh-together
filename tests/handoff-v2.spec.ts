@@ -207,7 +207,7 @@ describe('handoff prompt', () => {
     })
     expect(handoffV2Prompt(directory, envelope, true)).toContain('dsh_context_read')
     expect(handoffV2Prompt(directory, envelope, true)).toContain(directory)  // directPath 现在始终包含路径
-    expect(handoffV2Prompt(directory, envelope, false)).toContain(join(directory, 'dsh.handoff.v2.json'))
+    expect(handoffV2Prompt(directory, envelope, false)).toContain(JSON.stringify(join(directory, 'dsh.handoff.v2.json')))
   })
 
   it('restates the newest user request verbatim at the end', async () => {

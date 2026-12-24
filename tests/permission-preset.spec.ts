@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Fiber } from '@deepseek-ai/cordis'
 import Include, { type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import Loader, { Group } from '@deepseek-ai/cordis-plugin-loader'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
@@ -63,7 +63,7 @@ async function boot(profile: PatchOptions[] = []): Promise<Context> {
   })
   // Module names use the same Loader import path as installed packages.
   const modules = ctx.loader.builtins
-  ctx.loader.internal = Object.create(ctx.loader.internal, {
+  ctx.loader.internal = Object.create(ctx.loader.internal ?? null, {
     import: { value: async (name: string) => {
       if (Object.hasOwn(modules, name)) return modules[name]
       throw new Error(`unexpected test module ${name}`)
@@ -206,5 +206,47 @@ describe('Together auto-approval preset on a composed host', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('applies Together session-search preference to session-query-sqlite at boot without mutating legacy schemas', async () => {
+    const ctx = await boot()
+    const [hook] = ctx.events.dispatch('waterfall', ['internal/config'])
+    const sqliteFiber = Object.assign(Object.create(Fiber.prototype), {
+      entry: { options: { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite' } },
+      parent: { fiber: {} },
+      runtime: {
+        Config: {
+          '~standard': {
+            validate: (input: Record<string, unknown>) => ({ value: { path: ':memory:', openAt: 'startup', ...input } }),
+          },
+        },
+      },
+    })
+    const baseCfg = { path: ':memory:', openAt: 'never' }
+    // Without a saved Together preference, leave host config untouched.
+    expect(hook(sqliteFiber, () => baseCfg)).toBe(baseCfg)
+
+    // Saved enabled=true switches openAt to first-search.
+    await writeFile(join(root!, 'federated-harness', 'session-search.json'), JSON.stringify({ enabled: true }))
+    expect(hook(sqliteFiber, () => baseCfg)).toEqual({ path: ':memory:', openAt: 'first-search' })
+
+    // Saved enabled=false switches openAt to never.
+    await writeFile(join(root!, 'federated-harness', 'session-search.json'), JSON.stringify({ enabled: false }))
+    expect(hook(sqliteFiber, () => ({ path: '/tmp/idx.db', openAt: 'first-search' }))).toEqual({ path: '/tmp/idx.db', openAt: 'never' })
+
+    // Older DSH schema without openAt stays untouched.
+    const legacyFiber = Object.assign(Object.create(Fiber.prototype), {
+      entry: { options: { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite' } },
+      parent: { fiber: {} },
+      runtime: {
+        Config: {
+          '~standard': {
+            validate: (input: Record<string, unknown>) => ({ value: { path: input.path ?? ':memory:' } }),
+          },
+        },
+      },
+    })
+    const legacyCfg = { path: ':memory:' }
+    expect(hook(legacyFiber, () => legacyCfg)).toBe(legacyCfg)
   })
 })

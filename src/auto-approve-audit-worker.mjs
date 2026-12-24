@@ -103,7 +103,9 @@ function readRecord(fd, pos, bytes) {
 }
 
 function refresh(name, fd) {
-  const { dev, ino, size, mtimeMs } = fstatSync(fd)
+  const stat = fstatSync(fd)
+  if (!stat.isFile()) throw Object.assign(new Error('Audit path is not a regular file'), { code: 'EISDIR' })
+  const { dev, ino, size, mtimeMs } = stat
   const identity = `${dev}:${ino}`
   const last = state.get(name)
   if (last?.identity === identity && last.bytes === size && last.mtime === mtimeMs) return

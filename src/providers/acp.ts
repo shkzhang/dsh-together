@@ -780,7 +780,7 @@ export class AcpManagedProvider implements HarnessProvider {
         throw new Error(`${this.product.name} did not advertise ACP image support`)
       }
       const mcpServers = []
-      for (const [name, launch] of [['dsh-federated', request.federatedMcp], ['dsh-remote', request.remoteMcp]] as const) {
+      for (const [name, launch] of [['dsh', request.federatedMcp], ['dsh-remote', request.remoteMcp]] as const) {
         if (launch === undefined) continue
         if (this.product.id !== 'copilot') {
           mcpServers.push(mcpEntry(name, launch))
@@ -796,8 +796,29 @@ export class AcpManagedProvider implements HarnessProvider {
       const sessionCapabilities = acpObject(capabilities?.sessionCapabilities)
       const systemBlocks = nativeRules === undefined ? systemParts.map(text => ({ type: 'text', text })) : []
       const nativeSystemPrompt = acpObject(sessionCapabilities?.systemPrompt) !== undefined && systemBlocks.length > 0
+      const antigravityMeta = this.product.id === 'antigravity'
+        ? acpObject(acpObject(capabilities?._meta)?.antigravity)
+        : undefined
+      const antigravitySystemPrompt = !nativeSystemPrompt
+        && acpObject(antigravityMeta?.systemPrompt)?.append === true
+        && systemBlocks.length > 0
+      // Antigravity ACP >=1.5.26 lazy-loads client MCP servers by default without listing them
+      // in the model's system prompt; opt DSH-injected MCP servers into eager loading natively.
+      const eagerMcpServers = this.product.id === 'antigravity' && mcpServers.length > 0
+        ? mcpServers.map(server => server.name)
+        : []
+      const sessionMeta = antigravitySystemPrompt || eagerMcpServers.length > 0
+        ? {
+            antigravity: {
+              ...(antigravitySystemPrompt ? { systemPrompt: { append: systemParts.join('\n\n') } } : {}),
+              ...(eagerMcpServers.length > 0 ? { eagerMcpServers } : {}),
+            },
+          }
+        : undefined
+      const deliveredSystemPrompt = nativeSystemPrompt || antigravitySystemPrompt
       const sessionParams = { cwd: request.cwd, mcpServers,
         ...(nativeSystemPrompt ? { systemPrompt: { mode: 'append', content: systemBlocks } } : {}),
+        ...(sessionMeta === undefined ? {} : { _meta: sessionMeta }),
       }
       let opened: Record<string, unknown> | undefined
       if (request.binding === undefined) {
@@ -817,7 +838,7 @@ export class AcpManagedProvider implements HarnessProvider {
         }
       }
       if (nativeRules !== undefined) request.onInstructions?.('rules', nativeRules.text)
-      if (nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('system', text)
+      if (deliveredSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('system', text)
       const binding = { nativeSessionId: sessionId, cursor: request.binding?.cursor ?? 0, updatedAt: new Date().toISOString(), ...(model === undefined ? {} : { model }) }
       if (request.binding === undefined) {
         if (request.persistBinding !== undefined) await request.persistBinding(binding)
@@ -931,11 +952,11 @@ export class AcpManagedProvider implements HarnessProvider {
         pendingSteers.push({ message, accept: delivery.resolve, reject: delivery.reject })
         await delivery.promise
       })
-      const instructions = nativeSystemPrompt ? [] : systemBlocks.map(block => block.text)
+      const instructions = deliveredSystemPrompt ? [] : systemBlocks.map(block => block.text)
       // ACP recognizes the slash at the beginning of the first text block only.
       const blocks = request.nativeCommand ? [...turnBlocks, ...instructions] : [...instructions, ...turnBlocks]
       let stopReason = await runPrompt(blocks, request.images, () => {
-        if (!nativeSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('prefix', text)
+        if (!deliveredSystemPrompt) for (const { text } of systemBlocks) request.onInstructions?.('prefix', text)
         if (request.structuredHandoff !== undefined) {
           if (request.structuredHandoff.context) request.onInstructions?.('prefix', request.structuredHandoff.context)
         } else {

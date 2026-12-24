@@ -370,6 +370,8 @@ function scriptedAppServer(script: {
   readonly subagentRelay?: 'namespaced-first' | 'bare-first'
   /** Start this call and never deliver its result, the dropped Agent-call result. */
   readonly droppedResult?: string
+  /** Observe incoming client JSON-RPC request methods as they arrive. */
+  readonly onRequest?: (method: string) => void
 }): {
   readonly handle: SubprocessHandle
   readonly written: () => readonly Record<string, unknown>[]
@@ -399,6 +401,7 @@ function scriptedAppServer(script: {
       }
       frames.push(frame)
       const method = frame.method
+      if (typeof method === 'string') script.onRequest?.(method)
       if (method === 'provider/refreshRegistry' && script.registry !== undefined) {
         void script.registry.refresh().then(models => {
           registeredModels = models
@@ -1962,4 +1965,38 @@ it.each([true, false])('limits a fresh ZCode Router session to its own MCP tools
     await expect(provider.runTurn({ ...request, binding: { nativeSessionId: 'other', updatedAt: '2026-12-20' } })).rejects.toThrow('isolated')
     expect(server.written().filter(f => f.method === 'session/close')).toHaveLength(1)
   } finally { await provider.dispose() }
+})
+
+it('marks dsh_federated alwaysLoad and waits for .mcp-ready.json before Turn 1 session/send', async () => {
+  const handoffDir = await mkdtemp(join(tmpdir(), 'zcode-mcp-ready-'))
+  let sendAt = 0
+  let readyAt = 0
+  const server = scriptedAppServer({
+    onRequest(method) {
+      if (method === 'session/create') {
+        setTimeout(() => {
+          readyAt = Date.now()
+          void writeFile(join(handoffDir, '.mcp-ready.json'), JSON.stringify({ sessionId: 's', turnId: 't', ts: readyAt }), 'utf8')
+        }, 80)
+      }
+      if (method === 'session/send') sendAt = Date.now()
+    },
+  })
+  const provider = providerWith(server.handle)
+  try {
+    await expect(provider.runTurn(turnRequest({
+      federatedMcp: { command: 'node', args: ['federated-mcp.js', '--handoff', handoffDir, '--session', 's'], env: {} },
+    }))).resolves.toMatchObject({ status: 'completed' })
+    const created = server.written().find(f => f.method === 'session/create')?.params as { mcpServers?: Array<Record<string, unknown>> }
+    expect(created.mcpServers).toEqual([expect.objectContaining({
+      name: 'dsh',
+      isolation: 'session',
+      alwaysLoad: true,
+    })])
+    expect(readyAt).toBeGreaterThan(0)
+    expect(sendAt).toBeGreaterThanOrEqual(readyAt)
+  } finally {
+    await provider.dispose()
+    await rm(handoffDir, { recursive: true, force: true })
+  }
 })

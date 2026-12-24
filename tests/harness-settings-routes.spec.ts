@@ -579,13 +579,13 @@ describe('Harness settings routes', () => {
     expect(await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')).toEqual({
       status: 200,
       body: {
-        automaticallyShared: names.map(name => `dsh_tool_${name}`),
+        automaticallyShared: names.map(name => `dt_${name}`),
         groups: [{ id: 'core', kind: 'core', tools: [{ name: 'bash', description: 'bash', shared: false }] }],
       },
     })
     await call(BRIDGE_SETTINGS_ROUTE, 'POST', { team: { members: [] }, expectedTeamRevision: first.body.teamRevision })
     const cleared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
-    expect(cleared.body.automaticallyShared).toEqual(always.map(name => `dsh_tool_${name}`))
+    expect(cleared.body.automaticallyShared).toEqual(always.map(name => `dt_${name}`))
     expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS])
   })
 })

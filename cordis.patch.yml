@@ -2,6 +2,9 @@
 - id: permission
   name: '@deepseek-ai/dsh-permission-presets'
   inject: [togetherPermissionPresetDefaults]
+- id: session-query-sqlite
+  name: '@deepseek-ai/dsh-session-query-sqlite'
+  inject: [togetherPermissionPresetDefaults]
 - insert:
     - id: dsh-harness-together-permission-preset
       name: dsh-harness-together/permission-preset

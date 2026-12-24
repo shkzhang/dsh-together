@@ -171,7 +171,7 @@ export function codexMcpOverrides(id: string, mcp: RemoteMcpInjection): string[]
 function codexMcpArgv(request: HarnessTurnRequest): string[] {
   return [
     ...(request.remoteMcp === undefined ? [] : codexMcpOverrides('dsh_remote_ssh', request.remoteMcp)),
-    ...(request.federatedMcp === undefined ? [] : codexMcpOverrides('dsh_federated', request.federatedMcp)),
+    ...(request.federatedMcp === undefined ? [] : codexMcpOverrides('dsh', request.federatedMcp)),
   ]
 }
 
@@ -205,7 +205,7 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
   const electronNodeMode = process.versions.electron !== undefined
   const block = [
     STATIC_MCP_BEGIN,
-    '[mcp_servers.dsh_federated]',
+    '[mcp_servers.dsh]',
     'type = "stdio"',
     `command = ${JSON.stringify(process.execPath)}`,
     'args = [',
@@ -213,7 +213,7 @@ export function ensureStaticMcpConfig(home: string, sessionsRoot: string): void 
     `  "--sessions-root", ${JSON.stringify(sessionsRoot)},`,
     ']',
     ...(electronNodeMode
-      ? ['', '[mcp_servers.dsh_federated.env]', `ELECTRON_RUN_AS_NODE = ${JSON.stringify('1')}`]
+      ? ['', '[mcp_servers.dsh.env]', `ELECTRON_RUN_AS_NODE = ${JSON.stringify('1')}`]
       : []),
     STATIC_MCP_END,
   ].join('\n')
@@ -570,7 +570,7 @@ export class CodexManagedProvider implements HarnessProvider {
         ...(request.binding === undefined ? {} : { binding: request.binding }),
         stallMs: this.config.stallMs,
         streamAttempts: this.config.streamAttempts,
-        ...(request.federatedMcp === undefined ? {} : { mcpServers: ['dsh_federated'] }),
+        ...(request.federatedMcp === undefined ? {} : { mcpServers: ['dsh'] }),
         ...(request.onBinding === undefined || request.binding !== undefined ? {} : {
           // Only a fresh thread needs the early report: a resumed one is
           // already durable, and this turn's settled binding supersedes it.
@@ -725,7 +725,7 @@ export class CodexManagedProvider implements HarnessProvider {
         // The lost connection's own record of what it published, so the
         // catch-up read repeats nothing DSH already shows.
         delivered: lost.deliveredKeys(),
-        ...(mcpArgv.some(flag => flag.includes('dsh_federated')) ? { mcpServers: ['dsh_federated'] } : {}),
+        ...(mcpArgv.some(flag => flag.includes('mcp_servers.dsh.')) ? { mcpServers: ['dsh'] } : {}),
       },
     )
     const live: LiveTurn = { protocol, child }

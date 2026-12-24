@@ -181,11 +181,13 @@ function normalizeToolKey(toolName: string): string {
 
 function dshTitleFor(toolName: string, locale: ApprovalPromptLocale): string | undefined {
   let bare = toolName.trim().toLowerCase()
-  bare = bare.replace(/^(?:run\s+|mcp:\s*|using\s+|dsh[-_]federated:\s*)/u, '')
-  bare = bare.replace(/^mcp__dsh[-_]federated__/u, '')
-  bare = bare.replace(/^dsh[-_]federated__/u, '')
-  const directKey = `tool.${bare}`
-  const toolKey = bare.startsWith('dsh_tool_') ? directKey : `tool.dsh_tool_${bare}`
+  bare = bare.replace(/^(?:run\s+|mcp:\s*|using\s+|dsh[-_]federated:\s*|dsh:\s*)/u, '')
+  bare = bare.replace(/^mcp__dsh(?:[-_]federated)?__/u, '')
+  bare = bare.replace(/^mcp_dsh(?:[-_]federated)?_/u, '')
+  bare = bare.replace(/^dsh(?:[-_]federated)?__/u, '')
+  const normalized = bare.startsWith('dt_') && bare.length > 3 ? `dsh_tool_${bare.slice(3)}` : bare
+  const directKey = `tool.${normalized}`
+  const toolKey = normalized.startsWith('dsh_tool_') ? directKey : `tool.dsh_tool_${normalized}`
   const table = locale === 'zh' ? zhToolTitles : enToolTitles
   if (Object.hasOwn(table, directKey)) return table[directKey as keyof typeof zhToolTitles]
   if (Object.hasOwn(table, toolKey)) return table[toolKey as keyof typeof zhToolTitles]

@@ -40,6 +40,7 @@ import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './
 import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
 import { installLightweightSessionReferences } from './session-mentions.ts'
 import { sessionQueryDefinition } from './session-query-tool.ts'
+import { isSessionSearchEnabled } from './session-search-config.ts'
 import { isIsolatedTool } from './isolated-session.ts'
 import { registerNativeNotesTools } from './native-notes-tools.ts'
 import { federatedRoot } from './notes-paths.ts'
@@ -889,9 +890,26 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     return next()
   }, { prepend: true })
+  let refreshSessionQueryTool: (() => void) | undefined
   if (resolved.lightweightSessionReferences) installLightweightSessionReferences(ctx, agent => configuredMembers?.isTaskOnly(agent) === true)
   ctx.inject(['tools'], (toolCtx) => {
-    toolCtx.effect(() => toolCtx.tools.register(sessionQueryDefinition(toolCtx)), 'federated-harness: session query tool')
+    let sessionSearchEnabled = isSessionSearchEnabled(ctx)
+    let disposeSessionQueryTool = toolCtx.tools.register(sessionQueryDefinition(toolCtx, { searchEnabled: sessionSearchEnabled }))
+    const syncSessionQueryTool = () => {
+      const next = isSessionSearchEnabled(ctx)
+      if (next === sessionSearchEnabled) return
+      sessionSearchEnabled = next
+      disposeSessionQueryTool()
+      disposeSessionQueryTool = toolCtx.tools.register(sessionQueryDefinition(toolCtx, { searchEnabled: next }))
+    }
+    refreshSessionQueryTool = syncSessionQueryTool
+    toolCtx.effect(() => () => {
+      if (refreshSessionQueryTool === syncSessionQueryTool) refreshSessionQueryTool = undefined
+      disposeSessionQueryTool()
+    }, 'federated-harness: session query tool')
+    toolCtx.on('internal/service', (serviceName: string) => {
+      if (serviceName === 'sessionQuery') syncSessionQueryTool()
+    })
     // The DSH-native notes tools: the same session/project notes the
     // federated MCP server exposes to external harnesses, registered through
     // ctx.tools so a DSH-native turn can maintain them too. Both routes
@@ -1050,6 +1068,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs, network.fetcher),
       listPromptSections: async () => runtime.extensionPromptCatalog(await promptSections.listSections()),
       listAlwaysSharedTools: () => runtime.listAlwaysSharedTools(),
+      onSessionSearchChanged: () => { refreshSessionQueryTool?.() },
       ...(resolved.cliInstallTimeoutMs === false ? {} : { cliInstaller }),
     })
     routeCtx.effect(() => () => {

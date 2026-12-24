@@ -76,7 +76,7 @@ test('closing with a pending MCP request awaits child close and settles pending 
   const client = await readyClient(t, ['--handoff', a.directory, '--session', 'a'], { graceMs: 1, killMs: 1000 })
   let observedClose = false
   client.child.once('close', () => { observedClose = true })
-  const response = client.rpc('tools/call', { name: 'dsh_tool_team_task_list', arguments: {} })
+  const response = client.rpc('tools/call', { name: 'dt_team_task_list', arguments: {} })
   const rejected = assert.rejects(response, /MCP process closed/)
   await waitRequest(a.directory)
   await client.close()
@@ -95,11 +95,13 @@ test('two live static clients with global pointer already B reject all four team
   assert.equal((await ca.rpc('initialize')).result.serverInfo.name, 'dsh-together')
   assert.equal((await cb.rpc('initialize')).result.serverInfo.name, 'dsh-together')
   const list = await ca.rpc('tools/list')
-  assert.ok(!list.result.tools.some(x => /dsh_tool_team_task_(create|list|get|update)$/.test(x.name)))
+  assert.ok(!list.result.tools.some(x => /(?:dt|dsh_tool)_team_task_(create|list|get|update)$/.test(x.name)))
   for (const task of ['create', 'list', 'get', 'update']) {
-    const response = await ca.rpc('tools/call', { name: 'dsh_tool_team_task_' + task, arguments: {} })
-    assert.equal(response.result.isError, true)
-    assert.match(response.result.content[0].text, /session-bound/)
+    for (const prefix of ['dt_team_task_', 'dsh_tool_team_task_']) {
+      const response = await ca.rpc('tools/call', { name: prefix + task, arguments: {} })
+      assert.equal(response.result.isError, true)
+      assert.match(response.result.content[0].text, /session-bound/)
+    }
   }
   await f.harness.drainToolRequests()
   assert.equal(f.executions(), 0)
@@ -113,8 +115,8 @@ test('bound A remains A while global pointer is B; actual MCP envelope executes 
   const b = await f.harness.prepareSharedToolTurn(f.agent('b'), f.directory('b'), f.signal, f.selection)
   writeFileSync(join(f.temporary, 'active-session.json'), JSON.stringify({ handoffDir: b.directory, sessionId: 'b' }))
   const client = connect(['--handoff', a.directory, '--session', 'a']); t.after(() => client.close())
-  assert.ok((await client.rpc('tools/list')).result.tools.some(x => x.name === 'dsh_tool_team_task_list'))
-  const pending = client.rpc('tools/call', { name: 'dsh_tool_team_task_list', arguments: {} })
+  assert.ok((await client.rpc('tools/list')).result.tools.some(x => x.name === 'dt_team_task_list'))
+  const pending = client.rpc('tools/call', { name: 'dt_team_task_list', arguments: {} })
   const request = await waitRequest(a.directory)
   assert.equal(request.data.sessionId, 'a'); assert.equal(request.data.turnId, a.lease.turnId)
   assert.equal(request.data.source, 'session-bound')
@@ -156,7 +158,7 @@ test('actual static MCP envelope cannot admit non-Team when tools while uncondit
   writeFileSync(join(f.temporary, 'active-session.json'), JSON.stringify({ handoffDir: a.directory, sessionId: 'a' }))
   const client = await readyClient(t, ['--sessions-root', f.temporary])
   for (const name of ['other', 'present']) {
-    const pending = client.rpc('tools/call', { name: 'dsh_tool_' + name, arguments: {} })
+    const pending = client.rpc('tools/call', { name: 'dt_' + name, arguments: {} })
     const request = await waitRequest(a.directory)
     assert.equal(request.data.source, 'static')
     await f.harness.drainToolRequests(); await Promise.allSettled([...a.lease.pending])

@@ -2,7 +2,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { SHARED_TOOLS_CATALOG_ROUTE } from '../invocations.ts'
+import { SESSION_SEARCH_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../invocations.ts'
+import type { SessionSearchStatus } from '../session-search-config.ts'
 import { GLYPH_RELAY } from './glyphs.ts'
 import { toolDisplay } from './toolDisplay.ts'
 import { Mark } from './Mark.tsx'
@@ -40,7 +41,7 @@ interface CatalogGroup {
 const AUTO_INJECTED = [
   'dsh_context_read', 'dsh_session_query', 'dsh_notes_read', 'dsh_notes_write', 'dsh_notes_append',
   'dsh_open_file', 'dsh_goal_update', 'dsh_skill_read', 'dsh_job_run', 'dsh_job_output', 'dsh_job_kill',
-  'dsh_tool_present',
+  'dt_present',
 ] as const
 
 interface Props extends PropsLocale<'federatedHarness'> {
@@ -55,6 +56,9 @@ interface Props extends PropsLocale<'federatedHarness'> {
 export function HandoffPanel({ t, model, active = true }: Props & { active?: boolean }) {
   const [groups, setGroups] = useState<readonly CatalogGroup[]>([])
   const [automaticallyShared, setAutomaticallyShared] = useState<readonly string[]>([])
+  const [sessionSearch, setSessionSearch] = useState<SessionSearchStatus | null>(null)
+  const [sessionSearchSaving, setSessionSearchSaving] = useState(false)
+  const [sessionSearchError, setSessionSearchError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [showAlways, setShowAlways] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -62,6 +66,43 @@ export function HandoffPanel({ t, model, active = true }: Props & { active?: boo
   const lifecycle = useRef<AbortController | undefined>(undefined)
   const disabled = model.loading || model.error === 'load'
   const mode = model.settings.handoff?.mode ?? 'auto'
+
+  const loadSessionSearch = useCallback(async () => {
+    const signal = lifecycle.current?.signal
+    if (signal === undefined || signal.aborted) return
+    try {
+      const response = await fetch(SESSION_SEARCH_ROUTE, { signal })
+      if (!response.ok) return
+      const body = await response.json() as SessionSearchStatus
+      if (!signal.aborted) {
+        setSessionSearch(body)
+        setSessionSearchError(null)
+      }
+    } catch {
+      // Leave the toggle hidden if the host route is unavailable on an older backend.
+    }
+  }, [])
+
+  const toggleSessionSearch = useCallback(async (enabled: boolean) => {
+    setSessionSearchSaving(true)
+    setSessionSearchError(null)
+    try {
+      const response = await fetch(SESSION_SEARCH_ROUTE, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      })
+      const body = await response.json().catch(() => ({})) as SessionSearchStatus & { error?: string }
+      if (!response.ok) {
+        throw new Error(typeof body.error === 'string' && body.error !== '' ? body.error : `status ${String(response.status)}`)
+      }
+      setSessionSearch(body)
+    } catch (failure: unknown) {
+      setSessionSearchError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setSessionSearchSaving(false)
+    }
+  }, [])
 
   const loadCatalog = useCallback(async () => {
     const signal = lifecycle.current?.signal
@@ -85,8 +126,9 @@ export function HandoffPanel({ t, model, active = true }: Props & { active?: boo
     const controller = new AbortController()
     lifecycle.current = controller
     void loadCatalog()
+    void loadSessionSearch()
     return () => { controller.abort() }
-  }, [active, loadCatalog, model.settings.team])
+  }, [active, loadCatalog, loadSessionSearch, model.settings.team])
 
   const toggleTools = (tools: readonly CatalogTool[], enabled: boolean): void => {
     model.save({ sharedTools: Object.fromEntries(tools.map(tool => [tool.name, enabled])) })
@@ -127,6 +169,33 @@ export function HandoffPanel({ t, model, active = true }: Props & { active?: boo
         ))}
       </div>
       <p className={css.notice}>{t(`handoff.detail.${mode}`)}</p>
+      {sessionSearch !== null ? (
+        <section className={css.catalogCard} aria-label={t('handoff.sessionSearch.title')}>
+          <div className={css.row}>
+            <div className={css.rowText}>
+              <span className={css.rowTitle}>{t('handoff.sessionSearch.title')}</span>
+              <span className={css.rowDesc}>{t('handoff.sessionSearch.desc')}</span>
+              {sessionSearch.restartRequired ? (
+                <span className={css.rowDesc}>{t('handoff.sessionSearch.restartRequired')}</span>
+              ) : null}
+              {!sessionSearch.configurable && sessionSearch.reason !== undefined ? (
+                <span className={css.rowDesc}>{t(`handoff.sessionSearch.reason.${sessionSearch.reason}`)}</span>
+              ) : null}
+              {sessionSearchError !== null ? (
+                <span className={`${css.status} ${css.statusError}`} role="alert">
+                  {t('handoff.sessionSearch.error')} ({sessionSearchError})
+                </span>
+              ) : null}
+            </div>
+            <Switch
+              checked={sessionSearch.enabled}
+              disabled={disabled || sessionSearchSaving || !sessionSearch.configurable}
+              label={t('handoff.sessionSearch.title')}
+              onChange={value => { void toggleSessionSearch(value) }}
+            />
+          </div>
+        </section>
+      ) : null}
       <section className={css.catalogCard} aria-label={t('handoff.tools.catalogTitle')}>
         <h3 className={css.catalogTitle}>{t('handoff.tools.catalogTitle')}</h3>
         <div className={css.searchRow}>

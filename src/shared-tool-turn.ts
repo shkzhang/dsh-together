@@ -39,7 +39,7 @@ export async function runAdmittedTurn<T, R>(turn: T, work: () => Promise<R>, clo
 /** Prompt only for a tool successfully published for this exact turn. */
 export function sharedPlanExitNote(mode: string, harness: string, lease: SharedToolLease): string {
   return mode === 'plan' && harness === 'codex' && lease.publishedTools.has('exit_plan_mode')
-    ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dsh_tool_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
+    ? '\n\nYou are in plan mode. When your plan is complete, submit it with the dt_exit_plan_mode tool (its only and final call); the user reviews it there, and leaving plan mode follows the approval.'
     : ''
 }
 export class SharedToolLease {

@@ -29,15 +29,16 @@ import {
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
-  isLocalRuntimeEditorHost,
+  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SESSION_SEARCH_ROUTE,
+  SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
 } from './invocations.ts'
+import { readSessionSearchStatus, setSessionSearchEnabled } from './session-search-config.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, parseAgentTeamMode, parseFavoriteModels, parseModelEfforts,
   readRemoteBridgeSettings, writeRemoteBridgeSettings, type RemoteBridgeSettings,
 } from './remote-bridge.ts'
 import type { ServiceLookup } from './permissions.ts'
-import { syncAgentTeamMode } from './shared-tool-catalog.ts'
+import { sharedToolWireName, syncAgentTeamMode } from './shared-tool-catalog.ts'
 import { federatedRoot, projectNotesFile, sessionNotesFile } from './notes-paths.ts'
 import { drainOpenFiles, recordOpenFile } from './shared-tools.ts'
 import { GOAL_UPDATE_TOOL, OPEN_FILE_TOOL } from './federated-mcp.ts'
@@ -158,6 +159,7 @@ interface ControlRouteOptions {
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
+  readonly onSessionSearchChanged?: () => void
 }
 
 function isAdmittedPeer(peer: unknown): boolean {
@@ -791,7 +793,7 @@ export function registerControlRoutes(
       json(response, 200, {
         automaticallyShared: catalog
           .filter(tool => memberTools.includes(tool.name) || dynamicAlwaysSet.has(tool.name))
-          .map(tool => `dsh_tool_${tool.name}`),
+          .map(tool => sharedToolWireName(tool.name)),
         groups: [
           ...[...servers.entries()]
             .sort(([a], [b]) => a.localeCompare(b))
@@ -799,6 +801,43 @@ export function registerControlRoutes(
           { id: 'core', kind: 'core' as const, tools: core },
         ],
       })
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: SESSION_SEARCH_ROUTE,
+    handler: async (request, response, peer) => {
+      const method = request.method ?? 'GET'
+      if (method === 'GET' || method === 'HEAD') {
+        json(response, 200, readSessionSearchStatus(ctx))
+        return
+      }
+      if (method !== 'POST' && method !== 'PUT') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      if (request.headers?.origin !== undefined && !admittedBrowser(ctx, request, peer)) {
+        json(response, 403, { error: 'Authenticated browser required' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readBody(request, 1024)
+      } catch (error: unknown) {
+        json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as { enabled?: unknown }).enabled !== 'boolean') {
+        json(response, 400, { error: 'enabled must be a boolean' })
+        return
+      }
+      try {
+        const updated = await setSessionSearchEnabled(ctx, (body as { enabled: boolean }).enabled)
+        options?.onSessionSearchChanged?.()
+        json(response, 200, updated)
+      } catch (error: unknown) {
+        json(response, 409, { error: error instanceof Error ? error.message : String(error) })
+      }
     },
   }))
   disposers.push(webServer.register({

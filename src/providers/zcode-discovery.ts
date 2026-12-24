@@ -51,7 +51,7 @@ export function findMacZcodeCore(
 ): string | undefined {
   const standard = ['/Applications/ZCode.app', posix.join(home, 'Applications', 'ZCode.app')]
   const found = standard.find(usable)
-  if (found !== undefined) return zcodeCorePath(found)
+  if (found !== undefined) return posix.join(found, 'Contents', 'Resources', 'glm', 'zcode.cjs')
   const candidates = indexed()
   const deadline = performance.now() + 2_000
   for (const path of candidates) {
@@ -59,7 +59,7 @@ export function findMacZcodeCore(
       || /[\u0000-\u001f\u007f]/u.test(path) || !usable(path)) continue
     const remaining = Math.floor(deadline - performance.now())
     if (remaining <= 0) break
-    if (signed(path, remaining)) return zcodeCorePath(path)
+    if (signed(path, remaining)) return posix.join(path, 'Contents', 'Resources', 'glm', 'zcode.cjs')
   }
   return undefined
 }

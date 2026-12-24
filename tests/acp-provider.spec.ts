@@ -220,7 +220,7 @@ describe('Kimi Code ACP', () => {
     expect(f.sent.map(frame => frame.method)).toEqual(['initialize', resume ? 'session/resume' : 'session/load',
       'session/set_config_option', 'session/set_config_option', 'session/set_config_option', 'session/prompt'])
     expect(f.sent[1]?.params).toEqual({ sessionId: 'native-1', cwd: root, mcpServers: [
-      { name: 'dsh-federated', command: 'node', args: ['bridge.mjs'], env: [{ name: 'FIXTURE', value: 'team' }] },
+      { name: 'dsh', command: 'node', args: ['bridge.mjs'], env: [{ name: 'FIXTURE', value: 'team' }] },
     ] })
     expect(f.sent.slice(2, 5).map(frame => frame.params)).toEqual(['model', 'thinking', 'mode'].map((configId, i) => ({
       configId, sessionId: 'native-1', value: ['mock-a', 'off', 'default'][i],
@@ -1334,7 +1334,7 @@ describe('managed ACP provider', () => {
     })
   })
 
-  it.each([COPILOT_ACP, OPENCODE_ACP, CURSOR_ACP, ANTIGRAVITY_ACP])('$name prepares a private rules snapshot for each run and removes it after exit', async product => {
+  it.each([COPILOT_ACP, OPENCODE_ACP, CURSOR_ACP])('$name prepares a private rules snapshot for each run and removes it after exit', async product => {
     const replies = (frame: Frame, send: (frame: Frame) => void) => {
       if (frame.method === 'initialize') send({ id: frame.id!, result: {
         protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { systemPrompt: {} } },
@@ -1360,15 +1360,11 @@ describe('managed ACP provider', () => {
           return join(spec.env.COPILOT_CUSTOM_INSTRUCTIONS_DIRS!.split(',').at(-1)!, 'dsh-together.instructions.md')
         })() : product.id === 'opencode'
           ? JSON.parse(spec.env.OPENCODE_CONFIG_CONTENT!).instructions[0] as string
-          : product.id === 'antigravity' ? join(spec.argv.at(-1)!, 'AGENTS.md')
-            : join(spec.argv[2]!, 'rules', 'dsh-together.mdc')
+          : join(spec.argv[2]!, 'rules', 'dsh-together.mdc')
         const rule = readFileSync(file, 'utf8')
         expect(rule).toContain(`${customSystemPrompt}\n`)
         expect(rule).not.toContain('Verbatim request')
         if (index === 1) expect(rule).not.toContain('Shared v1')
-        if (product.id === 'antigravity') {
-          expect(spec.argv).toEqual([binaryPath, ...product.argv, '--add-dir', spec.argv.at(-1)])
-        }
         if (product.id === 'cursor') {
           expect(spec.argv).toEqual([binaryPath, '--plugin-dir', spec.argv[2], ...product.argv])
           expect(rule).toContain('alwaysApply: true')
@@ -1394,6 +1390,69 @@ describe('managed ACP provider', () => {
     expect(new Set(ruleFiles).size).toBe(2)
     expect(await readFile(projectRules, 'utf8')).toBe('Existing project rules\n')
     expect((await readdir(root)).sort()).toEqual(['AGENTS.md', binaryPath.split(/[/\\]/u).at(-1)].sort())
+  })
+
+  it.each(['session/new', 'session/load', 'session/resume'] as const)('Antigravity sends native _meta.antigravity systemPrompt.append and eagerMcpServers on %s without --add-dir', async method => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: method === 'session/load',
+          sessionCapabilities: method === 'session/resume' ? { resume: {} } : {},
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      } })
+      if (frame.method === method) send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    const onInstructions = vi.fn()
+    await f.provider.runTurn({
+      ...f.request,
+      onInstructions,
+      ...(method === 'session/new' ? {} : { binding: { nativeSessionId: 'native-1', cursor: 0, updatedAt: 'fixture' } }),
+      unifiedPrompt: 'Host instructions',
+      customSystemPrompt: 'Shared rules',
+      federatedMcp: { command: 'node', args: ['federated-mcp.js'], env: {} },
+      remoteMcp: { command: 'node', args: ['remote-mcp.js'], env: {} },
+    })
+    expect(f.spawn.mock.calls[0]?.[0].argv).toEqual([binaryPath, ...ANTIGRAVITY_ACP.argv])
+    expect(onInstructions.mock.calls).toEqual([['system', 'Host instructions'], ['system', 'Shared rules']])
+    const sessionParams = f.sent.find(frame => frame.method === method)?.params
+    expect(sessionParams).not.toHaveProperty('systemPrompt')
+    expect(sessionParams).toMatchObject({
+      _meta: {
+        antigravity: {
+          systemPrompt: { append: 'Host instructions\n\nShared rules' },
+          eagerMcpServers: ['dsh', 'dsh-remote'],
+        },
+      },
+    })
+    expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({
+      sessionId: 'native-1',
+      prompt: [{ type: 'text', text: 'Verbatim request' }],
+    })
+  })
+
+  it('Antigravity falls back to prompt prefix when _meta.antigravity.systemPrompt.append is not advertised', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: { protocolVersion: 1, agentCapabilities: {} } })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    const onInstructions = vi.fn()
+    await f.provider.runTurn({
+      ...f.request,
+      onInstructions,
+      customSystemPrompt: 'Legacy rules',
+      federatedMcp: { command: 'node', args: ['federated-mcp.js'], env: {} },
+    })
+    expect(onInstructions.mock.calls).toEqual([['prefix', 'Legacy rules']])
+    const sessionParams = f.sent.find(frame => frame.method === 'session/new')?.params as Record<string, unknown>
+    expect(sessionParams._meta).toEqual({ antigravity: { eagerMcpServers: ['dsh'] } })
+    expect(f.sent.find(frame => frame.method === 'session/prompt')?.params).toEqual({
+      sessionId: 'native-1',
+      prompt: [{ type: 'text', text: 'Legacy rules' }, { type: 'text', text: 'Verbatim request' }],
+    })
   })
 
   it('removes the private rules snapshot when the subprocess cannot start', async () => {

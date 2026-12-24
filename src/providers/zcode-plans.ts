@@ -240,8 +240,8 @@ export function zcodeDesktopAppVersion(binary: string): string | undefined {
   // The core lives at <bundle>/Contents/Resources/glm/zcode.cjs; slice at the
   // bundle boundary instead of splitting on separators, which would drop the
   // absolute path's leading empty segment.
-  const marker = '/Contents/'
-  const markerIndex = binary.indexOf(marker)
+  const markerMatch = /[\\/]Contents[\\/]/u.exec(binary)
+  const markerIndex = markerMatch?.index ?? -1
   if (markerIndex <= 0) return undefined
   const plist = join(binary.slice(0, markerIndex), 'Contents', 'Info.plist')
   let source: string

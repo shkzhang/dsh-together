@@ -155,4 +155,43 @@ describe('shared result receipts', () => {
     const id = /result:(.*)\]/u.exec(marker)?.[1]
     expect(JSON.parse(readFileSync(join(root, 'shared-tool-results', `${id}.json`), 'utf8')).result.content).toEqual(content)
   })
+
+  it('maps Run mcp_dsh_* builtin and shared tools in place and tolerates Antigravity toolSummary', () => {
+    const root = directory()
+    const queryArgs = { action: 'read', sessionId: 'session-1' }
+    const queryMarker = recordSharedToolResult(root, 's', 1, 'dsh_session_query', queryArgs, { ok: true, text: '{"items":[]}' })
+    const pluginArgs = { target: 'pdf' }
+    const pluginMarker = recordSharedToolResult(root, 's', 1, 'latex_build', pluginArgs, { ok: true, text: 'built', meta: { pdf: 'main.pdf' } })
+
+    const events = new SharedToolEventMapper('antigravity', new Set(['dsh_session_query', 'latex_build']), new SharedToolReceipts(root, 's', 1), 's')
+    // Builtin dsh_session_query under short `dsh` namespace with Antigravity `Run ` + `toolSummary`: single in-place row
+    expect(events.accept({
+      type: 'tool-started',
+      id: 'acp:1:q',
+      name: 'Run mcp_dsh_dsh_session_query',
+      arguments: { ...queryArgs, toolSummary: 'Read referenced DSH session' },
+    })).toEqual([expect.objectContaining({ type: 'tool-started', id: 'acp:1:q', name: 'dsh_session_query' })])
+    const queryDone = events.accept({ type: 'tool-completed', id: 'acp:1:q', output: `{"items":[]}\n\n${queryMarker}`, isError: false })
+    expect(queryDone).toHaveLength(1)
+    expect(queryDone[0]).toMatchObject({ type: 'tool-completed', id: 'acp:1:q', output: '{"items":[]}', isError: false })
+
+    // Builtin dsh_skill_read under legacy `Run mcp_dsh-federated_` maps cleanly to `dsh_skill_read`
+    expect(events.accept({
+      type: 'tool-started',
+      id: 'acp:1:s',
+      name: 'Run mcp_dsh-federated_dsh_skill_read',
+      arguments: { name: 'intelligent-ui', toolSummary: 'Read skill' },
+    })).toEqual([expect.objectContaining({ type: 'tool-started', id: 'acp:1:s', name: 'dsh_skill_read' })])
+
+    // Shared plugin tool under `Run mcp_dsh_dt_` with `toolSummary` replaces in place and preserves plugin presentationMeta
+    expect(events.accept({
+      type: 'tool-started',
+      id: 'acp:1:l',
+      name: 'Run mcp_dsh_dt_latex_build',
+      arguments: { ...pluginArgs, toolSummary: 'Compile LaTeX' },
+    })).toEqual([expect.objectContaining({ type: 'tool-started', id: 'acp:1:l', name: 'latex_build' })])
+    const pluginDone = events.accept({ type: 'tool-completed', id: 'acp:1:l', output: `built\n\n${pluginMarker}`, isError: false })
+    expect(pluginDone).toHaveLength(1)
+    expect(pluginDone[0]).toMatchObject({ type: 'tool-completed', id: 'acp:1:l', output: 'built', presentationMeta: { pdf: 'main.pdf' } })
+  })
 })

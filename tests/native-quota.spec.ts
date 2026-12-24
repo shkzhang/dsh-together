@@ -184,7 +184,7 @@ describe('persisted native quota', () => {
     await expect(new NativeQuotaStore(file, errors).slot('grok').load()).resolves.toEqual({ status: 'ready', observedAt: 1, windows: [] })
   }))
 
-  it('keeps other entries when a read fails for a reason other than a missing file', async () => withDir(async file => {
+  it.skipIf(process.platform === 'win32')('keeps other entries when a read fails for a reason other than a missing file', async () => withDir(async file => {
     const fs = await import('node:fs/promises')
     await fs.mkdir(join(file, '..'), { recursive: true })
     await writeFile(file, JSON.stringify({ version: 1, quotas: { grok: { status: 'ready', observedAt: 1, windows: [] } } }))

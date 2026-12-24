@@ -192,7 +192,7 @@ describe('settings on external turns', () => {
         expect(index).toBeGreaterThanOrEqual(0)
         const directory = args[index + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
-        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_present'])
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dt_present'])
         expect(manifest.tools[0].title).toBe('交付文件')
 
         const call = async (id: string, tool: string) => {
@@ -243,7 +243,7 @@ describe('settings on external turns', () => {
         const args = request.federatedMcp!.args
         const directory = args[args.indexOf('--handoff') + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
-        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dsh_tool_get_team_member_template', 'dsh_tool_manage_team_member_template'])
+        expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(['dt_get_team_member_template', 'dt_manage_team_member_template'])
         return complete(request)
       },
     })
@@ -261,7 +261,7 @@ describe('settings on external turns', () => {
         const directory = args[args.indexOf('--handoff') + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
         expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual([
-          'dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_interrupt_team_member', 'dsh_tool_send_message', 'dsh_tool_list_agents',
+          'dt_list_team_members', 'dt_spawn_team_member', 'dt_get_team_member_output', 'dt_interrupt_team_member', 'dt_send_message', 'dt_list_agents',
         ])
         const requests = join(directory, 'dsh-tool-requests')
         await mkdir(requests, { recursive: true })
@@ -289,7 +289,7 @@ describe('settings on external turns', () => {
       results: calls.map(call => ({ callId: call.id, result: { content: [{ type: 'text', text: note }], meta: artifactMeta } })),
     }))
     writeRemoteBridgeSettings({ dshRemoteMode: 'native', sharedTools: { artifact: mode === 'manual' } }, fixture.settingsPath)
-    const name = 'mcp__dsh-federated__dsh_tool_artifact'
+    const name = 'mcp__dsh-federated__dt_artifact'
     const args = { action: 'create', title: 'Plan', source: '<box><text>Plan</text></box>' }
     fixture.ctx.federatedHarness.register({
       info: { id: 'claude', name: 'Fixture Claude', transport: 'managed-cli', capabilities: [] },
@@ -298,7 +298,7 @@ describe('settings on external turns', () => {
         const directory = handoff[handoff.indexOf('--handoff') + 1]!
         const manifest = JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8'))
         expect(manifest.tools.map((tool: { name: string }) => tool.name)).toEqual(
-          mode === 'plugin' ? names.map(tool => `dsh_tool_${tool}`) : ['dsh_tool_artifact'],
+          mode === 'plugin' ? names.map(tool => `dt_${tool}`) : ['dt_artifact'],
         )
         request.emit({ type: 'tool-started', id: 'toolu_1', name, arguments: args })
         const requests = join(directory, 'dsh-tool-requests')

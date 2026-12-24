@@ -50,7 +50,7 @@ describe('remote bridge settings document', () => {
   })
 
   it('places the document under DSH_HOME', () => {
-    expect(remoteBridgeSettingsPath('/tmp/dsh-home')).toBe('/tmp/dsh-home/federated-harness/settings.json')
+    expect(remoteBridgeSettingsPath('/tmp/dsh-home')).toBe(join('/tmp/dsh-home', 'federated-harness', 'settings.json'))
   })
 
   it('reads the unified system-prompt fragment and drops malformed records', () => {
@@ -86,7 +86,7 @@ describe('remoteWorkspaceBridge', () => {
     const bridge = remoteWorkspaceBridge(root, '/plugins/dsh-remote-ssh')
     expect(bridge).not.toBeNull()
     expect(bridge?.mcp.args).toEqual([
-      '/plugins/dsh-remote-ssh/lib/mcp-server.js',
+      join('/plugins/dsh-remote-ssh', 'lib', 'mcp-server.js'),
       root,
     ])
   })

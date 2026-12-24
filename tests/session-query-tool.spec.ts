@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionSeq, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
@@ -6,6 +9,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
 import { installLightweightSessionReferences, resolveSessionMentions } from '../src/session-mentions.ts'
 import { querySessions, sessionQueryDefinition, type SessionQuerySource } from '../src/session-query-tool.ts'
+import { isSessionSearchEnabled, readSessionSearchPreference, readSessionSearchStatus, setSessionSearchEnabled } from '../src/session-search-config.ts'
 
 const signal = new AbortController().signal
 const caller: SessionHeader = { id: SessionId('caller'), cwd: '/repo', version: 4, isSeeded: false, createdAt: 0 }
@@ -86,6 +90,101 @@ describe('session query', () => {
       expect.objectContaining({ name: 'dsh_session_query', parameters: expect.objectContaining({ type: 'object', required: ['action'] }) }),
       expect.objectContaining({ name: 'other_tool' }),
     ])
+  })
+
+  it('prunes action="search" and query from schema and rejects search calls when searchEnabled is false', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    ctx.tools.register(sessionQueryDefinition(ctx, { searchEnabled: false }))
+    const schema = ctx.tools.schemas()[0]!
+    expect(schema.name).toBe('dsh_session_query')
+    const props = (schema.parameters as { properties?: Record<string, { enum?: unknown[] }> }).properties ?? {}
+    expect(props.action?.enum).toEqual(['read'])
+    expect(props.query).toBeUndefined()
+    expect((schema.parameters as { required?: string[] }).required).toEqual(expect.arrayContaining(['action', 'sessionId']))
+
+    const source = fixture([event(0, user('hello'))])
+    await expect(querySessions(source, caller, { action: 'search', query: 'hello' }, signal, { searchEnabled: false })).rejects.toThrow()
+    const page = JSON.parse(await querySessions(source, caller, { action: 'read', sessionId: target.id }, signal, { searchEnabled: false }))
+    expect(page.items).toHaveLength(1)
+  })
+})
+
+describe('session search config and version compatibility', () => {
+  let home: string | undefined
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    if (home !== undefined) await rm(home, { recursive: true, force: true })
+    home = undefined
+  })
+
+  it('persists preference without calling configEditor and tracks restartRequired across live states', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-together-session-search-'))
+    vi.stubEnv('DSH_HOME', home)
+    const entry = {
+      options: { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite', config: { path: ':memory:', openAt: 'never' } },
+      fiber: { config: { path: ':memory:', openAt: 'never' } as Record<string, unknown> },
+    }
+    const edit = vi.fn(async () => { throw new Error('must not hot-reload session-query-sqlite') })
+    const fakeCtx = {
+      get: (key: string) => key === 'sessionQuery' ? {} : key === 'configEditor' ? { entries: () => [entry], edit } : undefined,
+      loader: { entries: () => [entry] },
+    } as unknown as Context
+
+    expect(isSessionSearchEnabled(fakeCtx)).toBe(false)
+    expect(readSessionSearchStatus(fakeCtx)).toEqual({
+      available: true, enabled: false, activeEnabled: false, restartRequired: false, configurable: true, openAt: 'never', path: ':memory:',
+    })
+
+    // Enabling while live openAt is 'never' saves preference for next boot without hot-reloading.
+    const enabled = await setSessionSearchEnabled(fakeCtx, true)
+    expect(edit).not.toHaveBeenCalled()
+    expect(readSessionSearchPreference()).toBe(true)
+    expect(enabled).toEqual({
+      available: true, enabled: true, activeEnabled: false, restartRequired: true, configurable: true, openAt: 'never', path: ':memory:',
+    })
+    // Keep search hidden until restart actually opens SQLite.
+    expect(isSessionSearchEnabled(fakeCtx)).toBe(false)
+
+    // After restart (simulated by live openAt becoming 'first-search'), search is active and no restart is needed.
+    entry.options.config.openAt = 'first-search'
+    entry.fiber.config.openAt = 'first-search'
+    expect(readSessionSearchStatus(fakeCtx)).toEqual({
+      available: true, enabled: true, activeEnabled: true, restartRequired: false, configurable: true, openAt: 'first-search', path: ':memory:',
+    })
+    expect(isSessionSearchEnabled(fakeCtx)).toBe(true)
+
+    // Disabling while live openAt is 'first-search' hides search immediately without hot-reloading.
+    const disabled = await setSessionSearchEnabled(fakeCtx, false)
+    expect(edit).not.toHaveBeenCalled()
+    expect(readSessionSearchPreference()).toBe(false)
+    expect(disabled).toEqual({
+      available: true, enabled: false, activeEnabled: true, restartRequired: true, configurable: true, openAt: 'first-search', path: ':memory:',
+    })
+    expect(isSessionSearchEnabled(fakeCtx)).toBe(false)
+  })
+
+  it('degrades gracefully on profiles without sessionQuery or older DSH versions without openAt', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-together-session-search-'))
+    vi.stubEnv('DSH_HOME', home)
+    const noQuery = { get: () => undefined, loader: { entries: () => [] } } as unknown as Context
+    expect(readSessionSearchStatus(noQuery)).toEqual({
+      available: false, enabled: false, activeEnabled: false, restartRequired: false, configurable: false, reason: 'no-session-query',
+    })
+
+    const legacySqlite = {
+      options: { id: 'session-query-sqlite', name: '@deepseek-ai/dsh-session-query-sqlite', config: { path: ':memory:' } },
+      fiber: { config: { path: ':memory:' } },
+    }
+    const oldDsh = {
+      get: (key: string) => key === 'sessionQuery' ? {} : undefined,
+      loader: { entries: () => [legacySqlite] },
+    } as unknown as Context
+    expect(readSessionSearchStatus(oldDsh)).toEqual({
+      available: true, enabled: true, activeEnabled: true, restartRequired: false, configurable: false, reason: 'unsupported-dsh-version', path: ':memory:',
+    })
   })
 })
 

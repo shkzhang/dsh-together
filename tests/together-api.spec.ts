@@ -60,7 +60,7 @@ describe('TogetherHostApi & isolated turns', () => {
       catalog,
       localHarnesses: async () => ['codex'],
       dataRoot,
-      modelInsights: createModelInsightStore({ root: dataRoot }),
+      modelInsights: createModelInsightStore({ root: dataRoot, refreshHours: false }),
       onSettingsChanged: listener => {
         settingsListeners.add(listener)
         return () => settingsListeners.delete(listener)

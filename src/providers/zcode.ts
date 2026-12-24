@@ -298,6 +298,66 @@ export async function writeZcodeWorkspaceMcp(cwd: string, mcp: RemoteMcpInjectio
   await writeFile(path, text, 'utf8')
 }
 
+const ZCODE_MCP_READY_TIMEOUT_MS = 1_500
+const ZCODE_MCP_READY_POLL_MS = 30
+const ZCODE_MCP_READY_SETTLE_MS = 50
+
+function federatedHandoffDir(mcp: RemoteMcpInjection | undefined): string | undefined {
+  if (mcp === undefined) return undefined
+  const index = mcp.args.indexOf('--handoff')
+  if (index < 0) return undefined
+  const dir = mcp.args[index + 1]
+  return typeof dir === 'string' && dir.length > 0 ? dir : undefined
+}
+
+async function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * ZCode's app-server runs MCP startup in background (`mcpStartupPolicy: "background"`),
+ * so an immediate `session/send` after `session/create` can start Turn 1 with zero
+ * `dsh_federated` tools before the child bridge finishes `tools/list`. Wait briefly
+ * for the bridge's `.mcp-ready.json` stamp when a fresh session or fresh server starts.
+ */
+async function waitForZcodeFederatedMcpReady(
+  mcp: RemoteMcpInjection | undefined,
+  sinceMs: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const dir = federatedHandoffDir(mcp)
+  if (dir === undefined || !existsSync(dir)) return
+  const markerPath = join(dir, '.mcp-ready.json')
+  const deadline = Date.now() + ZCODE_MCP_READY_TIMEOUT_MS
+  while (!signal.aborted) {
+    try {
+      const parsed = object(JSON.parse(await readFile(markerPath, 'utf8')))
+      const ts = typeof parsed?.ts === 'number' ? parsed.ts : undefined
+      if (ts !== undefined && ts >= sinceMs) {
+        await sleepAbortable(ZCODE_MCP_READY_SETTLE_MS, signal)
+        return
+      }
+    } catch {
+      // Marker not written yet.
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return
+    await sleepAbortable(Math.min(ZCODE_MCP_READY_POLL_MS, remaining), signal)
+  }
+}
+
 /** ZCode's own subagent tools, removed from a member session that may not delegate. */
 export const ZCODE_DELEGATION_TOOLS: readonly string[] = ['Agent', 'Task']
 
@@ -956,7 +1016,7 @@ class ZcodeCore {
     const allowed = await Promise.race([
       turn.request.interaction.approve({
         nativeCallId: request.toolCallId ?? request.requestId,
-        ...(turn.request.federatedMcp && bridgeReadRule('dsh_federated', request.toolName)),
+        ...(turn.request.federatedMcp && bridgeReadRule('dsh', request.toolName)),
         toolName: request.toolName,
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         arguments: request.input,
@@ -1123,29 +1183,32 @@ class ZcodeCore {
     if (request.remoteMcp !== undefined) {
       await writeZcodeWorkspaceMcp(request.cwd, request.remoteMcp)
     }
-    const { client, models } = await this.withRegistry(async () => {
+    const { client, models, freshServer } = await this.withRegistry(async () => {
       request.signal.throwIfAborted()
       const registry = await this.readRegistry()
       await this.syncRegistry(registry)
       this.lifetime.signal.throwIfAborted()
       request.signal.throwIfAborted()
+      const fresh = registry.server === undefined
       const client = registry.server?.client ?? await this.startClient(request.cwd, registry)
-      return { client, models: registry.builtin === undefined ? [] : registry.models }
+      return { client, models: registry.builtin === undefined ? [] : registry.models, freshServer: fresh }
     })
     const selection = this.modelSelection(request.model, request.effort, models)
     const workspace = { workspacePath: request.cwd, workspaceKey: request.cwd }
     // Session-scoped federated MCP server (context read, notes, shared DSH
     // tools): the create/resume params accept stdio servers with `isolation:
     // 'session'`, so no workspace file needs to exist for it and nothing leaks
-    // into sessions the user runs themselves.
+    // into sessions the user runs themselves. `alwaysLoad: true` prevents ZCode
+    // from deferring federated tools when its own tool-search mode is enabled.
     const federatedServers = orbit?.endpoint ? [{
       name: 'orbit', type: 'http', url: orbit.endpoint.url, headers: orbit.endpoint.headers, isolation: 'session',
     }] : request.federatedMcp === undefined ? [] : [{
-      name: 'dsh_federated',
+      name: 'dsh',
       command: request.federatedMcp.command,
       args: [...request.federatedMcp.args],
       env: Object.entries(request.federatedMcp.env ?? {}).map(([name, value]) => ({ name, value })),
       isolation: 'session',
+      alwaysLoad: true,
     }]
     // A configured member must not delegate on its own: ZCode drops its
     // subagent tools from a session given them in `toolDenylist`, on create
@@ -1155,6 +1218,8 @@ class ZcodeCore {
       toolAllowlist: orbit.tools.length ? orbit.tools.map(tool => `mcp__orbit__${tool.name}`) : ['mcp__orbit__no_tools'],
     } : request.allowSubagents === false ? { toolDenylist: [...ZCODE_DELEGATION_TOOLS] } : {}
     let sessionId = request.binding?.nativeSessionId
+    const isNewSession = sessionId === undefined
+    const mcpConnectStartedAt = Date.now()
     if (sessionId !== undefined) {
       await client.request('session/resume', {
         sessionId,
@@ -1211,6 +1276,10 @@ class ZcodeCore {
     }
     try {
       await client.request('session/subscribe', { sessionId, deliveryKind: 'desktop-continuous' })
+      if ((isNewSession || freshServer) && !orbit && request.federatedMcp !== undefined) {
+        await waitForZcodeFederatedMcpReady(request.federatedMcp, mcpConnectStartedAt, request.signal)
+        request.signal.throwIfAborted()
+      }
     } catch (error) {
       await close()
       throw error

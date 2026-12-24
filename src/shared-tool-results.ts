@@ -7,7 +7,7 @@ import { z } from 'zod'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ExternalHarnessId, HarnessEvent, HarnessToolCompletedEvent } from './contracts.ts'
-import { sharedDshToolName } from './shared-tool-catalog.ts'
+import { federatedBuiltinToolName, sharedDshToolName } from './shared-tool-catalog.ts'
 import { isToolResultContent } from './tool-result-content.ts'
 
 /** Original registry output. Attachment blocks and presentation metadata are preserved for standard tool/result publication. */
@@ -118,7 +118,19 @@ export class SharedToolEventMapper {
 
   private name(name: string): string {
     const shared = sharedDshToolName(this.harness, name)
-    return shared !== undefined && this.names.has(shared) ? shared : name
+    if (shared !== undefined && this.names.has(shared)) return shared
+    return federatedBuiltinToolName(name) ?? name
+  }
+
+  private sameReceiptArgs(callArgs: unknown, receiptArgs: unknown): boolean {
+    if (isDeepStrictEqual(callArgs, receiptArgs)) return true
+    const callObject = object(callArgs)
+    const receiptObject = object(receiptArgs)
+    if (callObject === undefined || receiptObject === undefined) return false
+    // Antigravity injects `toolSummary` into ACP rawInput while stripping it before MCP dispatch.
+    if (!('toolSummary' in callObject) || 'toolSummary' in receiptObject) return false
+    const { toolSummary: _ignored, ...rest } = callObject
+    return isDeepStrictEqual(rest, receiptObject)
   }
 
   private args(value: unknown): unknown {
@@ -149,7 +161,7 @@ export class SharedToolEventMapper {
     const receipts = this.receipts.take(`${this.owner}:${event.id}`, event.output)
     const receipt = receipts[0]
     if (receipts.length === 1 && receipt !== undefined && call?.name === receipt.tool && call.name !== call.original
-      && isDeepStrictEqual(call.args, this.args(receipt.arguments))) {
+      && this.sameReceiptArgs(call.args, this.args(receipt.arguments))) {
       return [this.result(event.id, receipt, event)]
     }
     const output = receipts.reduce((text, entry) => text.replaceAll(`[dsh-shared-result:${entry.id}]`, ''), event.output).trimEnd()

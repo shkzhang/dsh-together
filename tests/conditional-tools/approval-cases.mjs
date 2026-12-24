@@ -69,7 +69,7 @@ export function registerApprovalCases(test) {
         return outcome
       })
       const client = await readyClient(t, ['--handoff', turn.directory, '--session', id])
-      const response = client.rpc('tools/call', { name: 'dsh_tool_team_task_list', arguments: action })
+      const response = client.rpc('tools/call', { name: 'dt_team_task_list', arguments: action })
         .then(value => ({ value }), error => ({ error }))
       const request = await waitRequest(turn.directory)
       const callId = 'dsh-shared-' + request.data.id

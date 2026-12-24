@@ -26,7 +26,18 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FederatedHarnessKey } from './locales.ts'
 
-const PREFIX = 'mcp__dsh_federated__'
+const PREFIX = 'mcp__dsh__'
+const SERVER_PREFIXES = [
+  'mcp__dsh__',
+  'Run mcp_dsh_',
+  'mcp_dsh_',
+  'mcp__dsh_federated__',
+  'mcp__dsh-federated__',
+  'Run mcp_dsh-federated_',
+  'mcp_dsh-federated_',
+  'Run mcp_dsh_federated_',
+  'mcp_dsh_federated_',
+] as const
 const CUA_TOOL = 'mcp__cua_repl__js'
 const tools = {
   dsh_session_query: [IconContextInjectionOutlineRegular, ['action', 'query', 'sessionId', 'role']],
@@ -68,14 +79,32 @@ const nativeTeamIds = new Set(['list_team_members', 'spawn_team_member', 'get_te
 
 /** Exact keyed views owned by the plugin; host-specialized cards stay registered by their owners. */
 export const registeredToolIds = [CUA_TOOL, ...Object.keys(tools).flatMap(wire => {
+  if (!wire.startsWith('dsh_tool_')) {
+    return [wire, ...SERVER_PREFIXES.map(prefix => prefix + wire)]
+  }
   const native = wire.slice('dsh_tool_'.length)
-  return [wire, PREFIX + wire, ...(wire.startsWith('dsh_tool_') && nativeTeamIds.has(native) ? [native] : [])]
+  const compact = `dt_${native}`
+  return [
+    compact, ...SERVER_PREFIXES.map(prefix => prefix + compact),
+    wire, ...SERVER_PREFIXES.map(prefix => prefix + wire),
+    ...(nativeTeamIds.has(native) ? [native] : []),
+  ]
 })]
+
+function stripServerPrefix(name: string): string {
+  for (const prefix of SERVER_PREFIXES) {
+    if (name.startsWith(prefix)) return name.slice(prefix.length)
+  }
+  return name
+}
 
 /** Resolve exact tool names, never a suffix from another MCP server. */
 export function toolDisplay(name: string) {
   if (name === CUA_TOOL) return { Icon: IconPanelLeftOutlineRegular, keys: ['title', 'code'], title: 'tool.cua' as const, imageOutput: true }
-  const wire = name.startsWith(PREFIX) ? name.slice(PREFIX.length) : nativeTeamIds.has(name) ? `dsh_tool_${name}` : name
+  const bare = stripServerPrefix(name)
+  const wire = bare.startsWith('dt_') && bare.length > 3
+    ? `dsh_tool_${bare.slice(3)}`
+    : nativeTeamIds.has(bare) ? `dsh_tool_${bare}` : bare
   if (!Object.hasOwn(tools, wire)) return undefined
   const id = wire as ToolId
   const [Icon, keys] = tools[id]
@@ -84,5 +113,7 @@ export function toolDisplay(name: string) {
 
 /** External projectors prefix durable call ids even when their provider omits the MCP namespace. */
 export function viaBridge(name: string, callId: string): boolean {
-  return name.startsWith(PREFIX) || (name.startsWith('dsh_') && /^(codex|claude|zcode):/u.test(callId))
+  return name.startsWith(PREFIX)
+    || SERVER_PREFIXES.some(prefix => name.startsWith(prefix))
+    || ((name.startsWith('dsh_') || name.startsWith('dt_') || name.startsWith('dm_')) && /^(codex|claude|zcode|acp):/u.test(callId))
 }

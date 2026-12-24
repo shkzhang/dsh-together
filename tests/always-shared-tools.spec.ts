@@ -130,7 +130,7 @@ describe('registerAlwaysSharedTools', () => {
     }
 
     const withGoalPlus = await fetchCatalog()
-    expect(withGoalPlus.automaticallyShared).toEqual(['dsh_tool_get_goal_plus', 'dsh_tool_update_goal_plus'])
+    expect(withGoalPlus.automaticallyShared).toEqual(['dt_get_goal_plus', 'dt_update_goal_plus'])
     const coreNamesWith = withGoalPlus.groups.find(g => g.id === 'core')?.tools.map(t => t.name) ?? []
     expect(coreNamesWith).toEqual(['custom_manual_tool'])
 
@@ -152,6 +152,8 @@ describe('registerAlwaysSharedTools', () => {
       expect(zhToolTitles[`tool.${id}`]).toBeTruthy()
       expect(en[`tool.${id}`]).toBeTruthy()
       expect(toolDisplay(id)?.title).toBe(`tool.${id}`)
+      expect(toolDisplay(id.replace('dsh_tool_', 'dt_'))?.title).toBe(`tool.${id}`)
+      expect(toolDisplay(`mcp_dsh-federated_${id.replace('dsh_tool_', 'dt_')}`)?.title).toBe(`tool.${id}`)
     }
   })
 })

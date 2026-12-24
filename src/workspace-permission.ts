@@ -196,10 +196,12 @@ export function isPathInsideWorkspace(rawPath: string, cwd: string): boolean {
 
 function normalizeBridgeToolName(raw: string): string {
   let name = raw.trim().toLowerCase()
-  name = name.replace(/^(?:run\s+|mcp:\s*|using\s+|dsh[-_]federated:\s*)/u, '')
-  name = name.replace(/^mcp__dsh[-_]federated__/u, '')
-  name = name.replace(/^dsh[-_]federated__/u, '')
-  name = name.replace(/^dsh_tool_/u, '')
+  name = name.replace(/^(?:run\s+|mcp:\s*|using\s+|dsh[-_]federated:\s*|dsh:\s*)/u, '')
+  name = name.replace(/^mcp__dsh(?:[-_]federated)?__/u, '')
+  name = name.replace(/^mcp_dsh(?:[-_]federated)?_/u, '')
+  name = name.replace(/^dsh(?:[-_]federated)?__/u, '')
+  if (name.startsWith('dm_') && name.length > 3) name = `mcp__${name.slice(3)}`
+  else name = name.replace(/^(?:dsh_tool_|dt_)/u, '')
   return name.trim()
 }
 

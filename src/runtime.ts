@@ -70,7 +70,7 @@ import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
 import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction, nativeHandoffInject } from './native-handoff.ts'
-import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission, StepAdmission, syncAgentTeamMode } from './shared-tool-catalog.ts'
+import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission, sharedToolWireName, StepAdmission, syncAgentTeamMode } from './shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
 import { recordOpenFile } from './shared-tools.ts'
 import { DshTurnProjector } from './projector.ts'
@@ -2483,7 +2483,7 @@ export class FederatedHarnessRuntime extends Service {
     const entries = catalog
       .filter(tool => enabled.has(tool.name) && !(agent.session.header.parentSession !== undefined && TEMPLATE_TOOLS.some(name => name === tool.name)))
       .map(tool => ({
-        name: tool.name === SESSION_QUERY_TOOL ? SESSION_QUERY_TOOL : `dsh_tool_${tool.name}`,
+        name: tool.name === SESSION_QUERY_TOOL ? SESSION_QUERY_TOOL : sharedToolWireName(tool.name),
         ...sharedToolTitle(tool.name),
         description: tool.description === '' ? `DSH tool: ${tool.name}` : tool.description,
         inputSchema: tool.parameters,

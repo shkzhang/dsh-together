@@ -214,7 +214,7 @@ test('Codex plan hint requires an actually published and admitted exit tool in t
   enabled = true
   const published = await f.harness.prepareSharedToolTurn(owner, f.directory('a'), f.signal, f.selection, { harness: 'codex' })
   assert.ok(manifest(published).tools.some(tool => tool.dshTool === 'exit_plan_mode'))
-  assert.match(sharedPlanExitNote('plan', 'codex', published.lease), /dsh_tool_exit_plan_mode/)
+  assert.match(sharedPlanExitNote('plan', 'codex', published.lease), /dt_exit_plan_mode/)
   assert.equal(sharedPlanExitNote('default', 'codex', published.lease), '')
   assert.equal(sharedPlanExitNote('plan', 'claude', published.lease), '')
   assert.match(methodText('preStep'), /sharedPlanExitNote\(state\.selected\.mode, harness, toolTurn\.lease\)/)
@@ -227,7 +227,7 @@ for (const outcome of ['normal close', 'signal abort']) {
     const barrier = new Promise(resolve => { release = resolve })
     const f = await setup(t, { readFile: async (...args) => {
       const data = await readFile(...args)
-      if (String(args[0]).endsWith('/accepted.request.json')) { seen(); await barrier }
+      if (String(args[0]).replaceAll('\\', '/').endsWith('/accepted.request.json')) { seen(); await barrier }
       return data
     } })
     const owner = f.agent('a'), controller = new AbortController()

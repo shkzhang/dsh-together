@@ -38,7 +38,7 @@ export async function prepareAcpRules(
   env: Readonly<Record<string, string>>,
   inherited: NodeJS.ProcessEnv = process.env,
 ): Promise<RuleLaunch | undefined> {
-  if (parts.length === 0 || (harness !== 'copilot' && harness !== 'opencode' && harness !== 'cursor' && harness !== 'antigravity')) return undefined
+  if (parts.length === 0 || (harness !== 'copilot' && harness !== 'opencode' && harness !== 'cursor')) return undefined
   const existingDirs = envValue(copilotDirs, env, inherited)
   const hasContent = envValue(openCodeContent, env, inherited) !== undefined
   if (harness === 'opencode' && hasContent && envValue(openCodeConfig, env, inherited) !== undefined) return undefined
@@ -65,10 +65,6 @@ export async function prepareAcpRules(
       const file = join(root, 'opencode.json')
       await write(file, config)
       return { flags: [], text: body, env: overlayEnv(env, openCodeConfig, file), close }
-    }
-    if (harness === 'antigravity') {
-      await write(join(root, 'AGENTS.md'), body)
-      return { flags: ['--add-dir', root], afterCommand: true, text: body, env, close }
     }
     await mkdir(join(root, '.cursor-plugin'), { mode: 0o700 })
     await mkdir(join(root, 'rules'), { mode: 0o700 })

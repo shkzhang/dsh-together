@@ -16,8 +16,8 @@ describe('saveTurnImages', () => {
       ], directory)
       expect(paths).toHaveLength(2)
       const [first, second] = paths
-      expect(first).toMatch(/attachments\/[0-9a-f]{12}-cover_draft\.png$/u)
-      expect(second).toMatch(/attachments\/[0-9a-f]{12}-image\.jpg$/u)
+      expect(first).toMatch(/attachments[\\/][0-9a-f]{12}-cover_draft\.png$/u)
+      expect(second).toMatch(/attachments[\\/][0-9a-f]{12}-image\.jpg$/u)
       expect([...await readFile(first!)]).toEqual([...PNG_BYTES])
     } finally {
       await rm(directory, { recursive: true, force: true })

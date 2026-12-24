@@ -783,7 +783,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
         const reason = details.title ?? details.decisionReason ?? details.description
         const allowed = await turn.interaction.approve({
           nativeCallId: details.toolUseID,
-          ...(turn.federatedMcp && bridgeReadRule('dsh-federated', toolName)),
+          ...(turn.federatedMcp && bridgeReadRule('dsh', toolName)),
           toolName,
           arguments: input,
           ...(reason === undefined ? {} : { reason }),
@@ -810,7 +810,7 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
             },
           }),
           ...(request.federatedMcp === undefined ? {} : {
-            'dsh-federated': {
+            dsh: {
               command: request.federatedMcp.command,
               args: [...request.federatedMcp.args],
               ...(request.federatedMcp.env === undefined ? {} : { env: { ...request.federatedMcp.env } }),
