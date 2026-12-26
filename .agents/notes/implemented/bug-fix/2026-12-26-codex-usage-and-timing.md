@@ -14,6 +14,10 @@ Each Codex turn collects response increments. The thread total identifies duplic
 
 Reconnect retains the turn's accounting. The existing bounded rollout reader accepts a turn total only for the same thread and turn. At settlement the collector subtracts previously delivered counters and checks that the remainder covers pending reports. Old sessions remain unchanged. A stored snapshot without a first fragment time cannot establish historical speed.
 
+## Handoff card timing
+
+Opening a step at the first live fragment exposed an ordering issue in handoff summaries. The card used to commit its call before streaming its arguments. The projector queued those fragments behind the call, then opened an empty step on release. The summary now streams the argument fragments first and settles the call and result together, keeping the following step number stable.
+
 ## Verification
 
 The projector tests reopen the saved rows through the strict DSH reader. Protocol tests cover duplicate, late and previous-turn notifications, an incomplete rollout and a connection lost between usage and item delivery. An offline replay with DSH session statistics measured 50 tokens per second for 15,000 tokens over 300 seconds of simulated decoding, excluding tool waits.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { boundSummary, summarizeHandoffPrompt } from '../src/summarize.ts'
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from '../src/handoff-projector.ts'
 import { DshTurnProjector } from '../src/projector.ts'
@@ -42,7 +43,10 @@ function firstResultMessage(session: { snapshotEvents(): { type: string }[] }): 
 describe('handoff summarize projector', () => {
   it('folds the whole summarization turn into one synthetic tool card', () => {
     const session = testSession('/tmp/fh-card', 'handoff-card')
-    const base = new DshTurnProjector(session, 3, 0, 'codex', 'fake-gpt', { toolOnlyFinish: true })
+    const frames: AssistantStreamFrame[] = []
+    const base = new DshTurnProjector(session, 3, 0, 'codex', 'gpt-5.6-luna', {
+      toolOnlyFinish: true, emitFrame: frame => frames.push(frame),
+    })
     const card = new HandoffSummarizeProjector(base, {
       phase: 'summarize',
       source: 'codex',
@@ -53,6 +57,11 @@ describe('handoff summarize projector', () => {
     card.begin()
     card.accept({ type: 'assistant-delta', id: 'i1', text: 'GOAL: ' })
     card.accept({ type: 'assistant-delta', id: 'i1', text: 'ship the login.' })
+    expect(frames).toMatchObject([
+      { type: 'start', turn: 3, step: 0 },
+      { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: 'GOAL: ' } },
+      { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: 'ship the login.' } },
+    ])
     card.accept({ type: 'tool-started', id: 'native-1', name: 'shell', arguments: {} })
     card.accept({ type: 'tool-completed', id: 'native-1', output: 'noise', isError: false })
     card.accept({
@@ -88,6 +97,7 @@ describe('handoff summarize projector', () => {
       data: { message: { content: { type: string; text?: string }[] } }
     }[]
     expect(assistantRows).toHaveLength(1)
+    expect(frames.at(-1)).toMatchObject({ type: 'end', outcome: { kind: 'committed' } })
     expect(assistantRows[0]?.data.message.content.every(block => block.type === 'tool-call')).toBe(true)
     expect(card.stepsConsumed()).toBe(1)
     expect(card.summaryText()).toBe('GOAL: ship the login.')
