@@ -8,6 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
 import { DshTurnProjector } from '../src/projector.ts'
+import { transcriptContent } from '../src/codex-progress.ts'
 import { testSession } from './harness.ts'
 import {
   CodexAppServerProtocol,
@@ -565,6 +566,98 @@ describe('CodexAppServerProtocol recovery', () => {
     return { protocol, events, server, clientInput, clientOutput }
   }
 
+  it('charges each response once, including reports after the final item without a rollout', async () => {
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-1' } }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await connection.protocol.initialize()
+      const route = { threadId: 'thread-1', turnId: 'turn-1' }
+      const report = (outputTokens: number, totalTokens: number, turnId = route.turnId) => {
+        connection.server.notify('thread/tokenUsage/updated', {
+          ...route, turnId, tokenUsage: {
+            last: { inputTokens: 10, cachedInputTokens: 6, outputTokens, totalTokens: 10 + outputTokens },
+            total: { totalTokens },
+          },
+        })
+      }
+      const message = (id: string, phase: string) => connection.server.notify('item/completed', {
+        ...route, item: { type: 'agentMessage', id, phase, text: id },
+      })
+      report(400, 50_000, 'older')
+      await nextTurn()
+      const active = Promise.withResolvers<void>()
+      const running = connection.protocol.run('go', [], () => { active.resolve() })
+      await active.promise
+      report(400, 50_000, 'older')
+      report(2, 50_012)
+      report(2, 50_012)
+      message('first', 'commentary')
+      message('second', 'commentary')
+      report(2, 50_024)
+      message('answer', 'final_answer')
+      report(4, 50_038)
+      connection.server.notify('turn/completed', { ...route, turn: { id: route.turnId, status: 'completed' } })
+      await running
+      expect(connection.events.flatMap(e => e.type === 'assistant' ? [e.usage] : [])).toEqual([
+        { inputTokens: 4, cacheReadTokens: 6, outputTokens: 2, totalTokens: 12 },
+        undefined,
+        { inputTokens: 8, cacheReadTokens: 12, outputTokens: 6, totalTokens: 26 },
+      ])
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
+  it('recovers only the outstanding usage of the followed turn from the rollout tail', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-usage-'))
+    const path = join(root, 'rollout-fixture-thread-1.jsonl')
+    const turnId = 'active'
+    const row = (thread: string, id: string, tokens: number) => JSON.stringify({
+      type: 'token_usage_record',
+      payload: {
+        thread_id: thread, turn_id: id, thread_token_usage: { input_tokens: 500, output_tokens: 400 },
+        turn_token_usage: { input_tokens: 40, cached_input_tokens: 24, output_tokens: tokens, total_tokens: 40 + tokens },
+      },
+    })
+    const items = [{ type: 'agentMessage', id: 'answer', phase: 'final_answer', text: 'done' }]
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1', path } }
+      if (method === 'thread/turns/list') return { data: [{ id: turnId, status: 'completed', items }] }
+      throw new Error(`unexpected request ${method}`)
+    })
+    try {
+      await writeFile(path, [
+        row('thread-1', turnId, 5), row('thread-1', turnId, 12),
+        row('thread-1', 'other', 77), row('thread-2', turnId, 88), '{',
+      ].join('\n'))
+      await connection.protocol.initialize()
+      const usage = connection.protocol.usage
+      usage.observe({ last: { inputTokens: 10, cachedInputTokens: 6, outputTokens: 3, totalTokens: 13 } })
+      expect(usage.take()?.outputTokens).toBe(3)
+      usage.observe({ last: { inputTokens: 10, cachedInputTokens: 6, outputTokens: 2, totalTokens: 12 } })
+      await connection.protocol.follow(turnId, { pollMs: 0, deadlineMs: 0 })
+      await connection.protocol.follow(turnId, { pollMs: 0, deadlineMs: 0 })
+      expect(connection.events.filter(event => event.type === 'assistant')).toMatchObject([{
+        id: 'answer', usage: { inputTokens: 12, cacheReadTokens: 18, outputTokens: 9, totalTokens: 39 },
+      }])
+      expect(usage.take()).toBeUndefined()
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('retains structured errors from a failed turn read after reconnect', async () => {
     const error = { message: 'No quota', codexErrorInfo: 'usageLimitExceeded' }
     const connection = connect(method => {
@@ -738,12 +831,14 @@ describe('CodexAppServerProtocol recovery', () => {
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
       const visible = session.deriveMessages().flatMap(message => message.role === 'tool'
         ? [String(message.toolCallId)]
-        : message.role === 'assistant' ? message.content.flatMap(block =>
+        : message.role === 'assistant' ? transcriptContent(message).flatMap(block =>
           block.type === 'text' || block.type === 'reasoning' ? [block.text] : []) : [])
       expect(visible).toEqual([
         'Trying now.', 'codex:raw-failure', 'That did not work.', 'codex:native-failure',
         'codex:partial', 'codex:unplaced', 'Done.',
       ])
+      expect(session.deriveMessages().flatMap(message => message.role === 'assistant'
+        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Done.'])
       expect(projector.progress().lastNativeItemId).toBe('answer')
     } finally {
       connection.protocol.close()

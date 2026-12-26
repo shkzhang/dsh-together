@@ -11,6 +11,8 @@ import { sessionFormatCatalog as catalog } from '@deepseek-ai/dsh-session-format
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
+import { deterministicDigest, renderTranscript } from '../src/handoff-v2.ts'
+import { transcriptContent } from '../src/codex-progress.ts'
 import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 
 /**
@@ -68,6 +70,71 @@ function expectAdjacentCallResults(shape: ReturnType<typeof messageShape>): void
 }
 
 describe('DshTurnProjector', () => {
+  it('keeps merged Codex usage without charging a same-tick response to decode speed', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const session = testSession('/tmp', 'same-tick')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+      projector.begin([user('check')])
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'now' })
+      projector.accept({
+        type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'now' }],
+        usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 5, totalTokens: 10 },
+      })
+      projector.accept({
+        type: 'tool-started', id: 't', name: 'read', arguments: {},
+        usage: { inputTokens: 1, outputTokens: 4, reasoningTokens: 1, totalTokens: 5 },
+      })
+      projector.accept({ type: 'tool-completed', id: 't', output: 'ok', isError: false })
+      projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'done' }] })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const messages = reopen(session).snapshotEvents().filter(row => row.type === 'assistant/message')
+      expect(messages[0]!.data.usage).toEqual({ inputTokens: 3, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 1, totalTokens: 15 })
+      expect(assistantStreamFirstTokenTime(messages[0]!.data.stream)).toBeUndefined()
+      expect(messages[1]!.data.usage).toBeUndefined()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('preserves the first nonempty fragment per step through restore without a live subscriber', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const session = testSession('/tmp', 'stream-speed')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+      projector.begin([user('check')])
+      const usage = { inputTokens: 10, outputTokens: 50 }
+      projector.delta({ type: 'assistant-delta', id: 'a', text: '' })
+      clock.mockReturnValue(1_200)
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'checking', channel: 'reasoning' })
+      clock.mockReturnValue(1_350)
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'now' })
+      clock.mockReturnValue(1_700)
+      projector.accept({ type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'checking now' }], usage })
+      projector.accept({ type: 'tool-started', id: 't', name: 'read', arguments: {} })
+      clock.mockReturnValue(9_100)
+      projector.toolArgsDelta({ type: 'tool-args-delta', id: 'u', name: 'read', delta: '{}' })
+      clock.mockReturnValue(9_300)
+      projector.accept({ type: 'tool-completed', id: 't', output: 'ok', isError: false })
+      clock.mockReturnValue(9_600)
+      projector.accept({ type: 'tool-started', id: 'u', name: 'read', arguments: {} })
+      projector.accept({ type: 'tool-completed', id: 'u', output: 'ok', isError: false })
+      clock.mockReturnValue(10_000)
+      projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'done' }], usage })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const messages = reopen(session).snapshotEvents().filter(row => row.type === 'assistant/message')
+      expect(messages.map(row => assistantStreamFirstTokenTime(row.data.stream))).toEqual([1_200, 9_100, undefined])
+      expect(messages[0]!.time).toBe(1_700)
+      expect(messages[2]!.data).toMatchObject({ usage, message: { content: [{ type: 'text', text: 'done' }] } })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('keeps the App Server history cursor when recording a raw Codex failure', () => {
     const session = testSession('/tmp', 'codex-failure-cursor')
     session.append('turn/start', { turn: 1 })
@@ -351,7 +418,7 @@ describe('DshTurnProjector', () => {
     expect(replay.deriveMessages()).toEqual(session.deriveMessages())
   })
 
-  it('keeps one narration-plus-tool Step to a single assistant message', () => {
+  it('keeps Codex progress with its tool step without making it a reply', () => {
     const session = testSession('/tmp/federated-projector', 'projector-narration')
     session.append('turn/start', { turn: 1 })
     const projector = new DshTurnProjector(session, 1, 1, 'codex', 'codex:native')
@@ -381,14 +448,110 @@ describe('DshTurnProjector', () => {
     })
     projector.finish()
 
-    const messages = session.snapshotEvents().filter(event => event.type === 'assistant/message')
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const restored = reopen(session)
+    const messages = restored.snapshotEvents().filter(event => event.type === 'assistant/message')
     expect(messages).toHaveLength(2)
-    const blocks = messages[0]?.type === 'assistant/message' ? messages[0].data.message.content : []
-    expect(blocks.map(block => block.type)).toEqual(['text', 'tool-call'])
-    expect(blocks[0]).toMatchObject({ type: 'text', text: 'Reading the file now.' })
-    expect(blocks[1]).toMatchObject({ type: 'tool-call', id: 'codex:cmd-1', name: 'codex.command_execution' })
+    expect(messages[0]!.data.message.content).toMatchObject([
+      { type: 'tool-call', id: 'codex:cmd-1', name: 'codex.command_execution' },
+    ])
+    expect(messages[0]!.data.message.source.replayState).toMatchObject({
+      codexProgress: [{ id: 'narration', index: 0, text: 'Reading the file now.' }],
+    })
+    expect(messages[1]!.data.message.source.replayState).not.toHaveProperty('codexProgress')
+    expect(renderTranscript(restored)).toContain('Reading the file now.')
+    expectAdjacentCallResults(messageShape(restored))
     const order = session.snapshotEvents().map(event => event.type)
     expect(order.indexOf('assistant/message')).toBeLessThan(order.indexOf('tool/call'))
+  })
+
+  it('keeps only final text in the Codex answer when several items share a step', async () => {
+    const session = testSession('/tmp', 'codex-phases')
+    const frames: AssistantStreamFrame[] = []
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna', { emitFrame: frame => frames.push(frame) })
+    projector.begin([user('check')])
+    for (const [id, phase, text] of [
+      ['a', 'commentary', 'First update.'],
+      ['b', 'commentary', 'Second update.'],
+      ['c', 'final', 'Answer.'],
+    ] as const) {
+      projector.delta({ type: 'assistant-delta', id, text })
+      projector.accept({ type: 'assistant', id, phase, content: [{ type: 'text', text }], usage: { inputTokens: 8, outputTokens: 2 } })
+    }
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const restored = reopen(session)
+    const messages = restored.snapshotEvents().filter(row => row.type === 'assistant/message')
+    expect(messages).toHaveLength(1)
+    const { message, usage } = messages[0]!.data
+    expect(message.content).toEqual([{ type: 'text', text: 'Answer.' }])
+    expect(message.source.replayState).toMatchObject({
+      phase: 'final', nativeMessageId: 'c',
+      codexProgress: [
+        { id: 'a', index: 0, text: 'First update.' },
+        { id: 'b', index: 1, text: 'Second update.' },
+      ],
+    })
+    expect(usage).toEqual({ inputTokens: 24, outputTokens: 6 })
+    expect(frames.flatMap(frame => frame.type === 'chunk' && frame.chunk.type === 'text-delta'
+      ? [[frame.chunk.index, frame.chunk.text]] : [])).toEqual([[0, 'First update.'], [1, 'Second update.'], [2, 'Answer.']])
+    expect(renderTranscript(restored)).toContain('First update.\nSecond update.\nAnswer.')
+    expect(deterministicDigest(restored)).toContain('## Newest assistant answer\nAnswer.')
+    const { codexProjectedItemIds } = await import('../src/runtime.ts')
+    expect(codexProjectedItemIds(restored)).toEqual(new Set(['a', 'b', 'c']))
+  })
+
+  it('keeps reasoning and untagged text distinct from Codex progress, including on replay', () => {
+    const session = testSession('/tmp', 'codex-interleaved')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+    projector.begin([user('go')])
+    projector.accept({ type: 'assistant', id: 'unknown', phase: 'unknown', content: [{ type: 'text', text: 'Untyped.' }] })
+    projector.accept({ type: 'assistant', id: 'check', phase: 'commentary', content: [
+      { type: 'text', text: 'Checking.' }, { type: 'reasoning', text: 'Note.' }, { type: 'text', text: 'Verified.' },
+    ] })
+    projector.accept({ type: 'assistant', id: 'end', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')!
+    const { message } = row.data
+    expect(message.content).toEqual([
+      { type: 'text', text: 'Untyped.' }, { type: 'reasoning', text: 'Note.' }, { type: 'text', text: 'Done.' },
+    ])
+    expect(transcriptContent(message)).toEqual([
+      { type: 'text', text: 'Untyped.' }, { type: 'text', text: 'Checking.' },
+      { type: 'reasoning', text: 'Note.' }, { type: 'text', text: 'Verified.' }, { type: 'text', text: 'Done.' },
+    ])
+    expect(renderTranscript(reopen(session))).not.toContain('Note.')
+  })
+
+  it.each(['completed', 'interrupted'] as const)('retains a sole Codex update when a turn ends without a final answer (%s)', reason => {
+    const session = testSession('/tmp', 'codex-no-answer')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+    projector.begin([user('go')])
+    projector.accept({ type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'Still checking.' }] })
+    if (reason === 'interrupted') projector.fail(new Error('cancelled'))
+    else projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: reason } })
+    const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')
+    expect(row?.data.message.content).toEqual([{ type: 'text', text: 'Still checking.' }])
+    expect(row?.data.message.source.replayState).not.toHaveProperty('codexProgress')
+  })
+
+  it('preserves commentary from other harnesses as ordinary text', () => {
+    const session = testSession('/tmp', 'claude-narration')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'deepseek-v4.1-flash')
+    projector.begin([user('go')])
+    projector.accept({ type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'Start.' }] })
+    projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'End.' }] })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')
+    expect(row?.data.message.content).toEqual([{ type: 'text', text: 'Start.' }, { type: 'text', text: 'End.' }])
+    expect(row?.data.message.source.replayState).not.toHaveProperty('codexProgress')
   })
 
   it('settles every open tool with an error when the provider fails', () => {

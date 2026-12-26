@@ -737,6 +737,7 @@ export class CodexManagedProvider implements HarnessProvider {
         delivered: lost.deliveredKeys(),
         ...(mcpArgv.some(flag => flag.includes('mcp_servers.dsh.')) ? { mcpServers: ['dsh'] } : {}),
       },
+      lost.usage,
     )
     const live: LiveTurn = { protocol, child }
     this.live.add(live)

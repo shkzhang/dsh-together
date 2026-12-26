@@ -3,6 +3,8 @@ import { Buffer } from 'node:buffer'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, isAbsolute } from 'node:path'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import { codexUsage } from './codex-usage.ts'
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024
 
@@ -20,6 +22,7 @@ interface FailedCommand {
 export interface CodexRolloutTurn {
   readonly anchors: ReadonlyMap<string, number>
   readonly failures: readonly FailedCommand[]
+  readonly usage?: TokenUsage
 }
 
 const EMPTY_TURN: CodexRolloutTurn = { anchors: new Map(), failures: [] }
@@ -61,7 +64,7 @@ export class CodexRolloutReader {
         const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
         const lines = buffer.toString('utf8', 0, bytesRead).split('\n')
         if (offset > 0) lines.shift()
-        const turn = rolloutTurn(lines, turnId)
+        const turn = rolloutTurn(lines, threadId, turnId)
         if (bytesRead === buffer.length) this.cached = { path, turnId, stamp, turn }
         return turn
       } finally {
@@ -74,8 +77,9 @@ export class CodexRolloutReader {
   }
 }
 
-function rolloutTurn(lines: readonly string[], turnId: string): CodexRolloutTurn {
+function rolloutTurn(lines: readonly string[], threadId: string, turnId: string): CodexRolloutTurn {
   let inTurn = false
+  let usage: TokenUsage | undefined
   const anchors = new Map<string, number>()
   const calls = new Map<string, Pick<FailedCommand, 'command' | 'cwd' | 'callPosition'>>()
   const results = new Map<string, FailedCommand>()
@@ -83,6 +87,12 @@ function rolloutTurn(lines: readonly string[], turnId: string): CodexRolloutTurn
     const row = parse(line)
     const item = record(row?.payload)
     if (item === undefined) continue
+    // A long turn can start before the bounded tail. Only self-identifying
+    // records are safe to use without a task_started marker.
+    if (row?.type === 'token_usage_record' && item.turn_id === turnId && item.thread_id === threadId) {
+      usage = codexUsage(item.turn_token_usage) ?? usage
+      continue
+    }
     if (row?.type === 'event_msg' && item.type === 'task_started') {
       if (inTurn) break
       inTurn = item.turn_id === turnId
@@ -106,7 +116,10 @@ function rolloutTurn(lines: readonly string[], turnId: string): CodexRolloutTurn
       results.set(item.call_id, { id: item.call_id, ...call, exitCode, resultPosition: position, output: item.output.slice(header[0].length) })
     }
   }
-  return { anchors, failures: [...results.values()].sort((a, b) => a.callPosition - b.callPosition) }
+  return {
+    anchors, failures: [...results.values()].sort((a, b) => a.callPosition - b.callPosition),
+    ...(usage === undefined ? {} : { usage }),
+  }
 }
 
 function anchorId(rowType: unknown, item: Record<string, unknown>, turnId: string): string | undefined {

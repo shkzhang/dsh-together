@@ -1,4 +1,6 @@
 import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
+import { addUsage } from './token-usage.ts'
+import { separateCodexProgress, type CodexProgress } from './codex-progress.ts'
 import { rewriteHarnessMarkdown, type RewriteHarnessMarkdownOptions } from './markdown-links.ts'
 import {
   AssistantStreamAccumulator,
@@ -227,6 +229,7 @@ export class DshTurnProjector {
   // the last message of a Step, so content a product reports as several items
   // has to merge into that Step's single message before it is appended.
   private unflushed: ContentBlock[] = []
+  private progressBlocks: CodexProgress[] = []
   private published = false
   private stepNativeId: string | undefined
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
@@ -344,7 +347,7 @@ export class DshTurnProjector {
     }
     this.emitLiveChunk(() => event.channel === 'reasoning'
       ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
-      : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text }, at)
+      : { type: 'text-delta', index: this.liveBlockIndex(this.harness === 'codex' ? `text:${event.id}` : 'text'), text: event.text }, at)
   }
 
   /**
@@ -427,6 +430,8 @@ export class DshTurnProjector {
    */
   private closeLive(): void {
     const attemptId = this.liveAttempt
+    this.stepFirstTokenTime = undefined
+    this.stepDeltaCount = 0
     if (attemptId === undefined) return
     this.liveAttempt = undefined
     const committed = this.liveCommittedSeq
@@ -821,6 +826,7 @@ export class DshTurnProjector {
     this.open = false
     this.step += 1
     this.unflushed = []
+    this.progressBlocks = []
     this.published = false
     this.stepNativeId = undefined
     this.stepPhase = 'unknown'
@@ -855,6 +861,12 @@ export class DshTurnProjector {
       if (this.representedCalls.has(id)) continue
       this.representedCalls.add(id)
     }
+    // The step's last phase alone cannot classify text from previous items.
+    if (this.harness === 'codex' && event.phase === 'commentary') {
+      for (const [index, block] of content.entries()) {
+        if (block.type === 'text') this.progressBlocks.push({ id: event.id, index: this.unflushed.length + index, text: block.text })
+      }
+    }
     this.unflushed.push(...content)
     this.stepNativeId = event.id
     this.lastNativeItemId = event.id
@@ -863,7 +875,14 @@ export class DshTurnProjector {
       this.stepModel = event.model
       if (this.open) this.syncRequestContext()
     }
-    if (event.usage !== undefined) this.stepUsage = event.usage
+    this.recordUsage(event.usage)
+  }
+
+  private recordUsage(usage: HarnessAssistantEvent['usage']): void {
+    if (usage === undefined) return
+    // Codex delivers disjoint response increments. Other providers can
+    // repeat a cumulative snapshot while building the same message.
+    this.stepUsage = this.harness === 'codex' ? addUsage(this.stepUsage, usage) : usage
   }
 
   /**
@@ -877,7 +896,7 @@ export class DshTurnProjector {
     // hold two assistant messages: this content waits for the release in
     // {@link drainWithheld}.
     if (this.tools.size > 0) return
-    const content = this.unflushed
+    const { content, codexProgress } = separateCodexProgress(this.unflushed, this.progressBlocks)
     const nativeId = this.stepNativeId
     const phase = this.stepPhase
     const model = this.stepModel
@@ -885,6 +904,7 @@ export class DshTurnProjector {
     const firstTokenTime = this.stepFirstTokenTime
     const deltaCount = this.stepDeltaCount
     this.unflushed = []
+    this.progressBlocks = []
     this.stepUsage = undefined
     this.stepFirstTokenTime = undefined
     this.stepDeltaCount = 0
@@ -919,6 +939,7 @@ export class DshTurnProjector {
             harness: this.harness,
             nativeMessageId: nativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
             phase,
+            ...(codexProgress === undefined ? {} : { codexProgress }),
             ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },
@@ -950,6 +971,7 @@ export class DshTurnProjector {
     // there is nothing left to open.
     if (this.settledCalls.has(event.id)) return
     this.openStep()
+    this.recordUsage(event.usage)
     const callId = this.callIdFor(event.id)
     // An assistant message that already advertised this call owns its name and
     // argument text; the row continues that advertisement, and repeating a
@@ -960,25 +982,6 @@ export class DshTurnProjector {
     if (!this.representedCalls.has(String(callId))) {
       this.representedCalls.add(String(callId))
       this.unflushed.push({ type: 'tool-call', id: callId, name, arguments: argumentsText })
-    }
-    if (event.usage !== undefined) {
-      if (this.stepUsage === undefined) {
-        this.stepUsage = event.usage
-      } else {
-        const inputTokens = this.stepUsage.inputTokens + event.usage.inputTokens
-        const outputTokens = this.stepUsage.outputTokens + event.usage.outputTokens
-        const cacheReadTokens = (this.stepUsage.cacheReadTokens ?? 0) + (event.usage.cacheReadTokens ?? 0)
-        const cacheWriteTokens = (this.stepUsage.cacheWriteTokens ?? 0) + (event.usage.cacheWriteTokens ?? 0)
-        const reasoningTokens = (this.stepUsage.reasoningTokens ?? 0) + (event.usage.reasoningTokens ?? 0)
-        this.stepUsage = {
-          inputTokens,
-          outputTokens,
-          totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
-          ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-          ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
-          ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
-        }
-      }
     }
     this.stepNativeId ??= `synthetic-tool-${event.id}`
     this.publishStep()

@@ -3,13 +3,14 @@ import { nativeTodos } from '../native-tasks.ts'
 import { nativeHarnessError } from '../harness-errors.ts'
 import { bridgeReadRule, type ReadRule } from '../readonly-approval.ts'
 import { mcpResultText } from '../mcp-result.ts'
+import { CodexTurnUsage } from './codex-usage.ts'
 import { CodexRolloutReader, type CodexRolloutTurn } from './codex-rollout.ts'
 import { Buffer } from 'node:buffer'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
-import { ToolCallId, type ContentBlock, type TokenUsage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, type ContentBlock } from '@deepseek-ai/dsh-llm'
 import type {
   HarnessBinding,
   HarnessEvent,
@@ -800,70 +801,6 @@ function assistantPhase(value: unknown): 'commentary' | 'final' | 'unknown' {
   return 'unknown'
 }
 
-function usageFromThread(value: unknown): TokenUsage | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return
-  const input = value as JsonObject
-  const total = typeof input.last === 'object' && input.last !== null && !Array.isArray(input.last)
-    ? input.last as JsonObject
-    : input
-  const aggregateInputTokens = typeof total.inputTokens === 'number'
-    ? total.inputTokens
-    : typeof total.input_tokens === 'number' ? total.input_tokens : undefined
-  const outputTokens = typeof total.outputTokens === 'number'
-    ? total.outputTokens
-    : typeof total.output_tokens === 'number' ? total.output_tokens : undefined
-  if (!Number.isFinite(aggregateInputTokens) || !Number.isFinite(outputTokens)) return
-  const cacheReadTokens = typeof total.cachedInputTokens === 'number'
-    ? total.cachedInputTokens
-    : typeof total.cached_input_tokens === 'number' ? total.cached_input_tokens : undefined
-  const cacheWriteTokens = typeof total.cacheWriteInputTokens === 'number'
-    ? total.cacheWriteInputTokens
-    : typeof total.cache_write_input_tokens === 'number' ? total.cache_write_input_tokens : undefined
-  const reasoningTokens = typeof total.reasoningOutputTokens === 'number'
-    ? total.reasoningOutputTokens
-    : typeof total.reasoning_output_tokens === 'number' ? total.reasoning_output_tokens : undefined
-  const providerTotal = typeof total.totalTokens === 'number'
-    ? total.totalTokens
-    : typeof total.total_tokens === 'number' ? total.total_tokens : undefined
-  const read = Number.isFinite(cacheReadTokens) ? cacheReadTokens as number : 0
-  const written = Number.isFinite(cacheWriteTokens) ? cacheWriteTokens as number : 0
-  const inputTokens = Math.max(0, (aggregateInputTokens as number) - read - written)
-  return {
-    inputTokens,
-    outputTokens: outputTokens as number,
-    ...(providerTotal === undefined || !Number.isFinite(providerTotal)
-      ? {}
-      : { totalTokens: providerTotal }),
-    ...(read === 0 ? {} : { cacheReadTokens: read }),
-    ...(written === 0 ? {} : { cacheWriteTokens: written }),
-    ...(reasoningTokens === undefined || !Number.isFinite(reasoningTokens)
-      ? {}
-      : { reasoningTokens }),
-  }
-}
-
-/**
- * Stable fingerprint of the cumulative thread token counter in
- * `thread/tokenUsage/updated`. Codex may re-emit the same snapshot between
- * items without issuing a new model request; matching signatures are ignored
- * so the previous request's `last` usage is not re-armed and double-counted.
- */
-function usageTotalSignature(value: unknown): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const root = value as JsonObject
-  const total = typeof root.total === 'object' && root.total !== null && !Array.isArray(root.total)
-    ? root.total as JsonObject
-    : undefined
-  if (total === undefined) return undefined
-  const inp = total.inputTokens ?? total.input_tokens
-  const out = total.outputTokens ?? total.output_tokens
-  const cached = total.cachedInputTokens ?? total.cached_input_tokens ?? 0
-  const written = total.cacheWriteInputTokens ?? total.cache_write_input_tokens ?? 0
-  const tot = total.totalTokens ?? total.total_tokens ?? ''
-  if (typeof inp !== 'number' || typeof out !== 'number') return undefined
-  return `${inp}:${String(cached)}:${String(written)}:${out}:${String(tot)}`
-}
-
 /**
  * Context capacity the app-server reports alongside a thread's token usage.
  * Codex resolves the window inside its own model catalog, so this is the only
@@ -926,9 +863,8 @@ export class CodexAppServerProtocol {
   private cursor = 0
   private closed = false
   private turnActive = false
-  private latestUsage: TokenUsage | undefined
-  /** Last cumulative `tokenUsage.total` signature observed on this connection. */
-  private lastUsageTotalSignature: string | undefined
+  /** Resume can replay a prior turn's last usage before the new request. */
+  private collectingUsage = false
   /** When the app-server last said anything about the running turn. */
   private lastActivityAt = Date.now()
   private watchdog: NodeJS.Timeout | undefined
@@ -952,6 +888,7 @@ export class CodexAppServerProtocol {
     input: Readable,
     output: Writable,
     private readonly config: CodexProtocolConfig,
+    readonly usage = new CodexTurnUsage(),
   ) {
     for (const key of config.delivered ?? []) this.delivered.add(key)
     this.transport = new JsonRpcLineTransport(input, output)
@@ -1081,9 +1018,12 @@ export class CodexAppServerProtocol {
           },
         }
       : {}
+    const input = await this.turnInput(prompt, images, userText)
+    // A fast server can report the new turn before returning its start id.
+    this.collectingUsage = true
     const response = object(await this.transport.request('turn/start', {
       threadId,
-      input: await this.turnInput(prompt, images, userText),
+      input,
       // The knobs can change between turns, so every turn restates the ceiling
       // the DSH Session currently holds instead of relying on the thread's.
       sandboxPolicy: codexSandboxPolicyFor(this.config.permission.sandbox, this.config.permission.network),
@@ -1263,6 +1203,12 @@ export class CodexAppServerProtocol {
     const key = deliveredKey(event)
     if (key === undefined || this.delivered.has(key)) return
     this.delivered.add(key)
+    // Only a newly delivered item can consume a report. A held final answer
+    // can receive its own usage after item/completed, up to turn/completed.
+    if (event.type === 'assistant' || (event.type === 'tool-started' && event.historyItem !== false)) {
+      const usage = this.usage.take()
+      if (usage !== undefined) return this.config.emit({ ...event, usage })
+    }
     this.config.emit(event)
   }
 
@@ -1330,12 +1276,13 @@ export class CodexAppServerProtocol {
     if (rollout !== undefined) {
       if (this.pendingAnswer !== undefined) this.recoverFailedCommands(rollout, this.pendingAnswer.id)
       this.recoverFailedCommands(rollout, undefined)
+      if (rollout.usage !== undefined) this.usage.reconcile(rollout.usage)
     }
     this.publishAnswer()
   }
 
   private projectItemEvent(event: HarnessEvent, item: JsonObject): void {
-    if (this.transcriptPath !== undefined && event.type === 'assistant' && item.type === 'agentMessage' && event.phase !== 'commentary') {
+    if (event.type === 'assistant' && item.type === 'agentMessage' && event.phase !== 'commentary') {
       if (this.pendingAnswer !== undefined && this.pendingAnswer.id !== event.id) this.publishAnswer()
       this.pendingAnswer ??= event
       return
@@ -1374,6 +1321,8 @@ export class CodexAppServerProtocol {
   ): Promise<{ readonly status: CodexFollowedStatus; readonly turnId: string | undefined; readonly error?: JsonObject }> {
     const threadId = this.threadId
     if (threadId === undefined) throw new Error('federated-harness: Codex protocol was not initialized')
+    this.turnId = turnId
+    this.collectingUsage = true
     const deadline = Date.now() + options.deadlineMs
     let current: CodexTurnSnapshot | undefined
     for (;;) {
@@ -1381,6 +1330,7 @@ export class CodexAppServerProtocol {
       const found = turnId === undefined ? turns[0] : turns.find(turn => turn.id === turnId)
       if (found !== undefined) {
         current = found
+        this.turnId ??= found.id
         await this.queueProjection(() => this.projectActiveSnapshot(found))
         if (found.status !== 'inProgress') {
           return { status: codexFollowedStatus(found.status), turnId: found.id, ...(found.error === undefined ? {} : { error: found.error }) }
@@ -1696,12 +1646,6 @@ export class CodexAppServerProtocol {
       const start = codexToolStarted(item, this.config.locale)
       if (start !== undefined) this.publishItemEvent(start)
     }
-    if (event.type === 'assistant' && this.latestUsage !== undefined) {
-      // Consume each model request's usage once so later items in the same turn
-      // do not re-attach and double-count the previous request's tokens.
-      event = { ...event, usage: this.latestUsage }
-      this.latestUsage = undefined
-    }
     this.projectItemEvent(event, item)
   }
 
@@ -1773,11 +1717,9 @@ export class CodexAppServerProtocol {
         return
       }
       case 'thread/tokenUsage/updated': {
-        const signature = usageTotalSignature(params.tokenUsage)
-        if (signature === undefined || signature !== this.lastUsageTotalSignature) {
-          this.lastUsageTotalSignature = signature
-          this.latestUsage = usageFromThread(params.tokenUsage)
-        }
+        const turnId = this.activeTurnId()
+        if (turnId !== undefined && typeof params.turnId === 'string' && params.turnId !== turnId) return
+        if (this.collectingUsage) this.usage.observe(params.tokenUsage)
         const contextWindow = contextWindowFromThread(params.tokenUsage)
         if (contextWindow !== undefined) this.config.emit({ type: 'accounting', contextWindow })
         return

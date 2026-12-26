@@ -5,11 +5,11 @@
  * instead of ordinary assistant rows and product tool cards.
  *
  * Translation rules, on top of a stock {@link DshTurnProjector}:
- * - On the first product fact the synthetic call opens; its durable arguments
- *   carry the source harness, the requested and actual strategy, and the short
- *   summarize prompt, so the card replays the exact request from the log.
- * - Assistant text deltas re-emit as argument fragments of that call: the card
- *   streams while the source harness writes its summary.
+ * - The first text delta starts a live tool card. Its fragments must precede
+ *   tool-started, which commits the step's assistant message and holds any
+ *   subsequent fragments for the next step.
+ * - On settlement the durable call records the source harness, the requested
+ *   and actual strategy and the summarize prompt.
  * - The settled assistant text becomes the call's result output; dropped
  *   pieces (product tool activity, status rows) never open rows of their own.
  * - Model-request retries pass through so the card's turn keeps its retry rows.
@@ -57,7 +57,6 @@ export interface HandoffDeliverArguments {
  */
 export class HandoffSummarizeProjector {
   private readonly nativeId = `federated-handoff-${crypto.randomUUID()}`
-  private opened = false
   private settled = false
   private finalText = ''
   private steps = 0
@@ -81,7 +80,6 @@ export class HandoffSummarizeProjector {
     switch (event.type) {
       case 'assistant-delta':
         if (event.channel === 'reasoning' || event.text.length === 0) return
-        this.open()
         this.projector?.accept({
           type: 'tool-args-delta',
           id: this.nativeId,
@@ -108,7 +106,6 @@ export class HandoffSummarizeProjector {
    * replayable.
    */
   finish(): void {
-    this.open()
     if (this.finalText.trim() === '') {
       this.settle({
         output: 'The source harness returned an empty summary; the handoff falls back to the deterministic digest.',
@@ -130,7 +127,6 @@ export class HandoffSummarizeProjector {
    */
   fail(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error)
-    this.open()
     this.settle({
       output: `Handoff summarization failed: ${message}. Falling back to the deterministic digest.`,
       isError: true,
@@ -154,20 +150,15 @@ export class HandoffSummarizeProjector {
     return this.finalText
   }
 
-  private open(): void {
-    if (this.opened) return
-    this.opened = true
+  private settle(result: { readonly output: string; readonly isError: boolean }): void {
+    if (this.settled) return
+    this.settled = true
     this.projector?.accept({
       type: 'tool-started',
       id: this.nativeId,
       name: HANDOFF_TOOL_NAME,
       arguments: { ...this.card },
     })
-  }
-
-  private settle(result: { readonly output: string; readonly isError: boolean }): void {
-    if (this.settled) return
-    this.settled = true
     this.projector?.accept({
       type: 'tool-completed',
       id: this.nativeId,

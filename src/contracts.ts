@@ -241,12 +241,12 @@ export type InstructionDeliveryChannel = 'system' | 'retained' | 'rules' | 'pref
 export interface HarnessToolStartedEvent {
   readonly type: 'tool-started'
   readonly id: string
+  /** Usage reported for the model response that requested this tool. */
+  readonly usage?: TokenUsage
   /** False when the provider's history API cannot look up this call as a native item. */
   readonly historyItem?: false
   readonly name: string
   readonly arguments: unknown
-  /** Optional per-step token usage when a tool-only step had no preceding assistant text/reasoning block. */
-  readonly usage?: TokenUsage
 }
 
 /** A native tool settled with its complete display result. */
