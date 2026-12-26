@@ -826,10 +826,18 @@ export class DshTurnProjector {
     // {@link drainWithheld}.
     if (this.tools.size > 0) return
     const content = this.unflushed
+    const nativeId = this.stepNativeId
+    const phase = this.stepPhase
+    const model = this.stepModel
+    const usage = this.stepUsage
     this.unflushed = []
+    this.stepUsage = undefined
     if (this.published) {
       this.closeStep()
       this.openStep()
+      this.stepNativeId = nativeId
+      this.stepPhase = phase
+      this.stepModel = model
     }
     this.published = true
     const hasTools = content.some(block => block.type === 'tool-call')
@@ -840,18 +848,18 @@ export class DshTurnProjector {
         content: [...content],
         source: {
           provider: `federated/${this.harness}`,
-          model: this.stepModel ?? this.fallbackModel,
+          model: model ?? this.fallbackModel,
           replayState: {
             schema: 'dsh.federated.replay.v1',
             harness: this.harness,
-            nativeMessageId: this.stepNativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
-            phase: this.stepPhase,
+            nativeMessageId: nativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
+            phase,
             ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },
       }),
-      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage),
-      ...(this.stepUsage === undefined ? {} : { usage: this.stepUsage }),
+      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', usage),
+      ...(usage === undefined ? {} : { usage }),
     }, { surfaceOp: 'append' }).seq
     // The message this live attempt streamed just became durable; the client's
     // fold is holding that row for exactly this commit, so the attempt ends
@@ -879,6 +887,25 @@ export class DshTurnProjector {
     if (!this.representedCalls.has(String(callId))) {
       this.representedCalls.add(String(callId))
       this.unflushed.push({ type: 'tool-call', id: callId, name, arguments: argumentsText })
+    }
+    if (event.usage !== undefined) {
+      if (this.stepUsage === undefined) {
+        this.stepUsage = event.usage
+      } else {
+        const inputTokens = this.stepUsage.inputTokens + event.usage.inputTokens
+        const outputTokens = this.stepUsage.outputTokens + event.usage.outputTokens
+        const cacheReadTokens = (this.stepUsage.cacheReadTokens ?? 0) + (event.usage.cacheReadTokens ?? 0)
+        const cacheWriteTokens = (this.stepUsage.cacheWriteTokens ?? 0) + (event.usage.cacheWriteTokens ?? 0)
+        const reasoningTokens = (this.stepUsage.reasoningTokens ?? 0) + (event.usage.reasoningTokens ?? 0)
+        this.stepUsage = {
+          inputTokens,
+          outputTokens,
+          totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+          ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+          ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+          ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+        }
+      }
     }
     this.stepNativeId ??= `synthetic-tool-${event.id}`
     this.publishStep()

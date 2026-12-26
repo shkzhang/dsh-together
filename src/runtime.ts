@@ -86,7 +86,7 @@ import { resolveDshSectionState, systemPromptFor, type DshPromptCatalog, type Ds
 import { readInstructionTraces, recordInstructionTrace } from './instruction-trace.ts'
 import type { InstructionTrace } from './invocations.ts'
 import { federatedRoot, projectNotesFile } from './notes-paths.ts'
-import { DEFAULT_HANDOFF_ROOT, FederatedStateStore } from './state.ts'
+import { DEFAULT_HANDOFF_ROOT, FederatedStateStore, readPersistedSelection } from './state.ts'
 import { memberInstructions, stripMemberSnapshot, sharedMemberTools, TEAM_TASK_TOOLS, TEMPLATE_TOOLS, type TeamMemberSnapshot } from './team-settings.ts'
 import { isFederatedMember } from './team-launch-log.ts'
 import type { MemberTurnResult } from './team-adapter.ts'
@@ -742,6 +742,75 @@ export class FederatedHarnessRuntime extends Service {
         || (await this.state.read(agent.session)).selected.harness !== harness) return []
       return skills
     })
+  }
+
+  /**
+   * Silently select a Harness/model/effort via Remote RPC without logging a
+   * `/harness` command row into the chat transcript.
+   */
+  async selectByRemote(sessionId: string, rawInput: string): Promise<HarnessSelection> {
+    const parsed = parseSelection(rawInput)
+    if (parsed.kind === 'error') throw new Error(parsed.message)
+    if (parsed.kind === 'show') throw new Error('federated-harness: selectHarness requires a Harness target')
+    const id = SessionId(sessionId)
+    let agent = this.liveAgents?.get(id)
+    if (agent === undefined || this.disposedAgents.has(agent)) {
+      const controller = (this.ctx as unknown as {
+        get?(name: string): unknown
+      }).get?.('sessionController') as {
+        resolveAgent?(target: SessionId): Promise<{ readonly agent: Agent } | { readonly error: { readonly message: string } }>
+      } | undefined
+      const resolved = await controller?.resolveAgent?.(id)
+      if (resolved !== undefined && 'agent' in resolved) {
+        agent = resolved.agent
+      } else if (resolved !== undefined && 'error' in resolved) {
+        throw new Error(resolved.error.message)
+      }
+    }
+    if (agent === undefined || this.disposedAgents.has(agent)) {
+      throw new Error(`federated-harness: session "${sessionId}" is unavailable`)
+    }
+    const mode = parsed.mode ?? (await this.state.read(agent.session)).selected.mode
+    const state = await this.select(
+      agent, parsed.harness, mode, parsed.model, parsed.resetModel, parsed.effort, parsed.resetEffort,
+    )
+    if (!isFederatedMember(agent.session)) {
+      this.recordLastSelection(state.selected, parsed.mode !== undefined && parsed.mode === state.selected.mode)
+    }
+    return state.selected
+  }
+
+  /**
+   * Read the authoritative Harness selection for one Session (from the live
+   * sidecar when active, or from persisted sidecar storage without waking a
+   * cold Agent).
+   */
+  async readSelectionByRemote(sessionId: string): Promise<HarnessSelection | null> {
+    const id = SessionId(sessionId)
+    const live = this.liveAgents?.get(id)
+    if (live !== undefined && !this.disposedAgents.has(live)) {
+      return (await this.state.read(live.session)).selected
+    }
+    const attached = (this.ctx as unknown as {
+      get?(name: string): unknown
+    }).get?.('sessions') as { get?(target: SessionId): Agent['session'] | undefined } | undefined
+    const session = attached?.get?.(id)
+    if (session !== undefined) {
+      return (await this.state.read(session)).selected
+    }
+    const controller = (this.ctx as unknown as {
+      get?(name: string): unknown
+    }).get?.('sessionController') as {
+      inspect?(target: SessionId): Promise<{ readonly header?: { readonly cwd?: string } }>
+    } | undefined
+    try {
+      const inspected = await controller?.inspect?.(id)
+      const cwd = inspected?.header?.cwd
+      if (cwd === undefined) return null
+      return readPersistedSelection(cwd, this.config.handoffRoot ?? DEFAULT_HANDOFF_ROOT, id) ?? null
+    } catch {
+      return null
+    }
   }
 
   /** @returns Display-only outgoing diagnostics for the requested Session turn. */

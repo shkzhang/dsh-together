@@ -1203,6 +1203,43 @@ describe('Codex command titles', () => {
     })
     expect(plain).toMatchObject({ arguments: { description: 'Run rg -n freeze' } })
   })
+
+  it('supports Chinese command titles, common shell heuristics, and explicit justification', () => {
+    expect(codexToolStarted({
+      id: 'c-zh-1',
+      type: 'commandExecution',
+      command: '/bin/zsh -lc "cat a.ts; ls src; rg TODO src"',
+      commandActions: [
+        { type: 'read', name: 'a.ts', path: '/w/a.ts' },
+        { type: 'listFiles', path: 'src' },
+        { type: 'search', query: 'TODO', path: 'src' },
+      ],
+    }, 'zh')).toMatchObject({
+      arguments: { description: '读取 a.ts；列出 src 中的文件；在 src 中搜索 "TODO"' },
+    })
+
+    expect(codexToolStarted({
+      id: 'c-zh-2',
+      type: 'commandExecution',
+      command: '/bin/zsh -lc "git status -sb"',
+      commandActions: [],
+    }, 'zh')).toMatchObject({ arguments: { description: '检查 Git 状态' } })
+
+    expect(codexToolStarted({
+      id: 'c-zh-3',
+      type: 'commandExecution',
+      command: 'pnpm test',
+      commandActions: [],
+    }, 'zh')).toMatchObject({ arguments: { description: '运行测试' } })
+
+    expect(codexToolStarted({
+      id: 'c-zh-4',
+      type: 'commandExecution',
+      command: 'git diff',
+      justification: '检查最近改动',
+      commandActions: [],
+    }, 'zh')).toMatchObject({ arguments: { description: '检查最近改动' } })
+  })
 })
 
 describe('Codex rollout tool cards', () => {
@@ -1252,4 +1289,89 @@ it.each(['0.178.0', '0.179.0'])('requires isolated Codex dynamic tools before se
     }
     expect(execute).toHaveBeenCalledOnce()
   } finally { protocol.close(); server.close(); input.destroy(); output.destroy() }
+})
+
+it('attaches each Codex tokenUsage snapshot to at most one assistant item (no double-counting)', async () => {
+  const clientInput = new PassThrough()
+  const clientOutput = new PassThrough()
+  const server = new JsonRpcLineTransport(clientOutput, clientInput)
+  server.onRequest(async method => {
+    if (method === 'initialize') return { userAgent: 'codex-fixture' }
+    if (method === 'thread/start') return { thread: { id: 'thread-dedup', path: '/tmp/codex-dedup.jsonl' }, model: 'gpt-6.3-astra' }
+    if (method === 'turn/start') {
+      queueMicrotask(() => {
+        server.notify('turn/started', { threadId: 'thread-dedup', turn: { id: 'turn-1' } })
+        server.notify('thread/tokenUsage/updated', {
+          threadId: 'thread-dedup',
+          tokenUsage: {
+            total: { inputTokens: 142_479, cachedInputTokens: 130_829, outputTokens: 258, totalTokens: 142_737 },
+            last: { inputTokens: 142_479, cachedInputTokens: 130_829, outputTokens: 258, totalTokens: 142_737 },
+          },
+        })
+        server.notify('item/completed', {
+          threadId: 'thread-dedup',
+          turnId: 'turn-1',
+          item: { id: 'msg-1', type: 'agentMessage', phase: 'commentary', text: 'Step 1' },
+        })
+        // Re-emit identical cumulative total before a second assistant item: must NOT re-arm usage.
+        server.notify('thread/tokenUsage/updated', {
+          threadId: 'thread-dedup',
+          tokenUsage: {
+            total: { inputTokens: 142_479, cachedInputTokens: 130_829, outputTokens: 258, totalTokens: 142_737 },
+            last: { inputTokens: 142_479, cachedInputTokens: 130_829, outputTokens: 258, totalTokens: 142_737 },
+          },
+        })
+        server.notify('item/completed', {
+          threadId: 'thread-dedup',
+          turnId: 'turn-1',
+          item: { id: 'msg-2', type: 'agentMessage', phase: 'commentary', text: 'Step 2 (same request)' },
+        })
+        // New model request increments total -> arms fresh usage once.
+        server.notify('thread/tokenUsage/updated', {
+          threadId: 'thread-dedup',
+          tokenUsage: {
+            total: { inputTokens: 294_256, cachedInputTokens: 273_165, outputTokens: 961, totalTokens: 295_217 },
+            last: { inputTokens: 151_777, cachedInputTokens: 142_336, outputTokens: 703, totalTokens: 152_480 },
+          },
+        })
+        server.notify('item/completed', {
+          threadId: 'thread-dedup',
+          turnId: 'turn-1',
+          item: { id: 'msg-3', type: 'agentMessage', phase: 'final_answer', text: 'Final' },
+        })
+        server.notify('turn/completed', { threadId: 'thread-dedup', turn: { id: 'turn-1', status: 'completed' } })
+      })
+      return { turn: { id: 'turn-1', status: 'inProgress' } }
+    }
+    throw new Error(`Unexpected method ${method}`)
+  })
+  server.start()
+
+  const events: HarnessEvent[] = []
+  const protocol = new CodexAppServerProtocol(clientInput, clientOutput, {
+    clientVersion: '0.179.0',
+    cwd: '/workspace',
+    model: 'gpt-6.3-astra',
+    mode: 'default',
+    permission: { sandbox: 'read-only', approval: 'never', autoApprove: false, network: false },
+    interaction: { approve: async () => false, ask: async () => ({ selected: [] }) },
+    signal: new AbortController().signal,
+    emit: event => { events.push(event) },
+    stallMs: 60_000,
+    streamAttempts: 1,
+  })
+  try {
+    await protocol.initialize()
+    await protocol.run('Do work')
+    const assistants = events.filter((e): e is Extract<HarnessEvent, { type: 'assistant' }> => e.type === 'assistant')
+    expect(assistants).toHaveLength(3)
+    expect(assistants[0]?.usage).toMatchObject({ inputTokens: 11_650, outputTokens: 258, cacheReadTokens: 130_829 })
+    expect(assistants[1]?.usage).toBeUndefined()
+    expect(assistants[2]?.usage).toMatchObject({ inputTokens: 9_441, outputTokens: 703, cacheReadTokens: 142_336 })
+  } finally {
+    protocol.close()
+    server.close()
+    clientInput.destroy()
+    clientOutput.destroy()
+  }
 })

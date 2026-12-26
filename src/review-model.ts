@@ -67,6 +67,9 @@ export interface ReviewModel {
   readonly model: string
 }
 
+/** Alias of {@link ReviewModel} for callers referencing a provider/model selection. */
+export type ReviewModelSelection = ReviewModel
+
 /**
  * @param providers - DSH's discovered, registered provider catalog in host order.
  * @returns The preferred DeepSeek route, the first advertised alternative, or no route.

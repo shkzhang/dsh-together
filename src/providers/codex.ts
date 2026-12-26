@@ -2,6 +2,7 @@ import { codexSkills } from './codex-skills.ts'
 import { compactCodexThread } from './codex-compact.ts'
 import { forkCodexThread } from './codex-fork.ts'
 import { NativeQuotaCache, codexQuota, type NativeQuotaSlot } from '../native-quota.ts'
+import { resolveApprovalLocale } from '../auto-approve.ts'
 import { nativeHarnessError } from '../harness-errors.ts'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -556,6 +557,7 @@ export class CodexManagedProvider implements HarnessProvider {
       child.stdin as NonNullable<SubprocessHandle['stdin']>,
       {
         clientVersion: launch.clientVersion,
+        locale: resolveApprovalLocale(this.ctx),
         ...(request.orbit && { orbit: request.orbit }),
         cwd: request.cwd,
         mode: request.mode,
@@ -709,6 +711,7 @@ export class CodexManagedProvider implements HarnessProvider {
       child.stdin as NonNullable<SubprocessHandle['stdin']>,
       {
         clientVersion: launch.clientVersion,
+        locale: resolveApprovalLocale(this.ctx),
         cwd: request.cwd,
         mode: request.mode,
         ...(request.allowSubagents === undefined ? {} : { allowSubagents: request.allowSubagents }),

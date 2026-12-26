@@ -12,6 +12,75 @@
   min-inline-size: 0;
 }
 
+.sectionStack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-inline-size: 0;
+}
+
+.sectionGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  margin-top: 18px;
+}
+
+.sectionStack > .sectionGroup {
+  margin-top: 0;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-inline-size: 0;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+.sectionSub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.sectionCard {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+  min-inline-size: 0;
+}
+
+.sectionCard > .row:first-child,
+.sectionCard > .field:first-child {
+  border-top: none;
+}
+
+.sectionCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+  min-inline-size: 0;
+}
+
 /* The one-line introduction a tab opens with. */
 .lead {
   margin: 0 0 12px;
@@ -366,10 +435,11 @@
 
 .catalogCard {
   min-inline-size: 0;
-  margin-block-start: 8px;
-  padding: 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
+  margin-block-start: 0;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
 }
 
 .catalogTitle {
@@ -473,23 +543,29 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin: 8px 0 4px;
+}
+
+@media (max-width: 520px) {
+  .modeCards {
+    grid-template-columns: 1fr;
+  }
 }
 
 .modeCard {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   padding: 10px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-3);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 13px;
-  line-height: 20px;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
 .modeCard:hover:not(:disabled) {
@@ -499,9 +575,8 @@
 
 .modeCard[aria-checked='true'] {
   border-color: var(--dsw-alias-brand-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-2));
   color: var(--dsw-alias-label-primary);
-  font-weight: 500;
 }
 
 .modeCard:disabled {
@@ -519,6 +594,32 @@
   display: inline-flex;
   width: 16px;
   height: 16px;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.modeCard[aria-checked='true'] .modeMark {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.modeCardCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modeCardTitle {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: inherit;
+}
+
+.modeCardDesc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .modeMark > svg {

@@ -1,13 +1,13 @@
-/* The title sits on its own line; the graphic choices are centered below it. */
+/* The title sits on its own line; graphic choices align cleanly below it. */
 .optionGroup {
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 .options {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 8px;
   min-width: 0;
 }
 .option {
@@ -15,21 +15,22 @@
   display: grid;
   justify-items: center;
   align-content: start;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  gap: 5px;
+  padding: 8px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: 10px;
-  background: transparent;
+  background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .option[aria-pressed='true'] {
-  border-color: var(--dsw-alias-state-business-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-layer-2));
   color: var(--dsw-alias-label-primary);
+  font-weight: 500;
 }
 .option:hover:not(:disabled):not([aria-pressed='true']) { border-color: var(--dsw-alias-border-l4); }
 .option:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }

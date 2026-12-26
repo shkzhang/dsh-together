@@ -58,7 +58,30 @@ import { FederatedHarnessRuntime } from './runtime.ts'
 import {
   AutoApproveReviewer, AutoApproveSettingsStore, autoApproveAuditPath, autoApproveAuditSink, DEFAULT_REVIEW_CACHE_SESSIONS,
 } from './auto-approve.ts'
+import { ToolSummaryService, ToolSummarySettingsStore } from './tool-summary.ts'
+import { ToolSummaryStore, toolSummaryDbPath } from './tool-summary-store.ts'
 import { createTogetherHostApi } from './together-host-api.ts'
+import { createCostControlService } from './cost-service.ts'
+export {
+  COST_CONTROL_ROUTE,
+  type ApiSpendEvaluation,
+  type ApiSpendPolicy,
+  type BillingMode,
+  type CacheTtlEntry,
+  type CostControlPatch,
+  type CostControlSettings,
+  type CostPressure,
+  type EffectiveBillingMode,
+  type HarnessCostPolicy,
+  type HarnessCostStatus,
+  type ModelPriceOverride,
+  type OfficialQuotaEvaluation,
+  type OfficialQuotaPolicy,
+  type SpendLimits,
+  type SpendTotals,
+  type TogetherCostControlSnapshot,
+} from './cost-control.ts'
+export { type CacheTtlEstimate } from './cache-ttl-estimator.ts'
 export {
   createTogetherHostApi,
   type CreateTogetherHostApiDeps,
@@ -1052,6 +1075,32 @@ export function apply(ctx: Context, config: Config = {}): void {
       try { listener() } catch { /* ignore subscriber error */ }
     }
   }
+  const costControl = createCostControlService({
+    dataRoot: notesRoot,
+    quotaStore,
+    modelInsights,
+    ctx,
+    fetcher: network.fetcher,
+  })
+  const toolSummaryStore = new ToolSummaryStore(toolSummaryDbPath(notesRoot), {
+    onError: error => { ctx.logger.warn('federated-harness: tool summary store failed: %s', String(error)) },
+  })
+  const toolSummary = new ToolSummaryService(
+    ctx,
+    new ToolSummarySettingsStore(join(notesRoot, 'tool-summary.json')),
+    toolSummaryStore,
+  )
+  ctx.effect(() => {
+    const offSessionEvent = ctx.on('session/event', (session, event) => {
+      costControl.observeSessionEvent(session, event)
+      toolSummary.observeSessionEvent(session, event)
+    }, { global: true })
+    return () => {
+      offSessionEvent()
+      costControl.dispose()
+      toolSummary.dispose()
+    }
+  }, 'federated-harness: unified spend, cache TTL & tool summary accounting')
   ctx.provide('togetherHost', createTogetherHostApi({
     ctx,
     runtime,
@@ -1060,6 +1109,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     dataRoot: notesRoot,
     quotaStore,
     modelInsights,
+    costControl,
     onSettingsChanged: listener => {
       catalogSettingsListeners.add(listener)
       return () => { catalogSettingsListeners.delete(listener) }
@@ -1072,6 +1122,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     const disposers = registerControlRoutes(routeCtx, autoApprove, {
       federatedRoot: notesRoot, localHarnesses, canSetRuntimePath,
       onCatalogSettingsChanged: notifyCatalogSettingsChanged,
+      costControl,
+      toolSummary,
       ...(claudeEnabled ? { refreshClaudeDiscovery: () => refreshDiscovery('claude') } : {}),
       refreshRuntimeDiscovery: refreshDiscovery,
       modelInsights,

@@ -1,0 +1,45 @@
+/*
+ * Styling for sidecar AI tool-call summaries injected beside/replacing native
+ * collapsed tool row summaries. Kept React-safe by hiding native summaries via
+ * attribute selectors and yielding cleanly to error / stopped states.
+ */
+
+:global([data-federated-tool-summary-mode='replace'] [class*='summary']:not([class*='summarySuffix'])) {
+  display: none;
+}
+
+/* Always restore the native error or stopped message when a tool fails or is interrupted. */
+:global([data-state='error'] [data-federated-tool-summary-mode='replace'] [class*='summary']:not([class*='summarySuffix'])),
+:global([data-state='stopped'] [data-federated-tool-summary-mode='replace'] [class*='summary']:not([class*='summarySuffix'])) {
+  display: inline;
+}
+
+:global([data-state='error'] [data-federated-tool-summary]),
+:global([data-state='stopped'] [data-federated-tool-summary]) {
+  display: none;
+}
+
+:global([data-federated-tool-summary]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  line-height: inherit;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 120ms ease;
+}
+
+:global([data-disclosure-row]:hover [data-federated-tool-summary]),
+:global([data-tool='federated-mcp'] > [class*='row']:hover [data-federated-tool-summary]) {
+  color: var(--dsw-alias-label-primary);
+}
+
+:global([data-federated-tool-summary='append']::before),
+:global([data-federated-tool-summary][data-federated-needs-sep='true']::before) {
+  content: '·';
+  margin: 0 6px 0 2px;
+  color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary));
+  opacity: 0.7;
+}

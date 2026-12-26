@@ -29,9 +29,14 @@ import {
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SESSION_SEARCH_ROUTE,
-  SHARED_TOOLS_CATALOG_ROUTE, isLocalRuntimeEditorHost,
+  CACHE_SESSION_STATUS_ROUTE, CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE,
+  SESSION_SEARCH_ROUTE, SHARED_TOOLS_CATALOG_ROUTE, TOOL_SUMMARY_ITEMS_ROUTE, TOOL_SUMMARY_SETTINGS_ROUTE,
+  isLocalRuntimeEditorHost,
 } from './invocations.ts'
+import {
+  DEFAULT_TOOL_SUMMARY_SETTINGS,
+  type ToolSummaryService,
+} from './tool-summary.ts'
 import { readSessionSearchStatus, setSessionSearchEnabled } from './session-search-config.ts'
 import {
   DEFAULT_REMOTE_BRIDGE_SETTINGS, parseAgentTeamMode, parseFavoriteModels, parseModelEfforts,
@@ -51,6 +56,8 @@ import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
 import { createModelInsightStore } from './model-insight-store.ts'
+import { COST_CONTROL_ROUTE, costControlPatchSchema, type CostControlPatch } from './cost-control.ts'
+import type { CostControlService } from './cost-service.ts'
 import {
   PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
   PLUGIN_RELEASES_ROUTE,
@@ -171,6 +178,8 @@ interface ControlRouteOptions {
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
   readonly onSessionSearchChanged?: () => void
+  readonly costControl?: CostControlService
+  readonly toolSummary?: ToolSummaryService
 }
 
 function isAdmittedPeer(peer: unknown): boolean {
@@ -245,12 +254,27 @@ function isLocalRuntimePathWrite(ctx: Context, request: RouteRequest, peer?: unk
     && url.origin === origin && url.host === host && isLocalRuntimeEditorHost(url.hostname)
 }
 
-function json(response: RouteResponse, status: number, value: unknown): void {
+function json(response: RouteResponse, status: number, value: unknown, extraHeaders?: Record<string, string>): void {
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
+    ...extraHeaders,
   })
   response.end(JSON.stringify(value))
+}
+
+function notModified(response: RouteResponse, etag: string): void {
+  response.writeHead(304, {
+    etag,
+    'cache-control': 'no-store',
+  })
+  response.end()
+}
+
+function etagMatches(header: string | string[] | undefined, etag: string): boolean {
+  if (header === undefined) return false
+  const raw = Array.isArray(header) ? header.join(',') : header
+  return raw.split(',').some(part => part.trim() === etag || part.trim() === `W/${etag}` || part.trim() === '*')
 }
 
 /** Keep each request below the Desktop proxy's idle timeout, even when a transfer takes minutes. */
@@ -584,7 +608,10 @@ export function registerControlRoutes(
     path: AUTO_APPROVE_SETTINGS_ROUTE,
     handler: async (request, response) => {
       const acceptLanguage = request.headers?.['accept-language']
-      if (typeof acceptLanguage === 'string') reviewer.observeLocale(acceptLanguage)
+      if (typeof acceptLanguage === 'string') {
+        reviewer.observeLocale(acceptLanguage)
+        options?.toolSummary?.observeLocale(acceptLanguage)
+      }
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const [settings, providers] = await Promise.all([reviewer.settings(), reviewer.models()])
@@ -613,7 +640,10 @@ export function registerControlRoutes(
     path: BRIDGE_SETTINGS_ROUTE,
     handler: async (request, response, peer) => {
       const acceptLanguage = request.headers?.['accept-language']
-      if (typeof acceptLanguage === 'string') reviewer.observeLocale(acceptLanguage)
+      if (typeof acceptLanguage === 'string') {
+        reviewer.observeLocale(acceptLanguage)
+        options?.toolSummary?.observeLocale(acceptLanguage)
+      }
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const settings = readRemoteBridgeSettings()
@@ -947,6 +977,16 @@ export function registerControlRoutes(
       const callId = url.searchParams.get('callId')
       const action = url.searchParams.get('action')
       const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10)
+      const normalizedSince = Number.isFinite(since) ? since : 0
+      const isSessionPoll = callId === null && action === null && sessionId !== ''
+      // Fast-path 304 for hydrated session polls when nothing changed since the client's last ETag.
+      if (isSessionPoll && reviewer.isHydrated(sessionId)) {
+        const fastEtag = `"r:${sessionId}:${reviewer.sessionRevision(sessionId)}:${normalizedSince}"`
+        if (etagMatches(request.headers?.['if-none-match'], fastEtag)) {
+          notModified(response, fastEtag)
+          return
+        }
+      }
       // A transcript row knows the call it belongs to. Native call ids and the
       // ids DSH logs for the same call can differ, so the row may also name the
       // exact action text the reviewer recorded.
@@ -955,12 +995,169 @@ export function registerControlRoutes(
         ? byCall
         : (action !== null
           ? await reviewer.listByAction(action)
-          : (sessionId === '' ? [] : await reviewer.list(sessionId, Number.isFinite(since) ? since : 0)))
+          : (sessionId === '' ? [] : await reviewer.list(sessionId, normalizedSince)))
       const reviews = found
 
+      if (isSessionPoll) {
+        const etag = `"r:${sessionId}:${reviewer.sessionRevision(sessionId)}:${normalizedSince}"`
+        if (etagMatches(request.headers?.['if-none-match'], etag)) {
+          notModified(response, etag)
+          return
+        }
+        json(response, 200, { reviews }, { etag })
+        return
+      }
       json(response, 200, { reviews })
     },
   }))
+  if (options?.toolSummary !== undefined) {
+    const toolSummary = options.toolSummary
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: TOOL_SUMMARY_SETTINGS_ROUTE,
+      handler: async (request, response) => {
+        const acceptLanguage = request.headers?.['accept-language']
+        if (typeof acceptLanguage === 'string') toolSummary.observeLocale(acceptLanguage)
+        const method = request.method ?? 'GET'
+        if (method === 'GET' || method === 'HEAD') {
+          const [settings, providers] = await Promise.all([toolSummary.settings(), toolSummary.models()])
+          json(response, 200, {
+            settings,
+            defaults: DEFAULT_TOOL_SUMMARY_SETTINGS,
+            providers,
+            automaticModel: automaticReviewModel(providers),
+          })
+          return
+        }
+        if (method === 'DELETE') {
+          toolSummary.clearCache()
+          json(response, 200, { cleared: true })
+          return
+        }
+        if (method !== 'POST' && method !== 'PUT') {
+          json(response, 405, { error: 'method not allowed' })
+          return
+        }
+        try {
+          const body = await readBody(request, 16 * 1024)
+          if (typeof body === 'object' && body !== null && !Array.isArray(body)
+            && (body as { action?: unknown }).action === 'clear-cache') {
+            toolSummary.clearCache()
+            json(response, 200, { cleared: true, settings: await toolSummary.settings() })
+            return
+          }
+          const saved = await toolSummary.saveSettings(body)
+          json(response, 200, saved)
+        } catch (error: unknown) {
+          json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }))
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: TOOL_SUMMARY_ITEMS_ROUTE,
+      handler: async (request, response) => {
+        const acceptLanguage = request.headers?.['accept-language']
+        if (typeof acceptLanguage === 'string') toolSummary.observeLocale(acceptLanguage)
+        const method = request.method ?? 'GET'
+        if (method !== 'GET' && method !== 'HEAD') {
+          json(response, 405, { error: 'method not allowed' })
+          return
+        }
+        const url = new URL(request.url ?? TOOL_SUMMARY_ITEMS_ROUTE, 'http://localhost')
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        const since = Number.parseInt(url.searchParams.get('since') ?? '0', 10)
+        const normalizedSince = Number.isFinite(since) && since > 0 ? since : 0
+        const settings = await toolSummary.settings()
+        const enabledFlag = settings.enabled ? '1' : '0'
+        if (sessionId !== '' && toolSummary.isHydrated(sessionId)) {
+          const fastEtag = `"ts:${enabledFlag}:${sessionId}:${toolSummary.revision(sessionId)}:${normalizedSince}"`
+          if (etagMatches(request.headers?.['if-none-match'], fastEtag)) {
+            notModified(response, fastEtag)
+            return
+          }
+        }
+        const items = sessionId === '' ? [] : toolSummary.list(sessionId, normalizedSince)
+        const revision = sessionId === '' ? 0 : toolSummary.revision(sessionId)
+        const etag = `"ts:${enabledFlag}:${sessionId}:${revision}:${normalizedSince}"`
+        if (etagMatches(request.headers?.['if-none-match'], etag)) {
+          notModified(response, etag)
+          return
+        }
+        json(response, 200, { enabled: settings.enabled, revision, items }, { etag })
+      },
+    }))
+  }
+  if (options?.costControl !== undefined) {
+    const costControl = options.costControl
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: COST_CONTROL_ROUTE,
+      handler: async (request, response, peer) => {
+        const method = request.method ?? 'GET'
+        if (method === 'GET' || method === 'HEAD') {
+          if (!admittedBrowser(ctx, request, peer)) {
+            json(response, 403, { error: 'Forbidden' })
+            return
+          }
+          try {
+            json(response, 200, await costControl.getSnapshot())
+          } catch (error: unknown) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (method === 'POST' || method === 'PUT') {
+          if (!isAuthenticatedSameOriginJsonPost(ctx, request, peer)) {
+            json(response, 403, { error: 'Forbidden' })
+            return
+          }
+          let body: unknown
+          try {
+            body = await readBody(request, 64 * 1024)
+          } catch (error: unknown) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          const parsed = costControlPatchSchema.safeParse(body)
+          if (!parsed.success) {
+            json(response, 400, { error: parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') })
+            return
+          }
+          try {
+            const updated = await costControl.update(parsed.data as CostControlPatch)
+            json(response, 200, updated)
+          } catch (error: unknown) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        json(response, 405, { error: 'method not allowed' })
+      },
+    }))
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: CACHE_SESSION_STATUS_ROUTE,
+      handler: (request, response, peer) => {
+        const method = request.method ?? 'GET'
+        if (method !== 'GET' && method !== 'HEAD') {
+          json(response, 405, { error: 'method not allowed' })
+          return
+        }
+        if (!admittedBrowser(ctx, request, peer)) {
+          json(response, 403, { error: 'Forbidden' })
+          return
+        }
+        const url = new URL(request.url ?? '/', 'http://local')
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        try {
+          json(response, 200, costControl.getSessionCacheStatus(sessionId))
+        } catch (error: unknown) {
+          json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }))
+  }
   disposers.push(registerNotesRoute(ctx, webServer, options))
   return disposers
 }

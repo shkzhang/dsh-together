@@ -91,42 +91,50 @@ function InsightLayoutPreview({ layout }: { readonly layout: typeof MODEL_INSIGH
 export function HarnessAppearancePanel({ model, t }: { readonly model: HarnessSettingsModel; readonly t: Translate }) {
   const value = resolveAppearance(model.settings.appearance)
   const disabled = model.loading || model.error === 'load'
-  return <section className={rows.rows} aria-label={t('appearance.title')}>
-    <div className={rows.row}>
-      <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showQuota')}</span></span>
-      <Switch checked={value.showQuota} disabled={disabled} label={t('appearance.showQuota')}
-        onChange={showQuota => { model.save({ appearance: { showQuota } }) }} />
+  return <section className={rows.sectionGroup} aria-label={t('appearance.title')}>
+    <div className={rows.sectionHeader}>
+      <div>
+        <h3 className={rows.sectionTitle}>{t('appearance.title')}</h3>
+        <p className={rows.sectionSub}>{t('appearance.subtitle')}</p>
+      </div>
     </div>
-    <Options title={t('appearance.quotaStyle')} value={value.quotaStyle} disabled={disabled}
-      options={(['sector', 'bar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <QuotaPreview style={id} /> }))}
-      select={quotaStyle => { model.save({ appearance: { quotaStyle } }) }} />
-    <div className={rows.row}>
-      <span className={rows.rowText}>
-        <span className={rows.rowTitle}>{t('appearance.refreshOnQuotaHover')}</span>
-        <span className={rows.rowDesc}>{t('appearance.refreshOnQuotaHoverDetail')}</span>
-      </span>
-      <Switch checked={value.refreshOnQuotaHover} disabled={disabled || !value.showQuota}
-        label={t('appearance.refreshOnQuotaHover')}
-        onChange={refreshOnQuotaHover => { model.save({ appearance: { refreshOnQuotaHover } }) }} />
+    <div className={rows.sectionCard}>
+      <div className={rows.row}>
+        <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showQuota')}</span></span>
+        <Switch checked={value.showQuota} disabled={disabled} label={t('appearance.showQuota')}
+          onChange={showQuota => { model.save({ appearance: { showQuota } }) }} />
+      </div>
+      <Options title={t('appearance.quotaStyle')} value={value.quotaStyle} disabled={disabled}
+        options={(['sector', 'bar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <QuotaPreview style={id} /> }))}
+        select={quotaStyle => { model.save({ appearance: { quotaStyle } }) }} />
+      <div className={rows.row}>
+        <span className={rows.rowText}>
+          <span className={rows.rowTitle}>{t('appearance.refreshOnQuotaHover')}</span>
+          <span className={rows.rowDesc}>{t('appearance.refreshOnQuotaHoverDetail')}</span>
+        </span>
+        <Switch checked={value.refreshOnQuotaHover} disabled={disabled || !value.showQuota}
+          label={t('appearance.refreshOnQuotaHover')}
+          onChange={refreshOnQuotaHover => { model.save({ appearance: { refreshOnQuotaHover } }) }} />
+      </div>
+      <Options title={t('appearance.pickerLayout')} value={value.pickerLayout} disabled={disabled}
+        options={(['sidebar', 'stacked'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <LayoutPreview layout={id} /> }))}
+        select={pickerLayout => { model.save({ appearance: { pickerLayout } }) }} />
+      <Options title={t('appearance.pickerStyle')} value={value.pickerStyle} disabled={disabled}
+        options={PICKER_STYLES.map(id => ({ id, name: t(`appearance.${id}`), preview: <PickerStylePreview style={id} /> }))}
+        select={pickerStyle => { model.save({ appearance: { pickerStyle } }) }} />
+      <div className={rows.row}>
+        <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showModelInsights')}</span></span>
+        <Switch checked={value.showModelInsights} disabled={disabled} label={t('appearance.showModelInsights')}
+          onChange={showModelInsights => { model.save({ appearance: { showModelInsights } }) }} />
+      </div>
+      <Options title={t('appearance.modelInsightLayout')} value={value.modelInsightLayout} disabled={disabled || !value.showModelInsights}
+        options={MODEL_INSIGHT_LAYOUTS.map(id => ({ id, name: t(`insight.layout.${id}`), preview: <InsightLayoutPreview layout={id} /> }))}
+        select={modelInsightLayout => { model.save({ appearance: { modelInsightLayout } }) }} />
+      <Options title={t('appearance.runAnimation')} value={value.runAnimation} disabled={disabled}
+        options={(['bounce', 'spin', 'breathe'] as const).map(id => ({
+          id, name: t(`appearance.${id}`), preview: <span className={css.logo} dangerouslySetInnerHTML={{ __html: harnessRunMark('codex', 'sibling', id) }} />,
+        }))}
+        select={runAnimation => { model.save({ appearance: { runAnimation } }) }} />
     </div>
-    <Options title={t('appearance.pickerLayout')} value={value.pickerLayout} disabled={disabled}
-      options={(['sidebar', 'stacked'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <LayoutPreview layout={id} /> }))}
-      select={pickerLayout => { model.save({ appearance: { pickerLayout } }) }} />
-    <Options title={t('appearance.pickerStyle')} value={value.pickerStyle} disabled={disabled}
-      options={PICKER_STYLES.map(id => ({ id, name: t(`appearance.${id}`), preview: <PickerStylePreview style={id} /> }))}
-      select={pickerStyle => { model.save({ appearance: { pickerStyle } }) }} />
-    <div className={rows.row}>
-      <span className={rows.rowText}><span className={rows.rowTitle}>{t('appearance.showModelInsights')}</span></span>
-      <Switch checked={value.showModelInsights} disabled={disabled} label={t('appearance.showModelInsights')}
-        onChange={showModelInsights => { model.save({ appearance: { showModelInsights } }) }} />
-    </div>
-    <Options title={t('appearance.modelInsightLayout')} value={value.modelInsightLayout} disabled={disabled || !value.showModelInsights}
-      options={MODEL_INSIGHT_LAYOUTS.map(id => ({ id, name: t(`insight.layout.${id}`), preview: <InsightLayoutPreview layout={id} /> }))}
-      select={modelInsightLayout => { model.save({ appearance: { modelInsightLayout } }) }} />
-    <Options title={t('appearance.runAnimation')} value={value.runAnimation} disabled={disabled}
-      options={(['bounce', 'spin', 'breathe'] as const).map(id => ({
-        id, name: t(`appearance.${id}`), preview: <span className={css.logo} dangerouslySetInnerHTML={{ __html: harnessRunMark('codex', 'sibling', id) }} />,
-      }))}
-      select={runAnimation => { model.save({ appearance: { runAnimation } }) }} />
   </section>
 }

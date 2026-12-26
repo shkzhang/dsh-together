@@ -318,7 +318,10 @@ export function FederatedToolCard(
   const spec = toolDisplay(toolName)
   const model = callModel(block, bridged, spec?.imageOutput)
   const args = parseArgs(model.argsRaw) ?? {}
-  const summarySource = spec?.keys
+  const explicitSummary = ['toolSummary', 'description']
+    .map(key => (typeof args[key] === 'string' && args[key].trim() !== '' ? args[key].trim() : undefined))
+    .find(value => value !== undefined)
+  const summarySource = explicitSummary ?? spec?.keys
     .map(key => (typeof args[key] === 'string' || typeof args[key] === 'number' ? String(args[key]) : undefined))
     .find(value => value !== undefined && value !== '')
   const { open, disclosureProps } = useDisclosure(model.output !== null)

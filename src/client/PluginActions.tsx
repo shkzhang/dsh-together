@@ -70,24 +70,22 @@ export function PluginActions({ t, saveStatus, loadExtensions, subscribePluginEv
 
   return <div className={css.shell}>
     <header className={css.header}>
-      <div className={css.titleGroup}>
-        <div className={css.title}>
-          <h2 className={css.heading}>{t('settings.title')}</h2>
-          <span className={css.version}>v{PLUGIN_VERSION}</span>
-        </div>
-        <nav className={css.actions} aria-label={t('settings.plugin.links')}>
-          <Button type="button" variant="outline" size="sm" className={css.action}
-            icon={<LinkIconRegular kind="url" href={PLUGIN_REPOSITORY_URL} size={16} />}
-            onClick={() => { window.open(PLUGIN_REPOSITORY_URL, '_blank', 'noopener,noreferrer') }}>{t('settings.plugin.github')}</Button>
-          <Button type="button" variant="outline" size="sm" className={css.action}
-            icon={<IconLinkOutlineRegular size={16} />}
-            onClick={() => { window.open(PLUGIN_FEEDBACK_URL, '_blank', 'noopener,noreferrer') }}>{t('settings.plugin.feedback')}</Button>
-          <Button type="button" variant="outline" size="sm" className={css.action}
-            icon={<IconRefreshOutlineRegular size={16} />}
-            onClick={openUpdateModal}>{t('settings.plugin.check')}</Button>
-        </nav>
+      <div className={css.title}>
+        <h2 className={css.heading}>{t('settings.title')}</h2>
+        <span className={css.version}>v{PLUGIN_VERSION}</span>
+        {saveStatus}
       </div>
-      {saveStatus}
+      <nav className={css.actions} aria-label={t('settings.plugin.links')}>
+        <Button type="button" variant="outline" size="sm" className={css.action}
+          icon={<LinkIconRegular kind="url" href={PLUGIN_REPOSITORY_URL} size={14} />}
+          onClick={() => { window.open(PLUGIN_REPOSITORY_URL, '_blank', 'noopener,noreferrer') }}>{t('settings.plugin.github')}</Button>
+        <Button type="button" variant="outline" size="sm" className={css.action}
+          icon={<IconLinkOutlineRegular size={14} />}
+          onClick={() => { window.open(PLUGIN_FEEDBACK_URL, '_blank', 'noopener,noreferrer') }}>{t('settings.plugin.feedback')}</Button>
+        <Button type="button" variant="outline" size="sm" className={css.action}
+          icon={<IconRefreshOutlineRegular size={14} />}
+          onClick={openUpdateModal}>{t('settings.plugin.check')}</Button>
+      </nav>
     </header>
     <div className={css.result} role="status" aria-live="polite" data-error={isError || undefined}>
       {isCompletedUpdate && <span>{t(

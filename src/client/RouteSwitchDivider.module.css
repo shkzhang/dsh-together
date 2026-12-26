@@ -1,0 +1,175 @@
+/* Centered system divider for Harness / model transitions and compact /harness status views. */
+
+.dividerRow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.dividerLine {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ruleLeft,
+.ruleRight {
+  flex: 1 1 24px;
+  min-width: 12px;
+  height: 1px;
+}
+
+.ruleLeft {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--dsw-alias-border-l1) 100%
+  );
+}
+
+.ruleRight {
+  background: linear-gradient(
+    90deg,
+    var(--dsw-alias-border-l1) 0%,
+    transparent 100%
+  );
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 640px);
+  min-width: 0;
+  padding: 3px 11px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 62%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.pillButton {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pillButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.pillButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l3);
+  outline-offset: 1px;
+}
+
+.endpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.endpointFrom {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.endpointTo {
+  color: var(--dsw-alias-label-primary);
+}
+
+.mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.endpointFrom .mark {
+  opacity: 0.78;
+}
+
+.harnessName {
+  flex: none;
+  font-weight: 500;
+}
+
+.endpointTo .harnessName {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dot {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+}
+
+.modelName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.endpointTo .modelName {
+  font-weight: 500;
+}
+
+.arrow {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-caption);
+}
+
+.prefixLabel {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.countBadge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.details {
+  width: min(100%, 640px);
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 55%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+.errorPill {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* Collapse suppressed legacy/intermediate /harness command rows without leaving
+   empty 16px gaps in ChatView's flow column. */
+:global([data-chat-flow-kind='command']):has([data-together-hidden-command-row]) {
+  display: none !important;
+}

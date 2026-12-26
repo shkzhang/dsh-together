@@ -10,10 +10,12 @@ import { experiments } from '../experiments.ts'
 import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { ExperimentalSettings } from './ExperimentalSettings.tsx'
 import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
+import { ToolSummaryPanel } from './ToolSummaryPanel.tsx'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
 import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
 import { HandoffPanel } from './HandoffPanel.tsx'
 import { AutoApprovePanel, type AutoApprovePanelProps } from './AutoApprovePanel.tsx'
+import { CostControlPanel } from './CostControlPanel.tsx'
 import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
 import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
 import { GLYPH_MEMBER, GLYPH_RELAY, GLYPH_SHIELD } from './glyphs.ts'
@@ -39,7 +41,7 @@ interface Props extends PropsLocale<'federatedHarness'>, ExtensionActions {
   readonly subscribeNativeCatalog?: SubscribeNativeCatalog
 }
 
-const TABS = ['general', 'prompts', 'tools', 'team', 'approvals', 'extensions'] as const
+const TABS = ['general', 'prompts', 'tools', 'team', 'approvals', 'cost', 'extensions'] as const
 type Tab = typeof TABS[number]
 type PageDirection = 'forward' | 'back'
 
@@ -47,6 +49,7 @@ type PageDirection = 'forward' | 'back'
 const PAGE_TRANSITION_MS = 240
 
 const GLYPH_PROMPTS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5h14M5 12h10M5 17.5h7"/><path d="M18.5 14v5M16 16.5h5"/></svg>'
+const GLYPH_COST = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v10M14.8 9.6c0-1.1-1.2-1.9-2.8-1.9s-2.8.8-2.8 1.9c0 2.5 5.6 1.7 5.6 4.4 0 1.2-1.2 2-2.8 2s-2.8-.8-2.8-2"/></svg>'
 const GLYPH_EXTENSIONS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><path d="M16.75 13.75v6M13.75 16.75h6"/></svg>'
 
 const MOTION_ATTRIBUTE = 'data-dsh-style-plus-motion'
@@ -177,9 +180,9 @@ export function HarnessSettingsPage({
       const wrapBox = wrap.getBoundingClientRect()
       const tabBox = selected.getBoundingClientRect()
       if (tabBox.width === 0) return
-      const barWidth = Math.max(24, Math.min(44, Math.round(tabBox.width * 0.56)))
-      const x = Math.round((tabBox.left - wrapBox.left + (tabBox.width - barWidth) / 2) * 100) / 100
-      const y = Math.round((tabBox.bottom - wrapBox.top - 3) * 100) / 100
+      const barWidth = Math.max(22, Math.min(40, Math.round(tabBox.width * 0.52)))
+      const x = Math.round((tabBox.left - wrapBox.left + wrap.scrollLeft + (tabBox.width - barWidth) / 2) * 100) / 100
+      const y = Math.round((tabBox.bottom - wrapBox.top - 2.5) * 100) / 100
       if (instant) bar.setAttribute('data-instant', '')
       bar.style.setProperty('--tab-bar-x', `${x}px`)
       bar.style.setProperty('--tab-bar-y', `${y}px`)
@@ -256,10 +259,11 @@ export function HarnessSettingsPage({
   }
 
   const marks = {
-    general: <IconSlidersTwoOutlineRegular size={18} />,
+    general: <IconSlidersTwoOutlineRegular size={16} />,
     prompts: <Mark svg={GLYPH_PROMPTS} />,
     tools: <Mark svg={GLYPH_RELAY} />,
     team: <Mark svg={GLYPH_MEMBER} />,
+    cost: <Mark svg={GLYPH_COST} />,
     extensions: <Mark svg={GLYPH_EXTENSIONS} />,
     approvals: <Mark svg={GLYPH_SHIELD} />,
   }
@@ -274,7 +278,7 @@ export function HarnessSettingsPage({
     id: `${id}-${value}-tab`,
     panelId: `${id}-${value}-panel`,
   })
-  const items = [tabOf('general'), tabOf('prompts'), tabOf('tools'), tabOf('team'), tabOf('approvals'), tabOf('extensions')] as
+  const items = [tabOf('general'), tabOf('prompts'), tabOf('tools'), tabOf('team'), tabOf('approvals'), tabOf('cost'), tabOf('extensions')] as
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
   return (
     <div className={css.page} ref={page} data-reduced-motion={reduced || undefined}>
@@ -318,16 +322,27 @@ export function HarnessSettingsPage({
             <HarnessManagePanel t={t} model={model} active={active === 'general'} loadModels={loadModels}
               loadQuota={loadQuota} loadRuntime={loadRuntime} loadDshModels={loadDshModels} subscribeNativeCatalog={subscribeNativeCatalog}>
               <HarnessAppearancePanel t={t} model={model} />
-              <ExperimentalSettings t={t} model={model} />
-              <div className={rows.row}>
-                <div className={rows.rowText}>
-                  <span className={rows.rowTitle}>{t('settings.debug.title')}</span>
-                  <span className={rows.rowDesc}>{t('settings.debug.detail')}</span>
+              <ToolSummaryPanel t={t} subscribeCatalog={subscribeReviewCatalog} />
+              <section className={rows.sectionGroup} aria-label={t('settings.advanced.title')}>
+                <div className={rows.sectionHeader}>
+                  <div>
+                    <h3 className={rows.sectionTitle}>{t('settings.advanced.title')}</h3>
+                    <p className={rows.sectionSub}>{t('settings.advanced.subtitle')}</p>
+                  </div>
                 </div>
-                <Switch checked={model.settings.debugOutgoingInstructions === true}
-                  disabled={model.error === 'load'} label={t('settings.debug.title')}
-                  onChange={debugOutgoingInstructions => { model.save({ debugOutgoingInstructions }) }} />
-              </div>
+                <div className={rows.sectionCard}>
+                  <ExperimentalSettings t={t} model={model} />
+                  <div className={rows.row}>
+                    <div className={rows.rowText}>
+                      <span className={rows.rowTitle}>{t('settings.debug.title')}</span>
+                      <span className={rows.rowDesc}>{t('settings.debug.detail')}</span>
+                    </div>
+                    <Switch checked={model.settings.debugOutgoingInstructions === true}
+                      disabled={model.error === 'load'} label={t('settings.debug.title')}
+                      onChange={debugOutgoingInstructions => { model.save({ debugOutgoingInstructions }) }} />
+                  </div>
+                </div>
+              </section>
             </HarnessManagePanel>
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'prompts'}
@@ -341,6 +356,10 @@ export function HarnessSettingsPage({
           <div role="tabpanel" className={css.panel} hidden={active !== 'approvals'}
             id={`${id}-approvals-panel`} aria-labelledby={`${id}-approvals-tab`}>
             <AutoApprovePanel t={t} subscribeCatalog={subscribeReviewCatalog} />
+          </div>
+          <div role="tabpanel" className={css.panel} hidden={active !== 'cost'}
+            id={`${id}-cost-panel`} aria-labelledby={`${id}-cost-tab`}>
+            <CostControlPanel t={t} active={active === 'cost'} />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'team'}
             id={`${id}-team-panel`} aria-labelledby={`${id}-team-tab`}>

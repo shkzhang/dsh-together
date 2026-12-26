@@ -24,12 +24,14 @@ import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
 import type { RunAnimation } from './RunMark.tsx'
 import { HARNESS_SETTINGS_CHANGED } from './settingsState.ts'
+import { useEffectiveSelection, type SessionSelectionStore } from './session-selection.ts'
 import { reconcileWhales } from './runMarkDom.ts'
 
 /** Props of the running-mark layer: the Session projection hook and the dictionary. */
 export type HarnessRunLayerProps =
   PropsRuntime<'conversation.input.left'>
   & PropsLocale<'federatedHarness'>
+  & { readonly selectionStore?: SessionSelectionStore }
 
 /** Timers and observers cannot see a Session switch, so the layer also polls. */
 const RECONCILE_MS = 1_000
@@ -39,10 +41,11 @@ const RECONCILE_MS = 1_000
  * @param props - the Session projection hook and the dictionary.
  * @returns a hidden anchor identifying the owning conversation subtree.
  */
-export function HarnessRunLayer({ useProjection }: HarnessRunLayerProps) {
+export function HarnessRunLayer({ sessionId, useProjection, selectionStore }: HarnessRunLayerProps) {
   const anchor = useRef<HTMLSpanElement>(null)
   const projection = useProjection('federatedHarness') as FederatedHarnessProjection | undefined
-  const harness: HarnessId = projection?.selected.harness ?? 'dsh'
+  const effectiveSelected = useEffectiveSelection(selectionStore, sessionId, projection?.selected)
+  const harness: HarnessId = effectiveSelected?.harness ?? 'dsh'
 
   const external = harness !== 'dsh'
   const [animation, setAnimation] = useState<RunAnimation>(DEFAULT_APPEARANCE.runAnimation)

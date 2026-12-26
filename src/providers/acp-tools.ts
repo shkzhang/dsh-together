@@ -90,6 +90,26 @@ function absolute(path: string, cwd: string): string {
   return isAbsolute(path) || /^[A-Za-z]:[\\/]/u.test(path) ? path : resolve(cwd, path)
 }
 
+/** Generic ACP titles that carry no intent beyond the tool type itself. */
+const GENERIC_ACP_EXECUTE_TITLE = /^(?:shell|bash|zsh|sh|terminal|command|run(?:[_ ]command)?|execute(?:[_ ]command)?|exec(?:[_ ]command)?|acp tool)$/iu
+
+/**
+ * Use ACP's top-level `title` as a bash description when `rawInput` omitted
+ * one, skipping generic labels or verbatim echoes of the shell command.
+ */
+function acpTitleAsDescription(title: string | undefined, command: string): string | undefined {
+  if (title === undefined) return undefined
+  const trimmed = title.trim()
+  if (trimmed === '' || GENERIC_ACP_EXECUTE_TITLE.test(trimmed)) return undefined
+  const normalizedTitle = trimmed.replace(/\s+/gu, ' ')
+  const normalizedCommand = command.trim().replace(/\s+/gu, ' ')
+  if (normalizedTitle === normalizedCommand) return undefined
+  if (/^(?:run|exec(?:ute)?)\s+/iu.test(normalizedTitle) && normalizedTitle.replace(/^(?:run|exec(?:ute)?)\s+/iu, '') === normalizedCommand) {
+    return undefined
+  }
+  return trimmed.length <= 120 ? trimmed : `${trimmed.slice(0, 119)}…`
+}
+
 function commandOf(input: Fields | undefined): string | undefined {
   const value = first(input, ['command', 'CommandLine', 'commandLine', 'cmd'])
   if (Array.isArray(value)) return value.every(item => typeof item === 'string') ? value.join(' ') : undefined
@@ -187,7 +207,8 @@ export function acpToolDisplay(state: AcpToolState, cwd: string): AcpToolDisplay
     case 'execute': {
       const command = commandOf(input)
       if (command === undefined) return fallback
-      const description = text(first(input, ['description', 'toolSummary']))
+      const description = text(first(input, ['description', 'Description', 'toolSummary', 'explanation', 'Explanation', 'summary', 'Summary']))
+        ?? acpTitleAsDescription(state.title, command)
       const workdir = text(first(input, ['cwd', 'workdir', 'Cwd']))
       return { name: 'bash', arguments: { command,
         ...(description === undefined ? {} : { description }), ...(workdir === undefined ? {} : { workdir }) } }

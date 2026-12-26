@@ -7,8 +7,8 @@ import { parseNativeQuota } from './native-quota.ts'
  */
 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
-import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo, InstructionDeliveryChannel } from './contracts.ts'
-import { isExternalHarness } from './harness-ids.ts'
+import type { ExternalHarnessId, HarnessModelInfo, HarnessRuntimeDetails, HarnessProviderInfo, HarnessSelection, InstructionDeliveryChannel } from './contracts.ts'
+import { isExternalHarness, isHarness } from './harness-ids.ts'
 import type { AcpProbeError } from './providers/acp-connection.ts'
 import type { CommandDiscovery } from './session-commands.ts'
 import { parseMemberActivityRows, type MemberActivitySnapshot } from './team-activity.ts'
@@ -167,6 +167,35 @@ function parseModelsResult(value: unknown): FederatedModelsResult {
   return value as FederatedModelsResult
 }
 
+function parseHarnessSelection(value: unknown): HarnessSelection {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('expected a Harness selection object')
+  }
+  const row = value as Record<string, unknown>
+  if (typeof row.harness !== 'string' || !isHarness(row.harness)) {
+    throw new TypeError('invalid Harness id in selection')
+  }
+  if (row.mode !== 'default' && row.mode !== 'plan') {
+    throw new TypeError('invalid Harness mode in selection')
+  }
+  if (row.model !== undefined && (typeof row.model !== 'string' || row.model.length === 0)) {
+    throw new TypeError('invalid model in selection')
+  }
+  if (row.effort !== undefined && (typeof row.effort !== 'string' || row.effort.length === 0)) {
+    throw new TypeError('invalid reasoning effort in selection')
+  }
+  if (row.previousHarness !== undefined && (typeof row.previousHarness !== 'string' || !isHarness(row.previousHarness))) {
+    throw new TypeError('invalid previousHarness in selection')
+  }
+  return {
+    harness: row.harness,
+    mode: row.mode,
+    ...(row.model === undefined ? {} : { model: row.model }),
+    ...(row.effort === undefined ? {} : { effort: row.effort }),
+    ...(row.previousHarness === undefined ? {} : { previousHarness: row.previousHarness }),
+  }
+}
+
 const codec = <T>(typeSymbol: string, parse: (value: unknown) => T) =>
   ({ mode: 'strict' as const, typeSymbol: `dsh-harness-together#${typeSymbol}`, create: () => ({ parse }) })
 
@@ -200,6 +229,21 @@ export const SESSION_SEARCH_ROUTE = '/federated-harness/api/session-search'
 
 /** Discovered DSH system-prompt sections and read-only collaboration prompt. */
 export const PROMPT_SECTIONS_CATALOG_ROUTE = '/federated-harness/api/prompt-sections'
+
+/** Opt-in cost control settings, unified spend summary, and prompt cache TTL stats. */
+export const COST_CONTROL_ROUTE = `${CONTROL_ROUTE_PREFIX}/cost-control`
+
+/** Default fallback USD -> CNY exchange rate when no custom/synced rate is configured. */
+export const DEFAULT_USD_TO_CNY_RATE = 7.2
+
+/** Per-session prompt cache countdown status for the opt-in composer dock reminder. */
+export const CACHE_SESSION_STATUS_ROUTE = `${CONTROL_ROUTE_PREFIX}/cache-status`
+
+/** Opt-in sidecar tool-call summary settings route. */
+export const TOOL_SUMMARY_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/tool-summary/settings`
+
+/** Per-session sidecar tool-call summary feed route (supports HTTP ETag / 304). */
+export const TOOL_SUMMARY_ITEMS_ROUTE = `${CONTROL_ROUTE_PREFIX}/tool-summary/items`
 
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
@@ -295,6 +339,27 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
     { name: 'turn', wire: 'turn', source: 'json', codec: codec('Turn', parseTraceTurn) },
   ],
   result: codec('InstructionTraces', parseInstructionTraces),
+}, {
+  id: 'dsh-harness-together#federatedHarnessModels/selectHarness',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'selectHarness',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'sessionId', wire: 'sessionId', source: 'json', codec: codec('SessionId', parseString) },
+    { name: 'args', wire: 'args', source: 'json', codec: codec('HarnessArgs', parseString) },
+  ],
+  result: codec('HarnessSelection', parseHarnessSelection),
+}, {
+  id: 'dsh-harness-together#federatedHarnessModels/readSelection',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'readSelection',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'sessionId', wire: 'sessionId', source: 'json', codec: codec('SessionId', parseString) },
+  ],
+  result: codec('OptionalHarnessSelection', value => value === null ? null : parseHarnessSelection(value)),
 }]
 
 /** Runtime executable settings can be edited only from the local Host's browser origin. */

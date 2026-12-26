@@ -377,66 +377,81 @@ export function TeamMembersPanel({ t, model, loadModels, loadDshModels, subscrib
   const updateMember = (id: string, change: (member: TeamMemberConfig) => TeamMemberConfig): void => {
     commit({ ...value, members: value.members.map(member => member.id === id ? change(member) : member) })
   }
-  return <section className={css.rows} aria-label={t('settings.tab.team')}>
-    <p className={css.lead}>{t('team.intro')}</p>
-    <div className={css.memberList}>
-      {incomplete.length === 0 ? null : <p className={css.fieldNote} role="status">{t('team.incompleteHint')}</p>}
-      {value.members.map(member => <MemberCard key={member.id} t={t} member={member} providers={providers}
-        catalog={catalogs[member.harness]} disabled={disabled} open={open.includes(member.id)}
-        incomplete={incomplete.includes(member.id)}
-        toggle={() => {
-          if (!open.includes(member.id) && member.harness !== 'dsh') void load(member.harness, true)
-          setOpen(current => current.includes(member.id)
-            ? current.filter(id => id !== member.id)
-            : [...current, member.id])
-        }}
-        refresh={() => { void load(member.harness, true) }}
-        update={change => { updateMember(member.id, change) }}
-        remove={() => {
-          commit({ ...value, members: value.members.filter(item => item.id !== member.id) })
-          setOpen(current => current.filter(id => id !== member.id))
-          addButton.current?.focus()
-        }} />)}
-      {value.members.length === 0 ? <div className={css.empty}>
-        <Mark svg={GLYPH_MEMBER} className={css.emptyMark} />
-        <span className={css.emptyText}>{t('team.empty')}</span>
-      </div> : null}
-      <button type="button" ref={addButton} className={css.addTile}
-        disabled={disabled || value.members.length >= 128}
-        onClick={() => {
-          const id = `member-${crypto.randomUUID().slice(0, 8)}`
-          commit({
-            ...value,
-            members: [...value.members, { id, name: '', harness: 'dsh', model: '', description: '', instructions: '', permissionMode: 'read-only' }],
-          })
-          setOpen(current => [...current, id])
-        }}>
-        <Mark svg={GLYPH_PLUS} className={css.addMark} />
-        {t('team.add')}
-      </button>
-    </div>
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <span className={css.rowTitle}>{t('team.allowSubagents')}</span>
+  return <section className={css.sectionStack} aria-label={t('settings.tab.team')}>
+    <div className={css.sectionGroup}>
+      <div className={css.sectionHeader}>
+        <div>
+          <h3 className={css.sectionTitle}>{t('team.members.title')}</h3>
+          <p className={css.sectionSub}>{t('team.intro')}</p>
+        </div>
       </div>
-      <Switch checked={value.allowSubagents} disabled={disabled} label={t('team.allowSubagents')}
-        onChange={allowSubagents => { commit({ ...value, allowSubagents }) }} />
-    </div>
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <span className={css.rowTitle}>{t('team.officialAgentTeam')}</span>
-        <span className={css.rowDesc}>{t('team.officialAgentTeamDesc')}</span>
+      <div className={css.memberList}>
+        {incomplete.length === 0 ? null : <p className={css.fieldNote} role="status">{t('team.incompleteHint')}</p>}
+        {value.members.map(member => <MemberCard key={member.id} t={t} member={member} providers={providers}
+          catalog={catalogs[member.harness]} disabled={disabled} open={open.includes(member.id)}
+          incomplete={incomplete.includes(member.id)}
+          toggle={() => {
+            if (!open.includes(member.id) && member.harness !== 'dsh') void load(member.harness, true)
+            setOpen(current => current.includes(member.id)
+              ? current.filter(id => id !== member.id)
+              : [...current, member.id])
+          }}
+          refresh={() => { void load(member.harness, true) }}
+          update={change => { updateMember(member.id, change) }}
+          remove={() => {
+            commit({ ...value, members: value.members.filter(item => item.id !== member.id) })
+            setOpen(current => current.filter(id => id !== member.id))
+            addButton.current?.focus()
+          }} />)}
+        {value.members.length === 0 ? <div className={css.empty}>
+          <Mark svg={GLYPH_MEMBER} className={css.emptyMark} />
+          <span className={css.emptyText}>{t('team.empty')}</span>
+        </div> : null}
+        <button type="button" ref={addButton} className={css.addTile}
+          disabled={disabled || value.members.length >= 128}
+          onClick={() => {
+            const id = `member-${crypto.randomUUID().slice(0, 8)}`
+            commit({
+              ...value,
+              members: [...value.members, { id, name: '', harness: 'dsh', model: '', description: '', instructions: '', permissionMode: 'read-only' }],
+            })
+            setOpen(current => [...current, id])
+          }}>
+          <Mark svg={GLYPH_PLUS} className={css.addMark} />
+          {t('team.add')}
+        </button>
       </div>
-      <div className={css.segmented} role="radiogroup" aria-label={t('team.officialAgentTeam')}>
-        {(['disabled', 'manual', 'enabled'] as const satisfies readonly AgentTeamMode[]).map(mode => {
-          const current = model.settings.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
-          const active = current === mode
-          return <button key={mode} type="button" role="radio" aria-checked={active}
-            className={css.segment} data-active={active} disabled={disabled}
-            onClick={() => { if (!active) model.save({ agentTeamMode: mode }) }}>
-            {t(`team.officialAgentTeam.${mode}`)}
-          </button>
-        })}
+    </div>
+
+    <div className={css.sectionGroup}>
+      <div className={css.sectionHeader}>
+        <h3 className={css.sectionTitle}>{t('team.options.title')}</h3>
+      </div>
+      <div className={css.sectionCard}>
+        <div className={css.row}>
+          <div className={css.rowText}>
+            <span className={css.rowTitle}>{t('team.allowSubagents')}</span>
+          </div>
+          <Switch checked={value.allowSubagents} disabled={disabled} label={t('team.allowSubagents')}
+            onChange={allowSubagents => { commit({ ...value, allowSubagents }) }} />
+        </div>
+        <div className={css.row}>
+          <div className={css.rowText}>
+            <span className={css.rowTitle}>{t('team.officialAgentTeam')}</span>
+            <span className={css.rowDesc}>{t('team.officialAgentTeamDesc')}</span>
+          </div>
+          <div className={css.segmented} role="radiogroup" aria-label={t('team.officialAgentTeam')}>
+            {(['disabled', 'manual', 'enabled'] as const satisfies readonly AgentTeamMode[]).map(mode => {
+              const current = model.settings.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
+              const active = current === mode
+              return <button key={mode} type="button" role="radio" aria-checked={active}
+                className={css.segment} data-active={active} disabled={disabled}
+                onClick={() => { if (!active) model.save({ agentTeamMode: mode }) }}>
+                {t(`team.officialAgentTeam.${mode}`)}
+              </button>
+            })}
+          </div>
+        </div>
       </div>
     </div>
   </section>

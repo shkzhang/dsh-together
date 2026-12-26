@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { FederatedHarnessProjection } from '../projection.ts'
+import type { SessionSelectionStore } from './session-selection.ts'
 import { compactModes } from '../session-commands.ts'
 import type { FederatedHarnessKey } from './locales.ts'
 
@@ -17,12 +18,13 @@ interface CommandUi {
 }
 
 /** Register the popup if present; typed command lines work on hosts without it. */
-export function installCompactPicker(ctx: Context, sessions: ISessions, t: (key: FederatedHarnessKey) => string): void {
+export function installCompactPicker(ctx: Context, sessions: ISessions, t: (key: FederatedHarnessKey) => string, selectionStore?: SessionSelectionStore): void {
   const command = ctx.get('commandUi') as CommandUi | undefined
   if (!command?.decorate) return
   const current = ({ sessionId }: Session) => {
     const view = sessions.binding(sessionId)?.session.projections.faceOf('federatedHarness').getSnapshot() as FederatedHarnessProjection | undefined
-    return view?.selected.harness
+    const proj = view?.selected
+    return (selectionStore?.resolve(String(sessionId), proj) ?? proj)?.harness
   }
   ctx.effect(() => command.decorate({
     name: 'hcompact',

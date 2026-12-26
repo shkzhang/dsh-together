@@ -1722,4 +1722,306 @@ describe('managed ACP provider', () => {
       content: [{ type: 'text', text: '\n⚠ 普通警告输出\n' }],
     }])
   })
+
+  it('captures Antigravity PromptResponse.usage and usage_update context window', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'usage_update', { used: 0, size: 1_048_576 })
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'OK' } })
+        update(send, 'usage_update', {
+          used: 8076,
+          size: 1_048_576,
+          _meta: {
+            antigravity: {
+              turnUsage: {
+                inputTokens: 2102,
+                outputTokens: 3,
+                cachedReadTokens: 5971,
+                cachedWriteTokens: 0,
+                thoughtTokens: 0,
+                totalTokens: 8076,
+              },
+            },
+          },
+        })
+        send({
+          id: frame.id!,
+          result: {
+            stopReason: 'end_turn',
+            usage: {
+              inputTokens: 2102,
+              outputTokens: 3,
+              cachedReadTokens: 5971,
+              cachedWriteTokens: 0,
+              thoughtTokens: 0,
+              totalTokens: 8076,
+            },
+          },
+        })
+      }
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+    expect(f.events.filter(event => event.type === 'accounting')).toEqual([
+      { type: 'accounting', contextWindow: 1_048_576 },
+    ])
+    expect(f.events.filter(event => event.type === 'assistant')).toEqual([{
+      type: 'assistant',
+      id: 'acp:1:0',
+      phase: 'final',
+      content: [{ type: 'text', text: 'OK' }],
+      usage: {
+        inputTokens: 2102,
+        outputTokens: 3,
+        totalTokens: 8076,
+        cacheReadTokens: 5971,
+      },
+    }])
+  })
+
+  it('normalizes OpenCode disjoint thoughtTokens into DSH outputTokens + reasoningTokens', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'OK2' } })
+        update(send, 'usage_update', { used: 8802, size: 200_000, cost: { amount: 0, currency: 'USD' } })
+        send({
+          id: frame.id!,
+          result: {
+            stopReason: 'end_turn',
+            usage: {
+              inputTokens: 82,
+              outputTokens: 4,
+              totalTokens: 8802,
+              thoughtTokens: 12,
+              cachedReadTokens: 8704,
+            },
+          },
+        })
+      }
+    }, OPENCODE_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+    expect(f.events.filter(event => event.type === 'accounting')).toEqual([
+      { type: 'accounting', contextWindow: 200_000 },
+    ])
+    expect(f.events.filter(event => event.type === 'assistant')).toEqual([{
+      type: 'assistant',
+      id: 'acp:1:0',
+      phase: 'final',
+      content: [{ type: 'text', text: 'OK2' }],
+      usage: {
+        inputTokens: 82,
+        outputTokens: 16,
+        totalTokens: 8802,
+        cacheReadTokens: 8704,
+        reasoningTokens: 12,
+      },
+    }])
+  })
+
+  it('subtracts Copilot inclusive cachedReadTokens and diffs cumulative usage across steered prompts', async () => {
+    let promptCalls = 0
+    let steerSink: HarnessSteerSink | undefined
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        promptCalls += 1
+        if (promptCalls === 1) {
+          update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Part 1' } })
+          update(send, 'usage_update', { used: 19641, size: 922_000 })
+          // Trigger steering before prompt 1 settles so prompt 2 runs on the same connection
+          void steerSink?.({ text: 'Continue', images: [] })
+          send({
+            id: frame.id!,
+            result: {
+              stopReason: 'cancelled',
+              usage: {
+                inputTokens: 18722,
+                outputTokens: 6,
+                totalTokens: 18728,
+                thoughtTokens: 0,
+                cachedReadTokens: 8704,
+                cachedWriteTokens: 0,
+              },
+            },
+          })
+        } else {
+          update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Part 2' } })
+          send({
+            id: frame.id!,
+            result: {
+              stopReason: 'end_turn',
+              usage: {
+                inputTokens: 37574,
+                outputTokens: 12,
+                totalTokens: 37586,
+                thoughtTokens: 0,
+                cachedReadTokens: 26624,
+                cachedWriteTokens: 0,
+              },
+            },
+          })
+        }
+      }
+    }, COPILOT_ACP)
+    const req: HarnessTurnRequest = { ...f.request, steering: sink => { steerSink = sink } }
+    await expect(f.provider.runTurn(req)).resolves.toMatchObject({ status: 'completed' })
+    const assistants = f.events.filter(event => event.type === 'assistant')
+    expect(assistants).toHaveLength(2)
+    // Prompt 1: 18722 inclusive input - 8704 cached = 10018 uncached
+    expect(assistants[0]).toMatchObject({
+      phase: 'commentary',
+      usage: { inputTokens: 10018, outputTokens: 6, cacheReadTokens: 8704, totalTokens: 18728 },
+    })
+    // Prompt 2 delta: (37574-18722)=18852 inclusive input, (26624-8704)=17920 cached -> 932 uncached, 6 output
+    expect(assistants[1]).toMatchObject({
+      phase: 'final',
+      usage: { inputTokens: 932, outputTokens: 6, cacheReadTokens: 17920, totalTokens: 18858 },
+    })
+  })
+
+  it('falls back to Grok _meta.usage with inclusive inputTokens subtraction', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Done' } })
+        send({
+          id: frame.id!,
+          result: {
+            stopReason: 'end_turn',
+            _meta: {
+              usage: {
+                inputTokens: 48210,
+                outputTokens: 1893,
+                cacheReadInputTokens: 41000,
+              },
+            },
+          },
+        })
+      }
+    }, GROK_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+    expect(f.events.filter(event => event.type === 'assistant')).toEqual([{
+      type: 'assistant',
+      id: 'acp:1:0',
+      phase: 'final',
+      content: [{ type: 'text', text: 'Done' }],
+      usage: {
+        inputTokens: 7210,
+        outputTokens: 1893,
+        cacheReadTokens: 41000,
+        totalTokens: 50103,
+      },
+    }])
+  })
+
+  it('emits per-step Antigravity usage deltas on multi-step tool turns without double counting', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        // Step 1: full cache miss (0 cachedReadTokens) followed by a tool-only call (no prose/reasoning)
+        update(send, 'usage_update', {
+          used: 125_277,
+          size: 1_048_576,
+          _meta: {
+            antigravity: {
+              turnUsage: {
+                inputTokens: 124_957,
+                outputTokens: 320,
+                cachedReadTokens: 0,
+                cachedWriteTokens: 0,
+                thoughtTokens: 0,
+                totalTokens: 125_277,
+              },
+            },
+          },
+        })
+        update(send, 'tool_call', { toolCallId: 'call-1', title: 'Read', kind: 'read', status: 'in_progress', rawInput: { path: 'a.ts' } })
+        update(send, 'tool_call_update', { toolCallId: 'call-1', status: 'completed', rawOutput: 'file content' })
+
+        // Step 2: warm cache hit with reasoning + another tool call (cumulative turnUsage)
+        update(send, 'agent_thought_chunk', { content: { type: 'text', text: 'Checking next file' } })
+        update(send, 'usage_update', {
+          used: 130_500,
+          size: 1_048_576,
+          _meta: {
+            antigravity: {
+              turnUsage: {
+                inputTokens: 129_957,
+                outputTokens: 720,
+                cachedReadTokens: 125_000,
+                cachedWriteTokens: 0,
+                thoughtTokens: 100,
+                totalTokens: 255_677,
+              },
+            },
+          },
+        })
+        update(send, 'tool_call', { toolCallId: 'call-2', title: 'Read', kind: 'read', status: 'in_progress', rawInput: { path: 'b.ts' } })
+        update(send, 'tool_call_update', { toolCallId: 'call-2', status: 'completed', rawOutput: 'more content' })
+
+        // Step 3: final answer with final cumulative PromptResponse.usage
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'All checked.' } })
+        send({
+          id: frame.id!,
+          result: {
+            stopReason: 'end_turn',
+            usage: {
+              inputTokens: 131_957,
+              outputTokens: 920,
+              cachedReadTokens: 255_000,
+              cachedWriteTokens: 0,
+              thoughtTokens: 100,
+              totalTokens: 387_877,
+            },
+          },
+        })
+      }
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+
+    const toolStarts = f.events.filter(event => event.type === 'tool-started')
+    expect(toolStarts).toHaveLength(2)
+    // Step 1 had no prose/reasoning, so its uncached miss usage attaches to tool-started
+    expect(toolStarts[0]?.usage).toEqual({
+      inputTokens: 124_957,
+      outputTokens: 320,
+      totalTokens: 125_277,
+    })
+    // Step 2 had reasoning, so its delta attached to commentary assistant instead of tool-started
+    expect(toolStarts[1]?.usage).toBeUndefined()
+
+    const assistants = f.events.filter(event => event.type === 'assistant')
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0]).toMatchObject({
+      phase: 'commentary',
+      usage: {
+        inputTokens: 5_000,
+        outputTokens: 400,
+        cacheReadTokens: 125_000,
+        reasoningTokens: 100,
+        totalTokens: 130_400,
+      },
+    })
+    expect(assistants[1]).toMatchObject({
+      phase: 'final',
+      usage: {
+        inputTokens: 2_000,
+        outputTokens: 200,
+        cacheReadTokens: 130_000,
+        totalTokens: 132_200,
+      },
+    })
+
+    // Sum of all emitted step usages must match PromptResponse.usage with zero double counting
+    const allUsages = [toolStarts[0]?.usage, assistants[0]?.usage, assistants[1]?.usage].filter(u => u !== undefined)
+    expect(allUsages.reduce((s, u) => s + u.inputTokens, 0)).toBe(131_957)
+    expect(allUsages.reduce((s, u) => s + (u.cacheReadTokens ?? 0), 0)).toBe(255_000)
+    expect(allUsages.reduce((s, u) => s + u.outputTokens, 0)).toBe(920)
+  })
 })

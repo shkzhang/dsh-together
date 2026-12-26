@@ -13,9 +13,13 @@ import {
   openPersistentRouterSession,
   runIsolatedTurn,
   type IsolatedTurnRequest,
+  type IsolatedUsageObserver,
   type PersistentRouterSessionConfig,
   type PersistentRouterSessionHandle,
 } from './isolated-session.ts'
+import type { CacheTtlEstimate } from './cache-ttl-estimator.ts'
+import type { CacheTtlEntry, CostControlPatch, RouteCostEvaluation, TogetherCostControlSnapshot } from './cost-control.ts'
+import type { CostControlService } from './cost-service.ts'
 import type { createModelInsightStore } from './model-insight-store.ts'
 import {
   blendedPrice,
@@ -128,6 +132,22 @@ export interface TogetherHostApi {
   runIsolatedTurn(cwd: string, request: IsolatedTurnRequest): Promise<string>
   /** Open a warm, reusable isolated tool-only Router session with mid-turn steering support. */
   openPersistentRouterSession?(cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal): Promise<PersistentRouterSessionHandle>
+  /** Read current opt-in cost control settings, unified spend, quota pressure, and prompt cache TTL stats. */
+  getCostControl?(): Promise<TogetherCostControlSnapshot>
+  /** Evaluate abstract cost pressure & budget status for one concrete route `(harness, provider?, model?)`. */
+  evaluateRouteCost?(query: {
+    readonly harness: HarnessId
+    readonly provider?: string
+    readonly model?: string
+  }): Promise<RouteCostEvaluation>
+  /** Update cost control settings or reset spend / cache TTL statistics. */
+  updateCostControl?(patch: CostControlPatch): Promise<TogetherCostControlSnapshot>
+  /** Subscribe to cost control setting changes. */
+  onCostControlChanged?(listener: () => void): () => void
+  /** Estimate adaptive Prompt Cache TTL for one `(harness, provider, model)` triple. */
+  getCacheTtl?(query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }): CacheTtlEstimate
+  /** Read all learned Prompt Cache TTL entries. */
+  getCacheTtlSnapshot?(): readonly CacheTtlEntry[]
 }
 
 export interface CreateTogetherHostApiDeps {
@@ -140,6 +160,8 @@ export interface CreateTogetherHostApiDeps {
   readonly modelInsights: ReturnType<typeof createModelInsightStore>
   /** Subscribe to settings changes that alter Harness/model availability or runtime paths. */
   readonly onSettingsChanged?: (listener: () => void) => () => void
+  /** Optional host cost control & cache TTL coordinator. */
+  readonly costControl?: CostControlService
 }
 
 const ROUTER_HARNESS_IDS: readonly HarnessId[] = HARNESS_IDS.filter(isRouterHarness)
@@ -150,7 +172,13 @@ const ROUTER_HARNESS_IDS: readonly HarnessId[] = HARNESS_IDS.filter(isRouterHarn
  * @returns Frozen `TogetherHostApi` facade.
  */
 export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): TogetherHostApi {
-  const { ctx, runtime, catalog, localHarnesses, dataRoot, quotaStore, modelInsights, onSettingsChanged } = deps
+  const { ctx, runtime, catalog, localHarnesses, dataRoot, quotaStore, modelInsights, onSettingsChanged, costControl } = deps
+  const usageObserver: IsolatedUsageObserver | undefined = costControl
+    ? {
+      onSessionCreated: (sessionId) => costControl.markAutomatedSession(sessionId),
+      onExternalUsage: (record) => costControl.recordUsage({ ...record, origin: 'automated' }),
+    }
+    : undefined
 
   const insights: TogetherHostInsightsApi = Object.freeze({
     metrics: MODEL_INSIGHT_METRICS,
@@ -204,6 +232,7 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     },
     insights,
     selectWorkerSession: async (agent: Agent, options: TogetherWorkerSelectionOptions) => {
+      costControl?.markAutomatedSession(agent.session.id)
       const mode = options.plan ? 'plan' : 'default'
       if (options.harness === 'dsh') {
         if (!options.model || !options.provider) throw new Error('Missing native selection')
@@ -243,8 +272,18 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     withEphemeralEffort: <T>(session: Agent['session'], run: () => Promise<T>) =>
       runtime.withEphemeralEffort(session, run),
     runIsolatedTurn: (cwd: string, request: IsolatedTurnRequest) =>
-      runIsolatedTurn(ctx, runtime, cwd, request),
+      runIsolatedTurn(ctx, runtime, cwd, request, usageObserver),
     openPersistentRouterSession: (cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal) =>
-      openPersistentRouterSession(ctx, runtime, cwd, config, signal),
+      openPersistentRouterSession(ctx, runtime, cwd, config, signal, usageObserver),
+    ...(costControl ? {
+      getCostControl: () => costControl.getSnapshot(),
+      evaluateRouteCost: (query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }) =>
+        costControl.evaluateRouteCost(query),
+      updateCostControl: (patch: CostControlPatch) => costControl.update(patch),
+      onCostControlChanged: (listener: () => void) => costControl.onChanged(listener),
+      getCacheTtl: (query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }) =>
+        costControl.getCacheTtl(query),
+      getCacheTtlSnapshot: () => costControl.getCacheTtlSnapshot(),
+    } : {}),
   })
 }

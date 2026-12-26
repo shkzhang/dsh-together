@@ -5,52 +5,112 @@ import type { ReviewRecord } from './ReviewStrip.tsx'
 
 const EMPTY: readonly ReviewRecord[] = []
 const FAST_MS = 1_500
-const IDLE_MS = 5_000
+const IDLE_BACKOFF_MS = [5_000, 15_000, 30_000] as const
 
 interface Subscriber {
   readonly notify: () => void
   readonly isLive: () => boolean
 }
 
+function sameReview(a: ReviewRecord, b: ReviewRecord): boolean {
+  return a.callId === b.callId
+    && a.status === b.status
+    && a.source === b.source
+    && a.rationale === b.rationale
+    && a.risk === b.risk
+    && a.model === b.model
+}
+
+export function sameReviews(left: readonly ReviewRecord[], right: readonly ReviewRecord[]): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (!sameReview(left[i]!, right[i]!)) return false
+  }
+  return true
+}
+
 class ReviewFeed {
   private readonly subscribers = new Set<Subscriber>()
   private readonly controller = new AbortController()
-  private timer?: ReturnType<typeof setTimeout>
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private etag?: string
+  private idlePolls = 0
+  private readonly onVisibility = (): void => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+      return
+    }
+    if (this.controller.signal.aborted || this.subscribers.size === 0) return
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.idlePolls = 0
+    void this.poll()
+  }
   records = EMPTY
 
   constructor(private readonly sessionId: string) {}
 
   subscribe(subscriber: Subscriber): () => void {
     this.subscribers.add(subscriber)
-    if (this.subscribers.size === 1) void this.poll()
+    if (this.subscribers.size === 1) {
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.onVisibility)
+      }
+      if (typeof document === 'undefined' || !document.hidden) void this.poll()
+    }
     return () => {
       this.subscribers.delete(subscriber)
       if (this.subscribers.size > 0) return
       this.controller.abort()
       clearTimeout(this.timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.onVisibility)
+      }
       feeds.delete(this.sessionId)
     }
   }
 
   private async poll(): Promise<void> {
     const { signal } = this.controller
+    let changed = false
     try {
       const url = `${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=${encodeURIComponent(this.sessionId)}`
-      const response = await fetch(url, { headers: { accept: 'application/json' }, signal })
-      if (response.ok) {
+      const headers: Record<string, string> = { accept: 'application/json' }
+      if (this.etag !== undefined) headers['if-none-match'] = this.etag
+      const response = await fetch(url, { headers, signal })
+      if (response.status === 304) {
+        // Server confirmed nothing changed; skip JSON parsing and subscriber re-renders.
+      } else if (response.ok) {
+        const nextEtag = response.headers?.get?.('etag') ?? undefined
+        if (nextEtag !== undefined && nextEtag !== '') this.etag = nextEtag
         const body = await response.json() as { reviews?: readonly ReviewRecord[] }
         if (!signal.aborted) {
-          this.records = body.reviews ?? EMPTY
-          for (const subscriber of this.subscribers) subscriber.notify()
+          const next = body.reviews ?? EMPTY
+          if (!sameReviews(this.records, next)) {
+            this.records = next
+            changed = true
+            for (const subscriber of this.subscribers) subscriber.notify()
+          }
         }
       }
-    } catch (error) {
+    } catch {
       // Keep the previous verdicts through a disconnected or aborted poll.
     }
     if (signal.aborted) return
+    if (typeof document !== 'undefined' && document.hidden) return
     const live = this.records.some(review => review.status === 'reviewing')
       || [...this.subscribers].some(subscriber => subscriber.isLive())
-    this.timer = setTimeout(() => { void this.poll() }, live ? FAST_MS : IDLE_MS)
+    if (live || changed) {
+      this.idlePolls = 0
+    } else {
+      this.idlePolls += 1
+    }
+    const delay = live
+      ? FAST_MS
+      : IDLE_BACKOFF_MS[Math.min(Math.max(this.idlePolls - 1, 0), IDLE_BACKOFF_MS.length - 1)]!
+    this.timer = setTimeout(() => { void this.poll() }, delay)
   }
 }
 

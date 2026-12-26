@@ -243,6 +243,8 @@ export interface HarnessToolStartedEvent {
   readonly historyItem?: false
   readonly name: string
   readonly arguments: unknown
+  /** Optional per-step token usage when a tool-only step had no preceding assistant text/reasoning block. */
+  readonly usage?: TokenUsage
 }
 
 /** A native tool settled with its complete display result. */

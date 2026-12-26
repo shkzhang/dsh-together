@@ -49,8 +49,15 @@ function pick(input: unknown, fields: readonly string[]): Record<string, unknown
 export function zcodeToolDisplay(toolName: string, input: unknown): ZcodeToolDisplay {
   const query = string(record(input)?.query)
   switch (toolName) {
-    case 'Bash':
-      return { name: 'bash', arguments: pick(input, ['command', 'description', 'workdir']) }
+    case 'Bash': {
+      const picked = pick(input, ['command', 'description', 'workdir'])
+      if (picked.description === undefined) {
+        const entry = record(input)
+        const fallback = string(entry?.toolSummary) ?? string(entry?.explanation) ?? string(entry?.summary)
+        if (fallback !== undefined) picked.description = fallback
+      }
+      return { name: 'bash', arguments: picked }
+    }
     case 'Read':
       return { name: 'read', arguments: pick(input, ['file_path', 'offset', 'limit']) }
     case 'Write':

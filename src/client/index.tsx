@@ -1,6 +1,6 @@
 import { installCompactPicker } from './compact-command.ts'
 import { installSlashMenu } from './SlashMenu.ts'
-import type { HarnessSkill } from '../contracts.ts'
+import type { HarnessSelection, HarnessSkill } from '../contracts.ts'
 import type { CommandDiscovery } from '../session-commands.ts'
 import {
   listExtensions,
@@ -49,6 +49,9 @@ import { registeredToolIds } from './toolDisplay.ts'
 import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
 import { InstructionTraceRows } from './InstructionTraceRows.tsx'
 import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instruction-trace-node.ts'
+import { ROUTE_SWITCH_NODE, routeSwitchDefinition, turnRouteDefinition } from './route-switch-node.ts'
+import { HarnessCommandView, RouteSwitchNodeView } from './RouteSwitchDivider.tsx'
+import { createSessionSelectionStore } from './session-selection.ts'
 import { MemberActivityRows } from './MemberActivityRows.tsx'
 import { MEMBER_ACTIVITY_NODE, memberActivityDefinition, memberRouteDefinition } from './member-activity-node.ts'
 import { toolviewLookup, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
@@ -58,6 +61,7 @@ import { NotesPanel } from './NotesPanel.tsx'
 import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
+import { CacheCountdownPill } from './CacheCountdownPill.tsx'
 import { watchSettingsNav } from './settingsNavMark.ts'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
@@ -146,6 +150,8 @@ interface RemoteModelsHandle {
   memberActivity(sessionId: string, turn: number, step: number, after: number): Promise<RemoteAnswer<MemberActivitySnapshot | null>>
   models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
   runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
+  selectHarness(sessionId: string, args: string): Promise<RemoteAnswer<HarnessSelection>>
+  readSelection(sessionId: string): Promise<RemoteAnswer<HarnessSelection | null>>
 }
 
 function mountedModels(ctx: ClientContext): RemoteModelsHandle | undefined {
@@ -160,7 +166,8 @@ export function apply(ctx: ClientContext): void {
   // its own mark on the one row it owns.
   ctx.effect(() => watchSettingsNav(), 'federated-harness: settings nav mark')
   const sessions = ctx.sessions as unknown as ISessions
-  ctx.inject(['commandUi', 'locale'], scope => installCompactPicker(scope, sessions, scope.locale.bind(NS)))
+  const selectionStore = createSessionSelectionStore()
+  ctx.inject(['commandUi', 'locale'], scope => installCompactPicker(scope, sessions, scope.locale.bind(NS), selectionStore))
   // The notes panel resolves its project scope from this list, so one workspace
   // never reads another's notes when the host cannot see a live session.
   bindSessionCwd(sessions as unknown as SessionCwdSource)
@@ -199,9 +206,9 @@ export function apply(ctx: ClientContext): void {
       const result = await (await mountModels()).discoverCommands(sessionId, harness)
       if (!result.ok) throw new Error(result.error.message)
       return result.value
-    })
+    }, selectionStore)
   })
-  ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear() })
+  ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear(); selectionStore.clear() })
   const loadModels = async (harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult> => {
     const cached = modelCache.get(harness)
     if (refresh === false && cached !== undefined) return cached
@@ -269,6 +276,17 @@ export function apply(ctx: ClientContext): void {
             }
             return true
           },
+          selectHarness: async (args: string) => {
+            const result = await (await mountModels()).selectHarness(String(sessionId), args)
+            if (!result.ok) throw new Error(result.error.message)
+            return result.value
+          },
+          readSelection: async () => {
+            const result = await (await mountModels()).readSelection(String(sessionId))
+            if (!result.ok) throw new Error(result.error.message)
+            return result.value
+          },
+          selectionStore,
           loadModels,
           subscribeNativeCatalog: nativeCatalogEvents.subscribe,
           loadQuota,
@@ -333,6 +351,7 @@ export function apply(ctx: ClientContext): void {
       locale: NS,
       inject: () => ({
         presetLabel,
+        selectionStore,
         // Shared DSH tools land as sidebar opens; the seat exists per open
         // Session, so the opener rides the same layers entry. The sidebar
         // service resolves at call time — a build without the right sidebar
@@ -344,6 +363,16 @@ export function apply(ctx: ClientContext): void {
         },
       }),
     }, FederatedLayers))
+  })
+  // Opt-in prompt cache countdown pill in the composer dock beside StatsPills
+  // and ContextMeter (disabled by default in Cost Control settings).
+  ctx.inject(['slots', 'locale'], scope => {
+    scope.slots.inject('conversation.composer.dock', () => scope.slots.register({
+      name: 'conversation.composer.dock',
+      id: 'federated-cache-countdown',
+      order: 10,
+      locale: NS,
+    }, CacheCountdownPill))
   })
   // Native specialized views stay registered by their owners.
   ctx.inject(['slots', 'locale'], scope => {
@@ -394,6 +423,32 @@ export function apply(ctx: ClientContext): void {
     }, ({ sessionId, node, load, t }) => (
       <InstructionTraceRows sessionId={sessionId} turn={node.data.turn} live={node.data.live} load={load} t={t} />
     )))
+  })
+  ctx.inject(['slots', 'locale', 'uiConversation', 'modelDirectories'], scope => {
+    scope.effect(() => scope.uiConversation.events.register(turnRouteDefinition), 'federated-harness: turn route context')
+    scope.effect(() => scope.uiConversation.events.register(routeSwitchDefinition), 'federated-harness: route switch node')
+    const peekModels = (harness: string) => modelCache.get(harness)
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node',
+      key: ROUTE_SWITCH_NODE,
+      locale: NS,
+      inject: (sessionId: SessionId) => ({
+        directory: scope.modelDirectories.directoryFor(sessionId),
+        selectionStore,
+        peekModels,
+        subscribeNativeCatalog: nativeCatalogEvents.subscribe,
+      }),
+    }, RouteSwitchNodeView))
+    scope.slots.inject('conversation.chat.commandview', () => scope.slots.register({
+      name: 'conversation.chat.commandview',
+      key: 'harness',
+      locale: NS,
+      inject: (sessionId: SessionId) => ({
+        directory: scope.modelDirectories.directoryFor(sessionId),
+        peekModels,
+        subscribeNativeCatalog: nativeCatalogEvents.subscribe,
+      }),
+    }, HarnessCommandView))
   })
   // Expose shared picker and composite model marks to companion extensions (e.g. @harness-together/orbit).
   const togetherClient = createTogetherClientApi({

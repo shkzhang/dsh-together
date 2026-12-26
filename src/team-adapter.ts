@@ -44,7 +44,9 @@ export class TeamHarnessAdapter extends LlmAdapter {
     const emit = (event: HarnessEvent): void => {
       trace.push(event)
       activity.accept(event)
-      if (event.type === 'assistant' && event.usage !== undefined) push({ type: 'usage', usage: event.usage })
+      if ((event.type === 'assistant' || event.type === 'tool-started') && event.usage !== undefined) {
+        push({ type: 'usage', usage: event.usage })
+      }
     }
     const task = (async () => {
       try {

@@ -498,6 +498,7 @@ function streamFailure(kind: 'aborted' | 'error', failure?: LlmFailure): AutoApp
  */
 export class AutoApproveReviewer {
   private readonly reviews = new Map<string, AutoApproveReview[]>()
+  private readonly revisions = new Map<string, number>()
   private readonly byCall = new Map<string, AutoApproveReview>()
   private readonly byAction = new Map<string, AutoApproveReview>()
   private readonly history?: ApprovalHistory
@@ -555,6 +556,20 @@ export class AutoApproveReviewer {
     return { ...saved, systemPrompt: this.resolvedSystemPrompt() }
   }
 
+  /** @returns Whether the session's historical reviews are already loaded in memory. */
+  isHydrated(sessionId: string): boolean {
+    return this.history === undefined || this.hydrated.has(sessionId)
+  }
+
+  /** @returns Monotonic revision for one session's review list, for HTTP ETag conditional polls. */
+  sessionRevision(sessionId: string): number {
+    return this.revisions.get(sessionId) ?? 0
+  }
+
+  private bumpRevision(sessionId: string): void {
+    this.revisions.set(sessionId, (this.revisions.get(sessionId) ?? 0) + 1)
+  }
+
   /**
    * @param sessionId - Session whose reviews are listed.
    * @param since - exclusive lower bound on `startedAt`.
@@ -586,6 +601,7 @@ export class AutoApproveReviewer {
     for (const row of ordered.slice(0, -REVIEWS_PER_SESSION)) this.forget(row)
     this.cache(sessionId, recent)
     this.hydrated.add(sessionId)
+    this.bumpRevision(sessionId)
     return recent
   }
 
@@ -788,6 +804,7 @@ export class AutoApproveReviewer {
       if (dropped) this.forget(dropped)
     }
     this.cache(settled.sessionId, list)
+    this.bumpRevision(settled.sessionId)
     if (settled.callId !== undefined) this.byCall.set(settled.callId, settled)
     if (settled.action !== undefined) {
       const previous = this.byAction.get(settled.action)
@@ -914,12 +931,29 @@ export class AutoApproveReviewer {
  */
 export function autoApproveAuditSink(path: string, warn?: (message: string) => void) {
   const directory = `${path}.d`
+  let dirReady = false
   let pending = Promise.resolve()
   const write = (review: AutoApproveReview): Promise<void> => {
     pending = pending.then(async () => {
       const month = new Date(review.startedAt).toISOString().slice(0, 7)
-      await mkdir(directory, { recursive: true, mode: 0o700 })
-      await appendFile(join(directory, `${month}.jsonl`), `${JSON.stringify(review)}\n`, { encoding: 'utf8', mode: 0o600 })
+      const target = join(directory, `${month}.jsonl`)
+      const line = `${JSON.stringify(review)}\n`
+      if (!dirReady) {
+        await mkdir(directory, { recursive: true, mode: 0o700 })
+        dirReady = true
+      }
+      try {
+        await appendFile(target, line, { encoding: 'utf8', mode: 0o600 })
+      } catch (error) {
+        if (isRecord(error) && error.code === 'ENOENT') {
+          dirReady = false
+          await mkdir(directory, { recursive: true, mode: 0o700 })
+          dirReady = true
+          await appendFile(target, line, { encoding: 'utf8', mode: 0o600 })
+          return
+        }
+        throw error
+      }
     }).catch(error => {
       // The audit trail is best effort: a read-only home must not fail a turn.
       warn?.(String(error))

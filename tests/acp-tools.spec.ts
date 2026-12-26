@@ -38,6 +38,13 @@ describe('ACP tool cards', () => {
       .toEqual({ name: 'bash', arguments: { command: 'cd /tmp && ls', description: 'List files' } })
     expect(show({ kind: 'execute', title: 'shell', rawInput: { command: ['git', 'status'], cwd: '/w' } }))
       .toEqual({ name: 'bash', arguments: { command: 'git status', workdir: '/w' } })
+    // Meaningful ACP title and explanation/summary fields map to bash description; raw echoes stay filtered.
+    expect(show({ kind: 'execute', title: 'Check git status and branch', rawInput: { command: 'git status -sb' } }))
+      .toEqual({ name: 'bash', arguments: { command: 'git status -sb', description: 'Check git status and branch' } })
+    expect(show({ kind: 'execute', title: 'Run git status -sb', rawInput: { command: 'git status -sb' } }))
+      .toEqual({ name: 'bash', arguments: { command: 'git status -sb' } })
+    expect(show({ kind: 'execute', title: 'terminal', rawInput: { command: 'pnpm test', explanation: 'Run test suite' } }))
+      .toEqual({ name: 'bash', arguments: { command: 'pnpm test', description: 'Run test suite' } })
     expect(show({ kind: 'search', title: 'grep', rawInput: { pattern: 'TODO', path: 'src' } }))
       .toEqual({ name: 'grep', arguments: { pattern: 'TODO', path: resolve(cwd, 'src') } })
     expect(show({ kind: 'search', title: 'Find', rawInput: { pattern: '**/*.ts' } }))

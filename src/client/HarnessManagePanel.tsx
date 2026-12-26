@@ -522,14 +522,21 @@ export function HarnessManagePanel({ t, model, active, loadModels, loadQuota, lo
           </div>
         )
       })}
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <span className={css.rowTitle}>{t('manage.memory.rowTitle')}</span>
-          <span className={css.rowDesc}>{t('manage.memory.rowDesc')}</span>
+      <div className={css.sectionGroup}>
+        <div className={css.sectionHeader}>
+          <h3 className={css.sectionTitle}>{t('manage.memory.title')}</h3>
         </div>
-        <Switch checked={settings.rememberSelection !== false} disabled={disabled}
-          label={t('manage.memory.rowTitle')}
-          onChange={value => { void model.save({ rememberSelection: value }) }} />
+        <div className={css.sectionCard}>
+          <div className={css.row}>
+            <div className={css.rowText}>
+              <span className={css.rowTitle}>{t('manage.memory.rowTitle')}</span>
+              <span className={css.rowDesc}>{t('manage.memory.rowDesc')}</span>
+            </div>
+            <Switch checked={settings.rememberSelection !== false} disabled={disabled}
+              label={t('manage.memory.rowTitle')}
+              onChange={value => { void model.save({ rememberSelection: value }) }} />
+          </div>
+        </div>
       </div>
     </section>
     {children}

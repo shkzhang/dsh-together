@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { HarnessCatalog } from './catalog.ts'
 import { AcpProbeError, AcpRequestError } from './providers/acp-connection.ts'
-import type { ExternalHarnessId, HarnessRuntimeDetails } from './contracts.ts'
+import type { ExternalHarnessId, HarnessRuntimeDetails, HarnessSelection } from './contracts.ts'
 import { MODEL_INVOCATIONS, REMOTE_NAMESPACE, type FederatedModelsResult, type FederatedRuntimeStatus, type ModelCatalogRefresh, type InstructionTrace } from './invocations.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
 import type { MemberActivitySnapshot } from './team-activity.ts'
@@ -36,6 +36,8 @@ export const TYPERT_MANIFEST = {
         { kind: 'method' as const, name: 'instructionTraces', signature: 'instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]>' },
         { kind: 'method' as const, name: 'memberActivity', signature: 'memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null' },
         { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult>' },
+        { kind: 'method' as const, name: 'selectHarness', signature: 'selectHarness(sessionId: string, args: string): Promise<HarnessSelection>' },
+        { kind: 'method' as const, name: 'readSelection', signature: 'readSelection(sessionId: string): Promise<HarnessSelection | null>' },
       ],
       types: [],
     }],
@@ -64,6 +66,16 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
   /** @returns Display-only activity for the live configured child step. */
   memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null {
     return this.runtime.memberActivity(sessionId, turn, step, after)
+  }
+
+  /** Silently update the session's Harness selection without emitting a /harness command row. */
+  selectHarness(sessionId: string, args: string): Promise<HarnessSelection> {
+    return this.runtime.selectByRemote(sessionId, args)
+  }
+
+  /** Read the session's authoritative Harness selection without activating a cold Agent. */
+  readSelection(sessionId: string): Promise<HarnessSelection | null> {
+    return this.runtime.readSelectionByRemote(sessionId)
   }
 
   /** @returns Quota from a registered adapter's existing native model probe. */

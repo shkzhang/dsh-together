@@ -6,6 +6,7 @@ import { rankByName } from './rank-by-name.ts'
 import type { HarnessId, HarnessSkill } from '../contracts.ts'
 import { EXTERNAL_HARNESS_IDS, isAcpHarness } from '../harness-ids.ts'
 import type { FederatedHarnessProjection } from '../projection.ts'
+import type { SessionSelectionStore } from './session-selection.ts'
 import type { CommandDiscovery } from '../session-commands.ts'
 import type { FederatedHarnessKey } from './locales.ts'
 import type { SubscribeNativeCatalog } from './model-catalog-events.ts'
@@ -296,17 +297,25 @@ export function createSlashDirectory(t: Translate, resolve: (id: SessionId) => S
 
 /** Install one slash source and scope each native discovery request to a single open menu. */
 export function installSlashMenu(ctx: Context, sessions: ISessions, subscribe: SubscribeNativeCatalog, load: LoadSkills,
-  discover: DiscoverCommands): void {
+  discover: DiscoverCommands, selectionStore?: SessionSelectionStore): void {
   const triggers = ctx.get('inputTriggers') as Triggers | undefined
   if (!triggers?.registerSource || !triggers.sessionOf) return
   const directory = createSlashDirectory(ctx.locale.bind('federatedHarness'), id => {
     const binding = sessions.binding(id)
     if (!binding || sessions.subagentAddress(id) !== undefined) return
     const face = binding.session.projections.faceOf('federatedHarness')
+    const sid = String(id)
     return {
       controller: triggers.sessionOf(binding.ctx),
-      selected: () => (face.getSnapshot() as FederatedHarnessProjection | undefined)?.selected.harness,
-      subscribe: fn => face.subscribe(fn),
+      selected: () => {
+        const proj = (face.getSnapshot() as FederatedHarnessProjection | undefined)?.selected
+        return (selectionStore?.resolve(sid, proj) ?? proj)?.harness
+      },
+      subscribe: fn => {
+        const offFace = face.subscribe(fn)
+        const offStore = selectionStore?.subscribe(sid, fn)
+        return () => { offFace(); offStore?.() }
+      },
     }
   }, load, discover, async id => {
     const result = await ctx.remote.commands.list(id)

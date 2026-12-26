@@ -1,6 +1,6 @@
 /** Private audit reader. The JSONL files are authoritative; SQLite only indexes byte ranges. */
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, readdirSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
@@ -12,6 +12,9 @@ const digest = text => createHash('sha256').update(text).digest()
 const filePath = name => name === '' ? legacy : join(directory, name)
 
 const schema = `PRAGMA busy_timeout=5000;
+  PRAGMA journal_mode=WAL;
+  PRAGMA synchronous=NORMAL;
+  PRAGMA temp_store=MEMORY;
   CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, identity TEXT, bytes INTEGER, mtime REAL, cursor INTEGER);
   CREATE TABLE IF NOT EXISTS reviews(file TEXT, session TEXT, id TEXT, call TEXT, action BLOB,
     started INTEGER, terminal INTEGER, pos INTEGER, bytes INTEGER, PRIMARY KEY(file, session, id));
@@ -37,7 +40,7 @@ function openIndex() {
 }
 
 const db = openIndex()
-const indexedFiles = db.prepare('SELECT name FROM files')
+const indexedFiles = db.prepare('SELECT name, identity, bytes, mtime FROM files')
 const forgetFile = db.prepare('DELETE FROM files WHERE name=?')
 const state = db.prepare('SELECT * FROM files WHERE name=?')
 const checkpoint = db.prepare('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?)')
@@ -48,6 +51,19 @@ const insert = db.prepare(`INSERT INTO reviews VALUES(?,?,?,?,?,?,?,?,?)
   WHERE excluded.terminal >= reviews.terminal`)
 const queries = Object.fromEntries(['session','call','action'].map(key => [key,
   db.prepare(`SELECT file,pos,bytes FROM reviews WHERE ${key}=? ORDER BY started DESC,rowid DESC LIMIT ?`)]))
+
+/** Cached file metadata from the last synced state so unchanged lookups avoid write transactions and openSync. */
+const statCache = new Map()
+let statCachePrimed = false
+
+function primeStatCache() {
+  if (statCachePrimed) return
+  statCache.clear()
+  for (const row of indexedFiles.all()) {
+    statCache.set(row.name, { identity: row.identity, bytes: row.bytes, mtime: row.mtime })
+  }
+  statCachePrimed = true
+}
 
 function decode(line) {
   let r
@@ -91,8 +107,8 @@ function scan(fd, name, cursor, size) {
   return cursor
 }
 
-function readRecord(fd, pos, bytes) {
-  if (bytes < 1 || pos < 0 || pos + bytes > fstatSync(fd).size) return undefined
+function readRecord(fd, fileSize, pos, bytes) {
+  if (bytes < 1 || pos < 0 || pos + bytes > fileSize) return undefined
   const buf = Buffer.allocUnsafe(bytes)
   for (let offset = 0; offset < bytes;) {
     const count = readSync(fd, buf, offset, bytes - offset, pos + offset)
@@ -108,42 +124,103 @@ function refresh(name, fd) {
   const { dev, ino, size, mtimeMs } = stat
   const identity = `${dev}:${ino}`
   const last = state.get(name)
-  if (last?.identity === identity && last.bytes === size && last.mtime === mtimeMs) return
+  if (last?.identity === identity && last.bytes === size && last.mtime === mtimeMs) {
+    return { identity, bytes: size, mtime: mtimeMs }
+  }
   const extend = last?.identity === identity && size > last.bytes
   if (!extend) remove.run(name)
   const cursor = scan(fd, name, extend ? last.cursor : 0, size)
   checkpoint.run(name, identity, size, mtimeMs, cursor)
+  return { identity, bytes: size, mtime: mtimeMs }
 }
 
 function lookup({ kind, key, limit }) {
   const handles = new Map()
+  const sizes = new Map()
+  const ensureOpen = name => {
+    const existing = handles.get(name)
+    if (existing !== undefined) return existing
+    try {
+      const fd = openSync(filePath(name), 'r')
+      const stat = fstatSync(fd)
+      if (!stat.isFile()) {
+        closeSync(fd)
+        throw Object.assign(new Error('Audit path is not a regular file'), { code: 'EISDIR' })
+      }
+      handles.set(name, fd)
+      sizes.set(name, stat.size)
+      return fd
+    } catch (error) {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    }
+  }
   try {
+    primeStatCache()
     let segments = []
     try { segments = readdirSync(directory).filter(name => month.test(name)).sort() }
     catch (error) { if (error.code !== 'ENOENT') throw error }
+
+    const present = new Map()
     for (const name of ['', ...segments]) {
-      try { handles.set(name, openSync(filePath(name), 'r')) }
-      catch (error) { if (error.code !== 'ENOENT') throw error }
-    }
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      for (const { name } of indexedFiles.all()) {
-        if (handles.has(name)) continue
-        remove.run(name)
-        forgetFile.run(name)
+      try {
+        const stat = statSync(filePath(name))
+        if (!stat.isFile()) throw Object.assign(new Error('Audit path is not a regular file'), { code: 'EISDIR' })
+        present.set(name, { identity: `${stat.dev}:${stat.ino}`, bytes: stat.size, mtime: stat.mtimeMs })
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
       }
-      for (const [name, fd] of handles) refresh(name, fd)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
     }
+
+    const removed = []
+    for (const name of statCache.keys()) {
+      if (!present.has(name)) removed.push(name)
+    }
+    const changed = []
+    for (const [name, meta] of present) {
+      const cached = statCache.get(name)
+      if (!cached || cached.identity !== meta.identity || cached.bytes !== meta.bytes || cached.mtime !== meta.mtime) {
+        changed.push(name)
+      }
+    }
+
+    if (removed.length > 0 || changed.length > 0) {
+      const changedFds = new Map()
+      for (const name of changed) {
+        const fd = ensureOpen(name)
+        if (fd !== undefined) changedFds.set(name, fd)
+        else removed.push(name)
+      }
+      const nextCache = new Map(statCache)
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        for (const name of removed) {
+          remove.run(name)
+          forgetFile.run(name)
+          nextCache.delete(name)
+        }
+        for (const [name, fd] of changedFds) {
+          const syncedMeta = refresh(name, fd)
+          nextCache.set(name, syncedMeta)
+          sizes.set(name, syncedMeta.bytes)
+        }
+        db.exec('COMMIT')
+        statCache.clear()
+        for (const [name, meta] of nextCache) statCache.set(name, meta)
+      } catch (error) {
+        db.exec('ROLLBACK')
+        statCachePrimed = false
+        throw error
+      }
+    }
+
     const hits = queries[kind].all(kind === 'action' ? digest(key) : key, limit)
+    if (hits.length === 0) return []
     const records = []
     for (const hit of hits.reverse()) {
-      const fd = handles.get(hit.file)
+      const fd = ensureOpen(hit.file)
       if (fd === undefined) continue
-      const r = readRecord(fd, hit.pos, hit.bytes)
+      const r = readRecord(fd, sizes.get(hit.file) ?? fstatSync(fd).size, hit.pos, hit.bytes)
       if (r && (kind === 'session' ? r.sessionId : kind === 'call' ? r.callId : r.action) === key) records.push(r)
     }
     return records

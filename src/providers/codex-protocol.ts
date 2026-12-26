@@ -38,6 +38,8 @@ export interface CodexProtocolConfig {
   readonly model?: string
   /** Reasoning effort override applied to every turn of this thread. */
   readonly effort?: string
+  /** Language for synthesized Codex command titles (`'zh'` or `'en'`, defaults to `'en'`). */
+  readonly locale?: 'zh' | 'en'
   /**
    * Unified handoff prompt fragment carried as this thread's developer
    * instructions (`thread/start` / `thread/resume` `developerInstructions`).
@@ -319,9 +321,10 @@ function fitDescription(text: string): string {
  * parse of what the command touches, is the only human-readable account the
  * app-server sends — so the card title is built from those actions.
  * @param actions - the item's `commandActions` array.
+ * @param locale - target display language (`'en'` or `'zh'`).
  * @returns one summary per parsed action that names a target, in order.
  */
-function commandActionSummaries(actions: unknown): string[] {
+function commandActionSummaries(actions: unknown, locale: 'zh' | 'en' = 'en'): string[] {
   if (!Array.isArray(actions)) return []
   const summaries: string[] = []
   for (const action of actions) {
@@ -330,16 +333,27 @@ function commandActionSummaries(actions: unknown): string[] {
     const type = optionalString(entry.type)
     const path = optionalString(entry.path)
     switch (type) {
-      case 'read':
-        summaries.push(`Read ${optionalString(entry.name) ?? path ?? 'a file'}`)
+      case 'read': {
+        const target = optionalString(entry.name) ?? path
+        summaries.push(locale === 'zh'
+          ? (target === undefined ? '读取文件' : `读取 ${target}`)
+          : `Read ${target ?? 'a file'}`)
         break
+      }
       case 'listFiles':
-        summaries.push(path === undefined ? 'List files' : `List files in ${path}`)
+        summaries.push(locale === 'zh'
+          ? (path === undefined ? '列出文件' : `列出 ${path} 中的文件`)
+          : (path === undefined ? 'List files' : `List files in ${path}`))
         break
       case 'search': {
         const query = optionalString(entry.query)
-        const where = path === undefined ? '' : ` in ${path}`
-        summaries.push(query === undefined ? `Search${where}` : `Search "${query}"${where}`)
+        if (locale === 'zh') {
+          const where = path === undefined ? '' : `在 ${path} 中`
+          summaries.push(query === undefined ? `${where}搜索` : `${where}搜索 "${query}"`)
+        } else {
+          const where = path === undefined ? '' : ` in ${path}`
+          summaries.push(query === undefined ? `Search${where}` : `Search "${query}"${where}`)
+        }
         break
       }
       case 'unknown':
@@ -363,18 +377,55 @@ function unwrapShellCommand(command: string): string {
 }
 
 /**
+ * Concise localized descriptions for common unparsed shell commands when
+ * `locale === 'zh'`. English stays conservative to keep protocol test output
+ * stable (`Run pnpm test`, `Run rg -n freeze`, etc.).
+ */
+function zhCommandHeuristic(body: string): string | undefined {
+  const trimmed = body.trim()
+  const firstSegment = trimmed.split(/\s*(?:&&|\|\||;|\|)\s*/u)[0]?.trim() ?? trimmed
+  if (/^git\s+status\b/u.test(firstSegment)) return '检查 Git 状态'
+  if (/^git\s+diff\b/u.test(firstSegment)) return '查看 Git 变更'
+  if (/^git\s+log\b/u.test(firstSegment)) return '查看 Git 提交历史'
+  if (/^git\s+branch\b/u.test(firstSegment)) return '查看 Git 分支'
+  if (/^git\s+(?:add|commit|checkout|switch|merge|rebase|stash|pull|push)\b/u.test(firstSegment)) {
+    const sub = /^git\s+(\S+)/u.exec(firstSegment)?.[1] ?? ''
+    return `执行 git ${sub}`
+  }
+  if (/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+|exec\s+)?(?:test|vitest|jest)\b|vitest\b|pytest\b|cargo\s+test\b|go\s+test\b)/u.test(firstSegment)) {
+    return '运行测试'
+  }
+  if (/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:typecheck|check-types)\b|tsc\b)/u.test(firstSegment)) {
+    return '检查 TypeScript 类型'
+  }
+  if (/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?build\b|cargo\s+build\b|go\s+build\b|make\b)/u.test(firstSegment)) {
+    return '构建项目'
+  }
+  if (/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?lint\b|eslint\b|oxlint\b|ruff\s+check\b)/u.test(firstSegment)) {
+    return '运行代码检查'
+  }
+  if (/^(?:rg|grep|ag)\b/u.test(firstSegment)) return '搜索代码内容'
+  if (/^(?:find|fd)\b/u.test(firstSegment)) return '查找文件'
+  if (/^(?:ls|tree)\b/u.test(firstSegment)) return '列出目录文件'
+  return undefined
+}
+
+/**
  * Card title for one Codex command. Codex parses what a command touches and
  * sends that as `commandActions`; when the parse names nothing, the command
  * itself answers with its shell wrapper removed.
  * @param item - Codex `commandExecution` item.
+ * @param locale - target display language (`'en'` or `'zh'`).
  * @returns the title DSH's terminal card shows beside `Bash`.
  */
-function codexCommandDescription(item: JsonObject): string {
-  const summaries = commandActionSummaries(item.commandActions)
-  if (summaries.length > 0) return fitDescription(summaries.join('; '))
+function codexCommandDescription(item: JsonObject, locale: 'zh' | 'en' = 'en'): string {
+  const explicit = optionalString(item.justification) ?? optionalString(item.description)
+  if (explicit !== undefined) return fitDescription(explicit)
+  const summaries = commandActionSummaries(item.commandActions, locale)
+  if (summaries.length > 0) return fitDescription(summaries.join(locale === 'zh' ? '；' : '; '))
   const command = optionalString(item.command)
-  if (command === undefined) return 'Codex command'
-  return commandFallbackSummary(unwrapShellCommand(command))
+  if (command === undefined) return locale === 'zh' ? 'Codex 命令' : 'Codex command'
+  return commandFallbackSummary(unwrapShellCommand(command), locale)
 }
 
 /**
@@ -382,15 +433,23 @@ function codexCommandDescription(item: JsonObject): string {
  * and other unparsed shapes): the running program and its shape instead of
  * the raw text — the full command stays on the expanded terminal card.
  * @param body - the command with its shell wrapper removed.
+ * @param locale - target display language (`'en'` or `'zh'`).
  * @returns the fallback title DSH's terminal card shows beside `Bash`.
  */
-function commandFallbackSummary(body: string): string {
+function commandFallbackSummary(body: string, locale: 'zh' | 'en' = 'en'): string {
   const program = (/^\S+/u.exec(body)?.[0] ?? 'shell').split('/').at(-1) ?? 'shell'
-  if (/<<-?\s*['"]?\w+/u.test(body)) return `Run inline ${program} script`
+  if (/<<-?\s*['"]?\w+/u.test(body)) {
+    return locale === 'zh' ? `运行内联 ${program} 脚本` : `Run inline ${program} script`
+  }
+  if (locale === 'zh') {
+    const heuristic = zhCommandHeuristic(body)
+    if (heuristic !== undefined) return heuristic
+    return fitDescription(`运行 ${body.split(/\s+/u).filter(Boolean).slice(0, 3).join(' ')}`)
+  }
   return fitDescription(`Run ${body.split(/\s+/u).filter(Boolean).slice(0, 3).join(' ')}`)
 }
 
-function commandTool(item: JsonObject): { name: string; arguments: unknown } {
+function commandTool(item: JsonObject, locale: 'zh' | 'en' = 'en'): { name: string; arguments: unknown } {
   switch (item.type) {
     case 'commandExecution':
       return {
@@ -401,7 +460,7 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
         name: 'bash',
         arguments: {
           command: item.command,
-          description: codexCommandDescription(item),
+          description: codexCommandDescription(item, locale),
           workdir: item.cwd,
         },
       }
@@ -468,7 +527,7 @@ function commandTool(item: JsonObject): { name: string; arguments: unknown } {
 }
 
 /** Map a Codex tool item to the provider-neutral start event. */
-export function codexToolStarted(item: JsonObject): HarnessEvent | undefined {
+export function codexToolStarted(item: JsonObject, locale: 'zh' | 'en' = 'en'): HarnessEvent | undefined {
   if (typeof item.id !== 'string') return
   if (![
     'commandExecution',
@@ -481,7 +540,7 @@ export function codexToolStarted(item: JsonObject): HarnessEvent | undefined {
     'collabAgentToolCall',
     'subAgentActivity',
   ].includes(String(item.type))) return
-  const mapped = commandTool(item)
+  const mapped = commandTool(item, locale)
   return {
     type: 'tool-started',
     id: item.id,
@@ -501,6 +560,8 @@ export interface CodexItemContext {
   readonly cwd?: string
   /** Reason Codex recorded with this item's approval request, when it asked for one. */
   readonly approvalReason?: string
+  /** Target language for synthesized command titles. */
+  readonly locale?: 'zh' | 'en'
 }
 
 /** Resolve one path through its nearest existing ancestor, so a new leaf still resolves. */
@@ -703,7 +764,7 @@ export function codexItemEvents(item: JsonObject, context?: CodexItemContext): r
   if (content !== undefined) {
     return [{ type: 'assistant', id, phase: assistantPhase(item.phase), content }]
   }
-  const started = codexToolStarted(item)
+  const started = codexToolStarted(item, context?.locale)
   const events = started === undefined ? [] : [started]
   if (item.status === 'inProgress') return events
   const completed = codexToolCompleted(item, context)
@@ -782,6 +843,28 @@ function usageFromThread(value: unknown): TokenUsage | undefined {
 }
 
 /**
+ * Stable fingerprint of the cumulative thread token counter in
+ * `thread/tokenUsage/updated`. Codex may re-emit the same snapshot between
+ * items without issuing a new model request; matching signatures are ignored
+ * so the previous request's `last` usage is not re-armed and double-counted.
+ */
+function usageTotalSignature(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const root = value as JsonObject
+  const total = typeof root.total === 'object' && root.total !== null && !Array.isArray(root.total)
+    ? root.total as JsonObject
+    : undefined
+  if (total === undefined) return undefined
+  const inp = total.inputTokens ?? total.input_tokens
+  const out = total.outputTokens ?? total.output_tokens
+  const cached = total.cachedInputTokens ?? total.cached_input_tokens ?? 0
+  const written = total.cacheWriteInputTokens ?? total.cache_write_input_tokens ?? 0
+  const tot = total.totalTokens ?? total.total_tokens ?? ''
+  if (typeof inp !== 'number' || typeof out !== 'number') return undefined
+  return `${inp}:${String(cached)}:${String(written)}:${out}:${String(tot)}`
+}
+
+/**
  * Context capacity the app-server reports alongside a thread's token usage.
  * Codex resolves the window inside its own model catalog, so this is the only
  * place a DSH-side reader can learn it for the running route.
@@ -844,6 +927,8 @@ export class CodexAppServerProtocol {
   private closed = false
   private turnActive = false
   private latestUsage: TokenUsage | undefined
+  /** Last cumulative `tokenUsage.total` signature observed on this connection. */
+  private lastUsageTotalSignature: string | undefined
   /** When the app-server last said anything about the running turn. */
   private lastActivityAt = Date.now()
   private watchdog: NodeJS.Timeout | undefined
@@ -1583,6 +1668,7 @@ export class CodexAppServerProtocol {
     const approvalReason = this.fileChangeReasons.get(nativeId)
     return {
       cwd: this.config.cwd,
+      ...(this.config.locale === undefined ? {} : { locale: this.config.locale }),
       ...(approvalReason === undefined ? {} : { approvalReason }),
     }
   }
@@ -1591,14 +1677,13 @@ export class CodexAppServerProtocol {
     const id = optionalString(item.id)
     if (id === undefined) return
     let event: HarnessEvent | undefined
-    if (started) event = codexToolStarted(item)
+    if (started) event = codexToolStarted(item, this.config.locale)
     else {
       const content = assistantContent(item, this.accumulated.get(id))
       this.accumulated.delete(id)
       event = content === undefined ? codexToolCompleted(item, this.itemContext(id)) : {
         type: 'assistant', id, phase: assistantPhase(item.phase), content,
         ...(this.model === undefined ? {} : { model: this.model }),
-        ...(this.latestUsage === undefined ? {} : { usage: this.latestUsage }),
       }
     }
     if (event === undefined) return
@@ -1608,8 +1693,14 @@ export class CodexAppServerProtocol {
     if (this.closed) return
     this.beforeItem(id, rollout)
     if (event.type === 'tool-completed' && item.type === 'commandExecution' && !this.delivered.has(`${id}:start`)) {
-      const start = codexToolStarted(item)
+      const start = codexToolStarted(item, this.config.locale)
       if (start !== undefined) this.publishItemEvent(start)
+    }
+    if (event.type === 'assistant' && this.latestUsage !== undefined) {
+      // Consume each model request's usage once so later items in the same turn
+      // do not re-attach and double-count the previous request's tokens.
+      event = { ...event, usage: this.latestUsage }
+      this.latestUsage = undefined
     }
     this.projectItemEvent(event, item)
   }
@@ -1682,7 +1773,11 @@ export class CodexAppServerProtocol {
         return
       }
       case 'thread/tokenUsage/updated': {
-        this.latestUsage = usageFromThread(params.tokenUsage)
+        const signature = usageTotalSignature(params.tokenUsage)
+        if (signature === undefined || signature !== this.lastUsageTotalSignature) {
+          this.lastUsageTotalSignature = signature
+          this.latestUsage = usageFromThread(params.tokenUsage)
+        }
         const contextWindow = contextWindowFromThread(params.tokenUsage)
         if (contextWindow !== undefined) this.config.emit({ type: 'accounting', contextWindow })
         return

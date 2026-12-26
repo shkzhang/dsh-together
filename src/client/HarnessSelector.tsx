@@ -19,7 +19,8 @@ import type { FederatedHarnessProjection } from '../projection.ts'
 import type { FavoriteModel, RemoteBridgeSettings } from '../remote-bridge.ts'
 import { DEFAULT_AGENT_TEAM_MODE } from '../team-settings.ts'
 import type { FederatedModelsResult, ModelCatalogRefresh } from '../invocations.ts'
-import type { HarnessId, HarnessModelInfo, HarnessReasoningEffort } from '../contracts.ts'
+import type { HarnessId, HarnessModelInfo, HarnessReasoningEffort, HarnessSelection } from '../contracts.ts'
+import { useEffectiveSelection, type SessionSelectionStore } from './session-selection.ts'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import { isAcpHarness } from '../harness-ids.ts'
 import { harnessAvailable, modelAvailable, type SelectionAvailability } from '../selection-availability.ts'
@@ -95,6 +96,12 @@ export interface HarnessSelectorInjected {
   readonly subscribeNativeCatalog?: SubscribeNativeCatalog
   readonly refreshDshModels?: () => Promise<readonly DshModelCatalogGroup[]>
   readonly command: (line: string) => Promise<boolean>
+  /** Silent Remote selection; when provided, picker clicks update sidecar state without logging `/harness`. */
+  readonly selectHarness?: (args: string) => Promise<HarnessSelection>
+  /** Authoritative sidecar reader to reconcile cold or reloaded sessions against older `/harness` logs. */
+  readonly readSelection?: () => Promise<HarnessSelection | null>
+  /** Shared client selection overlay synced with silent switches. */
+  readonly selectionStore?: SessionSelectionStore
   readonly loadModels: (harness: string, refresh: ModelCatalogRefresh) => Promise<FederatedModelsResult>
   /** Last-used effort per `<harness>/<model-id>`; shown on sliders and applied on click. */
   readonly modelEfforts: Readonly<Record<string, string>>
@@ -357,9 +364,29 @@ function levelAvailable(settings: SelectionAvailability, harness: HarnessId, mod
  */
 export function HarnessSelector(props: HarnessSelectorProps) {
   const projection = props.useProjection('federatedHarness') as FederatedHarnessProjection | undefined
-  const { directory, command, modelOptions, locked, sessionId, useProjection, t, ...runtime } = props
-  return <SharedModelPicker {...runtime} conversation={{ directory, command, modelOptions, runtime: { ...runtime, useProjection } }}
-    t={t} sessionId={sessionId} locked={locked} projection={projection} />
+  const {
+    directory, command, selectHarness, readSelection, selectionStore, modelOptions,
+    locked, sessionId, useProjection, t, ...runtime
+  } = props
+  const effectiveSelected = useEffectiveSelection(selectionStore, sessionId, projection?.selected)
+  const effectiveProjection = useMemo(() => {
+    if (projection === undefined && effectiveSelected === undefined) return undefined
+    return {
+      selected: effectiveSelected ?? projection?.selected ?? { harness: 'dsh' as const, mode: 'default' as const },
+      providers: projection?.providers ?? [],
+    }
+  }, [projection, effectiveSelected])
+  return <SharedModelPicker {...runtime} conversation={{
+    directory,
+    command,
+    ...(selectHarness === undefined ? {} : { selectHarness }),
+    ...(readSelection === undefined ? {} : { readSelection }),
+    ...(selectionStore === undefined ? {} : { selectionStore }),
+    rawProjectionSelected: projection?.selected,
+    ...(modelOptions === undefined ? {} : { modelOptions }),
+    runtime: { ...runtime, useProjection },
+  }}
+    t={t} sessionId={sessionId} locked={locked} projection={effectiveProjection} />
 }
 
 export type PickerCatalog = Pick<HarnessSelectorInjected, 'loadModels' | 'loadQuota' | 'peekModels' | 'subscribeNativeCatalog' | 'refreshDshModels'>
@@ -369,7 +396,10 @@ interface PickerProps extends PickerCatalog {
   t: (key: FederatedHarnessKey) => string
   locked: boolean
   modelEfforts: HarnessSelectorInjected['modelEfforts']
-  conversation?: Pick<HarnessSelectorInjected, 'directory' | 'command' | 'modelOptions'> & { runtime: Readonly<Record<string, unknown>> }
+  conversation?: Pick<HarnessSelectorInjected, 'directory' | 'command' | 'selectHarness' | 'readSelection' | 'selectionStore' | 'modelOptions'> & {
+    readonly rawProjectionSelected?: HarnessSelection | undefined
+    readonly runtime: Readonly<Record<string, unknown>>
+  }
   orbit?: {
     groups: readonly DshModelCatalogGroup[]
     current: ModelSelection | null
@@ -380,7 +410,9 @@ interface PickerProps extends PickerCatalog {
 
 /** One visual model picker. The Orbit seat never invokes a conversation command or changes its model. */
 export function SharedModelPicker({ locked, sessionId, projection, conversation, orbit, loadModels, loadQuota, peekModels, subscribeNativeCatalog, refreshDshModels, modelEfforts, t }: PickerProps) {
-  const { directory, command, modelOptions } = conversation ?? {}
+  const { directory, command, selectHarness, readSelection, selectionStore, rawProjectionSelected, modelOptions } = conversation ?? {}
+  const rawProjectionRef = useRef(rawProjectionSelected)
+  rawProjectionRef.current = rawProjectionSelected
   const [snapshot, setDirectoryState] = useState(() => directory?.store.getSnapshot())
   const directoryState = snapshot ?? { groups: orbit?.groups ?? [], current: orbit?.current, status: 'ready' }
   const [dshRefresh, setDshRefresh] = useState<{ base: readonly DshModelCatalogGroup[]; groups: readonly DshModelCatalogGroup[] }>()
@@ -458,6 +490,17 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   }
 
   useEffect(() => directory?.store.subscribe(() => setDirectoryState(directory.store.getSnapshot())), [directory])
+  useEffect(() => {
+    if (sessionId === undefined || readSelection === undefined || selectionStore === undefined) return
+    let cancelled = false
+    const startRevision = selectionStore.revision(sessionId)
+    void readSelection().then(confirmed => {
+      if (cancelled || confirmed === null) return
+      if (selectionStore.revision(sessionId) !== startRevision) return
+      selectionStore.set(sessionId, confirmed, rawProjectionRef.current)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [sessionId, readSelection, selectionStore])
   useEffect(() => {
     if (typeof window === 'undefined') return
     setCcSwitchReady(isCcSwitchReady(window))
@@ -952,11 +995,20 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
 
   if (sessionId === undefined) return null
 
+  const commitHarnessLine = async (line: string): Promise<boolean> => {
+    if (selectHarness !== undefined && line.startsWith('/harness ')) {
+      const confirmed = await selectHarness(line.slice('/harness '.length))
+      selectionStore?.set(sessionId, confirmed, rawProjectionRef.current)
+      return true
+    }
+    return Boolean(command && await command(line))
+  }
+
   const run = async (line: string): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
-      if (!command || !await command(line)) throw new Error(t('error.select'))
+      if (!await commitHarnessLine(line)) throw new Error(t('error.select'))
       return true
     } catch (reason: unknown) {
       setError(errorText(reason))
@@ -1094,7 +1146,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
               ...(effort === undefined ? {} : { reasoningEffort: effort }),
             }))
           }
-          if (!command || !await command('/harness dsh')) throw new Error(t('error.select'))
+          if (!await commitHarnessLine('/harness dsh')) throw new Error(t('error.select'))
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {
@@ -1125,7 +1177,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
           if (provider !== undefined && directory) {
             assertSelectionOk(await directory.select({ provider, model: model.id, reasoningEffort: effort }))
           }
-          await command?.('/harness dsh')
+          await commitHarnessLine('/harness dsh')
         } catch (reason: unknown) {
           setError(errorText(reason))
         } finally {

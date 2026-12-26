@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessSteerMessage, HarnessTurnImage, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
 import type { AcpHarnessId } from '../harness-ids.ts'
@@ -127,6 +128,179 @@ function mcpEntry(name: string, launch: RemoteMcpInjection) {
 function contentText(value: unknown): string {
   const content = acpObject(value)
   return content?.type === 'text' && typeof content.text === 'string' ? content.text : ''
+}
+
+function nonNegInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.trunc(value)
+    : undefined
+}
+
+interface RawAcpUsage {
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+  readonly thought: number
+  readonly total?: number
+}
+
+function readRawAcpUsage(value: unknown): RawAcpUsage | undefined {
+  const obj = acpObject(value)
+  if (obj === undefined) return undefined
+  const input = nonNegInt(obj.inputTokens ?? obj.input_tokens)
+  const output = nonNegInt(obj.outputTokens ?? obj.output_tokens)
+  if (input === undefined || output === undefined) return undefined
+  const cacheRead = nonNegInt(
+    obj.cachedReadTokens ?? obj.cacheReadTokens ?? obj.cacheReadInputTokens
+    ?? obj.cached_read_tokens ?? obj.cache_read_input_tokens,
+  ) ?? 0
+  const cacheWrite = nonNegInt(
+    obj.cachedWriteTokens ?? obj.cacheWriteTokens ?? obj.cacheCreationInputTokens
+    ?? obj.cached_write_tokens ?? obj.cache_creation_input_tokens,
+  ) ?? 0
+  const thought = nonNegInt(
+    obj.thoughtTokens ?? obj.reasoningTokens ?? obj.reasoningOutputTokens
+    ?? obj.thought_tokens ?? obj.reasoning_tokens,
+  ) ?? 0
+  const total = nonNegInt(obj.totalTokens ?? obj.total_tokens)
+  return { input, output, cacheRead, cacheWrite, thought, ...(total === undefined ? {} : { total }) }
+}
+
+function diffCumulativeRawUsage(current: RawAcpUsage, previous: RawAcpUsage): RawAcpUsage {
+  // Copilot CLI currently accumulates PromptResponse.usage monotonically across
+  // prompts within one ACP process; if a future version resets per-turn, keep current.
+  if (
+    current.input < previous.input
+    || current.output < previous.output
+    || current.cacheRead < previous.cacheRead
+    || current.cacheWrite < previous.cacheWrite
+    || current.thought < previous.thought
+    || (current.total !== undefined && previous.total !== undefined && current.total < previous.total)
+  ) {
+    return current
+  }
+  const deltaTotal = current.total !== undefined && previous.total !== undefined
+    ? current.total - previous.total
+    : undefined
+  return {
+    input: current.input - previous.input,
+    output: current.output - previous.output,
+    cacheRead: current.cacheRead - previous.cacheRead,
+    cacheWrite: current.cacheWrite - previous.cacheWrite,
+    thought: current.thought - previous.thought,
+    ...(deltaTotal === undefined ? {} : { total: deltaTotal }),
+  }
+}
+
+function addRawAcpUsage(a: RawAcpUsage, b: RawAcpUsage): RawAcpUsage {
+  const total = a.total !== undefined && b.total !== undefined ? a.total + b.total : undefined
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    thought: a.thought + b.thought,
+    ...(total === undefined ? {} : { total }),
+  }
+}
+
+function subtractEmittedRawUsage(total: RawAcpUsage, emitted: RawAcpUsage): RawAcpUsage | undefined {
+  const input = Math.max(0, total.input - emitted.input)
+  const output = Math.max(0, total.output - emitted.output)
+  const cacheRead = Math.max(0, total.cacheRead - emitted.cacheRead)
+  const cacheWrite = Math.max(0, total.cacheWrite - emitted.cacheWrite)
+  const thought = Math.max(0, total.thought - emitted.thought)
+  if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0 && thought === 0) {
+    return undefined
+  }
+  const deltaTotal = total.total !== undefined && emitted.total !== undefined
+    ? Math.max(0, total.total - emitted.total)
+    : undefined
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    thought,
+    ...(deltaTotal === undefined ? {} : { total: deltaTotal }),
+  }
+}
+
+function mergeTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  const inputTokens = a.inputTokens + b.inputTokens
+  const outputTokens = a.outputTokens + b.outputTokens
+  const cacheReadTokens = (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0)
+  const cacheWriteTokens = (a.cacheWriteTokens ?? 0) + (b.cacheWriteTokens ?? 0)
+  const reasoningTokens = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0)
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+  }
+}
+
+/**
+ * Normalize an ACP `PromptResponse.usage` (or `_meta.usage` / `turnUsage`) object
+ * into DSH's disjoint `TokenUsage` contract:
+ * - `inputTokens` is uncached prompt tokens only.
+ * - `outputTokens` includes `reasoningTokens` (so `reasoningTokens <= outputTokens`).
+ * - `totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`.
+ */
+export function parseAcpUsage(
+  value: unknown,
+  options?: { readonly inclusiveInputHint?: boolean },
+): TokenUsage | undefined {
+  const raw = readRawAcpUsage(value)
+  if (raw === undefined) return undefined
+  return normalizeRawAcpUsage(raw, options)
+}
+
+function normalizeRawAcpUsage(
+  raw: RawAcpUsage,
+  options?: { readonly inclusiveInputHint?: boolean },
+): TokenUsage | undefined {
+  const cacheTotal = raw.cacheRead + raw.cacheWrite
+  // OpenCode reports thoughtTokens disjoint from outputTokens (total = input + cache + output + thought),
+  // whereas DSH TokenUsage requires reasoningTokens <= outputTokens.
+  const thoughtDisjoint = raw.thought > 0 && (
+    raw.thought > raw.output
+    || (raw.total !== undefined && (
+      raw.input + cacheTotal + raw.output + raw.thought === raw.total
+      || raw.input + raw.output + raw.thought === raw.total
+    ))
+  )
+  const outputTokens = thoughtDisjoint ? raw.output + raw.thought : raw.output
+
+  // Determine whether raw.input already includes cached prompt tokens (e.g. Copilot, Grok _meta.usage)
+  // vs uncached-only (e.g. Antigravity, OpenCode).
+  let inputIncludesCache = Boolean(options?.inclusiveInputHint)
+  if (cacheTotal > 0 && raw.total !== undefined) {
+    const inclusiveSum = raw.input + outputTokens
+    const disjointSum = raw.input + cacheTotal + outputTokens
+    const inclusiveErr = Math.abs(raw.total - inclusiveSum)
+    const disjointErr = Math.abs(raw.total - disjointSum)
+    if (inclusiveErr < disjointErr) inputIncludesCache = true
+    else if (disjointErr < inclusiveErr) inputIncludesCache = false
+  }
+
+  const inputTokens = inputIncludesCache
+    ? Math.max(0, raw.input - cacheTotal)
+    : raw.input
+  const totalTokens = inputTokens + cacheTotal + outputTokens
+  if (totalTokens <= 0) return undefined
+
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    ...(raw.cacheRead > 0 ? { cacheReadTokens: raw.cacheRead } : {}),
+    ...(raw.cacheWrite > 0 ? { cacheWriteTokens: raw.cacheWrite } : {}),
+    ...(raw.thought > 0 && raw.thought <= outputTokens ? { reasoningTokens: raw.thought } : {}),
+  }
 }
 
 // Kimi sends rawInput only after approval. Its initial pending call carries the arguments as one JSON text block.
@@ -613,12 +787,42 @@ export class AcpManagedProvider implements HarnessProvider {
     }
     const turnPrefix = `acp:${(request.binding?.cursor ?? 0) + 1}`
     let prefix = turnPrefix
-    const flush = (phase: 'commentary' | 'final') => {
+    let lastContextWindow: number | undefined
+    let lastUpdateTurnUsage: RawAcpUsage | undefined
+    let prevPromptUpdateRaw: RawAcpUsage | undefined
+    let emittedPromptRaw: RawAcpUsage | undefined
+    let pendingStepRaw: RawAcpUsage | undefined
+    let pendingStepUsage: TokenUsage | undefined
+    let prevCopilotRawUsage: RawAcpUsage | undefined
+    let pendingTurnUsage: TokenUsage | undefined
+    const takePendingStepUsage = (): TokenUsage | undefined => {
+      if (pendingStepUsage === undefined || pendingStepRaw === undefined) return undefined
+      const usage = pendingStepUsage
+      emittedPromptRaw = emittedPromptRaw === undefined
+        ? pendingStepRaw
+        : addRawAcpUsage(emittedPromptRaw, pendingStepRaw)
+      pendingStepUsage = undefined
+      pendingStepRaw = undefined
+      return usage
+    }
+    const emitContextWindow = (size: unknown): void => {
+      const windowSize = nonNegInt(size)
+      if (windowSize === undefined || windowSize <= 0 || windowSize === lastContextWindow) return
+      lastContextWindow = windowSize
+      request.emit({ type: 'accounting', contextWindow: windowSize })
+    }
+    const flush = (phase: 'commentary' | 'final', usage?: TokenUsage) => {
       if (text === '' && thought === '') return
-      request.emit({ type: 'assistant', id: `${prefix}:${ordinal}`, phase, content: [
-        ...(thought === '' ? [] : [{ type: 'reasoning' as const, text: thought }]),
-        ...(text === '' ? [] : [{ type: 'text' as const, text }]),
-      ] })
+      request.emit({
+        type: 'assistant',
+        id: `${prefix}:${ordinal}`,
+        phase,
+        content: [
+          ...(thought === '' ? [] : [{ type: 'reasoning' as const, text: thought }]),
+          ...(text === '' ? [] : [{ type: 'text' as const, text }]),
+        ],
+        ...(usage === undefined ? {} : { usage }),
+      })
       text = ''; thought = ''; ordinal += 1
     }
     try {
@@ -632,9 +836,21 @@ export class AcpManagedProvider implements HarnessProvider {
         tools.set(id, known)
         if (known.started || !(force || acpToolReady(known.state))) return
         known.started = true
-        flush('commentary')
+        const stepUsage = takePendingStepUsage()
+        let toolUsage: TokenUsage | undefined
+        if (text !== '' || thought !== '') {
+          flush('commentary', stepUsage)
+        } else {
+          toolUsage = stepUsage
+        }
         const display = acpToolDisplay(known.state, request.cwd)
-        request.emit({ type: 'tool-started', id, name: display.name, arguments: display.arguments })
+        request.emit({
+          type: 'tool-started',
+          id,
+          name: display.name,
+          arguments: display.arguments,
+          ...(toolUsage === undefined ? {} : { usage: toolUsage }),
+        })
       }
       let formOrdinal = 0
       const confirmPromptAccepted = (): Promise<void> => {
@@ -714,6 +930,29 @@ export class AcpManagedProvider implements HarnessProvider {
         if (kind === 'available_commands_update') {
           const commands = catalogs.accept(frame, sessionId)
           if (sessionId !== undefined && commands) request.onCommands?.(sessionId, commands)
+          return
+        }
+        if (kind === 'usage_update') {
+          emitContextWindow(update?.size)
+          const meta = acpObject(update?._meta)
+          const agTurnUsage = readRawAcpUsage(acpObject(meta?.antigravity)?.turnUsage)
+          const updateRaw = agTurnUsage ?? readRawAcpUsage(meta?.usage)
+          if (updateRaw !== undefined) {
+            lastUpdateTurnUsage = updateRaw
+            if (activePrompt !== undefined && this.product.id !== 'copilot') {
+              const deltaRaw = prevPromptUpdateRaw !== undefined
+                ? diffCumulativeRawUsage(updateRaw, prevPromptUpdateRaw)
+                : updateRaw
+              prevPromptUpdateRaw = updateRaw
+              const stepUsage = normalizeRawAcpUsage(deltaRaw, {
+                inclusiveInputHint: agTurnUsage === undefined && this.product.id === 'grok',
+              })
+              if (stepUsage !== undefined) {
+                pendingStepRaw = pendingStepRaw === undefined ? deltaRaw : addRawAcpUsage(pendingStepRaw, deltaRaw)
+                pendingStepUsage = pendingStepUsage === undefined ? stepUsage : mergeTokenUsage(pendingStepUsage, stepUsage)
+              }
+            }
+          }
           return
         }
         if (activePrompt === undefined || sessionId === undefined) return
@@ -909,6 +1148,11 @@ export class AcpManagedProvider implements HarnessProvider {
         const interactions = new AbortController()
         let cancelSent = false
         let timer: ReturnType<typeof setTimeout> | undefined
+        lastUpdateTurnUsage = undefined
+        prevPromptUpdateRaw = undefined
+        emittedPromptRaw = undefined
+        pendingStepRaw = undefined
+        pendingStepUsage = undefined
         activePrompt = {
           interactionSignal: AbortSignal.any([approvalSignal, interactions.signal]),
           cancel: forSteering => {
@@ -936,6 +1180,32 @@ export class AcpManagedProvider implements HarnessProvider {
           if (banner !== undefined && response.stopReason !== 'cancelled') {
             throw createLlmError(banner.detail, classifyAntigravityErrorBanner(banner.detail))
           }
+          const responseRawUsage = readRawAcpUsage(response.usage)
+          const responseMetaRawUsage = responseRawUsage === undefined
+            ? readRawAcpUsage(acpObject(response._meta)?.usage)
+            : undefined
+          const selectedRaw = responseRawUsage ?? responseMetaRawUsage ?? lastUpdateTurnUsage
+          lastUpdateTurnUsage = undefined
+          pendingStepRaw = undefined
+          pendingStepUsage = undefined
+          let turnUsage: TokenUsage | undefined
+          if (selectedRaw !== undefined) {
+            let effectiveRaw: RawAcpUsage | undefined = this.product.id === 'copilot' && prevCopilotRawUsage !== undefined
+              ? diffCumulativeRawUsage(selectedRaw, prevCopilotRawUsage)
+              : selectedRaw
+            if (this.product.id === 'copilot') prevCopilotRawUsage = selectedRaw
+            else if (emittedPromptRaw !== undefined) {
+              effectiveRaw = subtractEmittedRawUsage(effectiveRaw, emittedPromptRaw)
+            }
+            if (effectiveRaw !== undefined) {
+              turnUsage = normalizeRawAcpUsage(effectiveRaw, {
+                inclusiveInputHint: responseMetaRawUsage !== undefined && this.product.id === 'grok',
+              })
+            }
+          }
+          emittedPromptRaw = undefined
+          prevPromptUpdateRaw = undefined
+          pendingTurnUsage = turnUsage
           return response.stopReason
         } finally {
           pendingAntigravityError = undefined
@@ -967,7 +1237,9 @@ export class AcpManagedProvider implements HarnessProvider {
       let redirect = 0
       while (pendingSteers.length > 0) {
         request.signal.throwIfAborted()
-        flush('commentary')
+        const redirectUsage = pendingTurnUsage
+        pendingTurnUsage = undefined
+        flush('commentary', redirectUsage)
         for (const [id, known] of tools) {
           if (known.done) continue
           showTool(id, {}, true)
@@ -983,7 +1255,9 @@ export class AcpManagedProvider implements HarnessProvider {
           () => { for (const queued of pendingSteers.splice(0, batch.length)) queued.accept() },
         )
       }
-      flush('final')
+      const finalUsage = pendingTurnUsage
+      pendingTurnUsage = undefined
+      flush('final', finalUsage)
       const commands = catalogs.get(sessionId)
       return { binding: { ...binding, ...(commands && { commands }), cursor: binding.cursor + 1 }, status: stopReason === 'cancelled' ? 'interrupted' : 'completed' }
     } finally {

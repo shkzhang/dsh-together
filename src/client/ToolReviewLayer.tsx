@@ -11,11 +11,11 @@
  * @module dsh-federated-harness/client/ToolReviewLayer
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { ReviewStrip } from './ReviewStrip.tsx'
+import { ReviewStrip, type ReviewRecord } from './ReviewStrip.tsx'
 import { useSessionReviews } from './use-session-reviews.ts'
 
 /** Props of the transcript layer: the composer seat's Session share and the dictionary. */
@@ -26,11 +26,14 @@ export type ToolReviewLayerProps =
 /** Attribute the shipped call row carries for every Tool call. */
 const CALL_ROW_ATTRIBUTE = 'data-chat-call-id'
 
-/** Card state that keeps the layer polling. */
-const RUNNING_STATE = 'running'
+/** Selector for the conversation container hosting call rows. */
+const CONVERSATION_ROOT_SELECTOR = '[data-conversation-content]'
 
 /** Selector for the body a tool row's disclosure opens, keyed by its class name. */
 const BODY_SELECTOR = '[class*="bodyWrap"]'
+
+/** Running call selector scoped inside a call row. */
+const RUNNING_CALL_SELECTOR = `[${CALL_ROW_ATTRIBUTE}] [data-state="running"]`
 
 /** One open card body and the call it belongs to. */
 interface CardBody {
@@ -38,18 +41,20 @@ interface CardBody {
   readonly element: HTMLElement
 }
 
-function callRows(): readonly HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>(`[${CALL_ROW_ATTRIBUTE}]`)]
+function conversationRoot(anchor: HTMLElement | null): HTMLElement {
+  return anchor?.closest<HTMLElement>(CONVERSATION_ROOT_SELECTOR) ?? document.body
 }
 
 /**
- * @returns every call whose card body is open right now, with its call id.
+ * @returns every reviewed call whose card body is open right now, with its call id.
  */
-function openCardBodies(): readonly CardBody[] {
+function openCardBodies(root: HTMLElement, reviewByCallId: ReadonlyMap<string, ReviewRecord>): readonly CardBody[] {
+  if (reviewByCallId.size === 0) return []
   const bodies: CardBody[] = []
-  for (const row of callRows()) {
+  const rows = root.querySelectorAll<HTMLElement>(`[${CALL_ROW_ATTRIBUTE}]`)
+  for (const row of rows) {
     const callId = row.getAttribute(CALL_ROW_ATTRIBUTE)
-    if (callId === null || callId === '') continue
+    if (callId === null || callId === '' || !reviewByCallId.has(callId)) continue
     const element = row.querySelector<HTMLElement>(BODY_SELECTOR)
     if (element === null) continue
     bodies.push({ callId, element })
@@ -57,12 +62,20 @@ function openCardBodies(): readonly CardBody[] {
   return bodies
 }
 
-/** @returns whether any rendered call is still running, so its verdict can change. */
-function hasRunningCall(): boolean {
-  for (const row of callRows()) {
-    if (row.querySelector(`[data-state="${RUNNING_STATE}"]`) !== null) return true
+function isOwnReviewMutation(mutations: readonly MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    const target = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement
+    if (target?.closest('[data-federated-review-inline]') !== null) continue
+    let allOwn = mutation.addedNodes.length + mutation.removedNodes.length > 0
+    for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
+      if (!(node instanceof Element) || !node.hasAttribute('data-federated-review-inline')) {
+        allOwn = false
+        break
+      }
+    }
+    if (!allOwn) return false
   }
-  return false
+  return true
 }
 
 function sameBodies(left: readonly CardBody[], right: readonly CardBody[]): boolean {
@@ -77,32 +90,64 @@ function sameBodies(left: readonly CardBody[], right: readonly CardBody[]): bool
  * @returns the portals, which place themselves inside the tool cards.
  */
 export function ToolReviewLayer({ sessionId, t }: ToolReviewLayerProps) {
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
   const [bodies, setBodies] = useState<readonly CardBody[]>([])
+  const hasRunningCall = useCallback(
+    () => conversationRoot(anchorRef.current).querySelector(RUNNING_CALL_SELECTOR) !== null,
+    [],
+  )
   const reviews = useSessionReviews(String(sessionId), hasRunningCall)
+  const reviewByCallId = useMemo(() => {
+    const map = new Map<string, ReviewRecord>()
+    for (const review of reviews) {
+      if (review.callId !== undefined && review.callId !== '') map.set(review.callId, review)
+    }
+    return map
+  }, [reviews])
 
-  // The transcript owns the call rows, so the layer follows the document: rows
-  // mount as turns stream in, and a card body exists only while it is open.
+  // Only observe the active conversation container when at least one review exists
+  // for this session, avoiding whole-document MutationObserver churn on idle or
+  // unreviewed sessions.
   useEffect(() => {
-    let scheduled = false
+    if (reviewByCallId.size === 0) {
+      setBodies(current => (current.length === 0 ? current : []))
+      return
+    }
+    const root = conversationRoot(anchorRef.current)
+    let rafId: number | undefined
+    let timerId: ReturnType<typeof setTimeout> | undefined
     const refresh = (): void => {
-      scheduled = false
-      const next = openCardBodies()
+      rafId = undefined
+      timerId = undefined
+      const next = openCardBodies(root, reviewByCallId)
       setBodies(current => (sameBodies(current, next) ? current : next))
     }
-    const observer = new MutationObserver(() => {
-      if (scheduled) return
-      scheduled = true
-      setTimeout(refresh, 0)
+    const schedule = (): void => {
+      if (rafId !== undefined || timerId !== undefined) return
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(refresh)
+      } else {
+        timerId = setTimeout(refresh, 16)
+      }
+    }
+    const observer = new MutationObserver((mutations) => {
+      if (isOwnReviewMutation(mutations)) return
+      schedule()
     })
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(root, { childList: true, subtree: true })
     refresh()
-    return () => { observer.disconnect() }
-  }, [])
+    return () => {
+      observer.disconnect()
+      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      if (timerId !== undefined) clearTimeout(timerId)
+    }
+  }, [reviewByCallId])
 
   return (
     <>
+      <span ref={anchorRef} hidden aria-hidden />
       {bodies.flatMap((body) => {
-        const review = reviews.findLast(candidate => candidate.callId === body.callId)
+        const review = reviewByCallId.get(body.callId)
         if (review === undefined) return []
         return [createPortal(
           <ReviewStrip review={review} t={t} />,

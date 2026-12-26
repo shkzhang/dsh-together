@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, ReasoningEffortId, type ToolSchema } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ReasoningEffortId, type TokenUsage, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
@@ -11,6 +11,19 @@ import type { HarnessBinding, HarnessId, HarnessSteerSink, HarnessTurnImage } fr
 import { isRouterHarness } from './harness-ids.ts'
 import { openOrbitMcp } from './providers/acp-mcp-http.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
+
+/** Usage callback invoked when an isolated external router step settles with token usage. */
+export interface IsolatedUsageObserver {
+  readonly onSessionCreated?: (sessionId: string) => void
+  readonly onExternalUsage?: (record: {
+    readonly id: string
+    readonly sessionId: string
+    readonly harness: HarnessId
+    readonly provider: string
+    readonly model: string
+    readonly usage: TokenUsage
+  }) => void
+}
 
 /** Request to run a single isolated, ephemeral tool-only turn. */
 export interface IsolatedTurnRequest {
@@ -69,12 +82,19 @@ const output: ToolDefinition['output'] = {
   render: (_, value) => [{ type: 'text', text: z.object({ text: z.string() }).parse(value).text }],
 }
 
-async function runDshIsolated(ctx: Context, cwd: string, request: IsolatedTurnRequest): Promise<string> {
+async function runDshIsolated(
+  ctx: Context,
+  cwd: string,
+  request: IsolatedTurnRequest,
+  observer?: IsolatedUsageObserver,
+): Promise<string> {
   const { provider, model, effort, signal, system, input } = request
   const agents = ctx.get('agents')
   if (!agents) throw new Error('Isolated turn: DSH agent service unavailable')
+  const sessionId = SessionId(randomUUID())
+  observer?.onSessionCreated?.(sessionId)
   const handle = await agents.create({
-    sessionId: SessionId(randomUUID()),
+    sessionId,
     meta: { cwd, origin: 'subagent' },
     signal,
     agentOptions: { provider, model, ...(effort && { reasoningEffort: ReasoningEffortId(effort) }) },
@@ -147,18 +167,21 @@ export async function runIsolatedTurn(
   runtime: FederatedHarnessRuntime,
   cwd: string,
   request: IsolatedTurnRequest,
+  observer?: IsolatedUsageObserver,
 ): Promise<string> {
   const { harness, signal, model, effort, system, input, tools, execute } = request
   signal.throwIfAborted()
   if (!isRouterHarness(harness)) throw new Error(`No isolated Router session for ${harness}`)
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
-  if (harness === 'dsh') return runDshIsolated(ctx, cwd, request)
+  if (harness === 'dsh') return runDshIsolated(ctx, cwd, request, observer)
   const adapter = runtime.provider(harness)
   if (!adapter) throw new Error(`External router harness unavailable: ${harness}`)
   const dshSessionId = SessionId(randomUUID())
+  observer?.onSessionCreated?.(dshSessionId)
   const bridge = harness !== 'codex' && tools.length ? await openOrbitMcp(request, signal) : undefined
   let finalText = ''
   let streamedText = ''
+  let usageSeq = 0
   try {
     const outcome = await adapter.runTurn({
       dshSessionId,
@@ -184,6 +207,27 @@ export async function runIsolatedTurn(
         } else if (event.type === 'assistant') {
           finalText = event.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('')
           streamedText = ''
+          if (event.usage) {
+            usageSeq += 1
+            observer?.onExternalUsage?.({
+              id: `${dshSessionId}:ext:${usageSeq}`,
+              sessionId: dshSessionId,
+              harness,
+              provider: request.provider || `federated/${harness}`,
+              model: event.model || model || 'default',
+              usage: event.usage,
+            })
+          }
+        } else if (event.type === 'tool-started' && event.usage) {
+          usageSeq += 1
+          observer?.onExternalUsage?.({
+            id: `${dshSessionId}:ext:${usageSeq}`,
+            sessionId: dshSessionId,
+            harness,
+            provider: request.provider || `federated/${harness}`,
+            model: model || 'default',
+            usage: event.usage,
+          })
         }
       },
     })
@@ -200,14 +244,17 @@ async function openDshPersistentSession(
   cwd: string,
   config: PersistentRouterSessionConfig,
   signal?: AbortSignal,
+  observer?: IsolatedUsageObserver,
 ): Promise<PersistentRouterSessionHandle> {
   const { provider, model, effort, system, tools: toolSchemas } = config
   const agents = ctx.get('agents')
   if (!agents) throw new Error('Persistent router: DSH agent service unavailable')
   let activeTurn: PersistentRouterTurnRequest | undefined
   let disposed = false
+  const sessionId = SessionId(randomUUID())
+  observer?.onSessionCreated?.(sessionId)
   const handle = await agents.create({
-    sessionId: SessionId(randomUUID()),
+    sessionId,
     meta: { cwd, origin: 'subagent' },
     ...(signal ? { signal } : {}),
     agentOptions: { provider, model, ...(effort && { reasoningEffort: ReasoningEffortId(effort) }) },
@@ -307,19 +354,22 @@ export async function openPersistentRouterSession(
   cwd: string,
   config: PersistentRouterSessionConfig,
   signal?: AbortSignal,
+  observer?: IsolatedUsageObserver,
 ): Promise<PersistentRouterSessionHandle> {
   signal?.throwIfAborted()
   if (!isRouterHarness(config.harness)) throw new Error(`No isolated Router session for ${config.harness}`)
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
-  if (config.harness === 'dsh') return openDshPersistentSession(ctx, cwd, config, signal)
+  if (config.harness === 'dsh') return openDshPersistentSession(ctx, cwd, config, signal, observer)
   const adapter = runtime.provider(config.harness)
   if (!adapter) throw new Error(`External router harness unavailable: ${config.harness}`)
   const dshSessionId = SessionId(randomUUID())
+  observer?.onSessionCreated?.(dshSessionId)
   const lifetime = new AbortController()
   let activeTurn: PersistentRouterTurnRequest | undefined
   let activeSteer: HarnessSteerSink | undefined
   let binding: HarnessBinding | undefined
   let disposed = false
+  let usageSeq = 0
   const bridge = config.harness !== 'codex' && config.tools.length
     ? await openOrbitMcp({
       tools: config.tools,
@@ -379,6 +429,27 @@ export async function openPersistentRouterSession(
             } else if (event.type === 'assistant') {
               finalText = event.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('')
               streamedText = ''
+              if (event.usage) {
+                usageSeq += 1
+                observer?.onExternalUsage?.({
+                  id: `${dshSessionId}:ext:${usageSeq}`,
+                  sessionId: dshSessionId,
+                  harness: config.harness,
+                  provider: config.provider || `federated/${config.harness}`,
+                  model: event.model || config.model || 'default',
+                  usage: event.usage,
+                })
+              }
+            } else if (event.type === 'tool-started' && event.usage) {
+              usageSeq += 1
+              observer?.onExternalUsage?.({
+                id: `${dshSessionId}:ext:${usageSeq}`,
+                sessionId: dshSessionId,
+                harness: config.harness,
+                provider: config.provider || `federated/${config.harness}`,
+                model: config.model || 'default',
+                usage: event.usage,
+              })
             }
           },
         })
