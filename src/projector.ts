@@ -141,43 +141,78 @@ export function rewriteCodexCitations(
   return rewriteHarnessMarkdown(text, options)
 }
 
+/** Optional timing bounds for {@link streamForContent}. */
+export interface StreamForContentOptions {
+  /**
+   * Timestamp of the first genuinely streamed token for this step.
+   * - `number`: stamps the first token delta at this time (clamped to `completedTime`)
+   *   so DSH `sessionStats` measures real decode duration and TPS.
+   * - `null`: step had no measurable streaming (e.g. non-streamed tool-call-only step
+   *   or synchronous burst); omits synthetic token deltas while keeping `block-start`
+   *   and `block-end` so `BlockAssembler` reproduces identical content without
+   *   fabricating a `0ms` decode duration.
+   * - `undefined`: legacy default emitting single-timestamp deltas at `completedTime`.
+   */
+  readonly firstTokenTime?: number | null
+  /** Completion timestamp of the step (defaults to `Date.now()`). */
+  readonly completedTime?: number
+}
+
 /** Compact a provider-complete message into DSH's durable stream representation. */
 export function streamForContent(
   content: readonly ContentBlock[],
   reason: 'stop' | 'tool-calls',
   usage?: HarnessAssistantEvent['usage'],
+  options?: StreamForContentOptions,
 ): AssistantStreamRecord[] {
   const stream = new AssistantStreamAccumulator()
+  const completedTime = Math.trunc(options?.completedTime ?? Date.now())
+  const omitTokenDeltas = options?.firstTokenTime === null
+  const firstTokenTime = typeof options?.firstTokenTime === 'number' && Number.isFinite(options.firstTokenTime)
+    ? Math.min(Math.trunc(options.firstTokenTime), completedTime)
+    : undefined
+  let stampedFirstToken = false
   let index = 0
-  const push = (chunk: StreamChunk): void => {
-    stream.push({ time: Date.now(), chunk })
+  const push = (chunk: StreamChunk, time = completedTime): void => {
+    stream.push({ time, chunk })
   }
   for (const block of content) {
-    push({ type: 'block-start', index, blockType: block.type })
-    switch (block.type) {
-      case 'text':
-        push({ type: 'text-delta', index, text: block.text })
-        break
-      case 'reasoning':
-        push({ type: 'reasoning-delta', index, text: block.text })
-        break
-      case 'tool-call':
-        push({
-          type: 'tool-call-delta',
-          index,
-          id: block.id,
-          name: block.name,
-          argumentsDelta: block.arguments,
-        })
-        break
-      default:
-        break
+    const canProduceToken = !omitTokenDeltas && (
+      block.type === 'tool-call'
+      || ((block.type === 'text' || block.type === 'reasoning') && block.text.length > 0)
+    )
+    const useFirstTime = !stampedFirstToken && firstTokenTime !== undefined && canProduceToken
+    const startTime = useFirstTime ? firstTokenTime : completedTime
+    push({ type: 'block-start', index, blockType: block.type }, startTime)
+    if (!omitTokenDeltas) {
+      switch (block.type) {
+        case 'text':
+          push({ type: 'text-delta', index, text: block.text }, startTime)
+          if (useFirstTime) stampedFirstToken = true
+          break
+        case 'reasoning':
+          push({ type: 'reasoning-delta', index, text: block.text }, startTime)
+          if (useFirstTime) stampedFirstToken = true
+          break
+        case 'tool-call':
+          push({
+            type: 'tool-call-delta',
+            index,
+            id: block.id,
+            name: block.name,
+            argumentsDelta: block.arguments,
+          }, startTime)
+          if (useFirstTime) stampedFirstToken = true
+          break
+        default:
+          break
+      }
     }
-    push({ type: 'block-end', index, block })
+    push({ type: 'block-end', index, block }, completedTime)
     index += 1
   }
-  if (usage !== undefined) push({ type: 'usage', usage })
-  push({ type: 'finish', reason: { kind: reason } })
+  if (usage !== undefined) push({ type: 'usage', usage }, completedTime)
+  push({ type: 'finish', reason: { kind: reason } }, completedTime)
   return [...stream.snapshot()] as AssistantStreamRecord[]
 }
 
@@ -197,6 +232,10 @@ export class DshTurnProjector {
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
   private stepModel: string | undefined
   private stepUsage: HarnessAssistantEvent['usage']
+  /** Arrival timestamp of the first live token delta observed for the current uncommitted step. */
+  private stepFirstTokenTime: number | undefined
+  /** Number of live token deltas observed for the current uncommitted step. */
+  private stepDeltaCount = 0
   /**
    * The `request/context` payload this turn last wrote, so the route is logged
    * once per change instead of once per step. A leg that makes no DSH model
@@ -252,7 +291,10 @@ export class DshTurnProjector {
    * They belong to a message the withhold queue will publish in a later step,
    * so they wait for that step to open and then stream there.
    */
-  private readonly queuedLive: (HarnessAssistantDeltaEvent | HarnessToolArgsDeltaEvent)[] = []
+  private readonly queuedLive: Array<{
+    readonly event: HarnessAssistantDeltaEvent | HarnessToolArgsDeltaEvent
+    readonly at: number
+  }> = []
   private lastAssistantSeq: SessionSeq | undefined
   /** Grace for a call the product never answered; see {@link releaseStalledCalls}. */
   private readonly stalledCallMs: number
@@ -294,15 +336,15 @@ export class DshTurnProjector {
    * replaced by the assembled `assistant/message` once the product settles it.
    * @param event - streamed text or reasoning fragment.
    */
-  delta(event: HarnessAssistantDeltaEvent): void {
+  delta(event: HarnessAssistantDeltaEvent, at = Date.now()): void {
     if (event.text.length === 0) return
     if (this.tools.size > 0) {
-      this.queuedLive.push(event)
+      this.queuedLive.push({ event, at })
       return
     }
     this.emitLiveChunk(() => event.channel === 'reasoning'
       ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
-      : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text })
+      : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text }, at)
   }
 
   /**
@@ -311,10 +353,10 @@ export class DshTurnProjector {
    * text, in the block order the settled message will carry.
    * @param event - streamed arguments fragment of one native call.
    */
-  toolArgsDelta(event: HarnessToolArgsDeltaEvent): void {
+  toolArgsDelta(event: HarnessToolArgsDeltaEvent, at = Date.now()): void {
     if (event.delta.length === 0) return
     if (this.tools.size > 0) {
-      this.queuedLive.push(event)
+      this.queuedLive.push({ event, at })
       return
     }
     const id = event.id
@@ -325,7 +367,7 @@ export class DshTurnProjector {
       id: this.callIdFor(id),
       name,
       argumentsDelta: event.delta,
-    }))
+    }), at)
   }
 
   /** Block index of one live output key, assigned in first-write order. */
@@ -337,7 +379,14 @@ export class DshTurnProjector {
     return index
   }
 
-  private emitLiveChunk(build: () => StreamChunk): void {
+  private emitLiveChunk(build: () => StreamChunk, at = Date.now()): void {
+    // Open the step as soon as live streaming begins so `step/start` precedes
+    // `assistant/message` on multi-step turns and `llmMs` captures decode time.
+    this.openStep()
+    if (this.stepFirstTokenTime === undefined) {
+      this.stepFirstTokenTime = at
+    }
+    this.stepDeltaCount += 1
     // The attempt opens first: opening resets the block indexes, and the
     // fragment that opened it assigns the first one.
     this.openLive()
@@ -346,7 +395,7 @@ export class DshTurnProjector {
       attemptId: this.liveAttempt!,
       revision: this.nextRevision(),
       index: this.liveIndex++,
-      time: Date.now(),
+      time: at,
       chunk: build(),
     })
   }
@@ -395,8 +444,9 @@ export class DshTurnProjector {
   /** Stream the fragments that waited for the step they settle into. */
   private flushQueuedLive(): void {
     if (this.queuedLive.length === 0 || this.tools.size > 0) return
-    for (const event of this.queuedLive.splice(0, this.queuedLive.length)) {
-      this.apply(event)
+    for (const item of this.queuedLive.splice(0, this.queuedLive.length)) {
+      if (item.event.type === 'assistant-delta') this.delta(item.event, item.at)
+      else this.toolArgsDelta(item.event, item.at)
     }
   }
 
@@ -776,6 +826,8 @@ export class DshTurnProjector {
     this.stepPhase = 'unknown'
     this.stepModel = undefined
     this.stepUsage = undefined
+    this.stepFirstTokenTime = undefined
+    this.stepDeltaCount = 0
   }
 
   private assistant(event: HarnessAssistantEvent): void {
@@ -830,8 +882,12 @@ export class DshTurnProjector {
     const phase = this.stepPhase
     const model = this.stepModel
     const usage = this.stepUsage
+    const firstTokenTime = this.stepFirstTokenTime
+    const deltaCount = this.stepDeltaCount
     this.unflushed = []
     this.stepUsage = undefined
+    this.stepFirstTokenTime = undefined
+    this.stepDeltaCount = 0
     if (this.published) {
       this.closeStep()
       this.openStep()
@@ -841,6 +897,15 @@ export class DshTurnProjector {
     }
     this.published = true
     const hasTools = content.some(block => block.type === 'tool-call')
+    const completedTime = Date.now()
+    const elapsedMs = firstTokenTime !== undefined ? completedTime - firstTokenTime : -1
+    // Only stamp a first-token time when real streaming elapsed; non-streamed
+    // steps (e.g. tool-call-only ACP replies) or same-tick buffered flushes
+    // omit synthetic deltas so `sessionStats` never divides outputTokens by 0ms.
+    const hasMeasuredStream = firstTokenTime !== undefined && (
+      elapsedMs >= 20
+      || (deltaCount >= 2 && elapsedMs >= 5)
+    )
     this.lastAssistantSeq = this.session.append('assistant/message', {
       turn: this.turn,
       step: this.step,
@@ -858,7 +923,15 @@ export class DshTurnProjector {
           },
         },
       }),
-      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', usage),
+      stream: streamForContent(
+        content,
+        hasTools ? 'tool-calls' : 'stop',
+        usage,
+        {
+          firstTokenTime: hasMeasuredStream ? firstTokenTime : null,
+          completedTime,
+        },
+      ),
       ...(usage === undefined ? {} : { usage }),
     }, { surfaceOp: 'append' }).seq
     // The message this live attempt streamed just became durable; the client's

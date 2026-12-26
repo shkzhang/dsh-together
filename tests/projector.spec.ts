@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   ToolCallId,
+  assistantStreamFirstTokenTime,
   createAssistantMessage,
   createUserMessage,
   expandAssistantStream,
@@ -816,6 +817,31 @@ describe('streamForContent', () => {
       'block-start', 'text-delta', 'block-end', 'usage', 'finish',
     ])
   })
+
+  it('stamps firstTokenTime on the first token delta and completedTime on completion', () => {
+    const records = streamForContent(
+      [{ type: 'reasoning', text: 'think' }, { type: 'text', text: 'answer' }],
+      'stop',
+      { inputTokens: 10, outputTokens: 50, totalTokens: 60 },
+      { firstTokenTime: 1_000, completedTime: 3_500 },
+    )
+    expect(assistantStreamFirstTokenTime(records)).toBe(1_000)
+    const expanded = expandAssistantStream(records)
+    expect(expanded.at(-1)?.time).toBe(3_500)
+  })
+
+  it('omits synthetic token deltas when firstTokenTime is null while preserving complete blocks', () => {
+    const records = streamForContent(
+      [{ type: 'tool-call', id: ToolCallId('agy:1'), name: 'read_file', arguments: '{"path":"a.ts"}' }],
+      'tool-calls',
+      { inputTokens: 10, outputTokens: 200, totalTokens: 210 },
+      { firstTokenTime: null, completedTime: 5_000 },
+    )
+    expect(assistantStreamFirstTokenTime(records)).toBeUndefined()
+    expect(expandAssistantStream(records).map(record => record.chunk.type)).toEqual([
+      'block-start', 'block-end', 'usage', 'finish',
+    ])
+  })
 })
 
 /** Frames one projector published, reduced to the facts the client fold pairs on. */
@@ -978,5 +1004,92 @@ describe('DshTurnProjector live attempts', () => {
       { type: 'chunk', index: 0, chunk: { type: 'text-delta', index: 0, text: 'Installed successfully.' } },
       { type: 'end', index: 1, outcome: { kind: 'committed', eventType: 'assistant/message', seq: finalMsg?.seq } },
     ])
+  })
+
+  it('preserves real decode timing on streamed steps and skips synthetic 0ms decode on unstreamed tool steps', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_700_000_000_000)
+      const session = testSession('/tmp/federated-projector', 'projector-tps-timing')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'antigravity', 'gemini-4-neon')
+      projector.begin([user('inspect and summarize')])
+
+      // Step 1: non-streamed tool-call-only step (no assistant-delta / tool-args-delta)
+      vi.advanceTimersByTime(1_500)
+      projector.accept({
+        type: 'tool-started',
+        id: 'call-1',
+        name: 'read_file',
+        arguments: { path: 'a.ts' },
+        usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
+      })
+      vi.advanceTimersByTime(300)
+      projector.accept({ type: 'tool-completed', id: 'call-1', output: 'ok', isError: false })
+
+      // Step 2: streamed response lasting 2,000ms for 100 output tokens -> 50 tok/s
+      vi.advanceTimersByTime(600)
+      const firstDeltaAt = Date.now()
+      projector.accept({ type: 'assistant-delta', id: 'm2', text: 'Part 1. ' })
+      vi.advanceTimersByTime(2_000)
+      projector.accept({ type: 'assistant-delta', id: 'm2', text: 'Part 2.' })
+      projector.accept({
+        type: 'assistant',
+        id: 'm2',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Part 1. Part 2.' }],
+        usage: { inputTokens: 1200, outputTokens: 100, totalTokens: 1300 },
+      })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+      // Must pass strict V4 persistence validation (BlockAssembler deep-equality check)
+      const restored = reopen(session)
+      const messages = restored.snapshotEvents().filter(event => event.type === 'assistant/message')
+      expect(messages).toHaveLength(2)
+
+      // Step 1 (non-streamed tool call): no synthetic token delta -> no 0ms decode pollution
+      const step1 = messages[0]!
+      expect(assistantStreamFirstTokenTime(step1.data.stream)).toBeUndefined()
+
+      // Step 2 (streamed text): real first-token timestamp preserved -> decodeMs === 2000ms
+      const step2 = messages[1]!
+      const step2FirstToken = assistantStreamFirstTokenTime(step2.data.stream)
+      expect(step2FirstToken).toBe(firstDeltaAt)
+      expect(step2.time - (step2FirstToken ?? 0)).toBe(2_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not fabricate sub-20ms decode duration for a single synchronous burst delta', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(1_700_000_010_000)
+      const session = testSession('/tmp/federated-projector', 'projector-burst-guard')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-test')
+      projector.begin([user('hi')])
+      vi.advanceTimersByTime(1_000)
+      // Single delta flushed synchronously 1ms before assistant settlement
+      projector.accept({ type: 'assistant-delta', id: 'm1', text: 'Full buffered answer.' })
+      vi.advanceTimersByTime(1)
+      projector.accept({
+        type: 'assistant',
+        id: 'm1',
+        phase: 'final',
+        content: [{ type: 'text', text: 'Full buffered answer.' }],
+        usage: { inputTokens: 100, outputTokens: 500, totalTokens: 600 },
+      })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+      const restored = reopen(session)
+      const msg = restored.snapshotEvents().find(event => event.type === 'assistant/message')
+      expect(msg).toBeDefined()
+      expect(assistantStreamFirstTokenTime(msg!.data.stream)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
