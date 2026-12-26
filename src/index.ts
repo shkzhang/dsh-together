@@ -1089,6 +1089,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     ctx,
     new ToolSummarySettingsStore(join(notesRoot, 'tool-summary.json')),
     toolSummaryStore,
+    { fetcher: network.fetcher },
   )
   ctx.effect(() => {
     const offSessionEvent = ctx.on('session/event', (session, event) => {

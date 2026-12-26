@@ -3,8 +3,9 @@
  *
  * Lets the user enable/disable summaries, pick any registered DSH LLM provider
  * and model (or follow DSH's automatic fast model), choose whether to summarize
- * all tools or only tools missing descriptions, configure per-turn cap, and
- * clear the local SQLite summary cache.
+ * all tools, supplement missing descriptions, or supplement & translate foreign
+ * descriptions, configure max parallel requests, and clear the local SQLite
+ * summary cache.
  * @module dsh-federated-harness/client/ToolSummaryPanel
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -29,7 +30,7 @@ interface Draft {
   model: string
   mode: ToolSummaryMode
   timeoutMs: number
-  maxPerTurn: string
+  maxConcurrency: string
 }
 
 function draftOf(settings: ToolSummarySettings): Draft {
@@ -39,7 +40,7 @@ function draftOf(settings: ToolSummarySettings): Draft {
     model: settings.model,
     mode: settings.mode,
     timeoutMs: settings.timeoutMs,
-    maxPerTurn: String(settings.maxPerTurn),
+    maxConcurrency: String(settings.maxConcurrency),
   }
 }
 
@@ -159,15 +160,15 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
 
   const commit = (next: Draft, typed = false): void => {
     setDraft(next)
-    const parsedMax = Number.parseInt(next.maxPerTurn, 10)
-    if (!Number.isFinite(parsedMax) || parsedMax < 1) return
+    const parsedConcurrency = Number.parseInt(next.maxConcurrency, 10)
+    if (!Number.isFinite(parsedConcurrency) || parsedConcurrency < 1) return
     const body: ToolSummarySettings = {
       enabled: next.enabled,
       provider: next.provider,
       model: next.model,
       mode: next.mode,
       timeoutMs: next.timeoutMs,
-      maxPerTurn: parsedMax,
+      maxConcurrency: Math.min(8, parsedConcurrency),
     }
     if (typed) queue.push(body, TEXT_SAVE_DELAY_MS)
     else queue.push(body)
@@ -263,31 +264,36 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
                   className={`${css.plate} ${css.select}`}
                   value={draft.mode}
                   onChange={event => {
-                    commit({ ...draft, mode: event.target.value === 'missing-only' ? 'missing-only' : 'all' })
+                    const value = event.target.value
+                    const mode: ToolSummaryMode = value === 'missing-only' || value === 'missing-or-translate'
+                      ? value
+                      : 'all'
+                    commit({ ...draft, mode })
                   }}
                 >
                   <option value="all">{t('toolSummary.mode.all')}</option>
                   <option value="missing-only">{t('toolSummary.mode.missingOnly')}</option>
+                  <option value="missing-or-translate">{t('toolSummary.mode.missingOrTranslate')}</option>
                 </select>
               </div>
             </div>
 
             <div className={css.row}>
               <div className={css.rowText}>
-                <label className={css.rowTitle} htmlFor="federated-tool-summary-max">
-                  {t('toolSummary.maxPerTurn')}
+                <label className={css.rowTitle} htmlFor="federated-tool-summary-concurrency">
+                  {t('toolSummary.maxConcurrency')}
                 </label>
-                <span className={css.rowDesc}>{t('toolSummary.maxPerTurnDesc')}</span>
+                <span className={css.rowDesc}>{t('toolSummary.maxConcurrencyDesc')}</span>
               </div>
               <div className={css.rowControl}>
                 <input
-                  id="federated-tool-summary-max"
+                  id="federated-tool-summary-concurrency"
                   type="number"
                   min={1}
-                  max={200}
+                  max={8}
                   className={`${css.plate} ${css.number}`}
-                  value={draft.maxPerTurn}
-                  onChange={event => { commit({ ...draft, maxPerTurn: event.target.value }, true) }}
+                  value={draft.maxConcurrency}
+                  onChange={event => { commit({ ...draft, maxConcurrency: event.target.value }, true) }}
                 />
               </div>
             </div>
