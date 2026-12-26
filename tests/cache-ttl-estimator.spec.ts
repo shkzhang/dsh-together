@@ -223,5 +223,92 @@ describe('CacheTtlEstimator', () => {
     expect(afterCleanMiss.confidence).toBe('low')
     expect(afterCleanMiss.totalHits).toBe(3)
     expect(afterCleanMiss.totalMisses).toBe(2)
+    // Before this miss, estimatedTtlMs was null, so no prediction was evaluated yet
+    expect(afterCleanMiss.predictionTotal).toBe(0)
+  })
+
+  it('tracks prediction accuracy once a finite TTL exists, counting false-expired hits as failures and ignoring rapid tool loops', () => {
+    const dir = tempDir()
+    const est = new CacheTtlEstimator(dir)
+    let t = 1_700_000_000_000
+
+    // Establish a stable 6m TTL: hits at 4m, 3 misses at 8m
+    est.observe({ sessionId: 'init-h', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    est.observe({ sessionId: 'init-h', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 4 * MIN, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })
+    t += 10 * MIN
+    for (let i = 0; i < 3; i += 1) {
+      est.observe({ sessionId: `init-m-${i}`, harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+      est.observe({ sessionId: `init-m-${i}`, harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 8 * MIN, usage: { inputTokens: 10_500, cacheReadTokens: 0, outputTokens: 100 } })
+      t += 15 * MIN
+    }
+
+    const baseline = est.estimate('antigravity', 'relay', 'gemini-4-neon', t)
+    expect(baseline.estimatedTtlMs).toBe(6 * MIN)
+    // First miss established the 6m TTL; the next 2 misses at 8m already verified as accurate predictions
+    expect(baseline.predictionTotal).toBe(2)
+    expect(baseline.predictionCorrect).toBe(2)
+
+    // 1. Predicted expired (10m >= 6m), but actual turn HIT cache -> prediction FAILURE (falseExpired = 1)
+    est.observe({ sessionId: 'p1', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'p1', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 10 * MIN, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })).toBe('hit')
+    t += 15 * MIN
+
+    // 2. Rapid 5-second automated tool-loop hit should NOT inflate predictionTotal
+    est.observe({ sessionId: 'p1-loop', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'p1-loop', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 5_000, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })).toBe('hit')
+    t += 15 * MIN
+
+    // 3. Predicted expired (15m >= 6m) and actual turn MISSED -> prediction SUCCESS
+    est.observe({ sessionId: 'p2', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'p2', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 15 * MIN, usage: { inputTokens: 10_500, cacheReadTokens: 0, outputTokens: 100 } })).toBe('miss')
+    t += 20 * MIN
+
+    // 4. Meaningful warm interval (2m < 6m) that HIT -> prediction SUCCESS
+    est.observe({ sessionId: 'p3', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'p3', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 2 * MIN, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })).toBe('hit')
+    t += 10 * MIN
+
+    // 5. Unexpected early miss (2m < 6m) -> prediction FAILURE (falseWarm = 1)
+    est.observe({ sessionId: 'p4', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'p4', harness: 'antigravity', provider: 'relay', model: 'gemini-4-neon', at: t + 2 * MIN, usage: { inputTokens: 10_500, cacheReadTokens: 0, outputTokens: 100 } })).toBe('miss')
+
+    const after = est.estimate('antigravity', 'relay', 'gemini-4-neon', t + 2 * MIN)
+    expect(after.predictionTotal).toBe(6)
+    expect(after.predictionCorrect).toBe(4)
+    expect(after.falseExpired).toBe(1)
+    expect(after.falseWarm).toBe(1)
+
+    // Persists across reload and surfaces in snapshot()
+    const reloaded = new CacheTtlEstimator(dir)
+    const snap = reloaded.snapshot(t + 2 * MIN).find(e => e.model === 'gemini-4-neon')
+    expect(snap?.predictionTotal).toBe(6)
+    expect(snap?.predictionCorrect).toBe(4)
+    expect(snap?.falseExpired).toBe(1)
+    expect(snap?.falseWarm).toBe(1)
+  })
+
+  it('tracks longest observed cache hit interval as a conservative lower bound for long-lived models', () => {
+    const dir = tempDir()
+    const est = new CacheTtlEstimator(dir)
+    const now = Date.now()
+    let t = now - 220 * MIN
+
+    // Hit at 20m, then hit at 165m (2.75h), no misses observed -> estimatedTtlMs stays null, observedMaxHitMs = 165m
+    est.observe({ sessionId: 'c1', harness: 'codex', provider: 'relay', model: 'gpt-6.3-astra', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'c1', harness: 'codex', provider: 'relay', model: 'gpt-6.3-astra', at: t + 20 * MIN, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })).toBe('hit')
+    t += 30 * MIN
+    est.observe({ sessionId: 'c2', harness: 'codex', provider: 'relay', model: 'gpt-6.3-astra', at: t, usage: { inputTokens: 10_000, outputTokens: 100 } })
+    expect(est.observe({ sessionId: 'c2', harness: 'codex', provider: 'relay', model: 'gpt-6.3-astra', at: t + 165 * MIN, usage: { inputTokens: 1_000, cacheReadTokens: 9_000, outputTokens: 100 } })).toBe('hit')
+
+    const checkAt = t + 165 * MIN
+    const current = est.estimate('codex', 'relay', 'gpt-6.3-astra', checkAt)
+    expect(current.estimatedTtlMs).toBeNull()
+    expect(current.observedMaxHitMs).toBe(165 * MIN)
+
+    // Persists across reload and appears in snapshot() and getSessionEstimate()
+    const reloaded = new CacheTtlEstimator(dir)
+    expect(reloaded.estimate('codex', 'relay', 'gpt-6.3-astra', checkAt).observedMaxHitMs).toBe(165 * MIN)
+    expect(reloaded.snapshot(checkAt).find(e => e.model === 'gpt-6.3-astra')?.observedMaxHitMs).toBe(165 * MIN)
+    expect(reloaded.getSessionEstimate('c2', checkAt)?.estimate.observedMaxHitMs).toBe(165 * MIN)
   })
 })

@@ -19,6 +19,12 @@ import type {
 } from '../cost-control.ts'
 import { HARNESS_IDS } from '../harness-ids.ts'
 import { COST_CONTROL_ROUTE, DEFAULT_USD_TO_CNY_RATE, DESKTOP_RUNTIME_PATH_HEADER, isDesktopRuntimeEditor } from '../invocations.ts'
+import {
+  cacheHitRateTone,
+  formatCacheHitRate,
+  formatObservedFloor,
+  hasVerifiedLowerBound,
+} from './cache-ttl-format.ts'
 import { GLYPH_CHEVRON } from './glyphs.ts'
 import { harnessIcon } from './icons.ts'
 import { Mark } from './Mark.tsx'
@@ -1122,62 +1128,167 @@ export function CostControlPanel({ t, active }: Props) {
           <div className={rows.empty}>
             <span className={rows.emptyText}>{t('cost.cacheTtl.empty')}</span>
           </div>
-        ) : (
-          <div className={css.tableCard}>
-            <table className={css.ttlTable}>
-              <thead>
-                <tr>
-                  <th>{t('cost.cacheTtl.model')}</th>
-                  <th>{t('cost.cacheTtl.estimated')}</th>
-                  <th>{t('cost.cacheTtl.samples')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {snapshot.cacheTtl.map(entry => {
-                  const status = entry.status === 'awaiting_next_turn'
-                    ? 'awaiting_next_turn'
-                    : entry.totalHits + entry.totalMisses > 0
-                      ? 'ready'
-                      : 'awaiting_next_turn'
-                  const estLabel = status === 'awaiting_next_turn'
-                    ? t('cost.cacheTtl.awaiting')
+        ) : (() => {
+          const modelCounts = new Map<string, number>()
+          for (const entry of snapshot.cacheTtl) {
+            const pairKey = `${entry.harness}::${entry.model}`
+            modelCounts.set(pairKey, (modelCounts.get(pairKey) ?? 0) + 1)
+          }
+          const resolveSourceTag = (entry: TogetherCostControlSnapshot['cacheTtl'][number]): string | null => {
+            const pairKey = `${entry.harness}::${entry.model}`
+            if ((modelCounts.get(pairKey) ?? 0) <= 1) return null
+            const provider = entry.provider?.trim() ?? ''
+            const channels = snapshot.harnesses[entry.harness]?.channels ?? []
+            const matched = channels.find(c =>
+              c.channelId.toLowerCase() === provider.toLowerCase()
+              || c.label.toLowerCase() === provider.toLowerCase(),
+            )
+            if (matched?.label) return matched.label
+            if (!provider || provider === 'default' || provider.startsWith('federated/')) {
+              return t('cost.cacheTtl.sourceDefault')
+            }
+            return provider.length > 12 ? `${provider.slice(0, 8)}…` : provider
+          }
+          return (
+            <div className={css.ttlList} role="list" aria-label={t('cost.cacheTtl.title')}>
+              {snapshot.cacheTtl.map(entry => {
+                const status = entry.status === 'awaiting_next_turn'
+                  ? 'awaiting_next_turn'
+                  : entry.totalHits + entry.totalMisses > 0
+                    ? 'ready'
+                    : 'awaiting_next_turn'
+                const hasLongBound = status === 'ready'
+                  && hasVerifiedLowerBound(entry.estimatedTtlMs, entry.observedMaxHitMs)
+                const longDuration = hasLongBound
+                  ? formatObservedFloor(entry.observedMaxHitMs!, t)
+                  : null
+                const estState = status === 'awaiting_next_turn'
+                  ? 'awaiting'
+                  : hasLongBound
+                    ? 'long'
                     : entry.estimatedTtlMs === null
-                      ? t('cost.cacheTtl.infinite')
+                      ? 'infinite'
                       : entry.estimatedTtlMs <= 0
+                        ? 'zero'
+                        : 'finite'
+                const estLabel = estState === 'awaiting'
+                  ? t('cost.cacheTtl.awaiting')
+                  : estState === 'long' && longDuration
+                    ? t('cost.cacheTtl.greaterThan', { duration: longDuration })
+                    : estState === 'infinite'
+                      ? t('cost.cacheTtl.infinite')
+                      : estState === 'zero'
                         ? t('cost.cacheTtl.zero')
-                        : t('cost.cacheTtl.minutes', { min: String(Math.round(entry.estimatedTtlMs / 60_000)) })
-                  return (
-                    <tr key={entry.key}>
-                      <td>
-                        <span className={css.ttlModelCell}>
-                          <Mark svg={harnessIcon(entry.harness)} className={rows.mark} />
-                          <span className={`${rows.mono} ${css.ttlModelText}`} title={`${entry.harness} / ${entry.provider} / ${entry.model}`}>
-                            {t(`harness.${entry.harness}`)} · {entry.model}
+                        : t('cost.cacheTtl.minutes', { min: String(Math.round((entry.estimatedTtlMs ?? 0) / 60_000)) })
+                const estTooltip = estState === 'long' && longDuration
+                  ? t('cost.cacheTtl.greaterThanTooltip', { duration: longDuration })
+                  : undefined
+                const hasFiniteTtl = status === 'ready' && entry.estimatedTtlMs !== null
+                const predTotal = entry.predictionTotal ?? 0
+                const predCorrect = entry.predictionCorrect ?? 0
+                const predFalseExpired = entry.falseExpired ?? 0
+                const predFalseWarm = entry.falseWarm ?? 0
+                const accPercent = predTotal > 0 ? Math.round((predCorrect / predTotal) * 100) : null
+                const accTone = accPercent === null
+                  ? undefined
+                  : accPercent >= 80
+                    ? 'high'
+                    : accPercent >= 50
+                      ? 'medium'
+                      : 'low'
+                const accTooltip = predTotal > 0
+                  ? t('cost.cacheTtl.accuracyTooltip', {
+                    total: String(predTotal),
+                    correct: String(predCorrect),
+                    falseExpired: String(predFalseExpired),
+                    falseWarm: String(predFalseWarm),
+                  })
+                  : undefined
+                const hitRateStr = formatCacheHitRate(entry.totalHits, entry.totalMisses)
+                const hitTone = cacheHitRateTone(entry.totalHits, entry.totalMisses)
+                const hitRateTooltip = t('cost.cacheTtl.hitRateTooltip', {
+                  hits: String(entry.totalHits),
+                  misses: String(entry.totalMisses),
+                })
+                const sourceTag = resolveSourceTag(entry)
+                const harnessLabel = t(`harness.${entry.harness}`)
+                return (
+                  <div key={entry.key} className={css.ttlItem} role="listitem">
+                    <div className={css.ttlHead}>
+                      <div
+                        className={css.ttlIdentity}
+                        title={`${entry.harness} / ${entry.provider} / ${entry.model}`}
+                      >
+                        <Mark svg={harnessIcon(entry.harness)} className={`${rows.mark} ${css.ttlMark}`} />
+                        <div className={css.ttlModelMeta}>
+                          <span className={`${rows.mono} ${css.ttlModelName}`}>{entry.model}</span>
+                          <span className={css.ttlModelSub}>
+                            <span>{harnessLabel}</span>
+                            {sourceTag && (
+                              <>
+                                <span className={css.ttlSubSep} aria-hidden="true">·</span>
+                                <span className={css.ttlSourceTag}>{sourceTag}</span>
+                              </>
+                            )}
                           </span>
+                        </div>
+                      </div>
+
+                      <div className={css.ttlStatus}>
+                        <span className={css.ttlEst} data-state={estState} title={estTooltip}>
+                          {(estState === 'finite' || estState === 'zero' || estState === 'long') && (
+                            <span className={css.ttlEstDot} aria-hidden="true" />
+                          )}
+                          <span>{estLabel}</span>
                         </span>
-                      </td>
-                      <td className={status === 'ready' ? undefined : css.mutedText}>{estLabel}</td>
-                      <td>
                         {status === 'awaiting_next_turn' ? (
                           <span className={css.confPill}>
                             {t('cost.cacheTtl.observedTurns', { count: String(Math.max(1, entry.totalObserved ?? 1)) })}
                           </span>
                         ) : (
-                          <span className={css.ttlSamples}>
-                            <span>{entry.totalHits} / {entry.totalMisses}</span>
-                            <span className={css.confPill} data-confidence={entry.confidence}>
-                              {t(`cost.cacheTtl.conf.${entry.confidence}`)}
-                            </span>
+                          <span className={css.confPill} data-confidence={entry.confidence}>
+                            {t(`cost.cacheTtl.conf.${entry.confidence}`)}
                           </span>
                         )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                      </div>
+                    </div>
+
+                    {status === 'ready' && (
+                      <div className={css.ttlMetaRow}>
+                        <span className={css.ttlMetric} title={hitRateTooltip}>
+                          <span className={css.ttlMetricLabel}>{t('cost.cacheTtl.hitRate')}</span>
+                          <span className={css.ttlMetricVal} data-tone={hitTone}>
+                            {hitRateStr ?? '—'}
+                          </span>
+                          <span className={css.ttlMetricSub}>
+                            ({entry.totalHits}/{entry.totalMisses})
+                          </span>
+                        </span>
+                        {hasFiniteTtl && (
+                          <span className={css.ttlMetric} title={accTooltip}>
+                            <span className={css.ttlMetricLabel}>{t('cost.cacheTtl.accuracy')}</span>
+                            {accPercent === null ? (
+                              <span className={css.ttlMetricMuted}>{t('cost.cacheTtl.accuracyPending')}</span>
+                            ) : (
+                              <>
+                                <span className={css.ttlMetricVal} data-tone={accTone}>
+                                  {accPercent}%
+                                </span>
+                                <span className={css.ttlMetricSub}>
+                                  ({predCorrect}/{predTotal})
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        })()}
       </section>
     </div>
   )

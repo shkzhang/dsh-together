@@ -425,4 +425,255 @@ describe('CostControlPanel UI & localized copy', () => {
     expect(container.textContent).toContain('$24.00')
     expect(dailyInput()?.value).toBe('20')
   })
+
+  it('displays cache TTL prediction accuracy percentage, breakdown tooltip, pending state, and em-dash for infinite TTL', async () => {
+    const snapshot = makeSnapshot({
+      cacheTtl: [
+        {
+          key: 'antigravity::relay::gemini-4-neon',
+          harness: 'antigravity',
+          provider: 'relay',
+          model: 'gemini-4-neon',
+          estimatedTtlMs: 25 * 60_000,
+          confidence: 'medium',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 612,
+          totalHits: 608,
+          totalMisses: 4,
+          predictionTotal: 10,
+          predictionCorrect: 8,
+          falseExpired: 1,
+          falseWarm: 1,
+          shouldProbeLonger: false,
+          updatedAt: Date.now(),
+        },
+        {
+          key: 'dsh::sub2api::qwen4-35b-a3b-ultra',
+          harness: 'dsh',
+          provider: 'sub2api',
+          model: 'qwen4-35b-a3b-ultra',
+          estimatedTtlMs: 0,
+          confidence: 'medium',
+          telemetrySupported: false,
+          status: 'ready',
+          totalObserved: 3,
+          totalHits: 0,
+          totalMisses: 3,
+          predictionTotal: 0,
+          predictionCorrect: 0,
+          falseExpired: 0,
+          falseWarm: 0,
+          shouldProbeLonger: false,
+          updatedAt: Date.now() - 1_000,
+        },
+        {
+          key: 'codex::default::gpt-6.3-astra',
+          harness: 'codex',
+          provider: 'default',
+          model: 'gpt-6.3-astra',
+          estimatedTtlMs: null,
+          confidence: 'medium',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 535,
+          totalHits: 531,
+          totalMisses: 4,
+          predictionTotal: 0,
+          predictionCorrect: 0,
+          falseExpired: 0,
+          falseWarm: 0,
+          shouldProbeLonger: false,
+          updatedAt: Date.now() - 2_000,
+        },
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    }))
+
+    const t = makeTranslator(zh)
+    await act(async () => {
+      root.render(createElement(CostControlPanel, { t, active: true }))
+    })
+
+    const list = container.querySelector('[role="list"]')!
+    expect(list.textContent).toContain(zh['cost.cacheTtl.accuracy'])
+    const items = [...list.querySelectorAll('[role="listitem"]')]
+    expect(items).toHaveLength(3)
+
+    // Item 1: finite TTL with 8/10 -> 80% + tooltip breakdown
+    expect(items[0]!.textContent).toContain('80%')
+    expect(items[0]!.textContent).toContain('8/10')
+    const accEl = items[0]!.querySelector('[title*="误报过期 1 次"]')
+    expect(accEl).toBeTruthy()
+    expect(accEl?.getAttribute('title')).toContain('提前失效 1 次')
+
+    // Item 2: finite TTL (0 min) with 0 verified predictions -> 待验证
+    expect(items[1]!.textContent).toContain(zh['cost.cacheTtl.accuracyPending'])
+
+    // Item 3: infinite TTL omits accuracy metric rather than showing an empty placeholder
+    expect(items[2]!.textContent).not.toContain(zh['cost.cacheTtl.accuracy'])
+    expect(items[2]!.textContent).not.toContain(zh['cost.cacheTtl.accuracyPending'])
+  })
+
+  it('disambiguates duplicate (harness, model) rows in the cache TTL table with channel labels', async () => {
+    const base = makeSnapshot()
+    const snapshot = makeSnapshot({
+      harnesses: {
+        ...base.harnesses,
+        antigravity: {
+          ...base.harnesses.antigravity,
+          channels: [
+            {
+              channelKey: 'antigravity::5060642e-991a-45c6-ad4c-40e582adecff',
+              harness: 'antigravity',
+              channelId: '5060642e-991a-45c6-ad4c-40e582adecff',
+              label: '中转 A',
+              isOfficial: false,
+              source: 'cc-switch',
+              configuredMode: 'auto',
+              effectiveMode: 'api_spend',
+              effectiveMultiplier: 1,
+              multiplierSource: 'default',
+              spend: base.harnesses.antigravity.spend,
+              pressure: 'low',
+              penalty: 0,
+              budgetBlocked: false,
+              summary: '',
+            },
+          ],
+        },
+      },
+      cacheTtl: [
+        {
+          key: 'antigravity::5060642e-991a-45c6-ad4c-40e582adecff::gemini-4-neon',
+          harness: 'antigravity',
+          provider: '5060642e-991a-45c6-ad4c-40e582adecff',
+          model: 'gemini-4-neon',
+          estimatedTtlMs: 25 * 60_000,
+          confidence: 'medium',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 711,
+          totalHits: 706,
+          totalMisses: 5,
+          shouldProbeLonger: false,
+          updatedAt: Date.now(),
+        },
+        {
+          key: 'antigravity::federated/antigravity::gemini-4-neon',
+          harness: 'antigravity',
+          provider: 'federated/antigravity',
+          model: 'gemini-4-neon',
+          estimatedTtlMs: null,
+          confidence: 'prior',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 2,
+          totalHits: 2,
+          totalMisses: 0,
+          shouldProbeLonger: false,
+          updatedAt: Date.now() - 1_000,
+        },
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    }))
+
+    const t = makeTranslator(zh)
+    await act(async () => {
+      root.render(createElement(CostControlPanel, { t, active: true }))
+    })
+
+    const items = [...container.querySelectorAll('[role="list"] [role="listitem"]')]
+    expect(items).toHaveLength(2)
+    expect(items[0]!.textContent).toContain('中转 A')
+    expect(items[1]!.textContent).toContain(zh['cost.cacheTtl.sourceDefault'])
+  })
+
+  it('displays cache hit rate and greater-than lower bound for long-lived infinite-TTL models', async () => {
+    const snapshot = makeSnapshot({
+      cacheTtl: [
+        {
+          key: 'codex::relay::gpt-6.3-astra',
+          harness: 'codex',
+          provider: 'relay',
+          model: 'gpt-6.3-astra',
+          estimatedTtlMs: null,
+          observedMaxHitMs: 150 * 60_000, // 2.5h verified lower bound
+          confidence: 'medium',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 549,
+          totalHits: 544,
+          totalMisses: 5,
+          shouldProbeLonger: false,
+          updatedAt: Date.now(),
+        },
+        {
+          key: 'dsh::sub2api::qwen4-35b-a3b-ultra',
+          harness: 'dsh',
+          provider: 'sub2api',
+          model: 'qwen4-35b-a3b-ultra',
+          estimatedTtlMs: 0,
+          observedMaxHitMs: null,
+          confidence: 'medium',
+          telemetrySupported: false,
+          status: 'ready',
+          totalObserved: 3,
+          totalHits: 0,
+          totalMisses: 3,
+          shouldProbeLonger: false,
+          updatedAt: Date.now() - 1_000,
+        },
+        {
+          key: 'codex::relay::gpt-6.2-sol',
+          harness: 'codex',
+          provider: 'relay',
+          model: 'gpt-6.2-sol',
+          estimatedTtlMs: null,
+          observedMaxHitMs: 3 * 60_000, // < 10m -> still shows 暂未观测到过期
+          confidence: 'medium',
+          telemetrySupported: true,
+          status: 'ready',
+          totalObserved: 26,
+          totalHits: 25,
+          totalMisses: 1,
+          shouldProbeLonger: false,
+          updatedAt: Date.now() - 2_000,
+        },
+      ],
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => snapshot,
+    }))
+
+    const t = makeTranslator(zh)
+    await act(async () => {
+      root.render(createElement(CostControlPanel, { t, active: true }))
+    })
+
+    const list = container.querySelector('[role="list"]')!
+    expect(list.textContent).toContain(zh['cost.cacheTtl.hitRate'])
+    const items = [...list.querySelectorAll('[role="listitem"]')]
+    expect(items).toHaveLength(3)
+
+    // Item 1: long-lived model shows "大于 2.5 小时" and 99.1% hit rate (544/5)
+    expect(items[0]!.textContent).toContain('大于 2.5 小时')
+    expect(items[0]!.textContent).toContain('99.1%')
+    expect(items[0]!.textContent).toContain('(544/5)')
+
+    // Item 2: 0-hit model shows 0% hit rate
+    expect(items[1]!.textContent).toContain('0 分钟')
+    expect(items[1]!.textContent).toContain('0%')
+
+    // Item 3: observedMaxHitMs < 10m keeps "暂未观测到过期" and shows 96.2% hit rate
+    expect(items[2]!.textContent).toContain(zh['cost.cacheTtl.infinite'])
+    expect(items[2]!.textContent).toContain('96.2%')
+  })
 })

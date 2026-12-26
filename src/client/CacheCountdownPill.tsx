@@ -15,6 +15,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionCacheStatus } from '../cost-control.ts'
 import { CACHE_SESSION_STATUS_ROUTE } from '../invocations.ts'
+import {
+  formatCacheHitRate,
+  formatObservedFloor,
+  hasVerifiedLowerBound,
+} from './cache-ttl-format.ts'
 import { CACHE_REMINDER_CHANGED } from './CostControlPanel.tsx'
 import css from './CacheCountdownPill.module.css'
 
@@ -59,7 +64,14 @@ function computePopoverCoords(
   return { top, left }
 }
 
-export type CacheCountdownTone = 'remaining' | 'expiring' | 'expired' | 'warm' | 'none'
+export type CacheCountdownTone =
+  | 'remaining'
+  | 'expiring'
+  | 'expired'
+  | 'warm-long'
+  | 'warm-beyond'
+  | 'warm'
+  | 'none'
 
 export interface ComputedCacheCountdown {
   readonly tone: CacheCountdownTone
@@ -67,6 +79,8 @@ export interface ComputedCacheCountdown {
   readonly remainingMs: number | null
   readonly remainingRatio: number | null
   readonly expiresAt: number | null
+  /** Verified conservative lower-bound TTL (ms) when no expiry has been observed yet. */
+  readonly observedFloorMs: number | null
 }
 
 /** Pure computation of countdown tone, remaining ratio, and estimated expiry timestamp. */
@@ -78,14 +92,14 @@ export function computeCacheCountdown(
   const ttlMs = session.estimatedTtlMs
 
   if (ttlMs === 0) {
-    return { tone: 'none', elapsedMs, remainingMs: 0, remainingRatio: 0, expiresAt: null }
+    return { tone: 'none', elapsedMs, remainingMs: 0, remainingRatio: 0, expiresAt: null, observedFloorMs: null }
   }
 
   if (ttlMs !== null && ttlMs > 0) {
     const expiresAt = session.lastCallAt + ttlMs
     const remainingMs = Math.max(0, ttlMs - elapsedMs)
     if (remainingMs <= 0) {
-      return { tone: 'expired', elapsedMs, remainingMs: 0, remainingRatio: 0, expiresAt }
+      return { tone: 'expired', elapsedMs, remainingMs: 0, remainingRatio: 0, expiresAt, observedFloorMs: null }
     }
     const expiringThreshold = Math.min(ttlMs * 0.25, EXPIRING_CAP_MS)
     const tone: CacheCountdownTone = remainingMs <= expiringThreshold ? 'expiring' : 'remaining'
@@ -95,12 +109,24 @@ export function computeCacheCountdown(
       remainingMs,
       remainingRatio: Math.max(0, Math.min(1, remainingMs / ttlMs)),
       expiresAt,
+      observedFloorMs: null,
     }
   }
 
   // Infinite / prior TTL: only display once cache has actually been observed or hit.
   if (session.lastCacheReadTokens > 0 || session.totalHits > 0) {
-    return { tone: 'warm', elapsedMs, remainingMs: null, remainingRatio: null, expiresAt: null }
+    if (hasVerifiedLowerBound(null, session.observedMaxHitMs)) {
+      const floorMs = session.observedMaxHitMs
+      return {
+        tone: elapsedMs < floorMs ? 'warm-long' : 'warm-beyond',
+        elapsedMs,
+        remainingMs: null,
+        remainingRatio: null,
+        expiresAt: null,
+        observedFloorMs: floorMs,
+      }
+    }
+    return { tone: 'warm', elapsedMs, remainingMs: null, remainingRatio: null, expiresAt: null, observedFloorMs: null }
   }
 
   return null
@@ -233,15 +259,21 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
   const effectiveNow = now + clockOffsetMs
   const computed = enabled && session ? computeCacheCountdown(session, effectiveNow) : null
 
-  // Local countdown tick: 1s when under 2 minutes, 10s otherwise; pauses when nothing ticks.
+  // Local countdown tick: 1s when under 2 minutes, 10s for active countdowns, 30s for long/beyond states.
   const fastTick = computed !== null && computed.remainingMs !== null && computed.remainingMs <= 120_000
   useEffect(() => {
     if (!enabled || !session || !computed) return
     const needsTick = open
       || computed.tone === 'expiring'
       || computed.tone === 'remaining'
+      || computed.tone === 'warm-long'
+      || computed.tone === 'warm-beyond'
     if (!needsTick) return
-    const intervalMs = fastTick ? 1_000 : 10_000
+    const intervalMs = fastTick
+      ? 1_000
+      : (computed.tone === 'warm-long' || computed.tone === 'warm-beyond') && !open
+        ? 30_000
+        : 10_000
     const timer = setInterval(() => { setNow(Date.now()) }, intervalMs)
     return () => { clearInterval(timer) }
   }, [enabled, session, computed?.tone, fastTick, open])
@@ -308,13 +340,23 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
     ? formatExpiryClock(computed.expiresAt)
     : ''
 
+  const floorDuration = computed.observedFloorMs !== null
+    ? formatObservedFloor(computed.observedFloorMs, t)
+    : ''
+
+  const elapsedCompact = formatDurationCompact(computed.elapsedMs, t)
+
   const pillText = (computed.tone === 'remaining' || computed.tone === 'expiring') && expiryClock
     ? t('cacheCountdown.pill.expiresAt', { at: expiryClock, time: timeText })
     : computed.tone === 'expired'
       ? t('cacheCountdown.pill.expired')
       : computed.tone === 'none'
         ? t('cacheCountdown.pill.none')
-        : t('cacheCountdown.pill.warmPending')
+        : computed.tone === 'warm-long' && floorDuration
+          ? t('cacheCountdown.pill.warmLong', { duration: floorDuration })
+          : computed.tone === 'warm-beyond'
+            ? t('cacheCountdown.pill.warmBeyond', { elapsed: elapsedCompact })
+            : t('cacheCountdown.pill.warmPending')
 
   const headerValue = (computed.tone === 'remaining' || computed.tone === 'expiring') && expiryClock
     ? t('cacheCountdown.dialog.headerExpiresAt', { at: expiryClock })
@@ -322,7 +364,11 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
       ? t('cacheCountdown.pill.expired')
       : computed.tone === 'none'
         ? t('cacheCountdown.pill.none')
-        : t('cacheCountdown.dialog.headerPending')
+        : computed.tone === 'warm-long' && floorDuration
+          ? t('cacheCountdown.dialog.headerLong', { duration: floorDuration })
+          : computed.tone === 'warm-beyond'
+            ? t('cacheCountdown.dialog.headerBeyond')
+            : t('cacheCountdown.dialog.headerPending')
 
   const expiresAtDisplay = (computed.tone === 'remaining' || computed.tone === 'expiring') && expiryClock
     ? t('cacheCountdown.dialog.expiresAtValue', { at: expiryClock, time: timeText })
@@ -330,7 +376,11 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
       ? t('cacheCountdown.dialog.expiredAtValue', { at: expiryClock })
       : computed.tone === 'none'
         ? t('cacheCountdown.dialog.expiresNone')
-        : t('cacheCountdown.dialog.expiresPending')
+        : computed.tone === 'warm-long' && floorDuration
+          ? t('cacheCountdown.dialog.expiresLong', { duration: floorDuration })
+          : computed.tone === 'warm-beyond' && floorDuration
+            ? t('cacheCountdown.dialog.expiresBeyond', { duration: floorDuration })
+            : t('cacheCountdown.dialog.expiresPending')
 
   const showRing = computed.remainingRatio !== null && (computed.tone === 'remaining' || computed.tone === 'expiring')
   const dashOffset = showRing
@@ -338,14 +388,16 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
     : 0
 
   const ttlDisplay = session.estimatedTtlMs === null
-    ? t('cost.cacheTtl.infinite')
+    ? (floorDuration
+      ? t('cost.cacheTtl.greaterThan', { duration: floorDuration })
+      : t('cost.cacheTtl.infinite'))
     : session.estimatedTtlMs <= 0
       ? t('cost.cacheTtl.zero')
       : t('cost.cacheTtl.minutes', { min: String(Math.round(session.estimatedTtlMs / 60_000)) })
 
   const lastActiveDisplay = computed.elapsedMs < 15_000
     ? t('cacheCountdown.dialog.justNow')
-    : t('cacheCountdown.dialog.ago', { time: formatDurationCompact(computed.elapsedMs, t) })
+    : t('cacheCountdown.dialog.ago', { time: elapsedCompact })
 
   const hitPercent = session.promptTokens > 0
     ? Math.min(100, Math.round((session.lastCacheReadTokens / session.promptTokens) * 100))
@@ -357,15 +409,43 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
     })
     : t('cacheCountdown.dialog.noHit')
 
+  const historyHitRate = formatCacheHitRate(session.totalHits, session.totalMisses)
+  const samplesDisplay = historyHitRate !== null
+    ? t('cacheCountdown.dialog.samplesSummary', {
+      rate: historyHitRate,
+      hits: String(session.totalHits),
+      misses: String(session.totalMisses),
+      conf: t(`cost.cacheTtl.conf.${session.confidence}`),
+    })
+    : `${session.totalHits} / ${session.totalMisses} · ${t(`cost.cacheTtl.conf.${session.confidence}`)}`
+
+  const predTotal = session.predictionTotal ?? 0
+  const predCorrect = session.predictionCorrect ?? 0
+  const accPercent = session.estimatedTtlMs !== null && predTotal > 0
+    ? Math.round((predCorrect / predTotal) * 100)
+    : null
+  const accTooltip = accPercent !== null
+    ? t('cost.cacheTtl.accuracyTooltip', {
+      total: String(predTotal),
+      correct: String(predCorrect),
+      falseExpired: String(session.falseExpired ?? 0),
+      falseWarm: String(session.falseWarm ?? 0),
+    })
+    : undefined
+
   const hintText = computed.tone === 'expiring'
     ? t('cacheCountdown.dialog.expiringHint')
     : computed.tone === 'expired'
       ? t('cacheCountdown.dialog.expiredHint')
       : computed.tone === 'none'
         ? t('cacheCountdown.dialog.noneHint')
-        : computed.tone === 'warm'
-          ? t('cacheCountdown.dialog.warmHint')
-          : null
+        : computed.tone === 'warm-long' && floorDuration
+          ? t('cacheCountdown.dialog.longHint', { duration: floorDuration })
+          : computed.tone === 'warm-beyond' && floorDuration
+            ? t('cacheCountdown.dialog.beyondHint', { duration: floorDuration })
+            : computed.tone === 'warm'
+              ? t('cacheCountdown.dialog.warmHint')
+              : null
 
   return (
     <span ref={anchorRef} className={css.anchor} data-cache-countdown>
@@ -431,14 +511,20 @@ export const CacheCountdownPill = memo(function CacheCountdownPill({
             <dd>{expiresAtDisplay}</dd>
             <dt>{t('cacheCountdown.dialog.estimatedTtl')}</dt>
             <dd>{ttlDisplay}</dd>
+            {accPercent !== null && (
+              <>
+                <dt>{t('cost.cacheTtl.accuracy')}</dt>
+                <dd title={accTooltip}>
+                  {accPercent}% ({predCorrect}/{predTotal})
+                </dd>
+              </>
+            )}
             <dt>{t('cacheCountdown.dialog.lastActive')}</dt>
             <dd>{lastActiveDisplay}</dd>
             <dt>{t('cacheCountdown.dialog.lastHit')}</dt>
             <dd>{lastHitDisplay}</dd>
             <dt>{t('cacheCountdown.dialog.samples')}</dt>
-            <dd>
-              {session.totalHits} / {session.totalMisses} · {t(`cost.cacheTtl.conf.${session.confidence}`)}
-            </dd>
+            <dd>{samplesDisplay}</dd>
           </dl>
           {hintText && (
             <p className={css.hint} data-tone={computed.tone}>

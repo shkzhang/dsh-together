@@ -72,6 +72,22 @@ describe('computeCacheCountdown', () => {
     const warm = computeCacheCountdown({ ...baseSession, estimatedTtlMs: null }, t0 + 60_000)
     expect(warm?.tone).toBe('warm')
     expect(warm?.expiresAt).toBeNull()
+
+    // Long-lived infinite-TTL model with verified >= 10m lower bound (2.5h):
+    // within floor -> 'warm-long', past floor -> 'warm-beyond'
+    const warmLong = computeCacheCountdown(
+      { ...baseSession, estimatedTtlMs: null, observedMaxHitMs: 150 * 60_000 },
+      t0 + 20 * 60_000,
+    )
+    expect(warmLong?.tone).toBe('warm-long')
+    expect(warmLong?.observedFloorMs).toBe(150 * 60_000)
+    const warmBeyond = computeCacheCountdown(
+      { ...baseSession, estimatedTtlMs: null, observedMaxHitMs: 150 * 60_000 },
+      t0 + 180 * 60_000,
+    )
+    expect(warmBeyond?.tone).toBe('warm-beyond')
+    expect(warmBeyond?.observedFloorMs).toBe(150 * 60_000)
+
     expect(
       computeCacheCountdown({
         ...baseSession,
@@ -161,7 +177,8 @@ describe('CacheCountdownPill', () => {
     expect(dialog!.textContent).toContain('预计过期')
     expect(dialog!.textContent).toContain(expectedClock)
     expect(dialog!.textContent).toContain('90%')
-    expect(dialog!.textContent).toContain('5 / 2')
+    expect(dialog!.textContent).toContain('71%')
+    expect(dialog!.textContent).toContain('5/2')
 
     // Escape closes dialog
     await act(async () => {
@@ -193,6 +210,42 @@ describe('CacheCountdownPill', () => {
     const warmText = container.querySelector('button')?.textContent ?? ''
     expect(warmText).toContain('缓存有效 · 过期时间待测')
     expect(warmText).not.toContain('3 分钟')
+
+    // Long-lived infinite-TTL model with verified lower bound (> 2.5h) shows "缓存有效 · > 2.5 小时" while within bound
+    current = {
+      enabled: true,
+      now,
+      session: {
+        ...current.session!,
+        estimatedTtlMs: null,
+        observedMaxHitMs: 150 * 60_000,
+        lastCallAt: now - 20 * 60_000,
+      },
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CACHE_REMINDER_CHANGED))
+    })
+    const longBtn = container.querySelector('button')
+    expect(longBtn?.getAttribute('data-tone')).toBe('warm-long')
+    expect(longBtn?.textContent).toContain('缓存有效 · > 2.5 小时')
+
+    // Once idle exceeds the verified lower bound, pill switches honestly to "缓存未知 · 已过 ..."
+    current = {
+      enabled: true,
+      now,
+      session: {
+        ...current.session!,
+        estimatedTtlMs: null,
+        observedMaxHitMs: 150 * 60_000,
+        lastCallAt: now - 180 * 60_000,
+      },
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CACHE_REMINDER_CHANGED))
+    })
+    const beyondBtn = container.querySelector('button')
+    expect(beyondBtn?.getAttribute('data-tone')).toBe('warm-beyond')
+    expect(beyondBtn?.textContent).toContain('缓存未知 · 已过 3 小时 0 分')
 
     // Turning off in Settings hides pill immediately via custom event
     current = { enabled: false, now: Date.now() }

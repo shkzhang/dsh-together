@@ -47,6 +47,10 @@
   color: var(--dsw-alias-state-warn-label);
 }
 
+.pill[data-tone='warm-long'] svg {
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .pill svg {
   width: 14px;
   height: 14px;
@@ -123,11 +127,16 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.titleValue[data-tone='warm-long'] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .titleValue[data-tone='expiring'] {
   color: var(--dsw-alias-state-warn-label);
 }
 
 .titleValue[data-tone='expired'],
+.titleValue[data-tone='warm-beyond'],
 .titleValue[data-tone='none'] {
   color: var(--dsw-alias-label-tertiary);
 }

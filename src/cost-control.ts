@@ -245,6 +245,16 @@ export interface CacheTtlEntry {
   readonly totalObserved?: number
   readonly totalHits: number
   readonly totalMisses: number
+  /** Longest inter-turn interval (ms) observed with a cache hit (conservative lower bound). */
+  readonly observedMaxHitMs?: number | null
+  /** Number of evaluated post-TTL predictions (excluding trivial intra-turn hits). */
+  readonly predictionTotal?: number
+  /** Number of evaluated predictions matching actual cache hit/miss outcome. */
+  readonly predictionCorrect?: number
+  /** Predicted expired (`delta >= estimatedTtlMs`), but actual turn hit cache. */
+  readonly falseExpired?: number
+  /** Predicted warm (`delta < estimatedTtlMs`), but actual turn missed cache. */
+  readonly falseWarm?: number
   readonly shouldProbeLonger: boolean
   readonly updatedAt: number
 }
@@ -267,6 +277,11 @@ export interface SessionCacheStatus {
     readonly totalObserved: number
     readonly totalHits: number
     readonly totalMisses: number
+    readonly observedMaxHitMs?: number | null
+    readonly predictionTotal?: number
+    readonly predictionCorrect?: number
+    readonly falseExpired?: number
+    readonly falseWarm?: number
   }
 }
 

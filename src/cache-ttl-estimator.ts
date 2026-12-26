@@ -41,18 +41,26 @@ const SHORT_CONVERSATION_TOKENS = 4000
 const SHORT_CONVERSATION_REBUILD_USD = 0.005
 const SESSION_ANCHOR_MAX_AGE_MS = 24 * 60 * 60_000
 const MAX_PERSISTED_SESSIONS = 256
+const MIN_WARM_PREDICTION_GAP_MS = 60_000
+const MAX_HIT_RETENTION_MS = 30 * 24 * 60 * 60_000
 
 /** Result returned by `CacheTtlEstimator.estimate(...)`. */
 export interface CacheTtlEstimate {
   readonly key: string
   /** Estimated TTL in milliseconds, or `null` representing `Infinity` (prior / no expiry observed). */
   readonly estimatedTtlMs: number | null
+  /** Longest inter-turn interval (ms) observed with a cache hit (conservative lower bound). */
+  readonly observedMaxHitMs: number | null
   readonly confidence: 'prior' | 'low' | 'medium' | 'high'
   readonly telemetrySupported: boolean
   readonly status: CacheTtlStatus
   readonly totalObserved: number
   readonly totalHits: number
   readonly totalMisses: number
+  readonly predictionTotal: number
+  readonly predictionCorrect: number
+  readonly falseExpired: number
+  readonly falseWarm: number
   /** True when the estimator recommends allowing a probe beyond the current finite TTL. */
   readonly shouldProbeLonger: boolean
 }
@@ -74,6 +82,12 @@ interface KeyState {
   pairedChecks: number
   totalHits: number
   totalMisses: number
+  maxHitIntervalMs: number
+  maxHitUpdatedAt: number
+  predictionTotal: number
+  predictionCorrect: number
+  falseExpired: number
+  falseWarm: number
   callsSinceUpperProbe: number
   lastUpperProbeAt: number
   updatedAt: number
@@ -203,6 +217,24 @@ export class CacheTtlEstimator {
             firstBucket.updatedAt = updatedAt
           }
         }
+        const predictionTotal = typeof state.predictionTotal === 'number' && Number.isFinite(state.predictionTotal) && state.predictionTotal >= 0
+          ? Math.trunc(state.predictionTotal)
+          : 0
+        const predictionCorrect = typeof state.predictionCorrect === 'number' && Number.isFinite(state.predictionCorrect) && state.predictionCorrect >= 0
+          ? Math.min(predictionTotal, Math.trunc(state.predictionCorrect))
+          : 0
+        const falseExpired = typeof state.falseExpired === 'number' && Number.isFinite(state.falseExpired) && state.falseExpired >= 0
+          ? Math.trunc(state.falseExpired)
+          : 0
+        const falseWarm = typeof state.falseWarm === 'number' && Number.isFinite(state.falseWarm) && state.falseWarm >= 0
+          ? Math.trunc(state.falseWarm)
+          : 0
+        const maxHitIntervalMs = typeof state.maxHitIntervalMs === 'number' && Number.isFinite(state.maxHitIntervalMs) && state.maxHitIntervalMs >= 0
+          ? state.maxHitIntervalMs
+          : 0
+        const maxHitUpdatedAt = typeof state.maxHitUpdatedAt === 'number' && Number.isFinite(state.maxHitUpdatedAt) && state.maxHitUpdatedAt >= 0
+          ? state.maxHitUpdatedAt
+          : (maxHitIntervalMs > 0 ? updatedAt : 0)
         this.entries.set(key, {
           harness: state.harness,
           provider: state.provider || 'default',
@@ -213,6 +245,12 @@ export class CacheTtlEstimator {
           pairedChecks,
           totalHits,
           totalMisses,
+          maxHitIntervalMs,
+          maxHitUpdatedAt,
+          predictionTotal,
+          predictionCorrect,
+          falseExpired,
+          falseWarm,
           callsSinceUpperProbe: typeof state.callsSinceUpperProbe === 'number' ? state.callsSinceUpperProbe : 0,
           lastUpperProbeAt: typeof state.lastUpperProbeAt === 'number' ? state.lastUpperProbeAt : 0,
           updatedAt,
@@ -316,6 +354,12 @@ export class CacheTtlEstimator {
         pairedChecks: 0,
         totalHits: 0,
         totalMisses: 0,
+        maxHitIntervalMs: 0,
+        maxHitUpdatedAt: 0,
+        predictionTotal: 0,
+        predictionCorrect: 0,
+        falseExpired: 0,
+        falseWarm: 0,
         callsSinceUpperProbe: 0,
         lastUpperProbeAt: 0,
         updatedAt: now,
@@ -370,6 +414,27 @@ export class CacheTtlEstimator {
     }
 
     const prevEst = this.computeEstimate(state, now)
+
+    // Evaluate prediction accuracy once a finite TTL estimate already exists.
+    // Ignore rapid intra-turn tool-loop hits (< 1 min) so automated bursts do
+    // not inflate accuracy, while always counting predicted-expired checks and
+    // unexpected early misses.
+    if (prevEst.estimatedTtlMs !== null) {
+      const predictedExpired = deltaMs >= prevEst.estimatedTtlMs
+      const actualExpired = outcome === 'miss'
+      const minWarmGap = Math.min(MIN_WARM_PREDICTION_GAP_MS, prevEst.estimatedTtlMs * 0.5)
+      if (predictedExpired || actualExpired || deltaMs >= minWarmGap) {
+        state.predictionTotal += 1
+        if (predictedExpired === actualExpired) {
+          state.predictionCorrect += 1
+        } else if (predictedExpired) {
+          state.falseExpired += 1
+        } else {
+          state.falseWarm += 1
+        }
+      }
+    }
+
     const idx = bucketIndexFor(deltaMs)
     const bucket = state.buckets[idx]!
     const decayed = decayBucket(bucket, now)
@@ -387,8 +452,19 @@ export class CacheTtlEstimator {
     bucket.misses = nextMisses
     bucket.updatedAt = now
 
-    if (outcome === 'hit') state.totalHits += 1
-    else state.totalMisses += 1
+    if (outcome === 'hit') {
+      state.totalHits += 1
+      if (
+        state.maxHitUpdatedAt === 0
+        || (now - state.maxHitUpdatedAt) > MAX_HIT_RETENTION_MS
+        || deltaMs >= state.maxHitIntervalMs
+      ) {
+        state.maxHitIntervalMs = deltaMs
+        state.maxHitUpdatedAt = now
+      }
+    } else {
+      state.totalMisses += 1
+    }
 
     if (prevEst.estimatedTtlMs !== null && deltaMs >= prevEst.estimatedTtlMs) {
       state.lastUpperProbeAt = now
@@ -404,16 +480,24 @@ export class CacheTtlEstimator {
 
   private computeEstimate(state: KeyState, now: number): CacheTtlEstimate {
     const key = cacheTtlKey(state.harness, state.provider, state.model)
+    const predictionStats = {
+      predictionTotal: state.predictionTotal,
+      predictionCorrect: state.predictionCorrect,
+      falseExpired: state.falseExpired,
+      falseWarm: state.falseWarm,
+    }
     if (state.totalHits + state.totalMisses === 0) {
       return {
         key,
         estimatedTtlMs: null,
+        observedMaxHitMs: null,
         confidence: 'prior',
         telemetrySupported: state.telemetrySupported,
         status: 'awaiting_next_turn',
         totalObserved: state.totalObserved,
         totalHits: state.totalHits,
         totalMisses: state.totalMisses,
+        ...predictionStats,
         shouldProbeLonger: false,
       }
     }
@@ -422,22 +506,34 @@ export class CacheTtlEstimator {
     let firstMissIdx = -1
     let totalDecayedHits = 0
     let totalDecayedMisses = 0
+    let bucketObservedWarmMs = 0
 
     for (let i = 0; i < decayed.length; i += 1) {
       const { hits, misses } = decayed[i]!
       const weight = hits + misses
       totalDecayedHits += hits
       totalDecayedMisses += misses
+      const posterior = (hits + 1.0) / (weight + 1.5)
+      if (hits >= 0.5 && posterior >= 0.55) {
+        bucketObservedWarmMs = Math.max(bucketObservedWarmMs, bucketLowerMs(i))
+      }
       if (firstMissIdx === -1) {
         // Optimistic Beta(1.0, 0.5) prior: a single clean, uncontradicted miss
         // (0 hits, 1 miss -> posterior 0.40 < 0.45) records expiry immediately,
         // while contested buckets (e.g. 1 hit + 1 miss -> posterior 0.57) remain warm.
-        const posterior = (hits + 1.0) / (weight + 1.5)
         if (misses >= 0.9 && posterior < 0.45) {
           firstMissIdx = i
         }
       }
     }
+
+    const recordedWarmMs = state.maxHitIntervalMs > 0
+      && state.maxHitUpdatedAt > 0
+      && (now - state.maxHitUpdatedAt) <= MAX_HIT_RETENTION_MS
+      ? state.maxHitIntervalMs
+      : 0
+    const maxObservedWarmMs = Math.max(bucketObservedWarmMs, recordedWarmMs)
+    const observedMaxHitMs = maxObservedWarmMs > 0 ? maxObservedWarmMs : null
 
     const totalDecayedMass = totalDecayedHits + totalDecayedMisses
     const staleUpperProbe = state.lastUpperProbeAt === 0
@@ -454,12 +550,14 @@ export class CacheTtlEstimator {
       return {
         key,
         estimatedTtlMs: 0,
+        observedMaxHitMs: null,
         confidence,
         telemetrySupported: state.telemetrySupported,
         status: 'ready',
         totalObserved: state.totalObserved,
         totalHits: state.totalHits,
         totalMisses: state.totalMisses,
+        ...predictionStats,
         shouldProbeLonger: staleUpperProbe,
       }
     }
@@ -469,12 +567,14 @@ export class CacheTtlEstimator {
       return {
         key,
         estimatedTtlMs: null,
+        observedMaxHitMs,
         confidence: totalDecayedMass >= 5 ? 'medium' : 'prior',
         telemetrySupported: state.telemetrySupported,
         status: 'ready',
         totalObserved: state.totalObserved,
         totalHits: state.totalHits,
         totalMisses: state.totalMisses,
+        ...predictionStats,
         shouldProbeLonger: false,
       }
     }
@@ -513,12 +613,14 @@ export class CacheTtlEstimator {
     return {
       key,
       estimatedTtlMs,
+      observedMaxHitMs,
       confidence,
       telemetrySupported: state.telemetrySupported,
       status: 'ready',
       totalObserved: state.totalObserved,
       totalHits: state.totalHits,
       totalMisses: state.totalMisses,
+      ...predictionStats,
       shouldProbeLonger: staleUpperProbe,
     }
   }
@@ -537,12 +639,17 @@ export class CacheTtlEstimator {
       return {
         key,
         estimatedTtlMs: null,
+        observedMaxHitMs: null,
         confidence: 'prior',
         telemetrySupported: false,
         status: 'awaiting_next_turn',
         totalObserved: 0,
         totalHits: 0,
         totalMisses: 0,
+        predictionTotal: 0,
+        predictionCorrect: 0,
+        falseExpired: 0,
+        falseWarm: 0,
         shouldProbeLonger: false,
       }
     }
@@ -596,12 +703,17 @@ export class CacheTtlEstimator {
         provider: state.provider,
         model: state.model,
         estimatedTtlMs: est.estimatedTtlMs,
+        observedMaxHitMs: est.observedMaxHitMs,
         confidence: est.confidence,
         telemetrySupported: est.telemetrySupported,
         status: est.status,
         totalObserved: est.totalObserved,
         totalHits: est.totalHits,
         totalMisses: est.totalMisses,
+        predictionTotal: est.predictionTotal,
+        predictionCorrect: est.predictionCorrect,
+        falseExpired: est.falseExpired,
+        falseWarm: est.falseWarm,
         shouldProbeLonger: est.shouldProbeLonger,
         updatedAt: state.updatedAt,
       })
