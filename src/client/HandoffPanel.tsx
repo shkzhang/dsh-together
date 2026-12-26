@@ -38,7 +38,7 @@ interface CatalogGroup {
   readonly tools: readonly CatalogTool[]
 }
 
-const AUTO_INJECTED = [
+export const AUTO_INJECTED = [
   'dsh_context_read', 'dsh_session_query', 'dsh_notes_read', 'dsh_notes_write', 'dsh_notes_append',
   'dsh_open_file', 'dsh_goal_update', 'dsh_skill_read', 'dsh_job_run', 'dsh_job_output', 'dsh_job_kill',
   'dt_present',
@@ -46,6 +46,122 @@ const AUTO_INJECTED = [
 
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly model: HarnessSettingsModel
+}
+
+/**
+ * Context handoff strategy cards and optional SQLite session full-text search
+ * toggle, rendered inside the General settings tab.
+ */
+export function HandoffSettingsSection({ t, model, active = true }: Props & { active?: boolean }) {
+  const [sessionSearch, setSessionSearch] = useState<SessionSearchStatus | null>(null)
+  const [sessionSearchSaving, setSessionSearchSaving] = useState(false)
+  const [sessionSearchError, setSessionSearchError] = useState<string | null>(null)
+  const lifecycle = useRef<AbortController | undefined>(undefined)
+  const disabled = model.loading || model.error === 'load'
+  const mode = model.settings.handoff?.mode ?? 'auto'
+
+  const loadSessionSearch = useCallback(async () => {
+    const signal = lifecycle.current?.signal
+    if (signal === undefined || signal.aborted) return
+    try {
+      const response = await fetch(SESSION_SEARCH_ROUTE, { signal })
+      if (!response.ok) return
+      const body = await response.json() as SessionSearchStatus
+      if (!signal.aborted) {
+        setSessionSearch(body)
+        setSessionSearchError(null)
+      }
+    } catch {
+      // Leave the toggle hidden if the host route is unavailable on an older backend.
+    }
+  }, [])
+
+  const toggleSessionSearch = useCallback(async (enabled: boolean) => {
+    setSessionSearchSaving(true)
+    setSessionSearchError(null)
+    try {
+      const response = await fetch(SESSION_SEARCH_ROUTE, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      })
+      const body = await response.json().catch(() => ({})) as SessionSearchStatus & { error?: string }
+      if (!response.ok) {
+        throw new Error(typeof body.error === 'string' && body.error !== '' ? body.error : `status ${String(response.status)}`)
+      }
+      setSessionSearch(body)
+    } catch (failure: unknown) {
+      setSessionSearchError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setSessionSearchSaving(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    lifecycle.current = controller
+    void loadSessionSearch()
+    return () => { controller.abort() }
+  }, [active, loadSessionSearch])
+
+  return (
+    <>
+      <div className={css.sectionGroup}>
+        <div className={css.sectionHeader}>
+          <div>
+            <h3 className={css.sectionTitle}>{t('handoff.heading')}</h3>
+            <p className={css.sectionSub}>{t('handoff.headingDesc')}</p>
+          </div>
+        </div>
+        <div className={css.sectionCardBody}>
+          <div className={css.modeCards} role="radiogroup" aria-label={t('handoff.heading')}>
+            {MODES.map(candidate => (
+              <button key={candidate} type="button" role="radio" aria-checked={mode === candidate}
+                className={css.modeCard} disabled={disabled}
+                onClick={() => { model.save({ handoff: { mode: candidate } }) }}>
+                <Mark svg={MODE_MARKS[candidate]} className={css.modeMark} />
+                <span className={css.modeCardCopy}>
+                  <span className={css.modeCardTitle}>{t(`handoff.mode.${candidate}`)}</span>
+                  <span className={css.modeCardDesc}>{t(`handoff.detail.${candidate}`)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {sessionSearch !== null ? (
+        <section className={css.sectionGroup} aria-label={t('handoff.sessionSearch.title')}>
+          <div className={css.sectionCard}>
+            <div className={css.row}>
+              <div className={css.rowText}>
+                <span className={css.rowTitle}>{t('handoff.sessionSearch.title')}</span>
+                <span className={css.rowDesc}>{t('handoff.sessionSearch.desc')}</span>
+                {sessionSearch.restartRequired ? (
+                  <span className={css.rowDesc}>{t('handoff.sessionSearch.restartRequired')}</span>
+                ) : null}
+                {!sessionSearch.configurable && sessionSearch.reason !== undefined ? (
+                  <span className={css.rowDesc}>{t(`handoff.sessionSearch.reason.${sessionSearch.reason}`)}</span>
+                ) : null}
+                {sessionSearchError !== null ? (
+                  <span className={`${css.status} ${css.statusError}`} role="alert">
+                    {t('handoff.sessionSearch.error')} ({sessionSearchError})
+                  </span>
+                ) : null}
+              </div>
+              <Switch
+                checked={sessionSearch.enabled}
+                disabled={disabled || sessionSearchSaving || !sessionSearch.configurable}
+                label={t('handoff.sessionSearch.title')}
+                onChange={value => { void toggleSessionSearch(value) }}
+              />
+            </div>
+          </div>
+        </section>
+      ) : null}
+    </>
+  )
 }
 
 /**

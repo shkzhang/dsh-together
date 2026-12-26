@@ -37,19 +37,19 @@ import rowsCss from './SettingsRows.module.css'
 import css from './SystemPromptsPanel.module.css'
 
 /** One editor scope: the shared layer, or one Harness's configuration. */
-type Scope = 'shared' | HarnessId
+export type Scope = 'shared' | HarnessId
 type ViewMode = 'scope' | 'matrix'
 type CategoryFilter = 'all' | DshSectionCategory
 type StateFilter = 'all' | 'enabled' | 'overridden'
 
-interface CatalogRow extends DshPromptSectionInfo {
+export interface CatalogRow extends DshPromptSectionInfo {
   readonly offline?: boolean
 }
 
-const SCOPES: readonly Scope[] = ['shared', ...PROMPT_HARNESSES]
+export const SCOPES: readonly Scope[] = ['shared', ...PROMPT_HARNESSES]
 const EXTERNAL_HARNESSES: readonly HarnessId[] = PROMPT_HARNESSES.filter(h => h !== 'dsh')
 const CATEGORIES: readonly CategoryFilter[] = ['all', 'core', 'tool', 'mcp', 'plugin']
-const SCOPE_CONTROL_ID = 'federated-prompt-scope'
+export const SCOPE_CONTROL_ID = 'federated-prompt-scope'
 
 const SHORT_HARNESS_LABEL: Readonly<Record<HarnessId, string>> = {
   dsh: 'DSH',
@@ -68,7 +68,7 @@ interface Props extends PropsLocale<'federatedHarness'> {
   readonly model: HarnessSettingsModel
 }
 
-function formatChars(t: Props['t'], count: number): string {
+export function formatChars(t: Props['t'], count: number): string {
   const formatted = count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count)
   return t('prompts.dsh.chars').replace('{count}', () => formatted)
 }
@@ -128,7 +128,7 @@ function useDshPromptCatalog(active: boolean) {
 }
 
 /** Merge live/cached DSH sections with any offline section names referenced in settings. */
-function mergeCatalogRows(
+export function mergeCatalogRows(
   sections: readonly DshPromptSectionInfo[],
   selections: DshPromptSelections | undefined,
 ): readonly CatalogRow[] {
@@ -149,7 +149,7 @@ function mergeCatalogRows(
 }
 
 /** Count non-default customizations on one scope for the scope tile badge. */
-function scopeBadgeCount(
+export function scopeBadgeCount(
   scope: Scope,
   model: HarnessSettingsModel,
 ): number {
@@ -173,7 +173,7 @@ interface CustomPromptCardProps extends Props {
   readonly catalogRows: readonly CatalogRow[]
 }
 
-function CustomPromptCard({ t, model, scope, value, catalogRows }: CustomPromptCardProps) {
+export function CustomPromptCard({ t, model, scope, value, catalogRows }: CustomPromptCardProps) {
   const id = useId()
   const shared = scope === 'shared'
   const text = value.text ?? ''
@@ -615,7 +615,7 @@ interface BatchMatrixViewProps extends Props {
   readonly onRefresh: () => void
 }
 
-function BatchMatrixView({ t, model, rows, loading, onRefresh }: BatchMatrixViewProps) {
+export function BatchMatrixView({ t, model, rows, loading, onRefresh }: BatchMatrixViewProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<CategoryFilter>('all')
   const [copySource, setCopySource] = useState<HarnessId>('codex')

@@ -7,7 +7,10 @@ import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Simulate } from 'react-dom/test-utils'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
+import {
+  AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE, PROMPT_SECTIONS_CATALOG_ROUTE,
+  SESSION_SEARCH_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
+} from '../src/invocations.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
 import type { RemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { HarnessSelector, type HarnessSelectorProps } from '../src/client/HarnessSelector.tsx'
@@ -208,6 +211,59 @@ describe('Harness settings interactions', () => {
         return Response.json({ source: 'live', sections: [{ name: 'intelligent-ui:openui', category: 'plugin',
           index: 0, text: 'Native guidance', chars: 15, externalText: 'Brief guidance', alwaysShared: true }] })
       }
+      if (url === SESSION_SEARCH_ROUTE) {
+        return Response.json({ enabled: false, configurable: true, restartRequired: false })
+      }
+      if (url === SHARED_CAPABILITIES_CATALOG_ROUTE) {
+        catalogReads++
+        return Response.json({
+          promptSource: 'live',
+          collaborationPrompt: DEFAULT_SYSTEM_PROMPT,
+          automaticallyShared: (settings.team?.members.length ?? 0) > 0
+            ? ['dsh_tool_list_team_members', 'dsh_tool_spawn_team_member', 'dsh_tool_get_team_member_output', 'dsh_tool_interrupt_team_member', 'dsh_tool_send_message'] : [],
+          bundles: [
+            ...(managedPrompt ? [{
+              id: 'plugin:@harness-together/intelligent-ui',
+              kind: 'plugin',
+              label: 'Intelligent UI',
+              packageName: '@harness-together/intelligent-ui',
+              source: 'explicit',
+              tools: [],
+              prompts: [{
+                name: 'intelligent-ui:openui',
+                category: 'plugin',
+                index: 0,
+                text: 'Native guidance',
+                chars: 15,
+                externalText: 'Brief guidance',
+                alwaysShared: true,
+              }],
+            }] : []),
+            {
+              id: 'mcp:example',
+              kind: 'mcp',
+              label: 'example',
+              source: 'mcp',
+              prompts: [],
+              tools: [
+                { name: 'mcp__example__match', description: 'Matching item', shared: settings.sharedTools?.mcp__example__match === true },
+                { name: 'mcp__example__other', description: 'Other item', shared: settings.sharedTools?.mcp__example__other === true },
+              ],
+            },
+            {
+              id: 'official:standalone',
+              kind: 'official',
+              label: 'Built-in standalone tools',
+              source: 'ungrouped',
+              prompts: [],
+              tools: [
+                { name: 'web_search', description: 'Search the web', shared: settings.sharedTools?.web_search === true },
+                { name: 'web_fetch', description: 'Fetch a web page', shared: settings.sharedTools?.web_fetch === true },
+              ],
+            },
+          ],
+        })
+      }
       if (url === SHARED_TOOLS_CATALOG_ROUTE) {
         catalogReads++
         return Response.json({ automaticallyShared: (settings.team?.members.length ?? 0) > 0
@@ -326,7 +382,7 @@ describe('Harness settings interactions', () => {
     const media = Object.assign(new EventTarget(), { matches: false })
     vi.stubGlobal('matchMedia', () => media)
     await render()
-    await tab('提示词')
+    await tab('工具与提示词')
     expect(find('[data-page-enter]').getAttribute('data-page-enter')).toBe('forward')
     await tab('常规')
     expect(container.querySelectorAll('[data-page-leave]')).toHaveLength(1)
@@ -337,7 +393,7 @@ describe('Harness settings interactions', () => {
     })
     expect(find('[data-reduced-motion]').querySelector('[role="tablist"]')).not.toBeNull()
     expect(container.querySelector('[data-page-enter], [data-page-leave]')).toBeNull()
-    await tab('提示词')
+    await tab('工具与提示词')
     expect(container.querySelector('[data-page-enter], [data-page-leave]')).toBeNull()
     await act(async () => {
       media.matches = false
@@ -353,7 +409,7 @@ describe('Harness settings interactions', () => {
     try {
       document.body.setAttribute(attr, matches ? 'full' : 'reduced')
       await render()
-      await tab('提示词')
+      await tab('工具与提示词')
       expect(container.querySelector('[data-reduced-motion]') !== null).toBe(!matches)
       expect(container.querySelectorAll('[data-page-enter], [data-page-leave]')).toHaveLength(matches ? 2 : 0)
       await act(async () => { document.body.removeAttribute(attr) })
@@ -678,7 +734,7 @@ describe('Harness settings interactions', () => {
     const general = find<HTMLElement>('[id$="-general-panel"]')
     const toggle = find<HTMLInputElement>(`[aria-label="${zh['settings.debug.title']}"]`)
     expect(general.lastElementChild?.contains(toggle)).toBe(true)
-    expect(find<HTMLElement>('[id$="-prompts-panel"]').contains(toggle)).toBe(false)
+    expect(find<HTMLElement>('[id$="-tools-panel"]').contains(toggle)).toBe(false)
     expect(toggle.checked).toBe(false)
     await click(toggle)
     expect(settings.debugOutgoingInstructions).toBe(true)
@@ -2293,13 +2349,14 @@ describe('Harness settings interactions', () => {
 
   it('starts with an empty shared custom prompt, keeps a typed draft across tabs, and writes it on blur', async () => {
     await render()
-    await tab('提示词')
+    await tab('工具与提示词')
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === zh['capabilities.view.custom'])!)
     expect(promptPanel('shared').querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true)
     const textarea = promptPanel('shared').querySelector('textarea')!
     expect(textarea.value).toBe('')
     await change(textarea, 'Keep my draft')
     await tab('常规')
-    await tab('提示词')
+    await tab('工具与提示词')
     expect(promptPanel('shared').querySelector('textarea')?.value).toBe('Keep my draft')
     await act(async () => { Simulate.blur(promptPanel('shared').querySelector('textarea')!) })
     expect(settings.systemPromptAppend?.text).toBe('Keep my draft')
@@ -2307,7 +2364,8 @@ describe('Harness settings interactions', () => {
 
   it('shows unsynced text with a retry that writes it, without a save button', async () => {
     await render()
-    await tab('提示词')
+    await tab('工具与提示词')
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === zh['capabilities.view.custom'])!)
     expect([...container.querySelectorAll('button')].some(item => item.textContent?.includes('保存') === true)).toBe(false)
     failSave = true
     await fill(promptPanel('shared').querySelector('textarea')!, 'Draft to retry')
@@ -2322,7 +2380,8 @@ describe('Harness settings interactions', () => {
 
   it('writes a Harness-specific prompt without sending any other editor text', async () => {
     await render()
-    await tab('提示词')
+    await tab('工具与提示词')
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === zh['capabilities.view.custom'])!)
     await promptScope('Claude Code')
     const editor = promptPanel('claude')
     await fill(editor.querySelector('textarea')!, 'Claude only')
@@ -2522,9 +2581,8 @@ describe('Harness settings interactions', () => {
     expect([...topTabs ?? []].map(item => item.querySelectorAll('[aria-hidden="true"] svg').length)).toEqual([1, 1, 1, 1, 1, 1])
     const first = find<HTMLButtonElement>('[role="tab"]')
     await act(async () => { Simulate.keyDown(first, { key: 'ArrowRight' }) })
-    expect(document.activeElement?.textContent).toBe('提示词')
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('提示词')
-    await tab('交接与工具')
+    expect(document.activeElement?.textContent).toBe('工具与提示词')
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('工具与提示词')
     const selected = find<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
     const panel = find<HTMLElement>(`[id="${selected.getAttribute('aria-controls') ?? ''}"]`)
     await click([...panel.querySelectorAll<HTMLButtonElement>('button')]
@@ -2540,32 +2598,33 @@ describe('Harness settings interactions', () => {
     managedPrompt = true
     settings.dshPromptSections = { shared: { 'intelligent-ui:openui': false }, harnesses: { codex: { 'intelligent-ui:openui': 'off' } } }
     await render()
-    await tab('交接与工具')
-    expect(container.textContent).not.toContain('扩展提示词')
-    expect(container.querySelector('input[aria-label="Intelligent UI"]')).toBeNull()
-    await tab('提示词')
+    await tab('工具与提示词')
+    const bundleControl = find<HTMLInputElement>('input[aria-label="Intelligent UI"]')
+    expect(bundleControl.checked).toBe(true)
+    expect(bundleControl.disabled).toBe(true)
+    expect(container.textContent).toContain('随插件启用')
+    await click(find<HTMLButtonElement>('button[aria-label*="Intelligent UI"]'))
     const control = find<HTMLInputElement>('input[aria-label="统一 · intelligent-ui:openui"]')
     expect(control.checked).toBe(true)
     expect(control.disabled).toBe(true)
-    expect(container.textContent).toContain('随插件启用')
     const press = async (label: string) => click([...container.querySelectorAll('button')].find(b => b.textContent === label)!)
     await press('预览')
     expect(container.textContent).toContain('Brief guidance')
-    await press('批量矩阵')
+    await press(zh['capabilities.view.matrix'])
     const cells = [...container.querySelectorAll<HTMLButtonElement>('button[aria-pressed][aria-label*="intelligent-ui:openui"]')]
     expect(cells.length).toBeGreaterThan(1)
     expect(cells.every(cell => cell.disabled && cell.getAttribute('aria-pressed') === 'true')).toBe(true)
     await press('清空筛选的统一勾选')
     await tab('扩展功能')
     managedPrompt = false
-    await tab('提示词')
+    await tab('工具与提示词')
     expect(container.textContent).not.toContain('随插件启用')
     expect(patches).toEqual([])
   })
 
   it('finds and shares a single built-in web tool by name', async () => {
     await render()
-    await tab('交接与工具')
+    await tab('工具与提示词')
     await change(find<HTMLInputElement>('input[type="search"]'), 'web_s')
     expect(container.querySelector('input[aria-label="web_fetch"]')).toBeNull()
     const search = find<HTMLInputElement>('input[aria-label="web_search"]')
@@ -2576,7 +2635,7 @@ describe('Harness settings interactions', () => {
 
   it('toggles the entire MCP group even when the search matches just one member', async () => {
     await render()
-    await tab('交接与工具')
+    await tab('工具与提示词')
     await change(find<HTMLInputElement>('input[type="search"]'), 'Matching item')
     await click(find<HTMLInputElement>('input[aria-label="example"]'))
     expect(patches).toEqual([{ sharedTools: { mcp__example__match: true, mcp__example__other: true } }])
@@ -2585,7 +2644,7 @@ describe('Harness settings interactions', () => {
   it('shows configured member tools as automatic rather than optional sharing switches', async () => {
     settings.team = { allowSubagents: false, members: [{ id: 'review', name: '专家', harness: 'codex', model: 'custom-model', description: '复杂任务', instructions: '' }] }
     await render()
-    await tab('交接与工具')
+    await tab('工具与提示词')
     const panel = find<HTMLElement>('[id$="-tools-panel"]')
     await click([...panel.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === '查看始终可用的工具')!)
@@ -2600,8 +2659,8 @@ describe('Harness settings interactions', () => {
 
   it('selects and clears every tool the current search shows', async () => {
     await render()
-    await tab('交接与工具')
-    const catalog = find<HTMLElement>(`section[aria-label="${zh['handoff.tools.catalogTitle']}"]`)
+    await tab('工具与提示词')
+    const catalog = find<HTMLElement>(`section[aria-label="${zh['capabilities.view.bundles']}"]`)
     const search = find<HTMLInputElement>('input[type="search"]')
     expect(catalog.contains(search)).toBe(true)
     await change(search, 'Matching item')
@@ -2612,10 +2671,10 @@ describe('Harness settings interactions', () => {
       if (button === undefined) throw new Error(`missing bulk action: ${text}`)
       return button
     }
-    await click(action('全选'))
+    await click(action(zh['capabilities.bulk.enableAll']))
     expect(patches).toEqual([{ sharedTools: { mcp__example__match: true, mcp__example__other: true } }])
     patches.length = 0
-    await click(action('取消全选'))
+    await click(action(zh['capabilities.bulk.disableAll']))
     expect(patches).toEqual([{ sharedTools: { mcp__example__match: false, mcp__example__other: false } }])
   })
 
@@ -2626,7 +2685,8 @@ describe('Harness settings interactions', () => {
     failLoad = false
     settings = { dshRemoteMode: 'native', systemPromptAppend: { enabled: false, text: 'Previously saved' } }
     await click(find<HTMLButtonElement>('[role="alert"] button'))
-    await tab('提示词')
+    await tab('工具与提示词')
+    await click([...container.querySelectorAll('button')].find(b => b.textContent === zh['capabilities.view.custom'])!)
     expect(promptPanel('shared').querySelector('textarea')?.value).toBe('Previously saved')
     expect(promptPanel('shared').querySelector<HTMLInputElement>('input')?.checked).toBe(false)
     expect(patches).toEqual([])

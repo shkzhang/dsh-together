@@ -62,6 +62,8 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
     }
   }
   const dshPromptSections = mergeDshPromptSelectionsPatch(pending.dshPromptSections, next.dshPromptSections)
+  const sharedTools = pending.sharedTools !== undefined && next.sharedTools !== undefined
+    ? { sharedTools: { ...pending.sharedTools, ...next.sharedTools } } : {}
   const appearance = mergeAppearance(pending.appearance, next.appearance)
   const modelAvailability = mergeModelAvailability(pending.modelAvailability, next.modelAvailability)
   const runtimePaths = pending.runtimePaths !== undefined && next.runtimePaths !== undefined
@@ -72,6 +74,7 @@ function mergePatch(pending: SettingsPatch, next: SettingsPatch): SettingsPatch 
     ...pending,
     ...next,
     ...shared,
+    ...sharedTools,
     ...runtimePaths,
     ...modelEfforts,
     ...(appearance === undefined ? {} : { appearance }),

@@ -12,8 +12,8 @@ import { ExperimentalSettings } from './ExperimentalSettings.tsx'
 import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
 import { ToolSummaryPanel } from './ToolSummaryPanel.tsx'
 import { HarnessManagePanel, type HarnessModelLoader, type HarnessRuntimeLoader } from './HarnessManagePanel.tsx'
-import { SystemPromptsPanel } from './SystemPromptsPanel.tsx'
-import { HandoffPanel } from './HandoffPanel.tsx'
+import { HandoffSettingsSection } from './HandoffPanel.tsx'
+import { ToolsAndPromptsPanel } from './ToolsAndPromptsPanel.tsx'
 import { AutoApprovePanel, type AutoApprovePanelProps } from './AutoApprovePanel.tsx'
 import { CostControlPanel } from './CostControlPanel.tsx'
 import { TeamMembersPanel, type DshModelCatalogLoader } from './TeamMembersPanel.tsx'
@@ -41,14 +41,13 @@ interface Props extends PropsLocale<'federatedHarness'>, ExtensionActions {
   readonly subscribeNativeCatalog?: SubscribeNativeCatalog
 }
 
-const TABS = ['general', 'prompts', 'tools', 'team', 'approvals', 'cost', 'extensions'] as const
+const TABS = ['general', 'tools', 'team', 'approvals', 'cost', 'extensions'] as const
 type Tab = typeof TABS[number]
 type PageDirection = 'forward' | 'back'
 
 /** Duration matching the CSS panel slide transition in HarnessSettings.module.css. */
 const PAGE_TRANSITION_MS = 240
 
-const GLYPH_PROMPTS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5h14M5 12h10M5 17.5h7"/><path d="M18.5 14v5M16 16.5h5"/></svg>'
 const GLYPH_COST = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v10M14.8 9.6c0-1.1-1.2-1.9-2.8-1.9s-2.8.8-2.8 1.9c0 2.5 5.6 1.7 5.6 4.4 0 1.2-1.2 2-2.8 2s-2.8-.8-2.8-2"/></svg>'
 const GLYPH_EXTENSIONS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><path d="M16.75 13.75v6M13.75 16.75h6"/></svg>'
 
@@ -260,25 +259,27 @@ export function HarnessSettingsPage({
 
   const marks = {
     general: <IconSlidersTwoOutlineRegular size={16} />,
-    prompts: <Mark svg={GLYPH_PROMPTS} />,
     tools: <Mark svg={GLYPH_RELAY} />,
     team: <Mark svg={GLYPH_MEMBER} />,
     cost: <Mark svg={GLYPH_COST} />,
     extensions: <Mark svg={GLYPH_EXTENSIONS} />,
     approvals: <Mark svg={GLYPH_SHIELD} />,
   }
+  const tabLabel = (value: Tab) => value === 'tools'
+    ? t('settings.tab.toolsAndPrompts')
+    : t(`settings.tab.${value}`)
   const tabOf = (value: Tab): SegmentedTab<Tab> => ({
     value,
     label: (
       <span className={css.tabLabel}>
         <span className={css.tabIcon} aria-hidden>{marks[value]}</span>
-        <span className={css.tabText}>{t(`settings.tab.${value}`)}</span>
+        <span className={css.tabText}>{tabLabel(value)}</span>
       </span>
     ),
     id: `${id}-${value}-tab`,
     panelId: `${id}-${value}-panel`,
   })
-  const items = [tabOf('general'), tabOf('prompts'), tabOf('tools'), tabOf('team'), tabOf('approvals'), tabOf('cost'), tabOf('extensions')] as
+  const items = [tabOf('general'), tabOf('tools'), tabOf('team'), tabOf('approvals'), tabOf('cost'), tabOf('extensions')] as
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
   return (
     <div className={css.page} ref={page} data-reduced-motion={reduced || undefined}>
@@ -323,6 +324,7 @@ export function HarnessSettingsPage({
               loadQuota={loadQuota} loadRuntime={loadRuntime} loadDshModels={loadDshModels} subscribeNativeCatalog={subscribeNativeCatalog}>
               <HarnessAppearancePanel t={t} model={model} />
               <ToolSummaryPanel t={t} subscribeCatalog={subscribeReviewCatalog} />
+              <HandoffSettingsSection t={t} model={model} active={active === 'general'} />
               <section className={rows.sectionGroup} aria-label={t('settings.advanced.title')}>
                 <div className={rows.sectionHeader}>
                   <div>
@@ -345,13 +347,9 @@ export function HarnessSettingsPage({
               </section>
             </HarnessManagePanel>
           </div>
-          <div role="tabpanel" className={css.panel} hidden={active !== 'prompts'}
-            id={`${id}-prompts-panel`} aria-labelledby={`${id}-prompts-tab`}>
-            <SystemPromptsPanel t={t} model={model} active={active === 'prompts'} />
-          </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'tools'}
             id={`${id}-tools-panel`} aria-labelledby={`${id}-tools-tab`}>
-            <HandoffPanel t={t} model={model} active={active === 'tools'} />
+            <ToolsAndPromptsPanel t={t} model={model} active={active === 'tools'} />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'approvals'}
             id={`${id}-approvals-panel`} aria-labelledby={`${id}-approvals-tab`}>

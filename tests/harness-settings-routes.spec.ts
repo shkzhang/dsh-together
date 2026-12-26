@@ -11,7 +11,7 @@ import { registerControlRoutes, type ControlRouteHost } from '../src/control-rou
 import type { RuntimePathHarnessId } from '../src/harness-ids.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
+  DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
 } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
@@ -615,5 +615,27 @@ describe('Harness settings routes', () => {
     const cleared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
     expect(cleared.body.automaticallyShared).toEqual(always.map(name => `dt_${name}`))
     expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS])
+  })
+
+  it('serves the unified shared capabilities catalog pairing MCP tools and official tools', async () => {
+    catalog.available = ['present', 'bash', 'mcp__demo__search', 'mcp__demo__fetch']
+    const answer = await call(SHARED_CAPABILITIES_CATALOG_ROUTE, 'GET')
+    expect(answer.status).toBe(200)
+    expect(answer.body.bundles).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'mcp:demo',
+        kind: 'mcp',
+        label: 'demo',
+        tools: [
+          { name: 'mcp__demo__fetch', description: 'mcp__demo__fetch', shared: false },
+          { name: 'mcp__demo__search', description: 'mcp__demo__search', shared: false },
+        ],
+      }),
+      expect.objectContaining({
+        id: 'official:standalone',
+        kind: 'official',
+        tools: [{ name: 'bash', description: 'bash', shared: false }],
+      }),
+    ]))
   })
 })

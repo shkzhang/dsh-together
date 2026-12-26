@@ -1,4 +1,5 @@
 import { SIDE_TOOL, sideContext, sidePrompt, sideToolEnabled } from './side-chat.ts'
+import type { SharedBundleRegistration } from './plugin-bundles.ts'
 import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from './shared-tool-results.ts'
 import { PersistedNativeTasks } from './native-task-state.ts'
 import { createLlmError, federatedError } from './harness-errors.ts'
@@ -543,6 +544,38 @@ export class FederatedHarnessRuntime extends Service {
   }
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   private readonly extensionPrompts = new Map<string, ExtensionPrompt>()
+  private readonly sharedBundles = new Map<string, SharedBundleRegistration>()
+
+  /**
+   * Explicitly declare a capability bundle linking one plugin's DSH tools and
+   * system prompt sections so Settings can expose a single unified switch.
+   * @param bundle - Stable plugin id, display label, and owned tool/prompt names.
+   * @returns Disposer for this registration only.
+   */
+  registerSharedBundle(bundle: SharedBundleRegistration): () => void {
+    const id = bundle.id.trim()
+    const label = bundle.label.trim()
+    if (!id || !label || this.sharedBundles.has(id)) {
+      throw new Error(`Invalid or duplicate shared bundle: ${bundle.id}`)
+    }
+    const normalized: SharedBundleRegistration = {
+      id,
+      label,
+      ...(bundle.description?.trim() ? { description: bundle.description.trim() } : {}),
+      ...(bundle.packageName?.trim() ? { packageName: bundle.packageName.trim() } : {}),
+      ...(bundle.tools?.length ? { tools: bundle.tools.map(name => name.trim()).filter(Boolean) } : {}),
+      ...(bundle.prompts?.length ? { prompts: bundle.prompts.map(name => name.trim()).filter(Boolean) } : {}),
+    }
+    this.sharedBundles.set(id, normalized)
+    return () => {
+      if (this.sharedBundles.get(id) === normalized) this.sharedBundles.delete(id)
+    }
+  }
+
+  /** @returns Explicitly registered plugin capability bundles. */
+  listSharedBundles(): readonly SharedBundleRegistration[] {
+    return [...this.sharedBundles.values()]
+  }
 
   /**
    * Register external instructions. Only an explicit alwaysShared registration owns the section switch.

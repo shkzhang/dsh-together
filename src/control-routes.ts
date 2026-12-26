@@ -30,9 +30,15 @@ import {
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
   CACHE_SESSION_STATUS_ROUTE, CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE,
-  SESSION_SEARCH_ROUTE, SHARED_TOOLS_CATALOG_ROUTE, TOOL_SUMMARY_ITEMS_ROUTE, TOOL_SUMMARY_SETTINGS_ROUTE,
-  isLocalRuntimeEditorHost,
+  SESSION_SEARCH_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE, TOOL_SUMMARY_ITEMS_ROUTE,
+  TOOL_SUMMARY_SETTINGS_ROUTE, isLocalRuntimeEditorHost,
 } from './invocations.ts'
+import {
+  buildSharedCapabilitiesCatalog,
+  guidanceSectionFromToolDef,
+  type CapabilityToolInput,
+  type SharedBundleRegistration,
+} from './plugin-bundles.ts'
 import {
   DEFAULT_TOOL_SUMMARY_SETTINGS,
   type ToolSummaryService,
@@ -85,6 +91,7 @@ function mcpServerOf(name: string): string | undefined {
 interface ToolCatalogEntryLike {
   readonly name: string
   readonly description?: string
+  readonly guidance?: unknown
 }
 
 interface ToolCatalogRegistryLike {
@@ -98,24 +105,55 @@ function listRegistryTools(registry: ToolCatalogRegistryLike, scope?: unknown): 
   throw new Error('DSH tool registry unavailable')
 }
 
+function collectGuidanceSections(registry: ToolCatalogRegistryLike, scope?: unknown): ReadonlyMap<string, string> {
+  const map = new Map<string, string>()
+  if (typeof registry.getAll !== 'function') return map
+  try {
+    const entries = scope === undefined ? registry.getAll() : registry.getAll(scope)
+    for (const entry of entries) {
+      const section = guidanceSectionFromToolDef(entry.name, entry.guidance)
+      if (section !== undefined) map.set(entry.name, section)
+    }
+  } catch {
+    // Some registry implementations do not support getAll(scope); guidance is optional.
+  }
+  return map
+}
+
 interface PresetToolScopes {
   list(): Promise<readonly { id: string; broken?: string }[]>
   acquireScope(id: string): Promise<AsyncDisposable & { key: unknown }>
 }
 
 /** Settings candidates include tools registered by usable presets, even without a live Agent. */
-async function settingsToolCatalog(ctx: Context): Promise<{ name: string; description: string }[]> {
+async function settingsToolCatalog(ctx: Context): Promise<{ name: string; description: string; guidanceSection?: string }[]> {
   const registry = ctx.get('tools') as ToolCatalogRegistryLike | undefined
   if (registry === undefined) throw new Error('DSH tool registry unavailable')
-  const entries = new Map(listRegistryTools(registry).map(({ name, description }) => [name, { name, description: description ?? '' }]))
+  const rootGuidance = collectGuidanceSections(registry)
+  const entries = new Map(listRegistryTools(registry).map(({ name, description, guidance }) => {
+    const guidanceSection = rootGuidance.get(name) ?? guidanceSectionFromToolDef(name, guidance)
+    return [name, {
+      name,
+      description: description ?? '',
+      ...(guidanceSection === undefined ? {} : { guidanceSection }),
+    }]
+  }))
   const presets = ctx.get('agentPresets') as PresetToolScopes | undefined
   if (typeof presets?.acquireScope !== 'function') return [...entries.values()]
   for (const preset of await presets.list()) {
     if (preset.broken !== undefined) continue
     try {
       await using scope = await presets.acquireScope(preset.id)
-      for (const { name, description } of listRegistryTools(registry, scope.key)) {
-        if (!entries.has(name)) entries.set(name, { name, description: description ?? '' })
+      const scopeGuidance = collectGuidanceSections(registry, scope.key)
+      for (const { name, description, guidance } of listRegistryTools(registry, scope.key)) {
+        if (!entries.has(name)) {
+          const guidanceSection = scopeGuidance.get(name) ?? guidanceSectionFromToolDef(name, guidance)
+          entries.set(name, {
+            name,
+            description: description ?? '',
+            ...(guidanceSection === undefined ? {} : { guidanceSection }),
+          })
+        }
       }
     } catch (error) {
       ctx.logger.debug('federated-harness: cannot read tool catalog for preset %s: %s', preset.id, error)
@@ -177,6 +215,8 @@ interface ControlRouteOptions {
   readonly exemptReleaseAge?: (request: ReleaseAgeExemptRequest) => Promise<ExemptReleaseAgeResult>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
+  readonly listSharedBundles?: () => readonly SharedBundleRegistration[]
+  readonly resolveProfileDir?: () => string | undefined
   readonly onSessionSearchChanged?: () => void
   readonly costControl?: CostControlService
   readonly toolSummary?: ToolSummaryService
@@ -924,6 +964,79 @@ export function registerControlRoutes(
           { id: 'core', kind: 'core' as const, tools: core },
         ],
       })
+    },
+  }))
+  disposers.push(webServer.register({
+    kind: 'exact',
+    path: SHARED_CAPABILITIES_CATALOG_ROUTE,
+    handler: async (request, response) => {
+      const method = request.method ?? 'GET'
+      if (method !== 'GET' && method !== 'HEAD') {
+        json(response, 405, { error: 'method not allowed' })
+        return
+      }
+      const settings = readRemoteBridgeSettings()
+      let rawTools: Awaited<ReturnType<typeof settingsToolCatalog>> = []
+      let toolsAvailable = true
+      try {
+        rawTools = await settingsToolCatalog(ctx)
+      } catch (error) {
+        toolsAvailable = false
+        ctx.logger.debug('federated-harness: cannot read shared tool catalog: %s', error)
+      }
+      let promptCatalog: DshPromptCatalog
+      try {
+        promptCatalog = options?.listPromptSections === undefined
+          ? { source: 'unavailable', sections: [], collaborationPrompt: COLLABORATION_SYSTEM_PROMPT }
+          : await options.listPromptSections()
+      } catch (error) {
+        ctx.logger.debug('federated-harness: cannot read DSH prompt sections catalog: %s', error)
+        promptCatalog = { source: 'unavailable', sections: [], collaborationPrompt: COLLABORATION_SYSTEM_PROMPT }
+      }
+      if (!toolsAvailable && promptCatalog.sections.length === 0) {
+        json(response, 503, { error: 'DSH capabilities catalog unavailable' })
+        return
+      }
+      const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
+      const runtimeFacade = (ctx as unknown as { get?(key: string): unknown }).get?.('federatedHarness') as {
+        listAlwaysSharedTools?: () => readonly string[]
+        listSharedBundles?: () => readonly SharedBundleRegistration[]
+      } | undefined
+      const dynamicAlwaysShared = options?.listAlwaysSharedTools?.()
+        ?? runtimeFacade?.listAlwaysSharedTools?.()
+        ?? []
+      const dynamicAlwaysSet = new Set(dynamicAlwaysShared)
+      const builtInAutoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present', ...memberTools])
+      const capabilityTools: CapabilityToolInput[] = []
+      for (const tool of rawTools) {
+        if (builtInAutoInjected.has(tool.name)) continue
+        const isDynamicAlways = dynamicAlwaysSet.has(tool.name)
+        capabilityTools.push({
+          name: tool.name,
+          description: tool.description,
+          shared: isDynamicAlways
+            ? true
+            : tool.name === SIDE_TOOL
+              ? sideToolEnabled(ctx, settings)
+              : settings.sharedTools?.[tool.name] === true,
+          ...(isDynamicAlways ? { alwaysShared: true } : {}),
+          ...(tool.guidanceSection === undefined ? {} : { guidanceSection: tool.guidanceSection }),
+        })
+      }
+      const explicitBundles = options?.listSharedBundles?.() ?? runtimeFacade?.listSharedBundles?.() ?? []
+      const profileDir = options?.resolveProfileDir?.()
+      const cachePath = join(options?.federatedRoot ?? federatedRoot(), 'plugin-bundle-scan-cache.json')
+      const unified = buildSharedCapabilitiesCatalog({
+        tools: capabilityTools,
+        promptCatalog,
+        automaticallyShared: rawTools
+          .filter(tool => memberTools.includes(tool.name))
+          .map(tool => sharedToolWireName(tool.name)),
+        explicitBundles,
+        ...(profileDir === undefined ? {} : { profileDir }),
+        cachePath,
+      })
+      json(response, 200, unified)
     },
   }))
   disposers.push(webServer.register({

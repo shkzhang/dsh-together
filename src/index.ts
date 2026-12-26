@@ -1,7 +1,7 @@
 import { createDownloadNetwork } from './public-download.ts'
 import { CliInstaller } from './cli-install.ts'
 import { checkPluginUpdate, fetchPluginReleaseCatalog } from './plugin-update.ts'
-import { exemptProfileReleaseAgeBlockers } from './profile-release-age.ts'
+import { exemptProfileReleaseAgeBlockers, resolveActiveProfileDir } from './profile-release-age.ts'
 import { installedCliVersion, verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
@@ -91,6 +91,16 @@ export {
   type TogetherSessionSelection,
   type TogetherWorkerSelectionOptions,
 } from './together-host-api.ts'
+export { type SharedBundleRegistration } from './plugin-bundles.ts'
+export {
+  SHARED_CAPABILITIES_CATALOG_ROUTE,
+  type CapabilityAttributionSource,
+  type CapabilityBundleKind,
+  type SharedBundlePrompt,
+  type SharedBundleTool,
+  type SharedCapabilitiesCatalog,
+  type SharedCapabilityBundle,
+} from './plugin-bundles-contract.ts'
 export {
   isIsolatedAgent,
   isIsolatedTool,
@@ -1139,6 +1149,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       }),
       listPromptSections: async () => runtime.extensionPromptCatalog(await promptSections.listSections()),
       listAlwaysSharedTools: () => runtime.listAlwaysSharedTools(),
+      listSharedBundles: () => runtime.listSharedBundles(),
+      resolveProfileDir: () => resolveActiveProfileDir({
+        ctx: routeCtx,
+        moduleFilePath: fileURLToPath(import.meta.url),
+      })?.dir,
       onSessionSearchChanged: () => { refreshSessionQueryTool?.() },
       ...(resolved.cliInstallTimeoutMs === false ? {} : { cliInstaller }),
     })

@@ -36,6 +36,7 @@ import type { NativeQuota } from './native-quota.ts'
 import type { NativeQuotaStore } from './native-quota-store.ts'
 import { projectNotesFile } from './notes-paths.ts'
 import { readRemoteBridgeSettings } from './remote-bridge.ts'
+import type { SharedBundleRegistration } from './plugin-bundles.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
 import { harnessAvailable, modelAvailable } from './selection-availability.ts'
 import { selectMemberModel } from './team-official.ts'
@@ -148,6 +149,8 @@ export interface TogetherHostApi {
   getCacheTtl?(query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }): CacheTtlEstimate
   /** Read all learned Prompt Cache TTL entries. */
   getCacheTtlSnapshot?(): readonly CacheTtlEntry[]
+  /** Explicitly declare a plugin's owned DSH tools and prompt sections for unified sharing UI. */
+  registerSharedBundle?(bundle: SharedBundleRegistration): () => void
 }
 
 export interface CreateTogetherHostApiDeps {
@@ -275,6 +278,7 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
       runIsolatedTurn(ctx, runtime, cwd, request, usageObserver),
     openPersistentRouterSession: (cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal) =>
       openPersistentRouterSession(ctx, runtime, cwd, config, signal, usageObserver),
+    registerSharedBundle: (bundle: SharedBundleRegistration) => runtime.registerSharedBundle(bundle),
     ...(costControl ? {
       getCostControl: () => costControl.getSnapshot(),
       evaluateRouteCost: (query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }) =>

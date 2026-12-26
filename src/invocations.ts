@@ -224,6 +224,9 @@ export const BRIDGE_SETTINGS_ROUTE = '/federated-harness/api/remote-bridge/setti
 /** Optional tools the user may share with external Harnesses. */
 export const SHARED_TOOLS_CATALOG_ROUTE = '/federated-harness/api/shared-tools/catalog'
 
+/** Unified plugin/MCP/official tools + system prompt sections catalog. */
+export { SHARED_CAPABILITIES_CATALOG_ROUTE } from './plugin-bundles-contract.ts'
+
 /** Read or toggle DSH `session-query-sqlite` full-text search for the active profile. */
 export const SESSION_SEARCH_ROUTE = '/federated-harness/api/session-search'
 
