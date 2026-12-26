@@ -2054,7 +2054,7 @@ export class FederatedHarnessRuntime extends Service {
         { emitFrame, nextRevision },
       )
       rowsProjector.logUserRows(loggedMessages)
-      preLoggedSteps = 1
+      preLoggedSteps = rowsProjector.stepsConsumed()
     }
     let handoff: { readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number } | undefined
     if (needsHandoff) {
@@ -2097,7 +2097,7 @@ export class FederatedHarnessRuntime extends Service {
         transcriptBytes: handoff.envelope.transcript.bytes,
         directory: handoffDirectory,
       })
-      handoff = { ...handoff, steps: handoff.steps + 1 }
+      handoff = { ...handoff, steps: handoff.steps + deliverProjector.stepsConsumed() }
     }
     // Codex replays its rollout at turn end. Claude's retained SDK connection
     // owns its projection because background agents can outlive this turn.

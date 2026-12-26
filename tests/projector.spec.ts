@@ -1255,4 +1255,44 @@ describe('DshTurnProjector live attempts', () => {
       vi.useRealTimers()
     }
   })
+
+  it('assigns distinct live block indexes per item id across non-Codex harnesses', () => {
+    const session = testSession('/tmp/federated-projector', 'projector-live-block-ids')
+    session.append('turn/start', { turn: 1 })
+    const frames: AssistantStreamFrame[] = []
+    const projector = new DshTurnProjector(session, 1, 1, 'claude', 'claude-sonnet', {
+      emitFrame: frame => { frames.push(frame) },
+      nextRevision: (() => { let r = 0; return () => ++r })(),
+    })
+    projector.begin([user('check')])
+    projector.accept({ type: 'assistant-delta', id: 'claude:m1:block:0', text: 'Thinking A.', channel: 'reasoning' })
+    projector.accept({ type: 'assistant-delta', id: 'claude:m1:block:1', text: 'First paragraph.' })
+    projector.accept({ type: 'assistant-delta', id: 'claude:m1:block:1', text: ' Still first.' })
+    projector.accept({ type: 'assistant-delta', id: 'claude:m1:block:2', text: 'Thinking B.', channel: 'reasoning' })
+    projector.accept({ type: 'assistant-delta', id: 'claude:m1:block:3', text: 'Second paragraph.' })
+    projector.accept({
+      type: 'assistant',
+      id: 'm1',
+      phase: 'final',
+      content: [
+        { type: 'reasoning', text: 'Thinking A.' },
+        { type: 'text', text: 'First paragraph. Still first.' },
+        { type: 'reasoning', text: 'Thinking B.' },
+        { type: 'text', text: 'Second paragraph.' },
+      ],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    const msg = session.snapshotEvents().find(event => event.type === 'assistant/message')
+    expect(frameOutline(frames)).toEqual([
+      { type: 'start', turn: 1, step: 1 },
+      { type: 'chunk', index: 0, chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking A.' } },
+      { type: 'chunk', index: 1, chunk: { type: 'text-delta', index: 1, text: 'First paragraph.' } },
+      { type: 'chunk', index: 2, chunk: { type: 'text-delta', index: 1, text: ' Still first.' } },
+      { type: 'chunk', index: 3, chunk: { type: 'reasoning-delta', index: 2, text: 'Thinking B.' } },
+      { type: 'chunk', index: 4, chunk: { type: 'text-delta', index: 3, text: 'Second paragraph.' } },
+      { type: 'end', index: 5, outcome: { kind: 'committed', eventType: 'assistant/message', seq: msg?.seq } },
+    ])
+  })
 })

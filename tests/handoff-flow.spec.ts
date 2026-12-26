@@ -209,4 +209,52 @@ describe('assistant message of the card step', () => {
     expect(assistant.data.message.content.map(block => block.type)).toEqual(['tool-call'])
     expect((session.snapshotEvents().at(-1) as unknown as { type: string }).type).toBe('step/end')
   })
+
+  it('drops late deltas after settlement and reports actual steps consumed by the wrapped projector', () => {
+    const session = testSession('/tmp/fh-card', 'handoff-card-late-delta')
+    session.append('turn/start', { turn: 5 })
+    const base = new DshTurnProjector(session, 5, 1, 'antigravity', 'gemini-4-neon', { toolOnlyFinish: true })
+    expect(base.stepsConsumed()).toBe(0)
+    const card = new HandoffSummarizeProjector(base, {
+      phase: 'summarize', source: 'antigravity', requestedMode: 'auto', strategy: 'summary', prompt: 'p',
+    })
+    card.begin()
+    expect(card.stepsConsumed()).toBe(1)
+    card.accept({ type: 'assistant-delta', id: 'i1', text: 'partial' })
+    card.fail(new Error('timed out'))
+    // Late fragments arriving after fail/finish must not open a stray step or mutate the summary.
+    card.accept({ type: 'assistant-delta', id: 'i1', text: ' trailing noise' })
+    card.accept({ type: 'assistant', id: 'i1', phase: 'final', content: [{ type: 'text', text: 'late text' }] })
+
+    expect(card.stepsConsumed()).toBe(1)
+    expect(card.summaryText()).toBe('')
+    const starts = session.snapshotEvents().filter(event => event.type === 'step/start')
+    const ends = session.snapshotEvents().filter(event => event.type === 'step/end')
+    expect(starts).toHaveLength(1)
+    expect(ends).toHaveLength(1)
+
+    // If the underlying projector ever advances by more than one step,
+    // stepsConsumed() reports the actual count so the next projector never collides.
+    const multiSession = testSession('/tmp/fh-card', 'handoff-card-multi-step')
+    multiSession.append('turn/start', { turn: 5 })
+    const multiBase = new DshTurnProjector(multiSession, 5, 1, 'codex', 'gpt-test', { toolOnlyFinish: true })
+    const multiCard = new HandoffSummarizeProjector(multiBase, {
+      phase: 'summarize', source: 'codex', requestedMode: 'auto', strategy: 'summary', prompt: 'p',
+    })
+    multiCard.begin()
+    multiBase.accept({ type: 'tool-started', id: 'extra', name: 'bash', arguments: {} })
+    multiBase.accept({ type: 'tool-completed', id: 'extra', output: 'ok', isError: false })
+    multiCard.finish()
+    expect(multiCard.stepsConsumed()).toBe(2)
+
+    const next = new DshTurnProjector(multiSession, 5, 1 + multiCard.stepsConsumed(), 'codex', 'gpt-test', { toolOnlyFinish: true })
+    logHandoffDeliverCard(next, {
+      phase: 'deliver', from: 'codex', to: 'codex', strategy: 'summary',
+      prompt: 'go', briefChars: 10, transcriptBytes: 100, directory: '/tmp/d',
+    })
+    const stepNumbers = multiSession.snapshotEvents()
+      .filter(event => event.type === 'step/start')
+      .map(event => (event as unknown as { data: { step: number } }).data.step)
+    expect(stepNumbers).toEqual([1, 2, 3])
+  })
 })

@@ -59,7 +59,6 @@ export class HandoffSummarizeProjector {
   private readonly nativeId = `federated-handoff-${crypto.randomUUID()}`
   private settled = false
   private finalText = ''
-  private steps = 0
 
   constructor(
     private readonly projector: DshTurnProjector | undefined,
@@ -69,14 +68,16 @@ export class HandoffSummarizeProjector {
   /** Open the host-initiated card's step, or consume no step in collection-only mode. */
   begin(): void {
     this.projector?.begin([])
-    this.steps = this.projector === undefined ? 0 : 1
   }
 
   /**
-   * Translate one product event. Only the facts the card needs pass through.
+   * Translate one product event. Only the facts the card needs pass through;
+   * late fragments arriving after settlement are dropped so a finished card
+   * can never open an extra trailing step.
    * @param event - Product fact from the summarization turn.
    */
   accept(event: HarnessEvent): void {
+    if (this.settled) return
     switch (event.type) {
       case 'assistant-delta':
         if (event.channel === 'reasoning' || event.text.length === 0) return
@@ -140,9 +141,9 @@ export class HandoffSummarizeProjector {
     return String(this.projector.callIdFor(nativeId))
   }
 
-  /** Steps this turn consumed; the following projector offsets by it. */
+  /** Steps this turn actually consumed; the following projector offsets by it. */
   stepsConsumed(): number {
-    return this.steps
+    return this.projector?.stepsConsumed() ?? 0
   }
 
   /** Full text the source harness settled on, before bounding. */

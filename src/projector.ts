@@ -309,7 +309,7 @@ export class DshTurnProjector {
   constructor(
     private readonly session: Session,
     private readonly turn: number,
-    firstStep: number,
+    private readonly firstStep: number,
     private readonly harness: ExternalHarnessId | 'dsh',
     private readonly fallbackModel: string,
     private readonly options: DshTurnProjectorOptions = {},
@@ -346,8 +346,8 @@ export class DshTurnProjector {
       return
     }
     this.emitLiveChunk(() => event.channel === 'reasoning'
-      ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
-      : { type: 'text-delta', index: this.liveBlockIndex(this.harness === 'codex' ? `text:${event.id}` : 'text'), text: event.text }, at)
+      ? { type: 'reasoning-delta', index: this.liveBlockIndex(`reasoning:${event.id}`), text: event.text }
+      : { type: 'text-delta', index: this.liveBlockIndex(`text:${event.id}`), text: event.text }, at)
   }
 
   /**
@@ -540,6 +540,15 @@ export class DshTurnProjector {
     if (this.stallTimer === undefined) return
     clearInterval(this.stallTimer)
     this.stallTimer = undefined
+  }
+
+  /**
+   * Number of steps this projector has opened or closed since `firstStep`.
+   * Callers chaining another projector in the same turn offset by this count
+   * instead of assuming a fixed step count.
+   */
+  stepsConsumed(): number {
+    return this.step - this.firstStep + (this.open ? 1 : 0)
   }
 
   /**
