@@ -49,6 +49,8 @@ import { registeredToolIds } from './toolDisplay.ts'
 import { FederatedHandoffCard, FederatedToolCard } from './FederatedToolCards.tsx'
 import { InstructionTraceRows } from './InstructionTraceRows.tsx'
 import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instruction-trace-node.ts'
+import { CODEX_PROGRESS_NODE, codexProgressDefinition } from './codex-progress-node.ts'
+import { CodexProgressRows } from './CodexProgressRows.tsx'
 import { MemberActivityRows } from './MemberActivityRows.tsx'
 import { MEMBER_ACTIVITY_NODE, memberActivityDefinition, memberRouteDefinition } from './member-activity-node.ts'
 import { toolviewLookup, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
@@ -364,6 +366,10 @@ export function apply(ctx: ClientContext): void {
     return result.value
   }
   ctx.inject(['slots', 'locale', 'uiConversation'], scope => {
+    scope.effect(() => scope.uiConversation.events.register(codexProgressDefinition), 'federated-harness: Codex progress')
+    scope.slots.inject('conversation.chat.node', () => scope.slots.register({
+      name: 'conversation.chat.node', key: CODEX_PROGRESS_NODE, locale: NS,
+    }, ({ node, t }) => <CodexProgressRows rows={node.data.rows} t={t} />))
     scope.effect(() => scope.uiConversation.events.register(memberRouteDefinition), 'federated-harness: member route')
     scope.effect(() => scope.uiConversation.events.register(memberActivityDefinition), 'federated-harness: member activity node')
     // Recorded member calls render on the Desktop's own registered Tool cards.

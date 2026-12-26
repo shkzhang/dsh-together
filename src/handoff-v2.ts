@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { isHandoffMessage } from './providers/claude-task-events.ts'
+import { transcriptContent } from './codex-progress.ts'
 import type {
   FederatedSessionState,
   HarnessId,
@@ -272,7 +273,10 @@ export function renderTranscript(
   const lines: string[] = []
   for (const message of session.deriveMessages()) {
     if (!isHandoffMessage(message)) continue
-    let text = messageText(message, attachmentPaths, projectUser).trim()
+    // Full history retains progress in native order. The digest above reads
+    // only the answer when selecting the latest assistant response.
+    const full = message.role === 'assistant' ? { ...message, content: transcriptContent(message) } : message
+    let text = messageText(full, attachmentPaths, projectUser).trim()
     if (text === '') continue
     if (message.role === 'system' && text.length > TRANSCRIPT_SYSTEM_CAP_CHARS) {
       text = `${text.slice(0, TRANSCRIPT_SYSTEM_CAP_CHARS)}\n[… the DSH system prompt head is kept; the tool-instruction tail is omitted …]`

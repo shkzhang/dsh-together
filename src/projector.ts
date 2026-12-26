@@ -1,5 +1,6 @@
 import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
 import { addUsage } from './token-usage.ts'
+import { separateCodexProgress, type CodexProgress } from './codex-progress.ts'
 import { rewriteHarnessMarkdown, type RewriteHarnessMarkdownOptions } from './markdown-links.ts'
 import {
   AssistantStreamAccumulator,
@@ -198,6 +199,7 @@ export class DshTurnProjector {
   // the last message of a Step, so content a product reports as several items
   // has to merge into that Step's single message before it is appended.
   private unflushed: ContentBlock[] = []
+  private progressBlocks: CodexProgress[] = []
   private published = false
   private stepNativeId: string | undefined
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
@@ -305,7 +307,7 @@ export class DshTurnProjector {
     if (event.text.length === 0) return
     this.emitLiveChunk(event, () => event.channel === 'reasoning'
       ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
-      : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text })
+      : { type: 'text-delta', index: this.liveBlockIndex(this.harness === 'codex' ? `text:${event.id}` : 'text'), text: event.text })
   }
 
   /**
@@ -779,6 +781,7 @@ export class DshTurnProjector {
     this.open = false
     this.step += 1
     this.unflushed = []
+    this.progressBlocks = []
     this.published = false
     this.stepNativeId = undefined
     this.stepPhase = 'unknown'
@@ -811,6 +814,12 @@ export class DshTurnProjector {
       if (this.representedCalls.has(id)) continue
       this.representedCalls.add(id)
     }
+    // The step's last phase alone cannot classify text from previous items.
+    if (this.harness === 'codex' && event.phase === 'commentary') {
+      for (const [index, block] of content.entries()) {
+        if (block.type === 'text') this.progressBlocks.push({ id: event.id, index: this.unflushed.length + index, text: block.text })
+      }
+    }
     this.unflushed.push(...content)
     this.stepNativeId = event.id
     this.lastNativeItemId = event.id
@@ -840,8 +849,9 @@ export class DshTurnProjector {
     // hold two assistant messages: this content waits for the release in
     // {@link drainWithheld}.
     if (this.tools.size > 0) return
-    const content = this.unflushed
+    const { content, codexProgress } = separateCodexProgress(this.unflushed, this.progressBlocks)
     this.unflushed = []
+    this.progressBlocks = []
     if (this.published) {
       this.closeStep()
       this.openStep()
@@ -861,6 +871,7 @@ export class DshTurnProjector {
             harness: this.harness,
             nativeMessageId: this.stepNativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
             phase: this.stepPhase,
+            ...(codexProgress === undefined ? {} : { codexProgress }),
             ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },

@@ -8,6 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
 import { DshTurnProjector } from '../src/projector.ts'
+import { transcriptContent } from '../src/codex-progress.ts'
 import { testSession } from './harness.ts'
 import {
   CodexAppServerProtocol,
@@ -830,12 +831,14 @@ describe('CodexAppServerProtocol recovery', () => {
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
       const visible = session.deriveMessages().flatMap(message => message.role === 'tool'
         ? [String(message.toolCallId)]
-        : message.role === 'assistant' ? message.content.flatMap(block =>
+        : message.role === 'assistant' ? transcriptContent(message).flatMap(block =>
           block.type === 'text' || block.type === 'reasoning' ? [block.text] : []) : [])
       expect(visible).toEqual([
         'Trying now.', 'codex:raw-failure', 'That did not work.', 'codex:native-failure',
         'codex:partial', 'codex:unplaced', 'Done.',
       ])
+      expect(session.deriveMessages().flatMap(message => message.role === 'assistant'
+        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Done.'])
       expect(projector.progress().lastNativeItemId).toBe('answer')
     } finally {
       connection.protocol.close()

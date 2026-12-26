@@ -1,4 +1,5 @@
 import { SIDE_TOOL, sideContext, sidePrompt, sideToolEnabled } from './side-chat.ts'
+import { codexProgressOf } from './codex-progress.ts'
 import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from './shared-tool-results.ts'
 import { PersistedNativeTasks } from './native-task-state.ts'
 import { createLlmError, federatedError } from './harness-errors.ts'
@@ -289,6 +290,7 @@ export function codexProjectedItemIds(session: Agent['session']): ReadonlySet<st
     if (event.type === 'assistant/message') {
       const source = event.data.message.source
       if (source?.kind !== 'model' || source.provider !== 'federated/codex') continue
+      for (const progress of codexProgressOf(event.data.message)) projected.add(progress.id)
       const state = source.replayState as { readonly nativeMessageId?: unknown } | undefined
       const native = state?.nativeMessageId
       if (typeof native === 'string' && !native.startsWith('synthetic-') && !native.startsWith(prefix)) {
