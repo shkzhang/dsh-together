@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   ToolCallId,
+  assistantStreamFirstTokenTime,
   createAssistantMessage,
   createUserMessage,
   expandAssistantStream,
@@ -67,6 +68,71 @@ function expectAdjacentCallResults(shape: ReturnType<typeof messageShape>): void
 }
 
 describe('DshTurnProjector', () => {
+  it('keeps merged Codex usage without charging a same-tick response to decode speed', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const session = testSession('/tmp', 'same-tick')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+      projector.begin([user('check')])
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'now' })
+      projector.accept({
+        type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'now' }],
+        usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 5, totalTokens: 10 },
+      })
+      projector.accept({
+        type: 'tool-started', id: 't', name: 'read', arguments: {},
+        usage: { inputTokens: 1, outputTokens: 4, reasoningTokens: 1, totalTokens: 5 },
+      })
+      projector.accept({ type: 'tool-completed', id: 't', output: 'ok', isError: false })
+      projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'done' }] })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const messages = reopen(session).snapshotEvents().filter(row => row.type === 'assistant/message')
+      expect(messages[0]!.data.usage).toEqual({ inputTokens: 3, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 1, totalTokens: 15 })
+      expect(assistantStreamFirstTokenTime(messages[0]!.data.stream)).toBeUndefined()
+      expect(messages[1]!.data.usage).toBeUndefined()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('preserves the first nonempty fragment per step through restore without a live subscriber', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const session = testSession('/tmp', 'stream-speed')
+      session.append('turn/start', { turn: 1 })
+      const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+      projector.begin([user('check')])
+      const usage = { inputTokens: 10, outputTokens: 50 }
+      projector.delta({ type: 'assistant-delta', id: 'a', text: '' })
+      clock.mockReturnValue(1_200)
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'checking', channel: 'reasoning' })
+      clock.mockReturnValue(1_350)
+      projector.delta({ type: 'assistant-delta', id: 'a', text: 'now' })
+      clock.mockReturnValue(1_700)
+      projector.accept({ type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'checking now' }], usage })
+      projector.accept({ type: 'tool-started', id: 't', name: 'read', arguments: {} })
+      clock.mockReturnValue(9_100)
+      projector.toolArgsDelta({ type: 'tool-args-delta', id: 'u', name: 'read', delta: '{}' })
+      clock.mockReturnValue(9_300)
+      projector.accept({ type: 'tool-completed', id: 't', output: 'ok', isError: false })
+      clock.mockReturnValue(9_600)
+      projector.accept({ type: 'tool-started', id: 'u', name: 'read', arguments: {} })
+      projector.accept({ type: 'tool-completed', id: 'u', output: 'ok', isError: false })
+      clock.mockReturnValue(10_000)
+      projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'done' }], usage })
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const messages = reopen(session).snapshotEvents().filter(row => row.type === 'assistant/message')
+      expect(messages.map(row => assistantStreamFirstTokenTime(row.data.stream))).toEqual([1_200, 9_100, undefined])
+      expect(messages[0]!.time).toBe(1_700)
+      expect(messages[2]!.data).toMatchObject({ usage, message: { content: [{ type: 'text', text: 'done' }] } })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('keeps the App Server history cursor when recording a raw Codex failure', () => {
     const session = testSession('/tmp', 'codex-failure-cursor')
     session.append('turn/start', { turn: 1 })

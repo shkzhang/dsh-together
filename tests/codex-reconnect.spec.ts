@@ -66,6 +66,11 @@ function stallingChild(initializations: unknown[] = []): SubprocessHandle {
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { thread: { id: 'thread-1', model: 'gpt-test' } } })}\n`)
       } else if (message.method === 'turn/start') {
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { turn: { id: 'turn-1' } } })}\n`)
+        // The first connection sees the usage, the successor sees the item.
+        stdout.push(`${JSON.stringify({
+          jsonrpc: '2.0', method: 'thread/tokenUsage/updated',
+          params: { threadId: 'thread-1', turnId: 'turn-1', tokenUsage: { last: { inputTokens: 10, outputTokens: 7 } } },
+        })}\n`)
       } else if (message.method === 'thread/turns/list') {
         stdout.push(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'record unavailable' } })}\n`)
       }
@@ -168,8 +173,12 @@ describe('Codex reconnect keeps the remote MCP server', () => {
       recoverPollMs: 5,
       recoverDeadlineMs: 2_000,
     } as CodexProviderConfig)
-    const result = await provider.runTurn(turnRequest())
+    const events: HarnessEvent[] = []
+    const result = await provider.runTurn(turnRequest({ emit: event => { events.push(event) } }))
     expect(result.status).toBe('completed')
+    expect(events.filter(event => event.type === 'assistant')).toMatchObject([
+      { id: 'item-1', usage: { inputTokens: 10, outputTokens: 7 } },
+    ])
     expect(specs.map(spec => spec.argv.slice(0, 2))).toEqual([
       [process.execPath, '--version'], [process.execPath, 'app-server'], [process.execPath, 'app-server'],
     ])

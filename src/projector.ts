@@ -1,4 +1,5 @@
 import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
+import { addUsage } from './token-usage.ts'
 import { rewriteHarnessMarkdown, type RewriteHarnessMarkdownOptions } from './markdown-links.ts'
 import {
   AssistantStreamAccumulator,
@@ -141,37 +142,42 @@ export function rewriteCodexCitations(
   return rewriteHarnessMarkdown(text, options)
 }
 
-/** Compact a provider-complete message into DSH's durable stream representation. */
+/**
+ * Compact a provider-complete message into DSH's durable stream representation.
+ * A live projector supplies its first fragment time or null for an untimed
+ * snapshot. Standalone callers can still request the complete synthetic stream.
+ */
 export function streamForContent(
   content: readonly ContentBlock[],
   reason: 'stop' | 'tool-calls',
   usage?: HarnessAssistantEvent['usage'],
+  firstTokenAt?: number | null,
 ): AssistantStreamRecord[] {
   const stream = new AssistantStreamAccumulator()
+  const settledAt = Date.now()
+  // DSH divides the output tokens by the interval from the first token delta
+  // to assistant/message. A block-end alone preserves the entire block without
+  // adding unmeasured tokens to that rate (including same-tick settlements).
+  const includeDeltas = firstTokenAt === undefined || (firstTokenAt !== null && firstTokenAt < settledAt)
+  let time = includeDeltas ? firstTokenAt ?? settledAt : settledAt
   let index = 0
   const push = (chunk: StreamChunk): void => {
-    stream.push({ time: Date.now(), chunk })
+    stream.push({ time, chunk })
   }
   for (const block of content) {
     push({ type: 'block-start', index, blockType: block.type })
-    switch (block.type) {
-      case 'text':
-        push({ type: 'text-delta', index, text: block.text })
-        break
-      case 'reasoning':
-        push({ type: 'reasoning-delta', index, text: block.text })
-        break
-      case 'tool-call':
-        push({
-          type: 'tool-call-delta',
-          index,
-          id: block.id,
-          name: block.name,
-          argumentsDelta: block.arguments,
-        })
-        break
-      default:
-        break
+    if (includeDeltas && (block.type === 'text' || block.type === 'reasoning')) {
+      push({ type: block.type === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text })
+      if (block.text.length > 0) time = settledAt
+    } else if (includeDeltas && block.type === 'tool-call') {
+      push({
+        type: 'tool-call-delta',
+        index,
+        id: block.id,
+        name: block.name,
+        argumentsDelta: block.arguments,
+      })
+      time = settledAt
     }
     push({ type: 'block-end', index, block })
     index += 1
@@ -232,6 +238,7 @@ export class DshTurnProjector {
   /** Facts that arrived while a call still owed its result; see {@link withhold}. */
   private readonly withheld: WithheldEntry[] = []
   private liveAttempt: LlmAttemptId | undefined
+  private firstTokenAt: number | undefined
   private liveIndex = 0
   /**
    * Ordinal of the current live attempt within this turn, starting at 1. The
@@ -296,11 +303,7 @@ export class DshTurnProjector {
    */
   delta(event: HarnessAssistantDeltaEvent): void {
     if (event.text.length === 0) return
-    if (this.tools.size > 0) {
-      this.queuedLive.push(event)
-      return
-    }
-    this.emitLiveChunk(() => event.channel === 'reasoning'
+    this.emitLiveChunk(event, () => event.channel === 'reasoning'
       ? { type: 'reasoning-delta', index: this.liveBlockIndex('reasoning'), text: event.text }
       : { type: 'text-delta', index: this.liveBlockIndex('text'), text: event.text })
   }
@@ -313,13 +316,9 @@ export class DshTurnProjector {
    */
   toolArgsDelta(event: HarnessToolArgsDeltaEvent): void {
     if (event.delta.length === 0) return
-    if (this.tools.size > 0) {
-      this.queuedLive.push(event)
-      return
-    }
     const id = event.id
     const name = event.name
-    this.emitLiveChunk(() => ({
+    this.emitLiveChunk(event, () => ({
       type: 'tool-call-delta',
       index: this.liveBlockIndex(`tool:${id}`),
       id: this.callIdFor(id),
@@ -337,16 +336,24 @@ export class DshTurnProjector {
     return index
   }
 
-  private emitLiveChunk(build: () => StreamChunk): void {
+  private emitLiveChunk(event: HarnessAssistantDeltaEvent | HarnessToolArgsDeltaEvent, build: () => StreamChunk): void {
+    // Capture arrival before buffering behind a tool, even with no GUI listener.
+    const time = Date.now()
+    this.firstTokenAt ??= time
+    if (this.tools.size > 0) {
+      this.queuedLive.push(event)
+      return
+    }
     // The attempt opens first: opening resets the block indexes, and the
     // fragment that opened it assigns the first one.
+    this.openStep()
     this.openLive()
     this.options.emitFrame?.({
       type: 'chunk',
       attemptId: this.liveAttempt!,
       revision: this.nextRevision(),
       index: this.liveIndex++,
-      time: Date.now(),
+      time,
       chunk: build(),
     })
   }
@@ -378,6 +385,7 @@ export class DshTurnProjector {
    */
   private closeLive(): void {
     const attemptId = this.liveAttempt
+    this.firstTokenAt = undefined
     if (attemptId === undefined) return
     this.liveAttempt = undefined
     const committed = this.liveCommittedSeq
@@ -811,7 +819,14 @@ export class DshTurnProjector {
       this.stepModel = event.model
       if (this.open) this.syncRequestContext()
     }
-    if (event.usage !== undefined) this.stepUsage = event.usage
+    this.recordUsage(event.usage)
+  }
+
+  private recordUsage(usage: HarnessAssistantEvent['usage']): void {
+    if (usage === undefined) return
+    // Codex delivers disjoint response increments. Other providers can
+    // repeat a cumulative snapshot while building the same message.
+    this.stepUsage = this.harness === 'codex' ? addUsage(this.stepUsage, usage) : usage
   }
 
   /**
@@ -850,7 +865,7 @@ export class DshTurnProjector {
           },
         },
       }),
-      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage),
+      stream: streamForContent(content, hasTools ? 'tool-calls' : 'stop', this.stepUsage, this.firstTokenAt ?? null),
       ...(this.stepUsage === undefined ? {} : { usage: this.stepUsage }),
     }, { surfaceOp: 'append' }).seq
     // The message this live attempt streamed just became durable; the client's
@@ -869,6 +884,7 @@ export class DshTurnProjector {
     // there is nothing left to open.
     if (this.settledCalls.has(event.id)) return
     this.openStep()
+    this.recordUsage(event.usage)
     const callId = this.callIdFor(event.id)
     // An assistant message that already advertised this call owns its name and
     // argument text; the row continues that advertisement, and repeating a
