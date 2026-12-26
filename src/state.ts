@@ -1,5 +1,6 @@
 import { clearCompaction, isCompactMode, nativeCommands } from './session-commands.ts'
 import { EXTERNAL_HARNESS_IDS, isHarness, isExternalHarness } from './harness-ids.ts'
+import { isClaudeUuid } from './claude-fork.ts'
 import { codexTurnForNativeItem } from './codex-fork.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
@@ -118,6 +119,10 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   if (input.dshSessionId !== expectedSessionId) {
     throw new Error('federated-harness: state file belongs to another DSH session')
   }
+  const parentSessionId = optionalModel(input.parentSessionId)
+  if (input.parentSessionId !== undefined && parentSessionId === undefined) {
+    throw new Error('federated-harness: state parentSessionId must be a non-empty string')
+  }
   if (typeof input.selected !== 'object' || input.selected === null || Array.isArray(input.selected)) {
     throw new Error('federated-harness: state selection must be an object')
   }
@@ -169,6 +174,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   return {
     schema: 'dsh.federated.state.v1',
     dshSessionId: expectedSessionId,
+    ...(parentSessionId === undefined ? {} : { parentSessionId }),
     ...(pendingCompaction && { pendingCompaction }),
     selected: {
       harness: selected.harness,
@@ -258,15 +264,20 @@ export class FederatedStateStore {
     return resolveHandoffDirectory(cwd, this.root, id)
   }
 
-  private fresh(id: SessionId): FederatedSessionState {
+  private fresh(session: Session): FederatedSessionState {
     const now = new Date().toISOString()
     // A seeded fresh state carries the remembered last selection, so a new
     // conversation starts on the Harness, mode, and model the user last chose
     // instead of the deployment's static default.
     const seeded = this.seedSelection?.()
+    const parentSessionId = session.header.parentSession !== undefined
+      && session.header.parentSession !== session.id
+      ? String(session.header.parentSession)
+      : undefined
     return {
       schema: 'dsh.federated.state.v1',
-      dshSessionId: String(id),
+      dshSessionId: String(session.id),
+      ...(parentSessionId === undefined ? {} : { parentSessionId }),
       selected: seeded === undefined
         ? { ...this.defaults }
         : {
@@ -289,7 +300,7 @@ export class FederatedStateStore {
     if (cached !== undefined) return cached
     const cwd = session.header.cwd
     if (cwd === undefined) {
-      const value = this.fresh(session.id)
+      const value = this.fresh(session)
       this.cache.set(key, value)
       return value
     }
@@ -298,7 +309,7 @@ export class FederatedStateStore {
       raw = await readFile(this.pathFor(cwd, session.id), 'utf8')
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      const value = this.fresh(session.id)
+      const value = this.fresh(session)
       this.cache.set(key, value)
       this.unpersisted.add(key)
       return value
@@ -329,12 +340,11 @@ export class FederatedStateStore {
     }))
   }
 
-  /** Read one sibling Session's binding for a Harness from a handoff root. */
-  private async readSiblingBinding(
+  /** Read one sibling Session's validated sidecar state from a handoff root. */
+  private async readSiblingState(
     root: string,
     entry: string,
-    harness: ExternalHarnessId,
-  ): Promise<HarnessBinding | undefined> {
+  ): Promise<FederatedSessionState | undefined> {
     let raw: string
     try {
       raw = await readFile(join(root, entry, 'state.v1.json'), 'utf8')
@@ -351,17 +361,81 @@ export class FederatedStateStore {
       return undefined
     }
     if (typeof owner !== 'string') return undefined
-    let parsed: FederatedSessionState
     try {
       // Validate the document against the Session it claims to belong to —
       // this sidecar belongs to the fork parent, not to the fork.
-      parsed = parseFederatedState(JSON.parse(raw), owner)
+      return parseFederatedState(JSON.parse(raw), owner)
     } catch {
       // A sidecar this build cannot read names no reusable thread; the fork
       // hands off instead of failing the turn.
       return undefined
     }
-    return parsed.bindings[harness]
+  }
+
+  /** Read one sibling Session's binding for a Harness from a handoff root. */
+  private async readSiblingBinding(
+    root: string,
+    entry: string,
+    harness: ExternalHarnessId,
+  ): Promise<HarnessBinding | undefined> {
+    return (await this.readSiblingState(root, entry))?.bindings[harness]
+  }
+
+  /**
+   * Read the direct parent Session's binding for one Harness when DSH recorded
+   * `parentSession` on the fork header.
+   * @param session - Seeded fork Session.
+   * @param harness - External Harness to inspect on the parent sidecar.
+   * @returns The parent's binding, or undefined when unavailable.
+   */
+  async parentBinding(
+    session: Session,
+    harness: ExternalHarnessId,
+  ): Promise<HarnessBinding | undefined> {
+    const parentId = session.header.parentSession
+    if (parentId === undefined || parentId === session.id) return undefined
+    const root = resolve(this.handoffDirectoryFor(session.header.cwd ?? '', session.id), '..')
+    return await this.readSiblingBinding(root, sessionComponent(parentId), harness)
+  }
+
+  /**
+   * Ordered candidate Claude native session UUIDs that may contain the
+   * transcript message closing a seeded fork's inherited prefix.
+   *
+   * Walks the `parentSession` ancestry chain first (handling chained forks where
+   * an intermediate branch was created without running a Claude turn), and
+   * falls back to sibling Claude bindings only when `parentSession` is absent.
+   * @param session - Seeded fork Session whose sidecar has no Claude binding yet.
+   * @returns Deduplicated candidate parent Claude session UUIDs, nearest ancestor first.
+   */
+  async claudeInheritedForkCandidates(session: Session): Promise<readonly string[]> {
+    const root = resolve(this.handoffDirectoryFor(session.header.cwd ?? '', session.id), '..')
+    const parentId = session.header.parentSession
+    if (parentId !== undefined && parentId !== session.id) {
+      const candidates: string[] = []
+      const seenSessions = new Set<string>([String(session.id)])
+      const seenNative = new Set<string>()
+      let cursor: string | undefined = String(parentId)
+      for (let depth = 0; depth < 16 && cursor !== undefined; depth += 1) {
+        if (seenSessions.has(cursor)) break
+        seenSessions.add(cursor)
+        const ancestor = await this.readSiblingState(root, sessionComponent(cursor as SessionId))
+        if (ancestor === undefined) break
+        const nativeId = ancestor.bindings.claude?.nativeSessionId
+        if (isClaudeUuid(nativeId) && !seenNative.has(nativeId)) {
+          seenNative.add(nativeId)
+          candidates.push(nativeId)
+        }
+        cursor = ancestor.parentSessionId
+      }
+      return candidates
+    }
+    const siblings = await this.siblingBindings(session, 'claude')
+    const unique = new Set<string>()
+    for (const item of siblings) {
+      if (isClaudeUuid(item.nativeSessionId)) unique.add(item.nativeSessionId)
+    }
+    return [...unique]
   }
 
   /** Read the bindings other Sessions of this handoff root recorded for one Harness. */
@@ -503,12 +577,12 @@ export class FederatedStateStore {
     const cached = this.cache.get(String(session.id))
     if (cached !== undefined) return cached
     const cwd = session.header.cwd
-    if (cwd === undefined) return this.fresh(session.id)
+    if (cwd === undefined) return this.fresh(session)
     try {
       const raw = await readFile(this.pathFor(cwd, session.id), 'utf8')
       return parseFederatedState(JSON.parse(raw), String(session.id))
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.fresh(session.id)
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.fresh(session)
       throw error
     }
   }

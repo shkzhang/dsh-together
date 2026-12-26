@@ -22,6 +22,7 @@ import { WindowsCliWrapper } from './codex-launch.ts'
 import { scrubbedParentEnv, type SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { claudeModelsFromSupported } from '../catalog.ts'
 import type {
+  HarnessBinding,
   HarnessProvider,
   HarnessProviderInfo,
   HarnessRuntimeDetails,
@@ -41,6 +42,7 @@ import { ClaudeSubagents } from './claude-subagents.ts'
 import { nativeCommands, type NativeCommand } from '../session-commands.ts'
 import { CLAUDE_TERMINAL_COMMANDS, ClaudeQuerySession } from './claude-session.ts'
 import { ClaudeTaskJobs, type ClaudeTaskJobRegistry } from './claude-task-jobs.ts'
+import { claudeConfigDirFromEnv, forkClaudeThread } from './claude-fork.ts'
 
 /**
  * The Claude Code Agent SDK loads on first use. The provider's catalog and
@@ -564,6 +566,30 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
       await close()
       throw error
     }
+  }
+
+  /**
+   * Fork an existing Claude Code session into an independent native session
+   * sliced inclusively through `upToMessageId` via the official Agent SDK.
+   */
+  async forkThread(
+    thread: string,
+    upToMessageId: string,
+    cwd: string,
+    signal: AbortSignal,
+    model?: string,
+  ): Promise<HarnessBinding> {
+    if (this.disposed) throw new Error('federated-harness: Claude provider is disposed')
+    signal.throwIfAborted()
+    const sdk = await loadClaudeAgentSdk()
+    if (typeof sdk.forkSession !== 'function') {
+      throw new Error('Claude Agent SDK does not expose forkSession')
+    }
+    const configDir = claudeConfigDirFromEnv(this.config.env)
+    return await forkClaudeThread(sdk.forkSession, thread, upToMessageId, cwd, signal, {
+      ...(model === undefined ? {} : { model }),
+      ...(configDir === undefined ? {} : { configDir }),
+    })
   }
 
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {

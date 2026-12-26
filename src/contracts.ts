@@ -79,6 +79,8 @@ export interface HarnessBinding {
 export interface FederatedSessionState {
   readonly schema: 'dsh.federated.state.v1'
   readonly dshSessionId: string
+  /** Parent DSH Session id when this Session was created as a seeded fork. */
+  readonly parentSessionId?: string
   readonly selected: HarnessSelection
   readonly bindings: Partial<Record<ExternalHarnessId, HarnessBinding>>
   /**
@@ -621,7 +623,12 @@ export interface HarnessProvider {
   listSkills?(cwd: string): Promise<readonly HarnessSkill[]>
   /** Compact a bound native thread in place, without a model prompt. */
   compactThread?(thread: string, cwd: string, signal: AbortSignal): Promise<void>
-  /** Fork a bound native thread into an independent thread through one completed turn. */
+  /**
+   * Fork a bound native thread into an independent thread.
+   * Codex takes an inclusive completed `turnId`, Claude Code takes an
+   * inclusive transcript `upToMessageId`, and ACP takes `''` for an exact-tail
+   * `session/fork`.
+   */
   forkThread?(thread: string, lastTurnId: string, cwd: string, signal: AbortSignal, model?: string): Promise<HarnessBinding>
   /** Reject rotation while an attached runner still owns background output. */
   canRotate?(session: SessionId): boolean

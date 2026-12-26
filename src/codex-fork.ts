@@ -28,6 +28,13 @@ export function codexForkSeedItem(session: Session): string | undefined {
   const count = Number(session.inheritedEventCount)
   if (!Number.isSafeInteger(count) || count <= 0) return undefined
   const events = session.snapshotEvents()
+  if (count > events.length) return undefined
+  // A branch that already produced its own turns after the seed cannot fork
+  // from the earlier inherited Codex prefix without dropping those turns.
+  for (let index = count; index < events.length; index += 1) {
+    const type = events[index]?.type
+    if (type === 'assistant/message' || type === 'tool/call') return undefined
+  }
   const cut = events[count - 1]
   if (cut?.type !== 'turn/end') return undefined
   const reason = (cut.data as { readonly reason?: { readonly kind?: unknown } }).reason?.kind

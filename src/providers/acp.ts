@@ -12,7 +12,7 @@ import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
-import type { HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessSteerMessage, HarnessTurnImage, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
+import type { HarnessBinding, HarnessModelInfo, HarnessProvider, HarnessProviderInfo, HarnessReasoningEffort, HarnessRuntimeDetails, HarnessSteerMessage, HarnessTurnImage, HarnessTurnRequest, HarnessTurnResult, RemoteMcpInjection } from '../contracts.ts'
 import type { AcpHarnessId } from '../harness-ids.ts'
 import { NativeQuotaCache, grokQuota, type NativeQuota, type QuotaValues, type NativeQuotaSlot } from '../native-quota.ts'
 import { isAntigravityDesktop } from '../antigravity-path.ts'
@@ -486,6 +486,7 @@ export class AcpManagedProvider implements HarnessProvider {
   private disposed = false
   private readonly catalogLifetime = new AbortController()
   private readonly commandProbes = new Set<Promise<readonly NativeCommand[]>>()
+  private readonly forkProbes = new Set<Promise<HarnessBinding>>()
   private readonly catalogProbes = new Map<string | undefined, Promise<readonly HarnessModelInfo[]>>()
   private readonly quota = new NativeQuotaCache()
   private quotaWork: Promise<void> | undefined
@@ -586,6 +587,61 @@ export class AcpManagedProvider implements HarnessProvider {
     this.commandProbes.add(pending)
     try { return await pending }
     finally { this.commandProbes.delete(pending) }
+  }
+
+  /**
+   * Fork an existing ACP session at its current tail when the agent advertises
+   * `sessionCapabilities.fork`. Mid-history cuts are rejected by the runtime
+   * before calling this method because ACP `session/fork` has no turn boundary.
+   */
+  async forkThread(
+    thread: string,
+    _lastTurnId: string,
+    cwd: string,
+    signal: AbortSignal,
+    model?: string,
+  ): Promise<HarnessBinding> {
+    if (this.disposed) throw new Error('ACP provider is disposed')
+    const combined = AbortSignal.any([signal, this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
+    const pending = this.probeFork(thread, cwd, combined, model)
+    this.forkProbes.add(pending)
+    try { return await pending }
+    finally { this.forkProbes.delete(pending) }
+  }
+
+  private async probeFork(
+    thread: string,
+    cwd: string,
+    signal: AbortSignal,
+    model?: string,
+  ): Promise<HarnessBinding> {
+    signal.throwIfAborted()
+    if (thread === '') throw new Error(`${this.product.name} ACP fork requires a parent session ID`)
+    const launch = await this.resolveLaunch(this.configuredPath())
+    signal.throwIfAborted()
+    const { connection, child } = await this.openProbe(launch, cwd)
+    try {
+      const initialized = await initializeAcp(connection, signal, this.product.id === 'cursor', this.product.formElicitation)
+      const sessions = acpObject(acpObject(initialized.agentCapabilities)?.sessionCapabilities)
+      if (acpObject(sessions?.fork) === undefined) {
+        throw new Error(`${this.product.name} did not advertise ACP session/fork`)
+      }
+      const forked = acpObject(await connection.request('session/fork', { sessionId: thread, cwd, mcpServers: [] }, signal))
+      const sessionId = forked?.sessionId
+      if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId === thread) {
+        throw new Error(`${this.product.name} ACP did not return a new session ID for session/fork`)
+      }
+      return {
+        nativeSessionId: sessionId,
+        cursor: 0,
+        updatedAt: new Date().toISOString(),
+        ...(model === undefined ? {} : { model }),
+      }
+    } finally {
+      connection.close()
+      child.terminate()
+      await child.waitForExit()
+    }
   }
 
   private async probeCommands(cwd: string, signal: AbortSignal) {
@@ -1293,6 +1349,7 @@ export class AcpManagedProvider implements HarnessProvider {
       ...active.map(({ child }) => child.waitForExit()),
       Promise.allSettled(this.catalogProbes.values()),
       Promise.allSettled(this.commandProbes),
+      Promise.allSettled(this.forkProbes),
       this.quotaWork,
     ])
   }

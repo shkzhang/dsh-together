@@ -158,4 +158,18 @@ describe('Codex seeded fork runtime', () => {
     expect(state.bindings.codex?.nativeSessionId).toBe('thread-forked')
     expect(state.bindings.codex?.nativeSessionId).not.toBe('thread-parent')
   })
+
+  it('still uses native thread/fork when /harness codex is explicitly selected before the first turn', async () => {
+    const { root, ctx, agent, forkThread, runTurn } = await setup()
+    // Mirrors @harness-together/rewind executing `/harness codex default gpt-5.6-luna`
+    // on a seeded fork prior to submitting the rewritten user message.
+    await ctx.federatedHarness.select(agent, 'codex', 'default', 'gpt-5.6-luna')
+    const decision = await preStep(ctx, agent, new AbortController().signal)
+    expect(decision).toEqual({ kind: 'reject' })
+    expect(forkThread).toHaveBeenCalledTimes(1)
+    expect(forkThread.mock.calls[0]).toEqual(['thread-parent', 'turn-cut', root, expect.any(AbortSignal), 'gpt-5.6-luna'])
+    const request = runTurn.mock.calls[0]![0] as HarnessTurnRequest
+    expect(request.binding?.nativeSessionId).toBe('thread-forked')
+    expect(request.handoffPath).toBeUndefined()
+  })
 })

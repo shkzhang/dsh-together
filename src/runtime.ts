@@ -3,8 +3,10 @@ import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } fro
 import { PersistedNativeTasks } from './native-task-state.ts'
 import { createLlmError, federatedError } from './harness-errors.ts'
 import { harnessAvailable, modelAvailable } from './selection-availability.ts'
-import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isHarness } from './harness-ids.ts'
+import { EXTERNAL_HARNESS_IDS, HARNESS_IDS, isAcpHarness, isHarness } from './harness-ids.ts'
 import { beginHandoffDelivery } from './handoff-delivery.ts'
+import { acpTailForkReady } from './acp-fork.ts'
+import { claudeForkSeedItem } from './claude-fork.ts'
 import { codexForkSeedItem } from './codex-fork.ts'
 /**
  * Session-scoped Harness selection and external-turn projection into DSH.
@@ -1623,6 +1625,79 @@ export class FederatedHarnessRuntime extends Service {
   }
 
   /**
+   * Give a seeded Claude Code fork its own native session sliced inclusively
+   * through the transcript message UUID closing its inherited prefix. Parent
+   * transcripts stay untouched; any inexact cut or SDK failure returns
+   * undefined so the caller falls back to a handoff.
+   */
+  private async forkInheritedClaude(
+    session: Agent['session'],
+    provider: HarnessProvider,
+    model: string | undefined,
+    cwd: string,
+    signal: AbortSignal,
+  ): Promise<HarnessBinding | undefined> {
+    if (provider.forkThread === undefined) return undefined
+    const upToMessageId = claudeForkSeedItem(session)
+    if (upToMessageId === undefined || upToMessageId !== lastProjectedNativeItem(session, 'claude')) return undefined
+    const candidates = await this.state.claudeInheritedForkCandidates(session)
+    if (candidates.length === 0) return undefined
+    let lastError: unknown
+    for (const parentSessionId of candidates) {
+      try {
+        const forked = await provider.forkThread(parentSessionId, upToMessageId, cwd, signal, model)
+        this.ctx.logger.info(
+          'federated-harness: fork session %s created native Claude session %s from %s at message %s',
+          String(session.id), forked.nativeSessionId, parentSessionId, upToMessageId,
+        )
+        return { ...forked, projectedEvents: Number(session.seq) }
+      } catch (error: unknown) {
+        if (signal.aborted) throw error
+        lastError = error
+      }
+    }
+    this.ctx.logger.warn(
+      'federated-harness: native Claude fork for session %s failed (%s); falling back to a handoff',
+      String(session.id), lastError instanceof Error ? lastError.message : String(lastError),
+    )
+    return undefined
+  }
+
+  /**
+   * Give a seeded ACP fork an independent native session when the fork lands
+   * cleanly at the parent's current tail and the ACP agent advertises
+   * `session/fork`. Mid-history cuts or unsupported agents fall back to handoff.
+   */
+  private async forkInheritedAcp(
+    session: Agent['session'],
+    harness: ExternalHarnessId,
+    provider: HarnessProvider,
+    model: string | undefined,
+    cwd: string,
+    signal: AbortSignal,
+  ): Promise<HarnessBinding | undefined> {
+    if (provider.forkThread === undefined) return undefined
+    const parentBinding = await this.state.parentBinding(session, harness)
+    if (parentBinding?.projectedEvents === undefined) return undefined
+    if (!acpTailForkReady(session, harness, parentBinding.projectedEvents)) return undefined
+    try {
+      const forked = await provider.forkThread(parentBinding.nativeSessionId, '', cwd, signal, model)
+      this.ctx.logger.info(
+        'federated-harness: fork session %s created native %s ACP session %s from %s',
+        String(session.id), harness, forked.nativeSessionId, parentBinding.nativeSessionId,
+      )
+      return { ...forked, projectedEvents: Number(session.seq) }
+    } catch (error: unknown) {
+      if (signal.aborted) throw error
+      this.ctx.logger.warn(
+        'federated-harness: native %s ACP fork for session %s failed (%s); falling back to a handoff',
+        harness, String(session.id), error instanceof Error ? error.message : String(error),
+      )
+      return undefined
+    }
+  }
+
+  /**
    * Register the pre-step listener at the head of the chain. Prepend order is
    * registration order, so base fibers that boot after this plugin compose
    * inside `next()`; their appends ride the leg prompt and its logged rows.
@@ -1781,14 +1856,24 @@ export class FederatedHarnessRuntime extends Service {
     }
     // A seeded fork inherits its parent's transcript but no sidecar, so it has
     // no native binding of its own. Codex forks a new thread at the completed
-    // turn closing the prefix; other Harnesses keep the same-thread path when
-    // the cut is the parent's last projected native item. Anything inexact
-    // falls through to a handoff, as an empty binding must not be read as "the
-    // product never saw this conversation".
+    // turn closing the prefix; Claude forks an independent session through the
+    // closing transcript UUID; ACP forks at an exact tail when the agent
+    // advertises `session/fork`. Providers without `forkThread` fall back to
+    // the legacy exact-tail reuse path when safe; anything inexact hands off,
+    // as an empty binding must not be read as "the product never saw this
+    // conversation".
     if (state.bindings[harness] === undefined && payload.agent.session.header.isSeeded) {
       if (harness === 'codex') {
         const forked = await this.forkInheritedCodex(
           payload.agent.session, provider, state.selected.model, cwd, payload.signal)
+        if (forked !== undefined) state = await this.state.adoptBinding(payload.agent.session, harness, forked)
+      } else if (harness === 'claude' && provider.forkThread !== undefined) {
+        const forked = await this.forkInheritedClaude(
+          payload.agent.session, provider, state.selected.model, cwd, payload.signal)
+        if (forked !== undefined) state = await this.state.adoptBinding(payload.agent.session, harness, forked)
+      } else if (isAcpHarness(harness) && provider.forkThread !== undefined) {
+        const forked = await this.forkInheritedAcp(
+          payload.agent.session, harness, provider, state.selected.model, cwd, payload.signal)
         if (forked !== undefined) state = await this.state.adoptBinding(payload.agent.session, harness, forked)
       } else {
         const nativeItem = lastProjectedNativeItem(payload.agent.session, harness)
