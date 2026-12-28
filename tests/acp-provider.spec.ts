@@ -2024,4 +2024,50 @@ describe('managed ACP provider', () => {
     expect(allUsages.reduce((s, u) => s + (u.cacheReadTokens ?? 0), 0)).toBe(255_000)
     expect(allUsages.reduce((s, u) => s + u.outputTokens, 0)).toBe(920)
   })
+
+  it('settles open interactive native tools cleanly when an ACP turn finishes with end_turn', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'tool_call', {
+          toolCallId: 'ask-1',
+          title: 'ask_question',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { questions: [{ question: 'Release scope?' }] },
+        })
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: '请选择发布范围：[1] 仅发布 style-plus' } })
+        // Antigravity finishes end_turn without emitting a terminal tool_call_update for ask_question.
+        send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+      }
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+
+    const types = f.events.map(event => event.type)
+    const startIdx = types.indexOf('tool-started')
+    const completeIdx = types.indexOf('tool-completed')
+    const finalIdx = f.events.findIndex(event => event.type === 'assistant' && event.phase === 'final')
+    expect(startIdx).toBeGreaterThanOrEqual(0)
+    expect(completeIdx).toBeGreaterThan(startIdx)
+    expect(finalIdx).toBeGreaterThan(completeIdx)
+    expect(f.events[completeIdx]).toMatchObject({ type: 'tool-completed', isError: false })
+  })
+
+  it('treats ACP tool_call_update status="cancelled" as a settled error tool result', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        update(send, 'tool_call', { toolCallId: 'c-1', title: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'ls' } })
+        update(send, 'tool_call_update', { toolCallId: 'c-1', status: 'cancelled' })
+        update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Stopped.' } })
+        send({ id: frame.id!, result: { stopReason: 'end_turn' } })
+      }
+    }, ANTIGRAVITY_ACP)
+    await expect(f.provider.runTurn(f.request)).resolves.toMatchObject({ status: 'completed' })
+    expect(f.events.filter(event => event.type === 'tool-completed')).toEqual([
+      expect.objectContaining({ isError: true }),
+    ])
+  })
 })

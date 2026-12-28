@@ -13,7 +13,8 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ReviewModel } from '../review-model.ts'
 import { TOOL_SUMMARY_SETTINGS_ROUTE } from '../invocations.ts'
-import type { ToolSummaryMode, ToolSummarySettings } from '../tool-summary.ts'
+import type { ToolSummaryLanguage, ToolSummaryMode, ToolSummarySettings } from '../tool-summary.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import { notifyToolSummarySettingsChanged } from './use-session-tool-summaries.ts'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
 import css from './SettingsRows.module.css'
@@ -29,6 +30,7 @@ interface Draft {
   provider: string
   model: string
   mode: ToolSummaryMode
+  language: ToolSummaryLanguage
   timeoutMs: number
   maxConcurrency: string
 }
@@ -39,6 +41,7 @@ function draftOf(settings: ToolSummarySettings): Draft {
     provider: settings.provider,
     model: settings.model,
     mode: settings.mode,
+    language: settings.language,
     timeoutMs: settings.timeoutMs,
     maxConcurrency: String(settings.maxConcurrency),
   }
@@ -64,6 +67,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
   const [draft, setDraft] = useState<Draft | undefined>(undefined)
   const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [automaticModel, setAutomaticModel] = useState<ReviewModel | undefined>(undefined)
+  const [detectedLocale, setDetectedLocale] = useState<'zh' | 'en' | undefined>(undefined)
   const [loadFailed, setLoadFailed] = useState(false)
   const [revision, setRevision] = useState(0)
   const [clearedNotice, setClearedNotice] = useState(false)
@@ -72,7 +76,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
   const send = useCallback(async (body: ToolSummarySettings): Promise<ToolSummarySettings> => {
     const response = await fetch(TOOL_SUMMARY_SETTINGS_ROUTE, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...clientLocaleHeaders() },
       body: JSON.stringify(body),
     })
     if (!response.ok) throw new Error(String(response.status))
@@ -92,7 +96,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
       if (!initialized) setLoadFailed(false)
       try {
         const response = await fetch(TOOL_SUMMARY_SETTINGS_ROUTE, {
-          headers: { accept: 'application/json' },
+          headers: { accept: 'application/json', ...clientLocaleHeaders() },
           signal: controller.signal,
         })
         if (!response.ok) throw new Error(String(response.status))
@@ -100,6 +104,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
           settings: ToolSummarySettings
           providers?: readonly ProviderOption[]
           automaticModel?: ReviewModel
+          detectedLocale?: 'zh' | 'en'
         }
         if (controller.signal.aborted) return
         if (!initialized) {
@@ -108,6 +113,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
         }
         setProviders(body.providers ?? [])
         setAutomaticModel(body.automaticModel)
+        setDetectedLocale(body.detectedLocale)
       } catch {
         if (!initialized && !controller.signal.aborted) setLoadFailed(true)
       }
@@ -124,7 +130,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
     try {
       const response = await fetch(TOOL_SUMMARY_SETTINGS_ROUTE, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...clientLocaleHeaders() },
         body: JSON.stringify({ action: 'clear-cache' }),
       })
       if (response.ok) {
@@ -167,6 +173,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
       provider: next.provider,
       model: next.model,
       mode: next.mode,
+      language: next.language,
       timeoutMs: next.timeoutMs,
       maxConcurrency: Math.min(8, parsedConcurrency),
     }
@@ -274,6 +281,35 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
                   <option value="all">{t('toolSummary.mode.all')}</option>
                   <option value="missing-only">{t('toolSummary.mode.missingOnly')}</option>
                   <option value="missing-or-translate">{t('toolSummary.mode.missingOrTranslate')}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className={css.row}>
+              <div className={css.rowText}>
+                <label className={css.rowTitle} htmlFor="federated-tool-summary-language">
+                  {t('toolSummary.language')}
+                </label>
+                <span className={css.rowDesc}>{t('toolSummary.languageDesc')}</span>
+              </div>
+              <div className={css.rowControl}>
+                <select
+                  id="federated-tool-summary-language"
+                  className={`${css.plate} ${css.select}`}
+                  value={draft.language}
+                  onChange={event => {
+                    const value = event.target.value
+                    const language: ToolSummaryLanguage = value === 'zh' || value === 'en' ? value : 'auto'
+                    commit({ ...draft, language })
+                  }}
+                >
+                  <option value="auto">
+                    {detectedLocale !== undefined
+                      ? `${t('toolSummary.language.auto')} (${t(detectedLocale === 'zh' ? 'toolSummary.language.zh' : 'toolSummary.language.en')})`
+                      : t('toolSummary.language.auto')}
+                  </option>
+                  <option value="zh">{t('toolSummary.language.zh')}</option>
+                  <option value="en">{t('toolSummary.language.en')}</option>
                 </select>
               </div>
             </div>

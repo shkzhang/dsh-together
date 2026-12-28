@@ -12,6 +12,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AUTO_APPROVE_ATTEMPTS, AUTO_APPROVE_SETTINGS_ROUTE } from '../invocations.ts'
 import { approvalSystemPromptFor } from '../auto-approve-prompt.ts'
 import { ApprovalToolPicker } from './ApprovalToolPicker.tsx'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import { GLYPH_SHIELD } from './glyphs.ts'
 import { Mark } from './Mark.tsx'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
@@ -160,7 +161,7 @@ export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps)
   const send = useCallback(async (body: AutoApproveSettings): Promise<AutoApproveSettings> => {
     const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...clientLocaleHeaders() },
       body: JSON.stringify(body),
     })
     if (!response.ok) throw new Error(String(response.status))
@@ -179,7 +180,7 @@ export function AutoApprovePanel({ t, subscribeCatalog }: AutoApprovePanelProps)
       if (!initialized) setLoadFailed(false)
       try {
         const response = await fetch(AUTO_APPROVE_SETTINGS_ROUTE, {
-          headers: { accept: 'application/json' }, signal: controller.signal,
+          headers: { accept: 'application/json', ...clientLocaleHeaders() }, signal: controller.signal,
         })
         if (!response.ok) throw new Error(String(response.status))
         const body = await response.json() as {

@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   APPROVAL_SYSTEM_PROMPT_EN, APPROVAL_SYSTEM_PROMPT_ZH,
   AutoApproveReviewer, AutoApproveSettingsStore, DEFAULT_SYSTEM_PROMPT, autoApproveAuditSink,
-  parseAutoApproveSettings, parseAutoApproveVerdict, reviewEvidence, reviewSubjectAction,
+  parseAppleLanguagesOutput, parseAutoApproveSettings, parseAutoApproveVerdict,
+  resolveApprovalLocale, reviewEvidence, reviewSubjectAction,
   type AutoApproveReview, type AutoApproveSettings,
 } from '../src/auto-approve.ts'
 import { ApprovalHistory } from '../src/auto-approve-history.ts'
@@ -541,6 +542,26 @@ describe('AutoApproveReviewer', () => {
     expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ system: APPROVAL_SYSTEM_PROMPT_EN }))
     expect(APPROVAL_SYSTEM_PROMPT_EN.match(/"decision":"allow"/g)).toHaveLength(4)
     expect(APPROVAL_SYSTEM_PROMPT_EN.match(/"decision":"deny"/g)).toHaveLength(3)
+  })
+
+  it('falls back to macOS AppleLanguages when LANG is C.UTF-8 and no explicit preference is stored', () => {
+    expect(parseAppleLanguagesOutput('(\n    "zh-Hans-CN",\n    "en-US"\n)\n')).toBe('zh-Hans-CN')
+    expect(parseAppleLanguagesOutput('(\n    en-US\n)\n')).toBe('en-US')
+    expect(parseAppleLanguagesOutput('(\n)\n')).toBeUndefined()
+
+    const ctx = host()
+    expect(resolveApprovalLocale(ctx, undefined, {
+      env: { LANG: 'C.UTF-8' },
+      readOsLocale: () => 'zh-Hans-CN',
+    })).toBe('zh')
+    expect(resolveApprovalLocale(ctx, undefined, {
+      env: { LANG: 'zh_CN.UTF-8' },
+      readOsLocale: () => 'en-US',
+    })).toBe('zh')
+    expect(resolveApprovalLocale(ctx, 'en-US', {
+      env: { LANG: 'C.UTF-8' },
+      readOsLocale: () => 'zh-Hans-CN',
+    })).toBe('en')
   })
 
   it('delegates to the user and records the escalation when the reviewer fails', async () => {

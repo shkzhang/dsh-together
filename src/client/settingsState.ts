@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeAppearance } from '../appearance.ts'
 import { mergeModelAvailability } from '../selection-availability.ts'
 import { BRIDGE_SETTINGS_ROUTE, DESKTOP_RUNTIME_PATH_HEADER, isDesktopRuntimeEditor } from '../invocations.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
 import { mergeDshPromptSelectionsPatch, type DshPromptSelectionsPatch, type PromptAppend } from '../system-prompts.ts'
 import { TEXT_SAVE_DELAY_MS, useQueuedWrite } from './useQueuedWrite.ts'
@@ -99,6 +100,7 @@ async function writeSettings(patch: SettingsPatch, signal: AbortSignal, expected
   const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
     method: 'POST',
     headers: { 'content-type': 'application/json',
+      ...clientLocaleHeaders(),
       ...(isDesktopRuntimeEditor(window.location) ? { [DESKTOP_RUNTIME_PATH_HEADER]: '1' } : {}),
     },
     body: JSON.stringify(patch.team === undefined ? patch : { ...patch, expectedTeamRevision }),
@@ -173,7 +175,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
     setError(undefined)
     void (async () => {
       try {
-        const response = await fetch(BRIDGE_SETTINGS_ROUTE, { signal: controller.signal })
+        const response = await fetch(BRIDGE_SETTINGS_ROUTE, { headers: clientLocaleHeaders(), signal: controller.signal })
         if (!response.ok) throw new Error(`settings read failed: ${String(response.status)}`)
         const body = await response.json() as { settings: RemoteBridgeSettings; teamRevision: string }
         if (controller.signal.aborted) return
@@ -195,7 +197,7 @@ export function useHarnessSettings(): HarnessSettingsModel {
     const signal = lifecycle.current?.signal
     if (signal === undefined || signal.aborted) return
     try {
-      const response = await fetch(BRIDGE_SETTINGS_ROUTE, { signal })
+      const response = await fetch(BRIDGE_SETTINGS_ROUTE, { headers: clientLocaleHeaders(), signal })
       if (!response.ok) return
       const { settings: confirmed } = await response.json() as { settings: RemoteBridgeSettings }
       if (signal.aborted || confirmed.detectedHarnesses === undefined) return

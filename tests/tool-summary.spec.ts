@@ -4,10 +4,15 @@ import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AutoApproveReviewer, AutoApproveSettingsStore } from '../src/auto-approve.ts'
+import {
+  AutoApproveReviewer,
+  AutoApproveSettingsStore,
+  resolveApprovalLocale,
+} from '../src/auto-approve.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
 import {
   AUTO_APPROVE_REVIEWS_ROUTE,
+  CLIENT_LOCALE_HEADER,
   TOOL_SUMMARY_ITEMS_ROUTE,
   TOOL_SUMMARY_SETTINGS_ROUTE,
 } from '../src/invocations.ts'
@@ -203,20 +208,22 @@ describe('MultiProviderTranslator', () => {
 
 describe('ToolSummaryService', () => {
   it('validates settings, parses batch responses, and detects inline description locale', () => {
-    expect(parseToolSummarySettings({ enabled: true, mode: 'missing-or-translate', maxConcurrency: 99, timeoutMs: 500 }))
+    expect(parseToolSummarySettings({ enabled: true, mode: 'missing-or-translate', language: 'zh', maxConcurrency: 99, timeoutMs: 500 }))
       .toEqual({
         enabled: true,
         provider: '',
         model: '',
         mode: 'missing-or-translate',
+        language: 'zh',
         timeoutMs: 2_000,
         maxConcurrency: 8,
       })
-    expect(parseToolSummarySettings({ enabled: true, maxPerTurn: 50 })).toEqual({
+    expect(parseToolSummarySettings({ enabled: true, language: 'fr', maxPerTurn: 50 })).toEqual({
       enabled: true,
       provider: '',
       model: '',
       mode: 'all',
+      language: 'auto',
       timeoutMs: 12_000,
       maxConcurrency: 2,
     })
@@ -466,6 +473,7 @@ describe('ToolSummaryService', () => {
         provider: 'openai',
         model: 'gpt-4.1-mini',
         mode: 'missing-or-translate',
+        language: 'zh',
         maxConcurrency: 4,
       }))
       expect(saved.status).toBe(200)
@@ -474,6 +482,7 @@ describe('ToolSummaryService', () => {
         provider: 'openai',
         model: 'gpt-4.1-mini',
         mode: 'missing-or-translate',
+        language: 'zh',
         maxConcurrency: 4,
       })
 
@@ -506,6 +515,62 @@ describe('ToolSummaryService', () => {
         mockRequest('GET', `${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=s-etag`, undefined, { 'if-none-match': firstReviews.headers.etag! }),
       )
       expect(unchangedReviews.status).toBe(304)
+    } finally {
+      for (const dispose of disposers) dispose()
+      toolSummary.dispose()
+      await reviewer.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('prefers X-DSH-Locale over Accept-Language and honors explicit language override vs follow-DSH auto mode', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tool-summary-locale-'))
+    roots.push(dir)
+    const ctx = new Context()
+    const host = new WebHost(ctx)
+    const reviewer = new AutoApproveReviewer(ctx, new AutoApproveSettingsStore(join(dir, 'approvals.json')), {
+      autoApprovePresets: [],
+      permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      presets: () => undefined,
+    })
+    const summaryStore = new ToolSummaryStore(toolSummaryDbPath(dir))
+    const toolSummary = new ToolSummaryService(ctx, new ToolSummarySettingsStore(join(dir, 'tool-summary.json')), summaryStore)
+    const disposers = registerControlRoutes(ctx, reviewer, { toolSummary })
+
+    try {
+      const settingsRoute = host.routes.get(TOOL_SUMMARY_SETTINGS_ROUTE)!
+      const itemsRoute = host.routes.get(TOOL_SUMMARY_ITEMS_ROUTE)!
+
+      // Desktop Electron sends Accept-Language: en-US while DSH UI is zh-CN -> X-DSH-Locale must win.
+      const itemsRes = await callRoute(
+        itemsRoute,
+        mockRequest('GET', `${TOOL_SUMMARY_ITEMS_ROUTE}?sessionId=s-loc`, undefined, {
+          'accept-language': 'en-US,en;q=0.9',
+          [CLIENT_LOCALE_HEADER]: 'zh-CN',
+        }),
+      )
+      expect(itemsRes.status).toBe(200)
+      expect(toolSummary.detectedLocale()).toBe('zh')
+      expect(toolSummary.locale()).toBe('zh')
+      expect(reviewer.locale()).toBe('zh')
+      expect(resolveApprovalLocale(ctx)).toBe('zh')
+
+      // Settings GET reports detectedLocale alongside settings.
+      const getRes = await callRoute(settingsRoute, mockRequest('GET', TOOL_SUMMARY_SETTINGS_ROUTE, undefined, {
+        'accept-language': 'en-US',
+        [CLIENT_LOCALE_HEADER]: 'zh',
+      }))
+      expect(getRes.status).toBe(200)
+      expect(getRes.json.detectedLocale).toBe('zh')
+      expect(getRes.json.settings.language).toBe('auto')
+
+      // Explicit override to English ignores detected zh; resetting to auto follows DSH again.
+      await toolSummary.saveSettings({ language: 'en' })
+      expect(toolSummary.locale()).toBe('en')
+      expect(toolSummary.detectedLocale()).toBe('zh')
+
+      await toolSummary.saveSettings({ language: 'auto' })
+      expect(toolSummary.locale()).toBe('zh')
     } finally {
       for (const dispose of disposers) dispose()
       toolSummary.dispose()

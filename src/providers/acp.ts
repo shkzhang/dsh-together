@@ -1052,14 +1052,14 @@ export class AcpManagedProvider implements HarnessProvider {
         } else if ((kind === 'tool_call' || kind === 'tool_call_update') && typeof update?.toolCallId === 'string') {
           await confirmPromptAccepted()
           const id = `${prefix}:${update.toolCallId}`
-          const settled = update.status === 'completed' || update.status === 'failed'
+          const settled = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
           showTool(id, kind === 'tool_call' && this.product.id === 'kimi' ? kimiPendingCall(update) : update, settled)
           const known = tools.get(id)!
           if (!known.done && settled) {
             known.done = true
             const blocks = Array.isArray(update.content) ? update.content.map(item => contentText(acpObject(item)?.content)).filter(Boolean) : []
             const output = blocks.join('\n') || (typeof update.rawOutput === 'string' ? update.rawOutput : '')
-            request.emit({ type: 'tool-completed', id, output, isError: update.status === 'failed' })
+            request.emit({ type: 'tool-completed', id, output, isError: update.status === 'failed' || update.status === 'cancelled' })
           }
         }
       })
@@ -1311,6 +1311,21 @@ export class AcpManagedProvider implements HarnessProvider {
           () => { for (const queued of pendingSteers.splice(0, batch.length)) queued.accept() },
         )
       }
+      // Interactive ACP tools (such as Antigravity's ask_question) can stay in
+      // pending/in_progress when the prompt settles with `end_turn` awaiting the
+      // user's reply. Close any started native calls before flushing the final
+      // assistant text so DshTurnProjector never fails an otherwise completed turn.
+      for (const [id, known] of tools) {
+        if (!known.started || known.done) continue
+        known.done = true
+        const blocks = Array.isArray(known.state.content)
+          ? known.state.content.map(item => contentText(acpObject(item)?.content)).filter(Boolean)
+          : []
+        const output = blocks.join('\n')
+          || (stopReason === 'cancelled' ? 'ACP prompt stopped before the tool settled.' : '')
+        request.emit({ type: 'tool-completed', id, output, isError: stopReason === 'cancelled' })
+      }
+      tools.clear()
       const finalUsage = pendingTurnUsage
       pendingTurnUsage = undefined
       flush('final', finalUsage)

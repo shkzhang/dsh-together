@@ -373,6 +373,9 @@ export function isLocalRuntimeEditorHost(hostname: string): boolean {
 /** Marker set by the local Desktop renderer; authentication is still required on the Host. */
 export const DESKTOP_RUNTIME_PATH_HEADER = 'x-dsh-together-desktop'
 
+/** Active DSH UI locale forwarded by the client (`document.documentElement.lang`). */
+export const CLIENT_LOCALE_HEADER = 'x-dsh-locale'
+
 /** @param location - The renderer's URL. @returns Whether it is the official Desktop app renderer. */
 export function isDesktopRuntimeEditor(location: Pick<Location, 'protocol' | 'hostname'>): boolean {
   return location.protocol === 'dsh-app:' && location.hostname === 'app'

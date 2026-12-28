@@ -22,6 +22,7 @@ import type { FederatedModelsResult, ModelCatalogRefresh } from '../invocations.
 import type { HarnessId, HarnessModelInfo, HarnessReasoningEffort, HarnessSelection } from '../contracts.ts'
 import { useEffectiveSelection, type SessionSelectionStore } from './session-selection.ts'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import { isAcpHarness } from '../harness-ids.ts'
 import { harnessAvailable, modelAvailable, type SelectionAvailability } from '../selection-availability.ts'
 import { HARNESS_SETTINGS_CHANGED } from './settingsState.ts'
@@ -871,7 +872,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
     window.addEventListener(HARNESS_SETTINGS_CHANGED, update)
     if (open) void (async () => {
       try {
-        const response = await fetch(BRIDGE_SETTINGS_ROUTE, { signal: controller.signal })
+        const response = await fetch(BRIDGE_SETTINGS_ROUTE, { headers: clientLocaleHeaders(), signal: controller.signal })
         if (!response.ok) return
         const body = await response.json() as { settings: PickerPreferences }
         if (!controller.signal.aborted) {
@@ -1022,7 +1023,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
     try {
       const response = await fetch(BRIDGE_SETTINGS_ROUTE, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...clientLocaleHeaders() },
         body: JSON.stringify(patch),
       })
       if (!response.ok) return

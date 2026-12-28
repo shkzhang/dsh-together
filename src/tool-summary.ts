@@ -22,7 +22,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, type LlmRuntime, type RequestUserInput } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { resolveApprovalLocale, type ApprovalPromptLocale } from './auto-approve.ts'
+import { parseLocaleTag, recordObservedLocale, resolveApprovalLocale, type ApprovalPromptLocale } from './auto-approve.ts'
 import { automaticReviewModel, providerCatalog, type ReviewModelSelection } from './review-model.ts'
 import { ToolSummaryStore, type ToolSummaryRecord } from './tool-summary-store.ts'
 import {
@@ -42,6 +42,9 @@ export {
 /** Which tool calls the sidecar summarizer processes when enabled. */
 export type ToolSummaryMode = 'all' | 'missing-only' | 'missing-or-translate'
 
+/** Output language for sidecar tool summaries: follow DSH UI locale or force zh/en. */
+export type ToolSummaryLanguage = 'auto' | 'zh' | 'en'
+
 /** User-facing settings persisted for the sidecar tool summarizer. */
 export interface ToolSummarySettings {
   /** Master opt-in switch; when false, event observation is a single boolean no-op. */
@@ -52,6 +55,8 @@ export interface ToolSummarySettings {
   readonly model: string
   /** Summarize all tools, only missing descriptions, or supplement missing & translate other languages. */
   readonly mode: ToolSummaryMode
+  /** Output language: `'auto'` follows DSH locale, or `'zh'` / `'en'` to override explicitly. */
+  readonly language: ToolSummaryLanguage
   /** Per-request timeout in milliseconds. */
   readonly timeoutMs: number
   /** Maximum concurrent in-flight summary/translation requests (overflow queues automatically). */
@@ -63,6 +68,7 @@ export const DEFAULT_TOOL_SUMMARY_SETTINGS: ToolSummarySettings = {
   provider: '',
   model: '',
   mode: 'all',
+  language: 'auto',
   timeoutMs: 12_000,
   maxConcurrency: 2,
 }
@@ -97,6 +103,11 @@ function parseMode(value: unknown): ToolSummaryMode {
   return 'all'
 }
 
+function parseLanguage(value: unknown): ToolSummaryLanguage {
+  if (value === 'zh' || value === 'en') return value
+  return 'auto'
+}
+
 /** Validate and normalize one settings document against defaults. */
 export function parseToolSummarySettings(value: unknown): ToolSummarySettings {
   const input = isRecord(value) ? value : {}
@@ -105,6 +116,7 @@ export function parseToolSummarySettings(value: unknown): ToolSummarySettings {
     provider: typeof input.provider === 'string' && input.provider.trim() !== '' ? input.provider.trim() : '',
     model: typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : '',
     mode: parseMode(input.mode),
+    language: parseLanguage(input.language),
     timeoutMs: clampInt(input.timeoutMs, DEFAULT_TOOL_SUMMARY_SETTINGS.timeoutMs, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
     maxConcurrency: clampInt(
       input.maxConcurrency,
@@ -441,16 +453,25 @@ export class ToolSummaryService {
     void this.settingsStore.read().catch(() => {})
   }
 
-  /** Record browser `Accept-Language` as fallback when DSH locale preference is automatic. */
+  /** Record client UI locale (`X-DSH-Locale` / `Accept-Language`) as fallback when DSH locale preference is automatic. */
   observeLocale(header: string | undefined): void {
-    if (typeof header !== 'string') return
-    const first = header.split(',')[0]?.split(';')[0]?.trim()
-    if (first !== undefined && first !== '') this.observedLocale = first
+    const first = parseLocaleTag(header)
+    if (first !== undefined) {
+      this.observedLocale = first
+      recordObservedLocale(this.ctx, first)
+    }
   }
 
-  /** @returns Active display locale (`'zh'` or `'en'`). */
-  locale(): ApprovalPromptLocale {
+  /** @returns Automatically detected DSH display locale (`'zh'` or `'en'`). */
+  detectedLocale(): ApprovalPromptLocale {
     return resolveApprovalLocale(this.ctx, this.observedLocale)
+  }
+
+  /** @returns Active summary output locale (`'zh'` or `'en'`), honoring explicit `settings.language` override. */
+  locale(): ApprovalPromptLocale {
+    const configured = this.settingsStore.snapshot()?.language
+    if (configured === 'zh' || configured === 'en') return configured
+    return this.detectedLocale()
   }
 
   /** @returns Registered DSH LLM providers and models for the settings picker. */

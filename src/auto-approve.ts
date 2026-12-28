@@ -29,6 +29,7 @@ import { actionText } from './tool-gate.ts'
 import { AUTO_APPROVE_ATTEMPTS } from './invocations.ts'
 import { automaticReviewModel, providerCatalog } from './review-model.ts'
 import { setTimeout as delay } from 'node:timers/promises'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open, readFile, rename } from 'node:fs/promises'
 import { ApprovalHistory } from './auto-approve-history.ts'
@@ -83,13 +84,73 @@ export interface AutoApproveSettings {
  */
 export const DEFAULT_SYSTEM_PROMPT = APPROVAL_SYSTEM_PROMPT_ZH
 
+/** Latest client-reported locale per Cordis context so direct `resolveApprovalLocale(ctx)` callers share it. */
+const observedLocaleByCtx = new WeakMap<Context, string>()
+
+let cachedMacOsLocale: string | null | undefined
+
+/** Extract the first language tag from a single tag or an `Accept-Language` header. */
+export function parseLocaleTag(header: string | undefined): string | undefined {
+  if (typeof header !== 'string') return undefined
+  const first = header.split(',')[0]?.split(';')[0]?.trim()
+  return first !== undefined && first !== '' ? first : undefined
+}
+
+/** Record the active client UI locale for a Cordis context. */
+export function recordObservedLocale(ctx: Context, header: string | undefined): void {
+  const tag = parseLocaleTag(header)
+  if (tag !== undefined) observedLocaleByCtx.set(ctx, tag)
+}
+
+/** Parse the primary language tag from `defaults read -g AppleLanguages` output. */
+export function parseAppleLanguagesOutput(output: string): string | undefined {
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const line = rawLine.trim()
+    if (line === '' || line === '(' || line === ')') continue
+    const cleaned = line.replace(/,$/u, '').replace(/^"+|"+$/gu, '').trim()
+    if (cleaned !== '') return cleaned
+  }
+  return undefined
+}
+
+function readMacOsPreferredLocale(): string | undefined {
+  if (process.platform !== 'darwin') return undefined
+  if (cachedMacOsLocale !== undefined) return cachedMacOsLocale ?? undefined
+  try {
+    const raw = execFileSync('defaults', ['read', '-g', 'AppleLanguages'], {
+      encoding: 'utf8',
+      timeout: 800,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    cachedMacOsLocale = parseAppleLanguagesOutput(raw) ?? null
+  } catch {
+    cachedMacOsLocale = null
+  }
+  return cachedMacOsLocale ?? undefined
+}
+
+/** Optional platform/environment overrides for deterministic locale tests. */
+export interface ResolveApprovalLocaleOptions {
+  readonly env?: NodeJS.ProcessEnv
+  readonly readOsLocale?: () => string | undefined
+}
+
 /**
- * Resolve the user's active language for the approval reviewer prompt from the
- * DSH locale plugin preference, falling back to the Host OS/runtime locale.
+ * Resolve the user's active language for the approval reviewer and sidecar
+ * tool summary from the DSH locale plugin preference, then the observed client
+ * UI locale (`X-DSH-Locale` / `Accept-Language`), then POSIX env vars, then
+ * macOS `AppleLanguages` (when Desktop Host inherits `LANG=C.UTF-8`), and
+ * finally Node's `Intl` fallback.
  * @param ctx - Cordis Context hosting the reviewer.
+ * @param observedLocale - Optional service-local observed client locale.
+ * @param options - Optional overrides for testing.
  * @returns `'zh'` or `'en'`.
  */
-export function resolveApprovalLocale(ctx: Context, observedLocale?: string): ApprovalPromptLocale {
+export function resolveApprovalLocale(
+  ctx: Context,
+  observedLocale?: string,
+  options?: ResolveApprovalLocaleOptions,
+): ApprovalPromptLocale {
   try {
     const loader = (ctx as unknown as {
       loader?: { entries?(): Iterable<{ options?: { id?: string; name?: string; config?: Record<string, unknown> }; fiber?: { config?: Record<string, unknown> } }> }
@@ -109,12 +170,18 @@ export function resolveApprovalLocale(ctx: Context, observedLocale?: string): Ap
   } catch {
     // Minimal or test contexts may omit the loader service.
   }
-  if (typeof observedLocale === 'string' && observedLocale.trim() !== '') {
-    return normalizeApprovalLocale(observedLocale)
+  const clientLocale = parseLocaleTag(observedLocale) ?? observedLocaleByCtx.get(ctx)
+  if (clientLocale !== undefined) {
+    return normalizeApprovalLocale(clientLocale)
   }
-  const envLocale = process.env.LC_ALL ?? process.env.LC_MESSAGES ?? process.env.LANG
+  const env = options?.env ?? process.env
+  const envLocale = env.LC_ALL ?? env.LC_MESSAGES ?? env.LANG
   if (typeof envLocale === 'string' && envLocale.trim() !== '' && !/^(?:C|POSIX)(?:\.|$)/iu.test(envLocale.trim())) {
     return normalizeApprovalLocale(envLocale)
+  }
+  const osLocale = options?.readOsLocale !== undefined ? options.readOsLocale() : readMacOsPreferredLocale()
+  if (typeof osLocale === 'string' && osLocale.trim() !== '') {
+    return normalizeApprovalLocale(osLocale)
   }
   try {
     return normalizeApprovalLocale(Intl.DateTimeFormat().resolvedOptions().locale)
@@ -525,11 +592,13 @@ export class AutoApproveReviewer {
     return this.loadModels()
   }
 
-  /** Record the browser's Accept-Language header as fallback when DSH locale preference is automatic. */
+  /** Record the client's active UI locale (`X-DSH-Locale` / `Accept-Language`) as fallback when DSH locale preference is automatic. */
   observeLocale(header: string | undefined): void {
-    if (typeof header !== 'string') return
-    const first = header.split(',')[0]?.split(';')[0]?.trim()
-    if (first !== undefined && first !== '') this.observedLocale = first
+    const first = parseLocaleTag(header)
+    if (first !== undefined) {
+      this.observedLocale = first
+      recordObservedLocale(this.ctx, first)
+    }
   }
 
   /** @returns Active user approval locale (`'zh'` or `'en'`). */

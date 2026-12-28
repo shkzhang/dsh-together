@@ -29,9 +29,9 @@ import {
 } from './auto-approve.ts'
 import {
   APPROVAL_TOOL_CATALOG_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE, AUTO_APPROVE_SETTINGS_ROUTE, BRIDGE_SETTINGS_ROUTE,
-  CACHE_SESSION_STATUS_ROUTE, CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE,
-  SESSION_SEARCH_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE, TOOL_SUMMARY_ITEMS_ROUTE,
-  TOOL_SUMMARY_SETTINGS_ROUTE, isLocalRuntimeEditorHost,
+  CACHE_SESSION_STATUS_ROUTE, CLIENT_LOCALE_HEADER, CONTROL_ROUTE_PREFIX, DESKTOP_RUNTIME_PATH_HEADER,
+  PROMPT_SECTIONS_CATALOG_ROUTE, SESSION_SEARCH_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
+  TOOL_SUMMARY_ITEMS_ROUTE, TOOL_SUMMARY_SETTINGS_ROUTE, isLocalRuntimeEditorHost,
 } from './invocations.ts'
 import {
   buildSharedCapabilitiesCatalog,
@@ -74,6 +74,33 @@ import {
   type ReleaseAgeExemptRequest,
 } from './plugin-update-contract.ts'
 import type { ExemptReleaseAgeResult } from './profile-release-age.ts'
+
+function requestHeaderValue(headers: IncomingHttpHeaders | undefined, name: string): string | undefined {
+  const raw = headers?.[name]
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed === '' ? undefined : trimmed
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const trimmed = item.trim()
+      if (trimmed !== '') return trimmed
+    }
+  }
+  return undefined
+}
+
+function observeRequestLocale(
+  headers: IncomingHttpHeaders | undefined,
+  reviewer: Pick<AutoApproveReviewer, 'observeLocale'>,
+  toolSummary?: Pick<ToolSummaryService, 'observeLocale'>,
+): void {
+  const locale = requestHeaderValue(headers, CLIENT_LOCALE_HEADER)
+    ?? requestHeaderValue(headers, 'accept-language')
+  if (locale === undefined) return
+  reviewer.observeLocale(locale)
+  toolSummary?.observeLocale(locale)
+}
 
 export { CONTROL_ROUTE_PREFIX, AUTO_APPROVE_SETTINGS_ROUTE, AUTO_APPROVE_REVIEWS_ROUTE } from './invocations.ts'
 
@@ -650,11 +677,7 @@ export function registerControlRoutes(
     kind: 'exact',
     path: AUTO_APPROVE_SETTINGS_ROUTE,
     handler: async (request, response) => {
-      const acceptLanguage = request.headers?.['accept-language']
-      if (typeof acceptLanguage === 'string') {
-        reviewer.observeLocale(acceptLanguage)
-        options?.toolSummary?.observeLocale(acceptLanguage)
-      }
+      observeRequestLocale(request.headers, reviewer, options?.toolSummary)
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const [settings, providers] = await Promise.all([reviewer.settings(), reviewer.models()])
@@ -682,11 +705,7 @@ export function registerControlRoutes(
     kind: 'exact',
     path: BRIDGE_SETTINGS_ROUTE,
     handler: async (request, response, peer) => {
-      const acceptLanguage = request.headers?.['accept-language']
-      if (typeof acceptLanguage === 'string') {
-        reviewer.observeLocale(acceptLanguage)
-        options?.toolSummary?.observeLocale(acceptLanguage)
-      }
+      observeRequestLocale(request.headers, reviewer, options?.toolSummary)
       const method = request.method ?? 'GET'
       if (method === 'GET' || method === 'HEAD') {
         const settings = readRemoteBridgeSettings()
@@ -1083,6 +1102,7 @@ export function registerControlRoutes(
     kind: 'exact',
     path: AUTO_APPROVE_REVIEWS_ROUTE,
     handler: async (request, response) => {
+      observeRequestLocale(request.headers, reviewer, options?.toolSummary)
       const method = request.method ?? 'GET'
       if (method !== 'GET' && method !== 'HEAD') {
         json(response, 405, { error: 'method not allowed' })
@@ -1132,8 +1152,7 @@ export function registerControlRoutes(
       kind: 'exact',
       path: TOOL_SUMMARY_SETTINGS_ROUTE,
       handler: async (request, response) => {
-        const acceptLanguage = request.headers?.['accept-language']
-        if (typeof acceptLanguage === 'string') toolSummary.observeLocale(acceptLanguage)
+        observeRequestLocale(request.headers, reviewer, toolSummary)
         const method = request.method ?? 'GET'
         if (method === 'GET' || method === 'HEAD') {
           const [settings, providers] = await Promise.all([toolSummary.settings(), toolSummary.models()])
@@ -1142,6 +1161,7 @@ export function registerControlRoutes(
             defaults: DEFAULT_TOOL_SUMMARY_SETTINGS,
             providers,
             automaticModel: automaticReviewModel(providers),
+            detectedLocale: toolSummary.detectedLocale(),
           })
           return
         }
@@ -1173,8 +1193,7 @@ export function registerControlRoutes(
       kind: 'exact',
       path: TOOL_SUMMARY_ITEMS_ROUTE,
       handler: async (request, response) => {
-        const acceptLanguage = request.headers?.['accept-language']
-        if (typeof acceptLanguage === 'string') toolSummary.observeLocale(acceptLanguage)
+        observeRequestLocale(request.headers, reviewer, toolSummary)
         const method = request.method ?? 'GET'
         if (method !== 'GET' && method !== 'HEAD') {
           json(response, 405, { error: 'method not allowed' })

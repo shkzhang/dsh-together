@@ -56,7 +56,7 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   }),
   'dsh-intelligent-ui': Object.freeze({
     packageName: '@harness-together/intelligent-ui',
-    minVersion: '0.16.1',
+    minVersion: '0.16.2',
     maxExclusiveVersion: '0.17.0',
     coupling: 'tight',
   }),

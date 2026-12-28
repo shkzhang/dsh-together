@@ -1,6 +1,7 @@
 /** One review feed per visible Session, shared by the transcript and member steps. */
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { AUTO_APPROVE_REVIEWS_ROUTE } from '../invocations.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import type { ReviewRecord } from './ReviewStrip.tsx'
 
 const EMPTY: readonly ReviewRecord[] = []
@@ -77,7 +78,7 @@ class ReviewFeed {
     let changed = false
     try {
       const url = `${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=${encodeURIComponent(this.sessionId)}`
-      const headers: Record<string, string> = { accept: 'application/json' }
+      const headers: Record<string, string> = { accept: 'application/json', ...clientLocaleHeaders() }
       if (this.etag !== undefined) headers['if-none-match'] = this.etag
       const response = await fetch(url, { headers, signal })
       if (response.status === 304) {

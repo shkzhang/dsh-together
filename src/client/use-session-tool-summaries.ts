@@ -10,6 +10,7 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { TOOL_SUMMARY_ITEMS_ROUTE } from '../invocations.ts'
 import type { ToolSummaryRecord } from '../tool-summary-store.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 
 export type { ToolSummaryRecord } from '../tool-summary-store.ts'
 
@@ -127,7 +128,7 @@ class ToolSummaryFeed {
     let serverResponded = false
     try {
       const url = `${TOOL_SUMMARY_ITEMS_ROUTE}?sessionId=${encodeURIComponent(this.sessionId)}`
-      const headers: Record<string, string> = { accept: 'application/json' }
+      const headers: Record<string, string> = { accept: 'application/json', ...clientLocaleHeaders() }
       if (this.etag !== undefined) headers['if-none-match'] = this.etag
       const response = await fetch(url, { headers, signal })
       if (response.status === 304) {

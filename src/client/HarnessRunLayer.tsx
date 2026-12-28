@@ -22,6 +22,7 @@ import type { HarnessId } from '../contracts.ts'
 import { DEFAULT_APPEARANCE } from '../appearance.ts'
 import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
 import type { RemoteBridgeSettings } from '../remote-bridge.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import type { RunAnimation } from './RunMark.tsx'
 import { HARNESS_SETTINGS_CHANGED } from './settingsState.ts'
 import { useEffectiveSelection, type SessionSelectionStore } from './session-selection.ts'
@@ -62,7 +63,7 @@ export function HarnessRunLayer({ sessionId, useProjection, selectionStore }: Ha
       apply(event.detail as RemoteBridgeSettings)
     }
     window.addEventListener(HARNESS_SETTINGS_CHANGED, changed)
-    void fetch(BRIDGE_SETTINGS_ROUTE, { signal: controller.signal }).then(async response => {
+    void fetch(BRIDGE_SETTINGS_ROUTE, { headers: clientLocaleHeaders(), signal: controller.signal }).then(async response => {
       if (!response.ok) return
       const { settings } = await response.json() as { settings: RemoteBridgeSettings }
       if (!controller.signal.aborted) apply(settings)
