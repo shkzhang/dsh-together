@@ -227,7 +227,8 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
     await flush()
 
     // Master switch for Remote SSH starts unchecked
-    const master = container.querySelector<HTMLInputElement>('input[aria-label="Remote SSH"]')!
+    const remoteTitle = zh['extensions.remoteSsh']
+    const master = container.querySelector<HTMLInputElement>(`input[aria-label="${remoteTitle}"]`)!
     expect(master).not.toBeNull()
     expect(master.checked).toBe(false)
 
@@ -241,10 +242,10 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
         dshPromptSections: { shared: { 'plugin:remote-ssh': true } },
       },
     ])
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Remote SSH"]')?.checked).toBe(true)
+    expect(container.querySelector<HTMLInputElement>(`input[aria-label="${remoteTitle}"]`)?.checked).toBe(true)
 
     // Expand Remote SSH and turn off a single tool -> bundle becomes partial
-    const expandBtn = container.querySelector<HTMLButtonElement>('button[aria-label*="Remote SSH"]')!
+    const expandBtn = container.querySelector<HTMLButtonElement>(`button[aria-label*="${remoteTitle}"]`)!
     await act(async () => { Simulate.click(expandBtn) })
     const singleTool = container.querySelector<HTMLInputElement>('input[aria-label="remote_ls"]')!
     expect(singleTool.checked).toBe(true)
@@ -252,7 +253,7 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
       Simulate.change(singleTool, { target: { checked: false } as unknown as EventTarget & HTMLInputElement })
     })
     expect(container.textContent).toContain(zh['capabilities.bundle.partial'])
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Remote SSH"]')?.checked).toBe(false)
+    expect(container.querySelector<HTMLInputElement>(`input[aria-label="${remoteTitle}"]`)?.checked).toBe(false)
 
     // Managed plugin bundle is locked ON
     const managedSwitch = container.querySelector<HTMLInputElement>(`input[aria-label="${zh['extensions.intelligentUi']}"]`)!
@@ -361,7 +362,7 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
       Simulate.change(search, { target: { value: 'web_search' } as unknown as EventTarget & HTMLInputElement })
     })
     expect(container.querySelector('input[aria-label="web_search"]')).not.toBeNull()
-    expect(container.querySelector('input[aria-label="Remote SSH"]')).toBeNull()
+    expect(container.querySelector(`input[aria-label="${zh['extensions.remoteSsh']}"]`)).toBeNull()
 
     // Clear search and expand auto-injected footer
     await act(async () => {

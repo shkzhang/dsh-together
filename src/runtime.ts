@@ -597,6 +597,55 @@ export interface AlwaysSharedToolsOptions {
   readonly when?: (agent: Agent) => boolean
 }
 
+/** Input passed to a plugin's custom approval classifier for one DSH tool call. */
+export interface PluginToolApprovalContext {
+  /** Bare DSH tool name being executed. */
+  readonly toolName: string
+  /** Raw parsed tool arguments supplied by the model. */
+  readonly arguments: unknown
+  /** Active session workspace directory, when known. */
+  readonly cwd: string | null
+  /** Effective DSH permission snapshot (`sandbox`, `approval`, `autoApprove`, etc.). */
+  readonly permission: HarnessPermission | undefined
+}
+
+/** Verdict returned by a plugin approval classifier. */
+export interface PluginToolApprovalDecision {
+  readonly decision: 'allow' | 'ask' | 'deny'
+  readonly reason?: string
+}
+
+/**
+ * Generic per-tool approval rule registered by an external plugin so Together
+ * can honor its safe read-only / in-jail calls across DSH permission modes
+ * without hardcoding plugin tool names inside Together.
+ */
+export interface PluginToolApprovalRule {
+  /** Exact DSH tool name owned by the registering plugin. */
+  readonly toolName: string
+  /** Classify whether this invocation is safe (`allow`), escalating (`ask`), or refused (`deny`). */
+  readonly classify: (
+    context: PluginToolApprovalContext,
+  ) => PluginToolApprovalDecision | undefined | Promise<PluginToolApprovalDecision | undefined>
+}
+
+/** Context passed to an `openFile` URI/path resolver for `dsh_open_file`. */
+export interface OpenFileResolveContext {
+  readonly path: string
+  readonly sessionId: string
+  readonly cwd: string | undefined
+  readonly signal?: AbortSignal
+}
+
+/**
+ * Generic path/URI resolver for `dsh_open_file` (e.g. translating a plugin
+ * URI scheme such as `remote://<device>/<path>` into a local previewable path).
+ * Return a non-empty local path to handle the request, or `undefined` to pass.
+ */
+export type OpenFileResolver = (
+  context: OpenFileResolveContext,
+) => string | undefined | Promise<string | undefined>
+
 /** Federated Harness controller mounted once in the DSH Host. */
 interface SharedToolTurn {
   readonly lease: SharedToolLease
@@ -665,7 +714,10 @@ export class FederatedHarnessRuntime extends Service {
   }
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   private readonly extensionPrompts = new Map<string, ExtensionPrompt>()
+  private readonly alwaysSharedPrompts = new Map<string, number>()
   private readonly sharedBundles = new Map<string, SharedBundleRegistration>()
+  private readonly toolApprovalRules = new Map<string, Set<PluginToolApprovalRule>>()
+  private readonly openFileResolvers = new Set<OpenFileResolver>()
   private readonly turnHooks = new Map<string, TurnPromptHook>()
   private readonly pendingSynthetic = new Map<string, PendingSyntheticRequest>()
   private readonly dshAfterTurnRan = new WeakMap<Agent['session'], Map<number, Set<string>>>()
@@ -926,8 +978,140 @@ export class FederatedHarnessRuntime extends Service {
 
   /** @returns Whether a loaded plugin or Together companion extension owns the named section's enabled state. */
   isAlwaysSharedPrompt(name: string): boolean {
+    if ((this.alwaysSharedPrompts.get(name) ?? 0) > 0) return true
     if (this.extensionPrompts.get(name)?.alwaysShared === true) return true
     return this.config.resolveCompanionCapabilities?.().prompts.has(name) === true
+  }
+
+  /**
+   * Mark native DSH system prompt section names as always-shared while the
+   * owning plugin is active, keeping their native per-session rendering (`cwd`, etc.).
+   * @param names - Native DSH prompt section names (e.g. `plugin:remote-ssh`).
+   * @returns Disposer that removes this registration.
+   */
+  registerAlwaysSharedPrompts(names: readonly string[]): () => void {
+    const normalized = [...new Set(names.map(name => name.trim()).filter(Boolean))]
+    if (normalized.length === 0) return () => {}
+    for (const name of normalized) {
+      this.alwaysSharedPrompts.set(name, (this.alwaysSharedPrompts.get(name) ?? 0) + 1)
+    }
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      for (const name of normalized) {
+        const next = (this.alwaysSharedPrompts.get(name) ?? 1) - 1
+        if (next <= 0) this.alwaysSharedPrompts.delete(name)
+        else this.alwaysSharedPrompts.set(name, next)
+      }
+    }
+  }
+
+  /**
+   * Register per-tool approval classifiers owned by an external plugin.
+   * Deny takes precedence over ask, which takes precedence over allow if
+   * multiple rules register for the same tool name.
+   * @param rules - Approval classifier entries.
+   * @returns Disposer removing every rule in this registration.
+   */
+  registerToolApprovalRules(rules: readonly PluginToolApprovalRule[]): () => void {
+    const registered: { readonly toolName: string; readonly rule: PluginToolApprovalRule }[] = []
+    for (const rule of rules) {
+      const toolName = rule.toolName.trim()
+      if (!toolName || typeof rule.classify !== 'function') continue
+      let bucket = this.toolApprovalRules.get(toolName)
+      if (bucket === undefined) {
+        bucket = new Set()
+        this.toolApprovalRules.set(toolName, bucket)
+      }
+      bucket.add(rule)
+      registered.push({ toolName, rule })
+    }
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      for (const { toolName, rule } of registered) {
+        const bucket = this.toolApprovalRules.get(toolName)
+        if (bucket === undefined) continue
+        bucket.delete(rule)
+        if (bucket.size === 0) this.toolApprovalRules.delete(toolName)
+      }
+    }
+  }
+
+  /** @returns Whether at least one plugin approval classifier is registered for `toolName`. */
+  hasToolApprovalRule(toolName: string): boolean {
+    const bucket = this.toolApprovalRules.get(toolName)
+    return bucket !== undefined && bucket.size > 0
+  }
+
+  /**
+   * Evaluate registered plugin approval classifiers for one tool call.
+   * Returns `undefined` when no classifier applies or none returned a verdict.
+   */
+  async classifyPluginToolApproval(
+    context: PluginToolApprovalContext,
+  ): Promise<PluginToolApprovalDecision | undefined> {
+    const bucket = this.toolApprovalRules.get(context.toolName)
+    if (bucket === undefined || bucket.size === 0) return undefined
+    let allowVerdict: PluginToolApprovalDecision | undefined
+    let askVerdict: PluginToolApprovalDecision | undefined
+    for (const rule of [...bucket]) {
+      try {
+        const verdict = await rule.classify(context)
+        if (verdict === undefined) continue
+        if (verdict.decision === 'deny') return verdict
+        if (verdict.decision === 'ask') askVerdict ??= verdict
+        else if (verdict.decision === 'allow') allowVerdict ??= verdict
+      } catch (error: unknown) {
+        this.ctx.logger.warn(
+          'federated-harness: plugin approval classifier failed for %s: %s',
+          context.toolName,
+          error instanceof Error ? error.message : String(error),
+        )
+        askVerdict ??= { decision: 'ask', reason: `Plugin approval classifier error for ${context.toolName}` }
+      }
+    }
+    return askVerdict ?? allowVerdict
+  }
+
+  /**
+   * Register a custom path/URI resolver for `dsh_open_file`.
+   * @param resolver - Function returning a local previewable path or `undefined` to pass.
+   * @returns Disposer removing this resolver.
+   */
+  registerOpenFileResolver(resolver: OpenFileResolver): () => void {
+    this.openFileResolvers.add(resolver)
+    return () => {
+      this.openFileResolvers.delete(resolver)
+    }
+  }
+
+  /**
+   * Resolve a `dsh_open_file` path through registered plugin URI resolvers.
+   * If no resolver matches, returns `path` unchanged.
+   */
+  async resolveOpenFilePath(
+    path: string,
+    sessionId: string,
+    cwd: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (this.openFileResolvers.size === 0) return path
+    const context: OpenFileResolveContext = {
+      path,
+      sessionId,
+      cwd,
+      ...(signal === undefined ? {} : { signal }),
+    }
+    for (const resolver of [...this.openFileResolvers]) {
+      const resolved = await resolver(context)
+      if (typeof resolved === 'string' && resolved.trim().length > 0) {
+        return resolved.trim()
+      }
+    }
+    return path
   }
 
   /** Overlay live external instructions on the native catalog without caching plugin state.
@@ -935,16 +1119,15 @@ export class FederatedHarnessRuntime extends Service {
    * @returns One row per section with the appropriate preview for each engine.
    */
   extensionPromptCatalog(catalog: DshPromptCatalog): DshPromptCatalog {
-    const companionPrompts = this.config.resolveCompanionCapabilities?.().prompts
     const sections = new Map(catalog.sections.map(row => [
       row.name,
-      companionPrompts?.has(row.name) === true ? { ...row, alwaysShared: true } : row,
+      this.isAlwaysSharedPrompt(row.name) ? { ...row, alwaysShared: true } : row,
     ]))
     for (const prompt of this.extensionPrompts.values()) {
-      const { id, alwaysShared } = prompt
+      const { id } = prompt
       const resolved = resolveExtensionPromptText(prompt)
       const native = sections.get(id) ?? { name: id, text: '', chars: 0, category: 'plugin' as const, index: sections.size }
-      const managed = alwaysShared === true || companionPrompts?.has(id) === true
+      const managed = this.isAlwaysSharedPrompt(id)
       sections.set(id, { ...native, externalText: resolved, alwaysShared: managed })
     }
     return { ...catalog, sections: [...sections.values()] }
@@ -3896,10 +4079,16 @@ export class FederatedHarnessRuntime extends Service {
       }
       if (request.tool === 'dsh_open_file') {
         // UI 动作：交给该会话的 Web 客户端执行（打开侧栏预览），不经工具管道。
-        // 自动注入组不受共享开关约束。
-        const path = String((request.arguments as { path?: unknown })?.path ?? '')
-        recordOpenFile(sessionKey, path)
-        await writeFile(responsePath, `${JSON.stringify({ ok: true, text: '已在 DSH 中请求打开该文件' }, null, 2)}\n`, 'utf8')
+        // 自动注入组不受共享开关约束；支持插件注册的 URI 解析器（如 remote://）。
+        const rawPath = String((request.arguments as { path?: unknown })?.path ?? '')
+        const resolvedPath = await this.resolveOpenFilePath(
+          rawPath,
+          sessionKey,
+          turn.agent.session.header.cwd,
+          requestSignal,
+        )
+        recordOpenFile(sessionKey, resolvedPath)
+        await writeFile(responsePath, `${JSON.stringify({ ok: true, text: '已在 DSH 中请求打开该文件', path: resolvedPath }, null, 2)}\n`, 'utf8')
         await rm(requestPath, { force: true }).catch(() => {})
         return
       }

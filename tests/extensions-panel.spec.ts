@@ -69,6 +69,12 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
           headers: { 'content-type': 'application/json' },
         })
       }
+      if (url === '/api/remote-ssh/state') {
+        return new Response(JSON.stringify({ type: 'server-response', rpcId: 'together-probe', result: { ok: true, value: { devices: [] } } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
       return new Response('{}', { status: 404 })
     }))
 
@@ -132,6 +138,12 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     await click(overviewButtons('介绍').get('dsh-rewind')!)
     expect(container.querySelector('[data-extension-intro="dsh-rewind"] svg[role="img"]')).not.toBeNull()
     expect(container.textContent).toContain('影子仓储')
+
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="返回扩展列表"]')!)
+    expect(container.textContent).toContain('远程主机')
+    await click(overviewButtons('介绍').get('dsh-remote-ssh')!)
+    expect(container.querySelector('[data-extension-intro="dsh-remote-ssh"] svg[role="img"]')).not.toBeNull()
+    expect(container.textContent).toContain('remote_spawn')
   })
 
   it('localizes the gallery and keeps each simulation interactive when enlarged', async () => {

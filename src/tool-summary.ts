@@ -23,6 +23,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, type LlmRuntime, type RequestUserInput } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { parseLocaleTag, recordObservedLocale, resolveApprovalLocale, type ApprovalPromptLocale } from './auto-approve.ts'
+import { THINKING_SUMMARY_TOOL_NAME } from './invocations.ts'
 import { automaticReviewModel, providerCatalog, type ReviewModelSelection } from './review-model.ts'
 import { ToolSummaryStore, type ToolSummaryRecord } from './tool-summary-store.ts'
 import {
@@ -31,6 +32,7 @@ import {
   matchesTargetLocale,
 } from './tool-summary-translate.ts'
 
+export { THINKING_SUMMARY_TOOL_NAME } from './invocations.ts'
 export type { ToolSummaryRecord } from './tool-summary-store.ts'
 export {
   MultiProviderTranslator,
@@ -38,6 +40,11 @@ export {
   hasMeaningfulInlineSummary,
   matchesTargetLocale,
 } from './tool-summary-translate.ts'
+
+/** Stable synthetic callId keying one reasoning block inside an assistant step. */
+export function thinkingSummaryCallId(turn: number, step: number, index: number): string {
+  return `think:${turn}:${step}:${index}`
+}
 
 /** Which tool calls the sidecar summarizer processes when enabled. */
 export type ToolSummaryMode = 'all' | 'missing-only' | 'missing-or-translate'
@@ -49,6 +56,8 @@ export type ToolSummaryLanguage = 'auto' | 'zh' | 'en'
 export interface ToolSummarySettings {
   /** Master opt-in switch; when false, event observation is a single boolean no-op. */
   readonly enabled: boolean
+  /** Also summarize finalized model thinking/reasoning blocks asynchronously. */
+  readonly summarizeThinking: boolean
   /** Registered DSH LLM provider ID; leave empty with `model` for automatic fast-model routing. */
   readonly provider: string
   /** Registered DSH model ID; leave empty with `provider` for automatic fast-model routing. */
@@ -65,6 +74,7 @@ export interface ToolSummarySettings {
 
 export const DEFAULT_TOOL_SUMMARY_SETTINGS: ToolSummarySettings = {
   enabled: false,
+  summarizeThinking: false,
   provider: '',
   model: '',
   mode: 'all',
@@ -83,6 +93,7 @@ const DEFAULT_MAX_BATCH_SIZE = 10
 const MAX_CONTEXT_SESSIONS = 32
 const MAX_DEDUPE_ENTRIES = 512
 const MAX_ARGS_PROMPT_CHARS = 700
+const MAX_THINKING_PROMPT_CHARS = 1_200
 const MAX_CONTEXT_SNIPPET_CHARS = 260
 const AUTO_MODEL_CACHE_TTL_MS = 60_000
 
@@ -113,6 +124,9 @@ export function parseToolSummarySettings(value: unknown): ToolSummarySettings {
   const input = isRecord(value) ? value : {}
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_TOOL_SUMMARY_SETTINGS.enabled,
+    summarizeThinking: typeof input.summarizeThinking === 'boolean'
+      ? input.summarizeThinking
+      : DEFAULT_TOOL_SUMMARY_SETTINGS.summarizeThinking,
     provider: typeof input.provider === 'string' && input.provider.trim() !== '' ? input.provider.trim() : '',
     model: typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : '',
     mode: parseMode(input.mode),
@@ -182,6 +196,25 @@ function clipText(text: string, maxChars: number): string {
   return compact.length <= maxChars ? compact : `${compact.slice(0, maxChars - 1)}…`
 }
 
+/**
+ * Normalize and truncate long thinking/reasoning text before sending it to the
+ * sidecar summarizer, keeping both the opening problem framing and the closing
+ * decision/conclusion when truncation is required.
+ */
+export function clipThinkingForPrompt(text: string, maxChars: number = MAX_THINKING_PROMPT_CHARS): string {
+  const normalized = text
+    .replace(/\r\n?/gu, '\n')
+    .replace(/[ \t]+/gu, ' ')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim()
+  if (normalized.length <= maxChars) return normalized
+  const marker = '\n…\n'
+  const budget = Math.max(40, maxChars - marker.length)
+  const headChars = Math.ceil(budget * 0.64)
+  const tailChars = Math.max(16, budget - headChars)
+  return `${normalized.slice(0, headChars).trimEnd()}${marker}${normalized.slice(-tailChars).trimStart()}`
+}
+
 function extractMessageText(content: readonly unknown[]): string {
   const parts: string[] = []
   for (const block of content) {
@@ -222,7 +255,10 @@ function compactArgsForPrompt(rawArgs: string): string {
 
 /** Clean one LLM or translator output into a crisp single-line summary, or return undefined if unusable. */
 export function sanitizeSummaryText(raw: string, locale: ApprovalPromptLocale): string | undefined {
-  const firstLine = raw
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<think>[\s\S]*$/iu, '')
+  const firstLine = withoutThink
     .split(/\r?\n/u)
     .map(line => line.trim())
     .find(line => line !== '' && !line.startsWith('```'))
@@ -240,6 +276,20 @@ export function sanitizeSummaryText(raw: string, locale: ApprovalPromptLocale): 
   return cleaned
 }
 
+/** Clean one thinking-summary output, stripping redundant "已思考" / "Thought" prefixes. */
+export function sanitizeThinkingSummaryText(raw: string, locale: ApprovalPromptLocale): string | undefined {
+  const base = sanitizeSummaryText(raw, locale)
+  if (base === undefined) return undefined
+  let cleaned = locale === 'zh'
+    ? base.replace(/^(?:已思考|思考了|思考过程|思考内容|思考|正在思考|分析过程)\s*[:：·\-—]?\s*/u, '').trim()
+    : base.replace(/^(?:thought(?:\s+about|\s+through|\s+for\s+a\s+while)?|thinking(?:\s+about)?|reasoning)\s*[:·\-—]?\s*/iu, '').trim()
+  cleaned = cleaned.replace(/^["'“”‘’`]+|["'“”‘’`]+$/gu, '').trim()
+  if (cleaned.length < 2) return undefined
+  const maxChars = locale === 'zh' ? 32 : 72
+  if (cleaned.length > maxChars) cleaned = `${cleaned.slice(0, maxChars - 1)}…`
+  return cleaned
+}
+
 /**
  * Parse a batched JSON object/array (or numbered-line fallback) returned by the
  * sidecar LLM into a map of `index -> sanitized summary`.
@@ -248,11 +298,14 @@ export function parseBatchSummaryResponse(
   raw: string,
   count: number,
   locale: ApprovalPromptLocale,
+  sanitizer: (value: string, targetLocale: ApprovalPromptLocale) => string | undefined = sanitizeSummaryText,
 ): Map<number, string> {
   const results = new Map<number, string>()
   if (count <= 0) return results
 
   const stripped = raw
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
+    .replace(/<think>[\s\S]*$/iu, '')
     .trim()
     .replace(/^```(?:json)?\s*/iu, '')
     .replace(/\s*```$/u, '')
@@ -264,7 +317,7 @@ export function parseBatchSummaryResponse(
       if (Array.isArray(parsed)) {
         for (let i = 0; i < Math.min(count, parsed.length); i += 1) {
           if (typeof parsed[i] !== 'string') continue
-          const clean = sanitizeSummaryText(parsed[i] as string, locale)
+          const clean = sanitizer(parsed[i] as string, locale)
           if (clean !== undefined) results.set(i, clean)
         }
         return results.size > 0
@@ -273,7 +326,7 @@ export function parseBatchSummaryResponse(
         for (let i = 0; i < count; i += 1) {
           const rawValue = parsed[String(i)] ?? parsed[`[${i}]`]
           if (typeof rawValue !== 'string') continue
-          const clean = sanitizeSummaryText(rawValue, locale)
+          const clean = sanitizer(rawValue, locale)
           if (clean !== undefined) results.set(i, clean)
         }
         return results.size > 0
@@ -304,7 +357,7 @@ export function parseBatchSummaryResponse(
     if (!match) continue
     const idx = Number.parseInt(match[1] ?? match[2] ?? '', 10)
     if (!Number.isInteger(idx) || idx < 0 || idx >= count) continue
-    const clean = sanitizeSummaryText(match[3] ?? '', locale)
+    const clean = sanitizer(match[3] ?? '', locale)
     if (clean !== undefined && !results.has(idx)) results.set(idx, clean)
   }
 
@@ -368,12 +421,54 @@ function translateFallbackSystemPromptFor(locale: ApprovalPromptLocale): string 
   ].join('\n')
 }
 
+function thinkingSingleSystemPromptFor(locale: ApprovalPromptLocale): string {
+  if (locale === 'zh') {
+    return [
+      '你是开发助手界面的思考内容摘要生成器。',
+      '根据模型的一段思考内容（较长内容已自动截断并保留首尾要点），用一句极简中文短语概括这段思考的核心内容或结论。',
+      '规则：',
+      '1. 只输出核心描述本身，不要加“已思考”“思考了”“正在思考”等前缀，不要引号、编号、Markdown 或句号。',
+      '2. 控制在 6 到 22 个字以内，突出具体分析对象、问题或决策（例如：排查端口冲突与重试逻辑、对比持久化方案优劣、规划组件拆分与测试范围）。',
+      '3. 去除口语化过渡词（如“好的”“让我看看”“首先”），直接提炼实质要点。',
+    ].join('\n')
+  }
+  return [
+    'You write concise UI summaries for assistant reasoning/thinking blocks.',
+    'Given a thinking excerpt (long text is truncated keeping head and tail), output ONE short phrase summarizing the core analysis or decision.',
+    'Rules:',
+    '1. Output ONLY the core phrase: do NOT start with "Thought", "Thinking", or "Reasoning", and omit quotes, numbering, markdown, or trailing period.',
+    '2. Keep it to 3-10 words (<= 60 chars), highlighting the concrete topic or decision (e.g. "Diagnose header wrapping and layout fix", "Compare persistence strategies").',
+    '3. Strip filler transitions ("Okay", "Let me check") and focus on the substance.',
+  ].join('\n')
+}
+
+function thinkingBatchSystemPromptFor(locale: ApprovalPromptLocale): string {
+  if (locale === 'zh') {
+    return [
+      '你是开发助手界面的思考内容摘要生成器。',
+      '用户会提供多段模型思考内容（编号 [0], [1], ...；长内容已截断保留首尾要点）。请为每一段生成一句极简中文短语概括核心内容或结论。',
+      '规则：',
+      '1. 只输出一个合法 JSON 对象，键为对应编号字符串（如 {"0":"排查端口冲突原因","1":"设计缓存与测试方案"}），不要 Markdown 代码块或任何额外解释。',
+      '2. 每条控制在 6 到 22 个字以内，不要加“已思考”“思考了”等前缀，不含引号、编号或句号。',
+      '3. 去除口语化过渡词，直接提炼实质要点。',
+    ].join('\n')
+  }
+  return [
+    'You write concise UI summaries for assistant reasoning/thinking blocks.',
+    'The user provides multiple thinking excerpts numbered [0], [1], ...; summarize each in ONE short phrase.',
+    'Rules:',
+    '1. Output ONLY a valid JSON object mapping each index string to its phrase (e.g. {"0":"Diagnose header wrapping","1":"Plan cache schema and tests"}), with no markdown fences or extra text.',
+    '2. Keep each phrase to 3-10 words (<= 60 chars), without leading "Thought"/"Thinking" prefixes, quotes, numbering, or trailing period.',
+    '3. Strip filler transitions and focus on the substance.',
+  ].join('\n')
+}
+
 interface SessionContextState {
   userSnippet?: string
   assistantSnippet?: string
 }
 
-type JobKind = 'summarize' | 'translate'
+type JobKind = 'summarize' | 'translate' | 'thinking'
 
 interface PendingJob {
   readonly kind: JobKind
@@ -390,7 +485,7 @@ interface PendingJob {
   readonly cwd?: string
 }
 
-type SummaryLlm = Pick<LlmRuntime, 'stream'>
+type SummaryLlm = Pick<LlmRuntime, 'stream'> & Partial<Pick<LlmRuntime, 'resolveModelInfo'>>
 
 export interface ToolSummaryServiceOptions {
   readonly now?: () => number
@@ -427,6 +522,7 @@ export class ToolSummaryService {
   private disposed = false
   private observedLocale: string | undefined
   private autoModelCache: { value: ReviewModelSelection | undefined; expiresAt: number } | undefined
+  private readonly reasoningEffortCache = new Map<string, ReasoningEffortId | null>()
 
   constructor(
     private readonly ctx: Context,
@@ -491,6 +587,7 @@ export class ToolSummaryService {
   async saveSettings(value: unknown): Promise<ToolSummarySettings> {
     const saved = await this.settingsStore.save(value)
     this.autoModelCache = undefined
+    this.reasoningEffortCache.clear()
     if (!saved.enabled) {
       this.clearBatchTimer()
       this.queue.length = 0
@@ -538,10 +635,65 @@ export class ToolSummaryService {
       return
     }
     if (event.type === 'assistant/message') {
-      const text = clipText(extractMessageText(event.data.message.content), MAX_CONTEXT_SNIPPET_CHARS)
+      const content = event.data.message.content
+      const text = clipText(extractMessageText(content), MAX_CONTEXT_SNIPPET_CHARS)
+      const state = this.sessionContext(sessionId)
       if (text !== '') {
-        const state = this.sessionContext(sessionId)
         state.assistantSnippet = text
+      }
+      if (settings.summarizeThinking) {
+        const locale = this.locale()
+        let reasoningIndex = 0
+        for (const block of content) {
+          if (!isRecord(block) || block.type !== 'reasoning') continue
+          const index = reasoningIndex
+          reasoningIndex += 1
+          const rawThinking = typeof block.text === 'string' ? block.text.trim() : ''
+          if (rawThinking === '') continue
+          const callId = thinkingSummaryCallId(event.data.turn, event.data.step, index)
+          const key = `${sessionId}\u0000${callId}`
+          if (this.inflightKeys.has(key) || this.queuedKeys.has(key)) continue
+          if (this.summaryStore.get(sessionId, callId) !== undefined) continue
+
+          const clippedThinking = clipThinkingForPrompt(rawThinking, MAX_THINKING_PROMPT_CHARS)
+          const dedupeKey = `think\u0000${locale}\u0000${clippedThinking}`
+          const cached = this.dedupeCache.get(dedupeKey)
+          if (cached !== undefined) {
+            this.dedupeCache.delete(dedupeKey)
+            this.dedupeCache.set(dedupeKey, cached)
+            this.summaryStore.put({
+              sessionId,
+              callId,
+              toolName: THINKING_SUMMARY_TOOL_NAME,
+              summary: cached.summary,
+              locale,
+              ...(cached.provider === '' ? {} : { provider: cached.provider }),
+              ...(cached.model === '' ? {} : { model: cached.model }),
+              createdAt: this.now(),
+            })
+            continue
+          }
+
+          const job: PendingJob = {
+            kind: 'thinking',
+            key,
+            sessionId,
+            callId,
+            toolName: THINKING_SUMMARY_TOOL_NAME,
+            compactArgs: clippedThinking,
+            dedupeKey,
+            locale,
+            ...(state.userSnippet === undefined ? {} : { userSnippet: state.userSnippet }),
+            ...(session.header.cwd === undefined ? {} : { cwd: session.header.cwd }),
+          }
+          if (this.queue.length >= this.maxQueueSize) {
+            const dropped = this.queue.shift()
+            if (dropped !== undefined) this.queuedKeys.delete(dropped.key)
+          }
+          this.queue.push(job)
+          this.queuedKeys.add(key)
+          this.schedulePump()
+        }
       }
       return
     }
@@ -740,6 +892,46 @@ export class ToolSummaryService {
     return selected
   }
 
+  /**
+   * Pick the lowest supported reasoning effort (preferring `'off'`, then
+   * `'minimal'` / `'low'`) for sidecar summarization calls so reasoning-capable
+   * models like Qwen4 / DeepSeek / GPT don't burn the small output token budget
+   * on hidden chain-of-thought and return empty or truncated summaries.
+   */
+  private async resolveSidecarReasoningEffort(
+    llm: SummaryLlm,
+    route: ReviewModelSelection,
+    signal?: AbortSignal,
+  ): Promise<ReasoningEffortId | undefined> {
+    const cacheKey = `${route.provider}\u0000${route.model}`
+    if (this.reasoningEffortCache.has(cacheKey)) {
+      return this.reasoningEffortCache.get(cacheKey) ?? undefined
+    }
+    let resolved: ReasoningEffortId | undefined
+    if (typeof llm.resolveModelInfo === 'function') {
+      try {
+        const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+        const efforts = info.reasoning?.efforts ?? []
+        const preferred = ['off', 'minimal', 'low'] as const
+        for (const candidate of preferred) {
+          const hit = efforts.find(effort => String(effort.id) === candidate)
+          if (hit !== undefined) {
+            resolved = hit.id
+            break
+          }
+        }
+      } catch {
+        if (route.provider === 'deepseek-official') {
+          resolved = ReasoningEffortId('off')
+        }
+      }
+    } else if (route.provider === 'deepseek-official') {
+      resolved = ReasoningEffortId('off')
+    }
+    this.reasoningEffortCache.set(cacheKey, resolved ?? null)
+    return resolved
+  }
+
   private rememberSummary(
     jobs: readonly PendingJob[],
     summary: string,
@@ -805,8 +997,109 @@ export class ToolSummaryService {
 
     if (batch[0]!.kind === 'translate') {
       await this.runTranslateBatch(uncachedGroups, settings)
+    } else if (batch[0]!.kind === 'thinking') {
+      await this.runThinkingBatch(uncachedGroups, settings)
     } else {
       await this.runSummarizeBatch(uncachedGroups, settings)
+    }
+  }
+
+  private async runThinkingBatch(
+    groups: readonly PendingJob[][],
+    settings: ToolSummarySettings,
+  ): Promise<void> {
+    if (!settings.summarizeThinking || this.disposed) return
+    const llm: SummaryLlm | undefined = this.ctx.get('llm')
+    if (llm === undefined || this.disposed) return
+
+    let route: ReviewModelSelection | undefined
+    try {
+      route = await this.resolveRoute(settings)
+    } catch (error) {
+      this.ctx.logger.debug('federated-harness: thinking summary route resolution failed: %s', String(error))
+      return
+    }
+    if (route === undefined || this.disposed) return
+
+    const first = groups[0]![0]!
+    const locale = first.locale
+    const single = groups.length === 1
+
+    const promptLines: string[] = []
+    if (single) {
+      if (first.userSnippet !== undefined) promptLines.push(`User request: ${first.userSnippet}`)
+      promptLines.push(`Thinking:\n${first.compactArgs}`)
+    } else {
+      if (first.userSnippet !== undefined) promptLines.push(`User request: ${first.userSnippet}`)
+      promptLines.push('Thinking blocks:')
+      for (let i = 0; i < groups.length; i += 1) {
+        const job = groups[i]![0]!
+        promptLines.push(`[${i}]\n${job.compactArgs}`)
+      }
+    }
+
+    const message: RequestUserInput = {
+      role: 'user',
+      content: [{ type: 'text', text: promptLines.join('\n') }],
+    }
+
+    const controller = new AbortController()
+    this.activeControllers.add(controller)
+    const timer = setTimeout(() => controller.abort(), settings.timeoutMs)
+    timer.unref?.()
+    try {
+      const reasoningEffort = await this.resolveSidecarReasoningEffort(llm, route, controller.signal)
+      let text = ''
+      let reasoningChars = 0
+      for await (const chunk of llm.stream({
+        provider: route.provider,
+        model: route.model,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        messages: [message],
+        system: single ? thinkingSingleSystemPromptFor(locale) : thinkingBatchSystemPromptFor(locale),
+        temperature: 0,
+        maxTokens: single ? 256 : Math.min(1024, 96 * groups.length + 128),
+        signal: controller.signal,
+      })) {
+        if (chunk.type === 'text-delta') text += chunk.text
+        else if (chunk.type === 'reasoning-delta') reasoningChars += chunk.text.length
+        else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
+          return
+        }
+      }
+      if (controller.signal.aborted || this.disposed) return
+
+      if (single) {
+        const summary = sanitizeThinkingSummaryText(text, locale)
+        if (summary !== undefined) {
+          this.rememberSummary(groups[0]!, summary, route.provider, route.model)
+        } else {
+          this.ctx.logger.debug(
+            'federated-harness: sidecar thinking summary returned empty text (provider=%s model=%s reasoningChars=%d)',
+            route.provider,
+            route.model,
+            reasoningChars,
+          )
+        }
+        return
+      }
+
+      const parsed = parseBatchSummaryResponse(text, groups.length, locale, sanitizeThinkingSummaryText)
+      for (let i = 0; i < groups.length; i += 1) {
+        const summary = parsed.get(i)
+        if (summary !== undefined) {
+          this.rememberSummary(groups[i]!, summary, route.provider, route.model)
+        }
+      }
+    } catch (error) {
+      this.ctx.logger.debug(
+        'federated-harness: sidecar thinking summary batch (%d items) failed: %s',
+        groups.length,
+        String(error),
+      )
+    } finally {
+      clearTimeout(timer)
+      this.activeControllers.delete(controller)
     }
   }
 
@@ -876,15 +1169,16 @@ export class ToolSummaryService {
       content: [{ type: 'text', text: lines.join('\n') }],
     }
 
+    const reasoningEffort = await this.resolveSidecarReasoningEffort(llm, route, signal)
     let text = ''
     for await (const chunk of llm.stream({
       provider: route.provider,
       model: route.model,
-      ...(route.provider === 'deepseek-official' ? { reasoningEffort: ReasoningEffortId('off') } : {}),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       messages: [message],
       system: translateFallbackSystemPromptFor(locale),
       temperature: 0,
-      maxTokens: Math.min(640, 52 * groups.length + 64),
+      maxTokens: Math.min(960, 80 * groups.length + 96),
       signal,
     })) {
       if (chunk.type === 'text-delta') text += chunk.text
@@ -951,15 +1245,16 @@ export class ToolSummaryService {
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs)
     timer.unref?.()
     try {
+      const reasoningEffort = await this.resolveSidecarReasoningEffort(llm, route, controller.signal)
       let text = ''
       for await (const chunk of llm.stream({
         provider: route.provider,
         model: route.model,
-        ...(route.provider === 'deepseek-official' ? { reasoningEffort: ReasoningEffortId('off') } : {}),
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         messages: [message],
         system: single ? singleSystemPromptFor(locale) : batchSystemPromptFor(locale),
         temperature: 0,
-        maxTokens: single ? 96 : Math.min(640, 52 * groups.length + 64),
+        maxTokens: single ? 192 : Math.min(960, 80 * groups.length + 96),
         signal: controller.signal,
       })) {
         if (chunk.type === 'text-delta') text += chunk.text

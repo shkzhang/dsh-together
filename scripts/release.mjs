@@ -555,6 +555,7 @@ async function main() {
           '@harness-together/intelligent-ui',
           '@harness-together/style-plus',
           '@harness-together/rewind',
+          '@harness-together/remote-ssh',
           '@harness-together/side-chat',
           '@harness-together/smart-titles',
           '@harness-together/goal-plus',

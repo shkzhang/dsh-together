@@ -134,6 +134,16 @@ function ExtensionIcon({ kind }: { kind: Extension | 'custom' }) {
       <path d="M12 7v5l3 2" />
     </svg></span>
   }
+  if (kind === 'dsh-remote-ssh') {
+    return <span className={css.icon}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3.5" width="18" height="6" rx="2" />
+      <circle cx="7" cy="6.5" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M10.5 6.5h6.5" />
+      <rect x="3" y="12" width="11.5" height="6" rx="2" />
+      <circle cx="7" cy="15" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M15.5 14.2 18 16.4l-2.5 2.2M19.2 19h2.3" />
+    </svg></span>
+  }
   return <span className={css.icon}><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="3" width="6" height="6" rx="1.5" />
     <rect x="11" y="3" width="6" height="6" rx="1.5" />
@@ -150,6 +160,7 @@ function curatedTitle(name: Extension, t: PropsLocale<'federatedHarness'>['t']):
   if (name === 'dsh-intelligent-ui') return t('extensions.intelligentUi')
   if (name === 'dsh-style-plus') return t('extensions.stylePlus')
   if (name === 'dsh-rewind') return t('extensions.rewind')
+  if (name === 'dsh-remote-ssh') return t('extensions.remoteSsh')
   return t('extensions.goalPlus')
 }
 
@@ -279,6 +290,26 @@ export function ExtensionsPanel({
         connected = data?.ok === true
       } catch (error) { /* An absent Message Rewind plugin has no status endpoint. */ }
       if (!signal.aborted) setReady(old => ({ ...old, 'dsh-rewind': connected }))
+    })()
+    void (async () => {
+      let connected = false
+      try {
+        const response = await fetch('/api/remote-ssh/state', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            type: 'client-request',
+            method: 'remote-ssh/state',
+            rpcId: 'together-probe',
+            payload: {},
+          }),
+          cache: 'no-store',
+          signal,
+        })
+        const data = response.ok ? await response.json() : undefined
+        connected = data?.result?.ok === true && Array.isArray(data?.result?.value?.devices)
+      } catch (error) { /* An absent Remote SSH plugin has no state endpoint. */ }
+      if (!signal.aborted) setReady(old => ({ ...old, 'dsh-remote-ssh': connected }))
     })()
     void (async () => {
       try {

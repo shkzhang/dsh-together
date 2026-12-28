@@ -627,9 +627,16 @@ it('sends authenticated POST to exempt release-age blockers and decodes response
   })
 })
 
-it('includes dsh-rewind in curated extensions and pins compatible minor ranges for tightly coupled extensions', async () => {
+it('includes dsh-rewind and dsh-remote-ssh in curated extensions and pins compatible minor ranges for tightly coupled extensions', async () => {
   expect(extensions).toContain('dsh-rewind')
   expect(publishedPackageName('dsh-rewind')).toBe('@harness-together/rewind')
+  expect(extensions).toContain('dsh-remote-ssh')
+  expect(publishedPackageName('dsh-remote-ssh')).toBe('@harness-together/remote-ssh')
+  expect(EXTENSION_COMPAT_MANIFEST['dsh-remote-ssh']).toMatchObject({
+    packageName: '@harness-together/remote-ssh',
+    minVersion: '0.4.0',
+    coupling: 'loose',
+  })
 
   // Tightly coupled dsh-intelligent-ui is bounded to <0.17.0 in this Together release.
   const versions = [

@@ -248,6 +248,9 @@ export const TOOL_SUMMARY_SETTINGS_ROUTE = `${CONTROL_ROUTE_PREFIX}/tool-summary
 /** Per-session sidecar tool-call summary feed route (supports HTTP ETag / 304). */
 export const TOOL_SUMMARY_ITEMS_ROUTE = `${CONTROL_ROUTE_PREFIX}/tool-summary/items`
 
+/** Synthetic toolName stored in SQLite for thinking-block summaries. */
+export const THINKING_SUMMARY_TOOL_NAME = '__thinking__'
+
 /** Client-mountable descriptors for the model catalog namespace. */
 export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   id: 'dsh-harness-together#federatedHarnessModels/models',

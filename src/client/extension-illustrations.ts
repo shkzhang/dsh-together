@@ -495,6 +495,25 @@ export function extensionIllustrations(name: Extension, locale: IntroLocale): re
           svg: rewindFlowSvg(locale),
         },
       ]
+    case 'dsh-remote-ssh':
+      return [
+        {
+          id: 'workspace',
+          label: isZh ? '主机监控与自动同步' : 'Hosts, Monitor & Auto-Sync',
+          caption: isZh
+            ? '集中管理多台 SSH/GPU 主机与项目绑定；输入框实时胶囊同时呈现 GPU/CPU 负载与自动同步进度动效。'
+            : 'Manage multiple SSH/GPU hosts and bindings; the live composer pill displays GPU/CPU telemetry alongside real-time auto-sync progress.',
+          svg: remoteSshWorkspaceSvg(locale),
+        },
+        {
+          id: 'workflow',
+          label: isZh ? '混合同步与 Together 联动' : 'Sync Flow & Together Bridge',
+          caption: isZh
+            ? '执行命令前全自动增量推送绑定目录，支持纯远程编辑、路径围栏校验、权限感知审批与 remote:// 侧栏预览。'
+            : 'Automatically pushes bound directories before remote execution, with pure-remote editing, path jail enforcement, permission-aware approvals, and remote:// previews.',
+          svg: remoteSshWorkflowSvg(locale),
+        },
+      ]
   }
 }
 
@@ -705,5 +724,115 @@ function rewindFlowSvg(locale: IntroLocale): string {
   <text x="422" y="118" fill="${TEXT_2}" font-size="10.5" font-family="system-ui, sans-serif">${v1}</text>
   <rect x="410" y="148" width="190" height="46" rx="8" fill="rgba(99,102,241,0.12)" stroke="#6366F1" stroke-width="1.2"/>
   <text x="422" y="175" fill="${TEXT_1}" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">${v2}</text>
+</svg>`
+}
+
+function remoteSshWorkspaceSvg(locale: IntroLocale): string {
+  const isZh = locale === 'zh'
+  const title = isZh ? '远程主机监控、全自动同步与内置终端/文件' : 'Remote SSH Monitor, Auto-Sync & Built-in Terminal/Files'
+  const hostOnline = isZh ? '隧道已保活' : 'Tunnel warm'
+  const syncLabel = isZh ? '正在同步 src/ → 4090 (72%)' : 'Syncing src/ → 4090 (72%)'
+  const tabTerm = isZh ? '远程终端' : 'Terminal'
+  const tabFiles = isZh ? '远程文件' : 'Files'
+  const tabMonitor = isZh ? '资源监控' : 'Monitor'
+  const pillCaption = isZh ? '输入框状态胶囊：实时负载 + 同步进度条' : 'Composer pill: live telemetry + sync progress'
+
+  return `<svg viewBox="0 0 640 276" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${title}">
+  <rect x="4" y="4" width="632" height="268" rx="16" fill="${SURFACE_OUTER}" stroke="${BORDER_2}" stroke-width="1.2"/>
+  <text x="26" y="34" fill="${TEXT_1}" font-size="12.5" font-weight="600" font-family="system-ui, sans-serif">${title}</text>
+
+  <!-- Left: Host cards -->
+  <rect x="24" y="50" width="278" height="92" rx="12" fill="${SURFACE_CARD}" stroke="rgba(56,189,248,0.45)" stroke-width="1.2"/>
+  <rect x="38" y="64" width="34" height="34" rx="10" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.4)"/>
+  <rect x="45" y="72" width="20" height="5" rx="2" fill="#38BDF8"/>
+  <rect x="45" y="80" width="20" height="5" rx="2" fill="#60A5FA"/>
+  <rect x="45" y="88" width="14" height="4" rx="2" fill="#22C55E"/>
+  <text x="82" y="79" fill="${TEXT_1}" font-size="12" font-weight="600" font-family="system-ui, sans-serif">gpu-4090-a</text>
+  <rect x="168" y="65" width="76" height="19" rx="9.5" fill="rgba(16,185,129,0.14)"/>
+  <text x="206" y="78" text-anchor="middle" fill="#10B981" font-size="9.5" font-weight="600" font-family="system-ui, sans-serif">● ${hostOnline}</text>
+  <text x="82" y="96" fill="${TEXT_3}" font-size="10" font-family="ui-monospace, monospace">Ubuntu 24.04 · 2× RTX 4090 · /work/proj</text>
+  <text x="38" y="122" fill="${TEXT_2}" font-size="9.5" font-family="ui-monospace, monospace">GPU 68%  VRAM 18/24G  CPU 34%</text>
+  <rect x="224" y="114" width="64" height="8" rx="4" fill="rgba(56,189,248,0.2)"/>
+  <rect x="224" y="114" width="44" height="8" rx="4" fill="#38BDF8"/>
+
+  <!-- Bottom-left: Composer pill preview with sync bar -->
+  <rect x="24" y="156" width="278" height="96" rx="12" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="38" y="177" fill="${TEXT_2}" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">${pillCaption}</text>
+  <rect x="38" y="190" width="144" height="42" rx="12" fill="${SURFACE_SUB}" stroke="rgba(56,189,248,0.45)" stroke-width="1.1"/>
+  <rect x="49" y="199" width="24" height="24" rx="7" fill="rgba(56,189,248,0.16)"/>
+  <rect x="54" y="205" width="14" height="3.5" rx="1.5" fill="#60A5FA"/>
+  <rect x="54" y="211" width="14" height="3.5" rx="1.5" fill="#38BDF8"/>
+  <rect x="86" y="202" width="7" height="19" rx="3.5" fill="rgba(148,163,184,0.22)"/>
+  <rect x="86" y="213" width="7" height="8" rx="3.5" fill="#14B8A6"/>
+  <rect x="99" y="202" width="7" height="19" rx="3.5" fill="rgba(148,163,184,0.22)"/>
+  <rect x="99" y="210" width="7" height="11" rx="3.5" fill="#60A5FA"/>
+  <rect x="112" y="202" width="7" height="19" rx="3.5" fill="rgba(148,163,184,0.22)"/>
+  <rect x="112" y="207" width="7" height="14" rx="3.5" fill="#38BDF8"/>
+  <rect x="128" y="207" width="42" height="6" rx="3" fill="rgba(56,189,248,0.2)"/>
+  <rect x="128" y="207" width="30" height="6" rx="3" fill="#38BDF8"/>
+  <text x="192" y="209" fill="#0EA5E9" font-size="9.5" font-weight="600" font-family="system-ui, sans-serif">72%</text>
+  <text x="192" y="224" fill="${TEXT_3}" font-size="9" font-family="system-ui, sans-serif">auto-sync</text>
+  <text x="38" y="245" fill="${TEXT_3}" font-size="9.5" font-family="ui-monospace, monospace">${syncLabel}</text>
+
+  <!-- Right: Built-in right sidebar tabs -->
+  <rect x="318" y="50" width="298" height="202" rx="12" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <rect x="330" y="62" width="78" height="24" rx="7" fill="rgba(56,189,248,0.16)" stroke="rgba(56,189,248,0.4)"/>
+  <text x="369" y="78" text-anchor="middle" fill="#0284C7" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">${tabTerm}</text>
+  <rect x="416" y="62" width="78" height="24" rx="7" fill="${SURFACE_SUB}" stroke="${BORDER_1}"/>
+  <text x="455" y="78" text-anchor="middle" fill="${TEXT_2}" font-size="10.5" font-family="system-ui, sans-serif">${tabFiles}</text>
+  <rect x="502" y="62" width="84" height="24" rx="7" fill="${SURFACE_SUB}" stroke="${BORDER_1}"/>
+  <text x="544" y="78" text-anchor="middle" fill="${TEXT_2}" font-size="10.5" font-family="system-ui, sans-serif">${tabMonitor}</text>
+
+  <rect x="330" y="96" width="274" height="142" rx="10" fill="${SURFACE_SUB}" stroke="${BORDER_1}"/>
+  <text x="344" y="120" fill="#10B981" font-size="10.5" font-family="ui-monospace, monospace">$ torchrun --nproc_per_node=2 train.py</text>
+  <text x="344" y="140" fill="${TEXT_2}" font-size="10" font-family="ui-monospace, monospace">[sync] 14 files pushed in 0.42s (incremental)</text>
+  <text x="344" y="160" fill="${TEXT_2}" font-size="10" font-family="ui-monospace, monospace">epoch 01/10 | loss 0.412 | 48.2 tok/s</text>
+  <text x="344" y="180" fill="${TEXT_2}" font-size="10" font-family="ui-monospace, monospace">checkpoint saved → /work/proj/out/e1.pt</text>
+  <rect x="344" y="198" width="246" height="26" rx="7" fill="rgba(99,102,241,0.1)" stroke="rgba(99,102,241,0.32)"/>
+  <text x="356" y="215" fill="${TEXT_1}" font-size="9.5" font-family="ui-monospace, monospace">remote://gpu-4090-a/train.py → DSH Preview</text>
+</svg>`
+}
+
+function remoteSshWorkflowSvg(locale: IntroLocale): string {
+  const isZh = locale === 'zh'
+  const title = isZh ? '全自动增量同步与 Together 协同链路' : 'Full-Auto Sync & Harness Together Pipeline'
+  const s1Title = isZh ? '1. 本地编辑 / 规则管理' : '1. Local Edit & Rules'
+  const s1Desc = isZh ? '多设备独立同步规则与忽略列表' : 'Per-device sync & exclude rules'
+  const s2Title = isZh ? '2. 执行前全自动同步' : '2. Auto-Sync Barrier'
+  const s2Desc = isZh ? '增量推送 · 单设备失败不阻塞' : 'Incremental push · isolated failure'
+  const s3Title = isZh ? '3. 路径围栏 + 权限审批' : '3. Jail & Mode Approval'
+  const s3Desc = isZh ? '自动适配只读/写入/自动审批' : 'Adapts to DSH permission modes'
+  const foot = isZh
+    ? '支持混合模式与纯远程模式 · remote_spawn 后台任务断连重启不丢 · Together 跨引擎免配共享'
+    : 'Hybrid & pure-remote modes · remote_spawn survives restarts · Auto-shared across Together Harnesses'
+
+  return `<svg viewBox="0 0 640 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${title}">
+  <rect x="4" y="4" width="632" height="228" rx="16" fill="${SURFACE_OUTER}" stroke="${BORDER_2}" stroke-width="1.2"/>
+  <text x="26" y="34" fill="${TEXT_1}" font-size="12.5" font-weight="600" font-family="system-ui, sans-serif">${title}</text>
+
+  <rect x="24" y="54" width="182" height="106" rx="12" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="38" y="80" fill="${TEXT_1}" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">${s1Title}</text>
+  <text x="38" y="102" fill="${TEXT_2}" font-size="10" font-family="system-ui, sans-serif">${s1Desc}</text>
+  <rect x="38" y="118" width="154" height="24" rx="7" fill="${SURFACE_SUB}"/>
+  <text x="48" y="134" fill="#0284C7" font-size="9.5" font-family="ui-monospace, monospace">src/ → /work/src/</text>
+
+  <path d="M210 107h16m-4-4 4 4-4 4" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="230" y="54" width="182" height="106" rx="12" fill="${SURFACE_CARD}" stroke="rgba(56,189,248,0.5)" stroke-width="1.2"/>
+  <text x="244" y="80" fill="${TEXT_1}" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">${s2Title}</text>
+  <text x="244" y="102" fill="${TEXT_2}" font-size="10" font-family="system-ui, sans-serif">${s2Desc}</text>
+  <rect x="244" y="118" width="154" height="24" rx="7" fill="rgba(56,189,248,0.12)"/>
+  <text x="254" y="134" fill="#0284C7" font-size="9.5" font-family="ui-monospace, monospace">rsync / tar · mtime+size</text>
+
+  <path d="M416 107h16m-4-4 4 4-4 4" fill="none" stroke="#6366F1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="436" y="54" width="180" height="106" rx="12" fill="${SURFACE_CARD}" stroke="rgba(99,102,241,0.45)" stroke-width="1.2"/>
+  <text x="450" y="80" fill="${TEXT_1}" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">${s3Title}</text>
+  <text x="450" y="102" fill="${TEXT_2}" font-size="10" font-family="system-ui, sans-serif">${s3Desc}</text>
+  <rect x="450" y="118" width="152" height="24" rx="7" fill="rgba(16,185,129,0.12)"/>
+  <text x="460" y="134" fill="#059669" font-size="9.5" font-family="ui-monospace, monospace">remote_exec · remote_spawn</text>
+
+  <rect x="24" y="176" width="592" height="38" rx="10" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="320" y="199" text-anchor="middle" fill="${TEXT_2}" font-size="10.5" font-family="system-ui, sans-serif">${foot}</text>
 </svg>`
 }

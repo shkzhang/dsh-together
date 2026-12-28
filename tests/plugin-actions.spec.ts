@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PluginActions } from '../src/client/PluginActions.tsx'
+import { GITHUB_STAR_CLICKED_STORAGE, PluginActions } from '../src/client/PluginActions.tsx'
 import {
   NPM_MIRROR_REGISTRY,
   OFFICIAL_NPM_REGISTRY,
@@ -23,8 +23,8 @@ import {
 } from '../src/plugin-update-contract.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Button: ({ children, onClick, disabled, type = 'button', className }: Record<string, unknown>) =>
-    createElement('button', { type, onClick, disabled, className }, children as never),
+  Button: ({ children, icon, onClick, disabled, type = 'button', className, title, ...rest }: Record<string, unknown>) =>
+    createElement('button', { type, onClick, disabled, className, title, ...rest }, icon as never, children as never),
   IconLinkOutlineRegular: () => null,
   IconRefreshOutlineRegular: () => null,
   LinkIconRegular: () => null,
@@ -109,12 +109,86 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(buttons().map(button => button.textContent)).toEqual(['GitHub', '问题反馈', '检查更新'])
     expect(container.textContent).toContain('saved')
     expect(fetcher).not.toHaveBeenCalled()
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('active')
+    expect(container.querySelector('[data-together-github-star-cue="true"]')).not.toBeNull()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     await act(async () => { buttons()[0]!.click(); buttons()[1]!.click() })
     expect(open.mock.calls).toEqual([
       [PLUGIN_REPOSITORY_URL, '_blank', 'noopener,noreferrer'],
       [PLUGIN_FEEDBACK_URL, '_blank', 'noopener,noreferrer'],
     ])
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('dismissed')
+    expect(container.querySelector('[data-together-github-star-cue="true"]')).toBeNull()
+    expect(window.localStorage.getItem(GITHUB_STAR_CLICKED_STORAGE)).toBe('1')
+  })
+
+  it('persists GitHub star dismissal per device across remounts and honors host settings', async () => {
+    const t: PropsLocale<'federatedHarness'>['t'] = (key) => zh[key as keyof typeof zh] ?? key
+    const onGithubStarClick = vi.fn()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    // While host settings are still loading, do not flash the star animation.
+    await act(async () => {
+      root.render(createElement(PluginActions, {
+        t,
+        saveStatus: null,
+        settingsLoaded: false,
+        onGithubStarClick,
+      }))
+    })
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('dismissed')
+
+    // Once loaded on a fresh device, show the star cue; clicking dismisses and notifies host once.
+    await act(async () => {
+      root.render(createElement(PluginActions, {
+        t,
+        saveStatus: null,
+        settingsLoaded: true,
+        githubStarClicked: false,
+        onGithubStarClick,
+      }))
+    })
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('active')
+    expect(container.querySelector('[data-together-github-star-cue="true"]')).not.toBeNull()
+
+    await act(async () => { buttons()[0]!.click() })
+    expect(onGithubStarClick).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(PLUGIN_REPOSITORY_URL, '_blank', 'noopener,noreferrer')
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('dismissed')
+    expect(container.querySelector('[data-together-github-star-cue="true"]')).toBeNull()
+
+    // Clicking again still opens the repo without re-firing the first-click callback.
+    await act(async () => { buttons()[0]!.click() })
+    expect(onGithubStarClick).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(2)
+
+    // Remounting on the same device keeps the animation dismissed via localStorage.
+    await act(async () => { root.unmount() })
+    root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(PluginActions, {
+        t,
+        saveStatus: null,
+        settingsLoaded: true,
+      }))
+    })
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('dismissed')
+    expect(container.querySelector('[data-together-github-star-cue="true"]')).toBeNull()
+
+    // Even with cleared localStorage (e.g. new Desktop ephemeral port), host flag keeps it dismissed.
+    window.localStorage.clear()
+    await act(async () => { root.unmount() })
+    root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(PluginActions, {
+        t,
+        saveStatus: null,
+        settingsLoaded: true,
+        githubStarClicked: true,
+      }))
+    })
+    expect(buttons()[0]!.getAttribute('data-github-star')).toBe('dismissed')
+    expect(window.localStorage.getItem(GITHUB_STAR_CLICKED_STORAGE)).toBe('1')
   })
 
   it('hides beta by default and fetches beta releases only after manually enabling the Beta toggle', async () => {

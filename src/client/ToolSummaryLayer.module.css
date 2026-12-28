@@ -43,3 +43,55 @@
   color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary));
   opacity: 0.7;
 }
+
+/* Thinking-block summaries ("已思考 XXXX" / "Thought XXXX") on settled reasoning rows.
+ * Hide every native content child inside `[data-disclosure-row]` except the
+ * leading icon/chevron and our injected badge so this works identically across
+ * both flat DisclosureRow markup and Desktop's TextShimmer-wrapped layout in
+ * collapsed and expanded states. */
+:global([data-variant='think'][data-state='ok'] [data-disclosure-row][data-federated-think-summary-mode='replace'] > :not([class*='leading']):not([data-federated-think-summary])) {
+  display: none !important;
+}
+
+:global([data-variant='think'][data-state='running'] [data-federated-think-summary]) {
+  display: none;
+}
+
+:global([data-federated-think-summary]) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: inherit;
+}
+
+:global([data-federated-think-prefix]) {
+  flex: none;
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global(body[data-dsh-style-plus][data-dsh-style-plus-process-codex] [data-step-process-content] [data-federated-think-summary]) {
+  gap: 6px;
+}
+
+:global(body[data-dsh-style-plus][data-dsh-style-plus-process-codex] [data-step-process-content] [data-federated-think-prefix]) {
+  font-weight: 500;
+}
+
+:global([data-federated-think-text]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 120ms ease;
+}
+
+:global([data-disclosure-row]:hover [data-federated-think-text]) {
+  color: var(--dsw-alias-label-primary);
+}

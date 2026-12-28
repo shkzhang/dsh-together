@@ -243,6 +243,7 @@ interface ControlRouteOptions {
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
   readonly listSharedBundles?: () => readonly SharedBundleRegistration[]
+  readonly resolveOpenFilePath?: (path: string, sessionId: string, cwd: string | undefined) => Promise<string>
   readonly resolveProfileDir?: () => string | undefined
   readonly onSessionSearchChanged?: () => void
   readonly costControl?: CostControlService
@@ -755,6 +756,10 @@ export function registerControlRoutes(
           json(response, 400, { error: 'lastPickerTab must be "favorites" or "harness"' })
           return
         }
+        if (body.githubStarClicked !== undefined && typeof body.githubStarClicked !== 'boolean') {
+          json(response, 400, { error: 'githubStarClicked must be a boolean' })
+          return
+        }
         if (body.modelEfforts !== undefined && (typeof body.modelEfforts !== 'object' || body.modelEfforts === null || Array.isArray(body.modelEfforts))) {
           json(response, 400, { error: 'modelEfforts must be an object' })
           return
@@ -820,6 +825,9 @@ export function registerControlRoutes(
           ...(agentTeamMode === undefined ? {} : { agentTeamMode }),
           ...(favoriteModels === undefined ? {} : { favoriteModels }),
           ...(lastPickerTab === undefined ? {} : { lastPickerTab }),
+          ...(body.githubStarClicked === true || (body.githubStarClicked === undefined && current.githubStarClicked === true)
+            ? { githubStarClicked: true }
+            : {}),
           promptSettingsVersion: PROMPT_SETTINGS_VERSION,
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {
@@ -881,8 +889,18 @@ export function registerControlRoutes(
           json(response, 400, { error: 'sessionId and path are required' })
           return
         }
-        recordOpenFile(sessionId, path)
-        json(response, 200, { queued: true })
+        const sessions = (ctx as unknown as ServiceLookup).get('sessions') as LiveSessionLookup | undefined
+        const sessionCwd = sessions?.get(sessionId)?.header?.cwd
+        const runtimeFacade = (ctx as unknown as ServiceLookup).get('federatedHarness') as {
+          resolveOpenFilePath?: (rawPath: string, sid: string, cwd: string | undefined) => Promise<string>
+        } | undefined
+        const resolver = options?.resolveOpenFilePath
+          ?? (runtimeFacade?.resolveOpenFilePath !== undefined
+            ? (rawPath: string, sid: string, cwd: string | undefined) => runtimeFacade.resolveOpenFilePath!(rawPath, sid, cwd)
+            : undefined)
+        const resolvedPath = resolver !== undefined ? await resolver(path, sessionId, sessionCwd) : path
+        recordOpenFile(sessionId, resolvedPath)
+        json(response, 200, { queued: true, path: resolvedPath })
       } catch (error: unknown) {
         json(response, 400, { error: error instanceof Error ? error.message : String(error) })
       }
@@ -1205,8 +1223,9 @@ export function registerControlRoutes(
         const normalizedSince = Number.isFinite(since) && since > 0 ? since : 0
         const settings = await toolSummary.settings()
         const enabledFlag = settings.enabled ? '1' : '0'
+        const thinkingFlag = settings.summarizeThinking ? '1' : '0'
         if (sessionId !== '' && toolSummary.isHydrated(sessionId)) {
-          const fastEtag = `"ts:${enabledFlag}:${sessionId}:${toolSummary.revision(sessionId)}:${normalizedSince}"`
+          const fastEtag = `"ts:${enabledFlag}:${thinkingFlag}:${sessionId}:${toolSummary.revision(sessionId)}:${normalizedSince}"`
           if (etagMatches(request.headers?.['if-none-match'], fastEtag)) {
             notModified(response, fastEtag)
             return
@@ -1214,12 +1233,17 @@ export function registerControlRoutes(
         }
         const items = sessionId === '' ? [] : toolSummary.list(sessionId, normalizedSince)
         const revision = sessionId === '' ? 0 : toolSummary.revision(sessionId)
-        const etag = `"ts:${enabledFlag}:${sessionId}:${revision}:${normalizedSince}"`
+        const etag = `"ts:${enabledFlag}:${thinkingFlag}:${sessionId}:${revision}:${normalizedSince}"`
         if (etagMatches(request.headers?.['if-none-match'], etag)) {
           notModified(response, etag)
           return
         }
-        json(response, 200, { enabled: settings.enabled, revision, items }, { etag })
+        json(
+          response,
+          200,
+          { enabled: settings.enabled, summarizeThinking: settings.summarizeThinking, revision, items },
+          { etag },
+        )
       },
     }))
   }

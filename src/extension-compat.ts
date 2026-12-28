@@ -26,6 +26,7 @@ export const CURATED_EXTENSIONS = [
   'dsh-intelligent-ui',
   'dsh-style-plus',
   'dsh-rewind',
+  'dsh-remote-ssh',
 ] as const
 
 export type CuratedExtension = typeof CURATED_EXTENSIONS[number]
@@ -83,6 +84,11 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   'dsh-rewind': Object.freeze({
     packageName: '@harness-together/rewind',
     minVersion: '0.1.1',
+    coupling: 'loose',
+  }),
+  'dsh-remote-ssh': Object.freeze({
+    packageName: '@harness-together/remote-ssh',
+    minVersion: '0.4.0',
     coupling: 'loose',
   }),
 })

@@ -82,6 +82,8 @@ const CURATED_BUNDLE_COPY: Readonly<Record<string, { readonly titleKey: string; 
   'dsh-style-plus': { titleKey: 'extensions.stylePlus', descKey: 'extensions.dsh-style-plus' },
   '@harness-together/rewind': { titleKey: 'extensions.rewind', descKey: 'extensions.dsh-rewind' },
   'dsh-rewind': { titleKey: 'extensions.rewind', descKey: 'extensions.dsh-rewind' },
+  '@harness-together/remote-ssh': { titleKey: 'extensions.remoteSsh', descKey: 'extensions.dsh-remote-ssh' },
+  'dsh-remote-ssh': { titleKey: 'extensions.remoteSsh', descKey: 'extensions.dsh-remote-ssh' },
 }
 
 function resolveTextValue(

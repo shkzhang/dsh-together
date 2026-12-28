@@ -1077,7 +1077,7 @@ describe('Harness settings interactions', () => {
     expect(patches).toEqual([{ disabled: { codex: true } }])
     expect(codex.checked).toBe(false)
     expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ disabled: { codex: true } }) }))
-    expect(container.textContent).toContain('当前未启用')
+    expect(container.textContent).toContain('已停用')
   })
 
   it('offers the model switches for both external and DSH catalogs and keeps the confirmed value on save failure', async () => {
@@ -2544,9 +2544,11 @@ describe('Harness settings interactions', () => {
 
     // Open Goal Plus rich-text introduction
     const introButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '介绍')
-    expect(introButtons).toHaveLength(5)
+    expect(introButtons).toHaveLength(7)
     expect(panel.textContent).toContain('智能界面')
     expect(panel.textContent).toContain('外观风格')
+    expect(panel.textContent).toContain('消息回溯')
+    expect(panel.textContent).toContain('远程主机')
     await click(introButtons[2]!)
     const introView = panel.querySelector<HTMLElement>('[data-extension-intro="dsh-goal-plus"]')
     expect(introView).not.toBeNull()
@@ -2599,11 +2601,11 @@ describe('Harness settings interactions', () => {
     settings.dshPromptSections = { shared: { 'intelligent-ui:openui': false }, harnesses: { codex: { 'intelligent-ui:openui': 'off' } } }
     await render()
     await tab('工具与提示词')
-    const bundleControl = find<HTMLInputElement>('input[aria-label="Intelligent UI"]')
+    const bundleControl = find<HTMLInputElement>('input[aria-label="智能界面"]')
     expect(bundleControl.checked).toBe(true)
     expect(bundleControl.disabled).toBe(true)
     expect(container.textContent).toContain('随插件启用')
-    await click(find<HTMLButtonElement>('button[aria-label*="Intelligent UI"]'))
+    await click(find<HTMLButtonElement>('button[aria-label*="智能界面"]'))
     const control = find<HTMLInputElement>('input[aria-label="统一 · intelligent-ui:openui"]')
     expect(control.checked).toBe(true)
     expect(control.disabled).toBe(true)

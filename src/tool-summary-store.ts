@@ -40,7 +40,7 @@ export interface ToolSummaryStoreOptions {
 const DEFAULT_MAX_CACHED_SESSIONS = 32
 const DEFAULT_MAX_STORED_ROWS = 20_000
 const DEFAULT_PRUNE_INTERVAL_WRITES = 200
-const DEFAULT_MAX_PER_SESSION = 300
+const DEFAULT_MAX_PER_SESSION = 1_000
 
 interface StoredRow {
   session_id: string

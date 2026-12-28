@@ -19,14 +19,18 @@ import {
 import {
   DEFAULT_TOOL_SUMMARY_SETTINGS,
   MultiProviderTranslator,
+  THINKING_SUMMARY_TOOL_NAME,
   ToolSummaryService,
   ToolSummarySettingsStore,
+  clipThinkingForPrompt,
   extractMeaningfulInlineSummary,
   hasMeaningfulInlineSummary,
   matchesTargetLocale,
   parseBatchSummaryResponse,
   parseToolSummarySettings,
   sanitizeSummaryText,
+  sanitizeThinkingSummaryText,
+  thinkingSummaryCallId,
 } from '../src/tool-summary.ts'
 import { ToolSummaryStore, toolSummaryDbPath } from '../src/tool-summary-store.ts'
 import { testSession } from './harness.ts'
@@ -208,9 +212,17 @@ describe('MultiProviderTranslator', () => {
 
 describe('ToolSummaryService', () => {
   it('validates settings, parses batch responses, and detects inline description locale', () => {
-    expect(parseToolSummarySettings({ enabled: true, mode: 'missing-or-translate', language: 'zh', maxConcurrency: 99, timeoutMs: 500 }))
+    expect(parseToolSummarySettings({
+      enabled: true,
+      summarizeThinking: true,
+      mode: 'missing-or-translate',
+      language: 'zh',
+      maxConcurrency: 99,
+      timeoutMs: 500,
+    }))
       .toEqual({
         enabled: true,
+        summarizeThinking: true,
         provider: '',
         model: '',
         mode: 'missing-or-translate',
@@ -220,6 +232,7 @@ describe('ToolSummaryService', () => {
       })
     expect(parseToolSummarySettings({ enabled: true, language: 'fr', maxPerTurn: 50 })).toEqual({
       enabled: true,
+      summarizeThinking: false,
       provider: '',
       model: '',
       mode: 'all',
@@ -229,6 +242,17 @@ describe('ToolSummaryService', () => {
     })
     expect(sanitizeSummaryText('1. "检查 Git 状态与变更。"', 'zh')).toBe('检查 Git 状态与变更')
     expect(sanitizeSummaryText('Summary: Check git status.', 'en')).toBe('Check git status')
+    expect(sanitizeThinkingSummaryText('已思考：排查端口冲突原因。', 'zh')).toBe('排查端口冲突原因')
+    expect(sanitizeThinkingSummaryText('思考了如何拆分模块', 'zh')).toBe('如何拆分模块')
+    expect(sanitizeThinkingSummaryText('<think>内部推理过程</think>\n排查端口冲突原因', 'zh')).toBe('排查端口冲突原因')
+    expect(sanitizeThinkingSummaryText('Thought: Check port conflict.', 'en')).toBe('Check port conflict')
+    expect(clipThinkingForPrompt('  short   thought  ', 100)).toBe('short thought')
+    const longThinking = `${'HEAD '.repeat(80)}${'MIDDLE '.repeat(200)}${'TAIL '.repeat(80)}`
+    const clipped = clipThinkingForPrompt(longThinking, 200)
+    expect(clipped.length).toBeLessThanOrEqual(200)
+    expect(clipped).toContain('HEAD')
+    expect(clipped).toContain('TAIL')
+    expect(clipped).toContain('\n…\n')
     expect(hasMeaningfulInlineSummary('bash', JSON.stringify({ command: 'git status', description: 'Run git status' }))).toBe(false)
     expect(extractMeaningfulInlineSummary('bash', JSON.stringify({ command: 'git status', description: 'Check repository status' }))).toBe('Check repository status')
     expect(matchesTargetLocale('检查仓库状态', 'zh')).toBe(true)
@@ -470,6 +494,7 @@ describe('ToolSummaryService', () => {
 
       const saved = await callRoute(settingsRoute, mockRequest('POST', TOOL_SUMMARY_SETTINGS_ROUTE, {
         enabled: true,
+        summarizeThinking: true,
         provider: 'openai',
         model: 'gpt-4.1-mini',
         mode: 'missing-or-translate',
@@ -479,6 +504,7 @@ describe('ToolSummaryService', () => {
       expect(saved.status).toBe(200)
       expect(saved.json).toMatchObject({
         enabled: true,
+        summarizeThinking: true,
         provider: 'openai',
         model: 'gpt-4.1-mini',
         mode: 'missing-or-translate',
@@ -498,6 +524,7 @@ describe('ToolSummaryService', () => {
       const firstItems = await callRoute(itemsRoute, mockRequest('GET', `${TOOL_SUMMARY_ITEMS_ROUTE}?sessionId=s-etag`))
       expect(firstItems.status).toBe(200)
       expect(firstItems.headers.etag).toBeTruthy()
+      expect(firstItems.json.summarizeThinking).toBe(true)
       expect(firstItems.json.items).toHaveLength(1)
 
       const unchangedItems = await callRoute(
@@ -506,6 +533,18 @@ describe('ToolSummaryService', () => {
       )
       expect(unchangedItems.status).toBe(304)
       expect(unchangedItems.text).toBe('')
+
+      // Toggling summarizeThinking invalidates the ETag and reflects the new flag immediately.
+      await callRoute(settingsRoute, mockRequest('POST', TOOL_SUMMARY_SETTINGS_ROUTE, {
+        ...saved.json,
+        summarizeThinking: false,
+      }))
+      const afterToggle = await callRoute(
+        itemsRoute,
+        mockRequest('GET', `${TOOL_SUMMARY_ITEMS_ROUTE}?sessionId=s-etag`, undefined, { 'if-none-match': firstItems.headers.etag! }),
+      )
+      expect(afterToggle.status).toBe(200)
+      expect(afterToggle.json.summarizeThinking).toBe(false)
 
       const firstReviews = await callRoute(reviewsRoute, mockRequest('GET', `${AUTO_APPROVE_REVIEWS_ROUTE}?sessionId=s-etag`))
       expect(firstReviews.status).toBe(200)
@@ -577,5 +616,143 @@ describe('ToolSummaryService', () => {
       await reviewer.dispose()
       await ctx.fiber.dispose()
     }
+  })
+
+  it('summarizes finalized thinking blocks asynchronously with truncation and dedupe when summarizeThinking is enabled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tool-summary-thinking-'))
+    roots.push(dir)
+
+    const prompts: string[] = []
+    const requests: Array<{ provider: string; model: string; reasoningEffort?: string; maxTokens?: number }> = []
+    const stream = vi.fn(async function* (req: {
+      provider: string
+      model: string
+      reasoningEffort?: string
+      maxTokens?: number
+      messages: Array<{ content: Array<{ text?: string }> }>
+    }) {
+      requests.push({
+        provider: req.provider,
+        model: req.model,
+        ...(req.reasoningEffort === undefined ? {} : { reasoningEffort: req.reasoningEffort }),
+        ...(req.maxTokens === undefined ? {} : { maxTokens: req.maxTokens }),
+      })
+      const prompt = req.messages[0]?.content[0]?.text ?? ''
+      prompts.push(prompt)
+      yield { type: 'text-delta', text: '已思考：分析端口冲突并制定修复方案。' }
+    })
+    const resolveModelInfo = vi.fn(async () => ({
+      provider: 'sub2api',
+      id: 'qwen4-35b-a3b-ultra',
+      name: 'Qwen4 35B',
+      reasoning: {
+        efforts: [
+          { id: 'off', name: 'Off' },
+          { id: 'minimal', name: 'Minimal' },
+          { id: 'medium', name: 'Medium' },
+        ],
+      },
+    }))
+    const ctx = fakeCtx({
+      stream,
+      resolveModelInfo,
+      listProviders: () => [{ id: 'sub2api', name: 'Sub2API' }],
+      listModels: async () => [{ id: 'qwen4-35b-a3b-ultra', name: 'Qwen4 35B' }],
+    })
+
+    const settingsStore = new ToolSummarySettingsStore(join(dir, 'tool-summary.json'))
+    const summaryStore = new ToolSummaryStore(toolSummaryDbPath(dir))
+    const service = new ToolSummaryService(ctx, settingsStore, summaryStore, { batchWindowMs: 10 })
+    service.observeLocale('zh-CN')
+    const session = testSession('/tmp/work', 'sess-think')
+
+    // Disabled summarizeThinking -> reasoning blocks are ignored.
+    await service.saveSettings({
+      ...DEFAULT_TOOL_SUMMARY_SETTINGS,
+      enabled: true,
+      summarizeThinking: false,
+    })
+    service.observeSessionEvent(session, {
+      seq: 1,
+      time: 1,
+      type: 'assistant/message',
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'reasoning', text: 'Checking why port 64296 is busy.' }],
+        },
+      },
+    } as never)
+    await service.drain()
+    expect(stream).toHaveBeenCalledTimes(0)
+    expect(service.list('sess-think')).toEqual([])
+
+    // Enable summarizeThinking -> summarizes long thinking (auto-truncated) and strips redundant prefix.
+    await service.saveSettings({
+      ...DEFAULT_TOOL_SUMMARY_SETTINGS,
+      enabled: true,
+      summarizeThinking: true,
+    })
+    const veryLongReasoning = `开头定位端口占用问题。${'中间分析细节 '.repeat(350)}最终决定改用动态空闲端口。`
+    service.observeSessionEvent(session, {
+      seq: 2,
+      time: 2,
+      type: 'assistant/message',
+      data: {
+        turn: 1,
+        step: 2,
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: '   ' }, // empty reasoning block advances index 0 -> skipped
+            { type: 'reasoning', text: veryLongReasoning }, // index 1
+            { type: 'text', text: 'Done.' },
+          ],
+        },
+      },
+    } as never)
+    await service.drain()
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(resolveModelInfo).toHaveBeenCalledWith('sub2api', 'qwen4-35b-a3b-ultra', expect.any(AbortSignal))
+    expect(requests[0]?.reasoningEffort).toBe('off')
+    expect(requests[0]?.maxTokens).toBeGreaterThanOrEqual(256)
+    expect(prompts[0]).toContain('开头定位端口占用问题')
+    expect(prompts[0]).toContain('最终决定改用动态空闲端口')
+    expect(prompts[0]).toContain('\n…\n')
+    expect(prompts[0]!.length).toBeLessThan(1_500)
+
+    const items1 = service.list('sess-think')
+    expect(items1).toHaveLength(1)
+    expect(items1[0]).toMatchObject({
+      callId: thinkingSummaryCallId(1, 2, 1),
+      toolName: THINKING_SUMMARY_TOOL_NAME,
+      summary: '分析端口冲突并制定修复方案',
+      locale: 'zh',
+    })
+
+    // Identical reasoning on a later step hits dedupeCache without calling LLM again.
+    service.observeSessionEvent(session, {
+      seq: 3,
+      time: 3,
+      type: 'assistant/message',
+      data: {
+        turn: 2,
+        step: 1,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'reasoning', text: veryLongReasoning }],
+        },
+      },
+    } as never)
+    await service.drain()
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(service.list('sess-think')).toHaveLength(2)
+    expect(service.list('sess-think').find(item => item.callId === thinkingSummaryCallId(2, 1, 0))?.summary)
+      .toBe('分析端口冲突并制定修复方案')
+
+    service.dispose()
+    await ctx.fiber.dispose()
   })
 })

@@ -27,6 +27,7 @@ interface ProviderOption {
 
 interface Draft {
   enabled: boolean
+  summarizeThinking: boolean
   provider: string
   model: string
   mode: ToolSummaryMode
@@ -38,6 +39,7 @@ interface Draft {
 function draftOf(settings: ToolSummarySettings): Draft {
   return {
     enabled: settings.enabled,
+    summarizeThinking: settings.summarizeThinking,
     provider: settings.provider,
     model: settings.model,
     mode: settings.mode,
@@ -170,6 +172,7 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
     if (!Number.isFinite(parsedConcurrency) || parsedConcurrency < 1) return
     const body: ToolSummarySettings = {
       enabled: next.enabled,
+      summarizeThinking: next.summarizeThinking,
       provider: next.provider,
       model: next.model,
       mode: next.mode,
@@ -209,6 +212,18 @@ export function ToolSummaryPanel({ t, subscribeCatalog }: ToolSummaryPanelProps)
 
         {draft.enabled ? (
           <>
+            <div className={css.row}>
+              <div className={css.rowText}>
+                <span className={css.rowTitle}>{t('toolSummary.thinking')}</span>
+                <span className={css.rowDesc}>{t('toolSummary.thinkingDesc')}</span>
+              </div>
+              <Switch
+                checked={draft.summarizeThinking}
+                label={t('toolSummary.thinking')}
+                onChange={summarizeThinking => { commit({ ...draft, summarizeThinking }) }}
+              />
+            </div>
+
             <div className={`${css.row} ${css.reviewerRow}`}>
               <div className={`${css.rowText} ${css.reviewerTitle}`}>
                 <span className={css.rowTitle}>{t('toolSummary.model')}</span>

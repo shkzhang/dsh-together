@@ -39,7 +39,12 @@ import { PLUGIN_VERSION } from './plugin-update-contract.ts'
 import { readRemoteBridgeSettings } from './remote-bridge.ts'
 import { createTogetherResponsesApi } from './responses-api.ts'
 import type { SharedBundleRegistration } from './plugin-bundles.ts'
-import type { FederatedHarnessRuntime } from './runtime.ts'
+import type {
+  AlwaysSharedToolsOptions,
+  FederatedHarnessRuntime,
+  OpenFileResolver,
+  PluginToolApprovalRule,
+} from './runtime.ts'
 import type {
   SyntheticPromptOptions,
   SyntheticTurnResult,
@@ -107,6 +112,9 @@ export const TOGETHER_HOST_CAPABILITIES = [
   'turn-hooks',
   'visible-marker-tool',
   'shared-bundles',
+  'always-shared-prompts',
+  'tool-approval-rules',
+  'open-file-resolvers',
   'cost-control',
   'persistent-router',
   'responses-api',
@@ -175,6 +183,14 @@ export interface TogetherHostApi {
   getCacheTtlSnapshot?(): readonly CacheTtlEntry[]
   /** Explicitly declare a plugin's owned DSH tools and prompt sections for unified sharing UI. */
   registerSharedBundle?(bundle: SharedBundleRegistration): () => void
+  /** Mark a plugin's DSH tools as automatically shared to external harnesses while active. */
+  registerAlwaysSharedTools?(tools: readonly string[], options?: AlwaysSharedToolsOptions): () => void
+  /** Mark native DSH prompt section names as automatically shared while keeping per-session rendering. */
+  registerAlwaysSharedPrompts?(names: readonly string[]): () => void
+  /** Register per-tool approval classifiers honoring DSH permission modes without hardcoding in Together. */
+  registerToolApprovalRules?(rules: readonly PluginToolApprovalRule[]): () => void
+  /** Register a URI/path resolver for `dsh_open_file` (e.g. `remote://<device>/<path>`). */
+  registerOpenFileResolver?(resolver: OpenFileResolver): () => void
   /** Send a hidden system-authored user prompt into an active DSH session (`visible`, `silent`, or `tool-card`). */
   sendHiddenPrompt?(agent: Agent, options: SyntheticPromptOptions): Promise<SyntheticTurnResult>
   /** Register per-turn prompt hooks (`appendUserSuffix` before model send, `afterTurn` same-turn continuation). */
@@ -311,6 +327,12 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     openPersistentRouterSession: (cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal) =>
       openPersistentRouterSession(ctx, runtime, cwd, config, signal, usageObserver),
     registerSharedBundle: (bundle: SharedBundleRegistration) => runtime.registerSharedBundle(bundle),
+    registerAlwaysSharedTools: (tools: readonly string[], options?: AlwaysSharedToolsOptions) =>
+      runtime.registerAlwaysSharedTools(tools, options),
+    registerAlwaysSharedPrompts: (names: readonly string[]) => runtime.registerAlwaysSharedPrompts(names),
+    registerToolApprovalRules: (rules: readonly PluginToolApprovalRule[]) =>
+      runtime.registerToolApprovalRules(rules),
+    registerOpenFileResolver: (resolver: OpenFileResolver) => runtime.registerOpenFileResolver(resolver),
     sendHiddenPrompt: (agent: Agent, options: SyntheticPromptOptions) => runtime.sendHiddenPrompt(agent, options),
     registerTurnHook: (hook: TurnPromptHook) => runtime.registerTurnHook(hook),
     responses: createTogetherResponsesApi(ctx, runtime, dataRoot, usageObserver),

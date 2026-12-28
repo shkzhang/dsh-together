@@ -16,14 +16,15 @@ export type { ToolSummaryRecord } from '../tool-summary-store.ts'
 
 export interface SessionToolSummaryState {
   readonly enabled: boolean
+  readonly summarizeThinking: boolean
   readonly items: readonly ToolSummaryRecord[]
 }
 
 const EMPTY_ITEMS: readonly ToolSummaryRecord[] = []
-const EMPTY_STATE: SessionToolSummaryState = { enabled: false, items: EMPTY_ITEMS }
+const EMPTY_STATE: SessionToolSummaryState = { enabled: false, summarizeThinking: false, items: EMPTY_ITEMS }
 
 const FAST_MS = 1_500
-const IDLE_BACKOFF_MS = [5_000, 15_000, 30_000] as const
+const IDLE_BACKOFF_MS = [1_500, 5_000, 15_000, 30_000] as const
 
 /** Broadcast event fired whenever the user changes tool summary settings or clears cache. */
 export const TOOL_SUMMARY_SETTINGS_CHANGED_EVENT = 'dsh-together:tool-summary-settings-changed'
@@ -66,6 +67,7 @@ class ToolSummaryFeed {
   private etag: string | undefined
   private idlePolls = 0
   private inFlight = false
+  private lastPollStartedAt = 0
   state: SessionToolSummaryState = EMPTY_STATE
 
   private readonly onVisibility = (): void => {
@@ -120,10 +122,29 @@ class ToolSummaryFeed {
     if (!this.inFlight) void this.poll()
   }
 
+  /**
+   * Prompt an idling feed to poll soon (e.g. right after a tool or thinking row
+   * settles in the DOM) without exceeding the `FAST_MS` cadence.
+   */
+  nudge(): void {
+    if (this.controller.signal.aborted || this.subscribers.size === 0) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (!this.state.enabled || this.idlePolls <= 1) return
+    const elapsed = Date.now() - this.lastPollStartedAt
+    const waitMs = Math.max(0, FAST_MS - elapsed)
+    clearTimeout(this.timer)
+    this.idlePolls = 0
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      if (!this.inFlight) void this.poll()
+    }, waitMs)
+  }
+
   private async poll(): Promise<void> {
     if (this.inFlight) return
     const { signal } = this.controller
     this.inFlight = true
+    this.lastPollStartedAt = Date.now()
     let changed = false
     let serverResponded = false
     try {
@@ -139,13 +160,21 @@ class ToolSummaryFeed {
         if (nextEtag !== undefined && nextEtag !== '') this.etag = nextEtag
         const body = await response.json() as {
           enabled?: boolean
+          summarizeThinking?: boolean
           items?: readonly ToolSummaryRecord[]
         }
         if (!signal.aborted) {
           const nextEnabled = body.enabled === true
+          const nextSummarizeThinking = body.summarizeThinking === true
           const nextItems = Array.isArray(body.items) ? body.items : EMPTY_ITEMS
-          if (nextEnabled !== this.state.enabled || !sameToolSummaries(this.state.items, nextItems)) {
-            this.state = { enabled: nextEnabled, items: nextItems }
+          if (nextEnabled !== this.state.enabled
+            || nextSummarizeThinking !== this.state.summarizeThinking
+            || !sameToolSummaries(this.state.items, nextItems)) {
+            this.state = {
+              enabled: nextEnabled,
+              summarizeThinking: nextSummarizeThinking,
+              items: nextItems,
+            }
             changed = true
             for (const subscriber of this.subscribers) subscriber.notify()
           }
@@ -182,6 +211,12 @@ class ToolSummaryFeed {
 }
 
 const feeds = new Map<string, ToolSummaryFeed>()
+
+/** Nudge one active session feed out of slow idle backoff after new DOM activity settles. */
+export function wakeSessionToolSummaries(sessionId: string | undefined): void {
+  if (sessionId === undefined || sessionId === '') return
+  feeds.get(sessionId)?.nudge()
+}
 
 /** Subscribe to sidecar AI tool summaries for one Session. */
 export function useSessionToolSummaries(

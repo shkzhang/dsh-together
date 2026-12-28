@@ -11,7 +11,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
+  gap: 8px 10px;
   min-width: 0;
 }
 
@@ -19,23 +19,31 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+}
+
+/* SaveStatus renders an empty status element while idle; drop it from flex gap
+ * calculation so the title + version pill + action buttons stay on one row. */
+.title > :empty {
+  display: none;
 }
 
 .heading {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 22px;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
 }
 
 .version {
   display: inline-flex;
   align-items: center;
+  flex: none;
   height: 20px;
-  padding: 0 7px;
+  padding: 0 6px;
   border-radius: 999px;
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-3);
@@ -49,13 +57,236 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex: none;
 }
 
-.action {
+.actions .action {
+  height: 26px;
+  padding: 0 7px;
+  gap: 4px;
   border-radius: 7px;
+  font-size: 12px;
   font-weight: 400;
   white-space: nowrap;
+}
+
+/* GitHub Star invitation: alternates between the GitHub mark and a lighting-up
+ * golden star with sparkle rays + gentle button sheen until clicked once on this device. */
+.actions .githubStarBtn {
+  --together-star-gold: #c98a09;
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--together-star-gold) 44%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--together-star-gold) 7%, transparent);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .actions .githubStarBtn {
+  --together-star-gold: #e3b341;
+}
+
+.actions .githubStarBtn:hover {
+  border-color: color-mix(in srgb, var(--together-star-gold) 70%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--together-star-gold) 13%, transparent);
+}
+
+.actions .githubStarBtn::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  width: 54%;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    color-mix(in srgb, var(--together-star-gold) 28%, transparent) 50%,
+    transparent 85%
+  );
+  transform: translateX(-160%) skewX(-18deg);
+  pointer-events: none;
+  animation: together-github-sheen 4.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.starIconStage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.githubLayer,
+.starLayer {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.githubLayer {
+  animation: together-github-layer 4.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.starLayer {
+  color: var(--together-star-gold);
+  animation: together-star-layer 4.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.starSvg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  overflow: visible;
+}
+
+.starFill {
+  fill: currentColor;
+  animation: together-star-fill 4.2s ease-in-out infinite;
+}
+
+.starSparks {
+  transform-origin: 12px 12px;
+  stroke: currentColor;
+  animation: together-star-sparks 4.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.actions .githubStarBtn:hover .githubLayer {
+  animation: none;
+  opacity: 0;
+  transform: scale(0.5) rotate(20deg);
+}
+
+.actions .githubStarBtn:hover .starLayer {
+  animation: none;
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+.actions .githubStarBtn:hover .starFill {
+  animation: none;
+  opacity: 1;
+}
+
+@keyframes together-github-layer {
+  0%, 36% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  44%, 78% {
+    opacity: 0;
+    transform: scale(0.45) rotate(24deg);
+  }
+  87%, 100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes together-star-layer {
+  0%, 38% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-32deg);
+  }
+  47% {
+    opacity: 1;
+    transform: scale(1.22) rotate(8deg);
+  }
+  53%, 75% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  84%, 100% {
+    opacity: 0;
+    transform: scale(0.45) rotate(28deg);
+  }
+}
+
+@keyframes together-star-fill {
+  0%, 40% {
+    opacity: 0.15;
+  }
+  48%, 76% {
+    opacity: 1;
+  }
+  84%, 100% {
+    opacity: 0.15;
+  }
+}
+
+@keyframes together-star-sparks {
+  0%, 42% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  49% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+  60%, 100% {
+    opacity: 0;
+    transform: scale(1.36);
+  }
+}
+
+@keyframes together-github-sheen {
+  0%, 42% {
+    transform: translateX(-160%) skewX(-18deg);
+    opacity: 0;
+  }
+  48% {
+    opacity: 1;
+  }
+  66% {
+    transform: translateX(260%) skewX(-18deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actions .githubStarBtn::after,
+  .githubLayer,
+  .starLayer,
+  .starFill,
+  .starSparks {
+    animation: none;
+  }
+
+  .actions .githubStarBtn::after,
+  .githubLayer,
+  .starSparks {
+    opacity: 0;
+  }
+
+  .starLayer,
+  .starFill {
+    opacity: 1;
+  }
+}
+
+:global([data-reduced-motion]) .actions .githubStarBtn::after,
+:global([data-reduced-motion]) .githubLayer,
+:global([data-reduced-motion]) .starLayer,
+:global([data-reduced-motion]) .starFill,
+:global([data-reduced-motion]) .starSparks {
+  animation: none;
+}
+
+:global([data-reduced-motion]) .actions .githubStarBtn::after,
+:global([data-reduced-motion]) .githubLayer,
+:global([data-reduced-motion]) .starSparks {
+  opacity: 0;
+}
+
+:global([data-reduced-motion]) .starLayer,
+:global([data-reduced-motion]) .starFill {
+  opacity: 1;
 }
 
 .result {

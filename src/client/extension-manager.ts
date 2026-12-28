@@ -52,6 +52,7 @@ const published = {
   'dsh-intelligent-ui': '@harness-together/intelligent-ui',
   'dsh-style-plus': '@harness-together/style-plus',
   'dsh-rewind': '@harness-together/rewind',
+  'dsh-remote-ssh': '@harness-together/remote-ssh',
 } as const
 
 /** Return the published npm package name for a curated Harness Together extension. */

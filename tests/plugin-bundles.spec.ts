@@ -238,7 +238,9 @@ describe('plugin-bundles attribution engine', () => {
     expect(isTogetherCompanionPackage('@harness-together/goal-plus')).toBe(true)
     expect(isTogetherCompanionPackage('@harness-together/side-chat')).toBe(true)
     expect(isTogetherCompanionPackage('dsh-goal-plus')).toBe(true)
-    expect(isTogetherCompanionPackage('dsh-remote-ssh')).toBe(false)
+    expect(isTogetherCompanionPackage('dsh-remote-ssh')).toBe(true)
+    expect(isTogetherCompanionPackage('@harness-together/remote-ssh')).toBe(true)
+    expect(isTogetherCompanionPackage('acme-custom-plugin')).toBe(false)
 
     const profileDir = makeTempDir('dsh-companion-profile-')
     const cachePath = join(profileDir, 'cache.json')

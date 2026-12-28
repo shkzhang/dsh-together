@@ -256,6 +256,17 @@ describe('Harness settings routes', () => {
     expect(stored).not.toHaveProperty('detectedHarnesses')
   })
 
+  it('persists githubStarClicked on this device and preserves it across unrelated saves', async () => {
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { githubStarClicked: 'yes' })).status).toBe(400)
+    const clicked = await call(BRIDGE_SETTINGS_ROUTE, 'POST', { githubStarClicked: true })
+    expect(clicked.status).toBe(200)
+    expect(clicked.body.githubStarClicked).toBe(true)
+    const afterUnrelated = await call(BRIDGE_SETTINGS_ROUTE, 'POST', { rememberSelection: false })
+    expect(afterUnrelated.status).toBe(200)
+    expect(afterUnrelated.body.githubStarClicked).toBe(true)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body.settings.githubStarClicked).toBe(true)
+  })
+
   it('restricts download diagnostics to authenticated local clients, fixed URLs and credential-free settings', async () => {
     new Connection(ctx)
     const local = { ...localBrowser, headers: { ...localBrowser.headers, cookie: 'session=allowed' } }

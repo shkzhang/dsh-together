@@ -45,6 +45,7 @@ const TOGETHER_COMPANION_LOCAL_PACKAGES = new Set<string>([
   'dsh-style-plus',
   'dsh-rewind',
   'dsh-cc-switch',
+  'dsh-remote-ssh',
 ])
 
 /**

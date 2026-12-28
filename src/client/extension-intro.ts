@@ -355,6 +355,52 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
         },
       ],
     },
+    'dsh-remote-ssh': {
+      tagline: '将「本地编辑 + 远程执行」与「纯远程开发」变成 DSH 与 Together 的一等能力',
+      summary: '在 DeepSeek Harness 内一站式管理多台 SSH 远程主机：支持从 `~/.ssh/config` 导入或直接添加 IP/私钥/加密密码主机，提供**混合全自动增量同步**与**纯远程编辑**双模式、OpenSSH ControlMaster 持久连接池、实时 GPU/CPU/显存监控与同步进度动效、持久化远程后台任务，以及右栏内置远程终端与远程文件预览。',
+      badges: ['全自动增量同步', '纯远程读写与检索', 'GPU/CPU 监控与同步动效', '远程终端与文件预览'],
+      blocks: [
+        { kind: 'heading', text: '核心特性' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: '主机管理与 OpenSSH 持久隧道池',
+              description: '支持一键导入 `~/.ssh/config`（含 `Include`）或直连添加 IP/端口/私钥/加密密码/ProxyJump 主机（密码使用本地 AES-256-GCM 加密保管），内置 ControlMaster 长连接保活与死锁自愈，并自动探测 OS/CPU/GPU 画像。',
+            },
+            {
+              title: '混合全自动同步 & 纯远程双模式',
+              description: '每个项目可同时绑定多台主机并配置精细目录/文件同步规则（支持忽略规则、文件大小上限与单设备失败隔离）：已配置推送目录在执行远程命令前全自动增量同步，输入框胶囊同步显示实时进度条；也可切换纯远程模式直接读写远端代码。',
+            },
+            {
+              title: '路径围栏、持久化后台任务与内置终端/文件',
+              description: '全部工具、同步引擎、远程终端与远程文件共用同一套本地/远端路径围栏；长时间训练任务可通过 `remote_spawn` 脱离会话持久化运行并在重启后自动续接；右栏直接打开交互式远程终端与远程文件编辑器。',
+            },
+            {
+              title: '与 Harness Together 深度协同',
+              description: '与 Together 同驻时自动共享全部远程工具与按项目动态渲染的提示词，自动适配只读/工作区写入/自动审批/完全放行权限模式，并支持通过 `remote://` 链接在 DSH 侧边栏直接预览和回写远程文件。',
+            },
+          ],
+        },
+        { kind: 'heading', text: '常用模型工具速查' },
+        {
+          kind: 'table',
+          headers: ['工具分组', '典型能力'],
+          rows: [
+            ['主机与绑定', '`remote_devices`、`remote_bind`、`remote_unbind` — 查看可用主机、绑定或解除当前项目的远程目录。'],
+            ['执行与后台任务', '`remote_exec`、`remote_spawn`、`remote_jobs`、`remote_watch`、`remote_job_kill` — 执行命令并持久化托管长时训练/构建任务。'],
+            ['同步与传输', '`remote_sync_rules`、`remote_upload`、`remote_download`、`remote_deliver` — 管理自动同步/忽略规则，以及不限体积的单文件流式传输。'],
+            ['纯远程读写检索', '`remote_ls`、`remote_read`、`remote_edit`、`remote_write`、`remote_grep`、`remote_glob` — 在围栏内安全浏览、检索与编辑远端文件。'],
+          ],
+        },
+        {
+          kind: 'callout',
+          tone: 'tip',
+          title: '即装即用与旧数据无损兼容',
+          text: '安装并启用 `@harness-together/remote-ssh` 后，左侧栏会出现「远程主机」入口，项目右键菜单也会提供「绑定远程主机…」。未绑定项目时重型远程工具自动隐藏且不注入多余提示词；配置与凭据保存在独立插件数据目录中，升级或切换安装来源不会丢失已配置主机与绑定。',
+        },
+      ],
+    },
   },
   en: {
     'dsh-orbit': {
@@ -684,6 +730,52 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
             ['`Global rewind shortcut`', 'Record a keyboard shortcut to quickly rewind the latest user message.'],
             ['`Version vault`', 'Inspect and restore saved snapshots globally or per workspace.'],
           ],
+        },
+      ],
+    },
+    'dsh-remote-ssh': {
+      tagline: 'First-class SSH remote execution, full-auto incremental sync, pure-remote editing, and live GPU/CPU monitoring',
+      summary: 'Manage multiple SSH hosts right inside DeepSeek Harness: import from `~/.ssh/config` or add direct IP/key/encrypted-password hosts, bind workspaces in **hybrid full-auto sync** or **pure-remote** mode, monitor live GPU/CPU/memory and sync progress from the composer pill, run persistent detached remote jobs, and open integrated remote terminal & file tabs.',
+      badges: ['Full-Auto Incremental Sync', 'Pure-Remote Edit & Search', 'Live GPU/CPU & Sync Pill', 'Remote Terminal & Files'],
+      blocks: [
+        { kind: 'heading', text: 'Key capabilities' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: 'Host catalog & persistent OpenSSH ControlMaster pool',
+              description: 'Import `~/.ssh/config` (including `Include`) or add managed hosts with key/agent/AES-256-GCM encrypted password and ProxyJump support. Persistent ControlMaster tunnels self-heal stale sockets and auto-detect OS/CPU/GPU hardware profiles.',
+            },
+            {
+              title: 'Hybrid full-auto sync & pure-remote modes',
+              description: 'Bind one workspace to multiple devices with per-device sync rules, rsync-style exclude patterns, and size caps: configured push directories auto-sync before every remote command with a live progress animation on the composer pill, or switch to pure-remote editing.',
+            },
+            {
+              title: 'Unified path jail, persistent jobs & built-in terminal/files',
+              description: 'Every tool, sync rule, remote terminal, and file view enforces a single remote/local path jail. Long training runs detached via `remote_spawn` survive DSH restarts, while right-sidebar tabs provide interactive SSH terminals and live-synced file editing.',
+            },
+            {
+              title: 'Deep Harness Together integration',
+              description: 'Automatically shares remote tools and per-workspace prompt context with external Harnesses, adapts approval rules to DSH permission modes, and resolves `remote://` file previews directly inside the DSH sidebar.',
+            },
+          ],
+        },
+        { kind: 'heading', text: 'Model tools overview' },
+        {
+          kind: 'table',
+          headers: ['Group', 'Capabilities'],
+          rows: [
+            ['Hosts & bindings', '`remote_devices`, `remote_bind`, `remote_unbind` — inspect hosts and bind or unbind remote project roots.'],
+            ['Exec & persistent jobs', '`remote_exec`, `remote_spawn`, `remote_jobs`, `remote_watch`, `remote_job_kill` — run commands and persist detached background jobs.'],
+            ['Sync & transfers', '`remote_sync_rules`, `remote_upload`, `remote_download`, `remote_deliver` — manage auto-sync/exclude rules and unlimited streaming file transfers.'],
+            ['Pure-remote FS', '`remote_ls`, `remote_read`, `remote_edit`, `remote_write`, `remote_grep`, `remote_glob` — browse, search, and edit inside the remote root jail.'],
+          ],
+        },
+        {
+          kind: 'callout',
+          tone: 'tip',
+          title: 'Zero noise when unbound & durable config',
+          text: 'Once `@harness-together/remote-ssh` is enabled, open **Remote SSH** from the left rail or right-click any workspace to bind hosts. Heavy remote tools and prompt sections stay hidden on unbound projects, and your devices, encrypted credentials, and bindings persist cleanly across upgrades.',
         },
       ],
     },

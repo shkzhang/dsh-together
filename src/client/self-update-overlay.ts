@@ -1069,11 +1069,13 @@ function errorMessage(error: unknown): string {
 
 function extensionLabel(name: Extension, t: Translate): string {
   if (name === 'dsh-orbit') return t('extensions.orbit')
+  if (name === 'dsh-cc-switch') return t('extensions.ccSwitch')
   if (name === 'dsh-side-chat') return t('extensions.side')
   if (name === 'dsh-smart-titles') return t('extensions.smartTitles')
   if (name === 'dsh-intelligent-ui') return t('extensions.intelligentUi')
   if (name === 'dsh-style-plus') return t('extensions.stylePlus')
   if (name === 'dsh-rewind') return t('extensions.rewind')
+  if (name === 'dsh-remote-ssh') return t('extensions.remoteSsh')
   return t('extensions.goalPlus')
 }
 

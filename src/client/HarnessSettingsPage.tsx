@@ -7,6 +7,8 @@ import { IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-a
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { experiments } from '../experiments.ts'
+import { BRIDGE_SETTINGS_ROUTE } from '../invocations.ts'
+import { clientLocaleHeaders } from './client-locale-header.ts'
 import type { HarnessQuotaLoader } from './HarnessQuota.tsx'
 import { ExperimentalSettings } from './ExperimentalSettings.tsx'
 import { HarnessAppearancePanel } from './HarnessAppearancePanel.tsx'
@@ -329,12 +331,23 @@ export function HarnessSettingsPage({
   })
   const items = [tabOf('general'), tabOf('tools'), tabOf('team'), tabOf('approvals'), tabOf('cost'), tabOf('extensions')] as
     readonly [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]
+  const dismissGithubStar = () => {
+    void fetch(BRIDGE_SETTINGS_ROUTE, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...clientLocaleHeaders() },
+      body: JSON.stringify({ githubStarClicked: true }),
+      keepalive: true,
+    }).catch(() => {})
+  }
   return (
     <div className={css.page} ref={page} data-reduced-motion={reduced || undefined}>
       <PluginActions
         t={t}
         {...(loadExtensions && { loadExtensions })}
         {...(subscribePluginEvents && { subscribePluginEvents })}
+        githubStarClicked={model.settings.githubStarClicked}
+        settingsLoaded={!model.loading}
+        onGithubStarClick={dismissGithubStar}
         saveStatus={<SaveStatus t={t} onRetry={model.retry}
           state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />}
       />

@@ -165,6 +165,11 @@ export {
   type AlwaysSharedToolsOptions,
   type ExtensionPrompt,
   type FederatedHarnessRuntimeConfig,
+  type OpenFileResolveContext,
+  type OpenFileResolver,
+  type PluginToolApprovalContext,
+  type PluginToolApprovalDecision,
+  type PluginToolApprovalRule,
 } from './runtime.ts'
 export {
   DEFAULT_HANDOFF_ROOT,
@@ -1052,6 +1057,31 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (required) approvedExecutions.add(exec)
         return { kind: 'allow' as const }
       }
+      let pluginAskReason: string | undefined
+      if (runtime.hasToolApprovalRule(exec.name)) {
+        const policySettings = await autoApproveStore.read()
+        const denyHaystack = `${exec.name} ${actionText(exec.arguments, Infinity)}`.toLowerCase()
+        const deniedPattern = policySettings.denyList.find(pattern => denyHaystack.includes(pattern.toLowerCase()))
+        if (deniedPattern !== undefined) {
+          return { kind: 'deny' as const, reason: `deny list matched "${deniedPattern}"` }
+        }
+        const pluginVerdict = await runtime.classifyPluginToolApproval({
+          toolName: exec.name,
+          arguments: exec.arguments,
+          cwd: agent?.session.header.cwd ?? null,
+          permission,
+        })
+        if (pluginVerdict?.decision === 'allow') {
+          if (required) approvedExecutions.add(exec)
+          return { kind: 'allow' as const }
+        }
+        if (pluginVerdict?.decision === 'deny') {
+          return { kind: 'deny' as const, reason: pluginVerdict.reason ?? `${exec.name} was refused by plugin policy` }
+        }
+        if (pluginVerdict?.decision === 'ask') {
+          pluginAskReason = pluginVerdict.reason
+        }
+      }
       const memberMode = agent === undefined ? undefined : configuredMembers?.permissionModeOf(agent)
       const memberWithoutApproval = agent !== undefined && memberMode !== undefined && memberMode !== 'auto-approve'
         && (permission?.approval ?? readPermission(agent.session).approval) === 'never'
@@ -1062,9 +1092,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (decision.kind === 'ask' && !required) return decision
       const effectful = resolved.reviewNativeTools && isEffectfulTool(exec.name)
       const networkTool = NETWORK_TOOLS.includes(exec.name)
-      if (!required && !effectful && !networkTool) return decision
+      if (!required && !effectful && !networkTool && pluginAskReason === undefined) return decision
       const settings = await autoApproveStore.read()
-      const requiredGate = required || (networkTool && !settings.network)
+      const requiredGate = required || pluginAskReason !== undefined || (networkTool && !settings.network)
       if (memberWithoutApproval && (requiredGate || effectful)) {
         // The official file tools enforce the selected sandbox at the provider.
         const fileWrite = exec.name === 'write' || exec.name === 'edit' || exec.name === 'apply_patch'
@@ -1078,6 +1108,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (required) approvedExecutions.add(exec)
         return { kind: 'allow' as const }
       }
+      const askReason = (decision.kind === 'ask' ? decision.reason : undefined)
+        ?? pluginAskReason
+        ?? `a gated ${exec.name} call is about to run`
       // Codex's reviewer answers the call itself and hands its reason back to
       // the model, so a denial is explained instead of silently refused.
       const verdict = await autoApprove.authorize({
@@ -1087,7 +1120,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...(unclassified ? { requireExactToolGrant: true } : {}),
         callId: String(exec.callId),
         action: actionText(exec.arguments, Infinity),
-        reason: (decision.kind === 'ask' ? decision.reason : undefined) ?? `a gated ${exec.name} call is about to run`,
+        reason: askReason,
         signal: exec.signal,
       })
       if (verdict.decision === 'deny') {
@@ -1096,13 +1129,15 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (verdict.decision === 'allow') return allowExecution()
       const approval = toolCtx.get('approval')
       if (approval === undefined) return { kind: 'deny', reason: `${exec.name} requires approval, but no approval service is available` }
+      const rawReason = (decision.kind === 'ask' && decision.reason !== undefined ? decision.reason : undefined)
+        ?? pluginAskReason
       const request = {
         agent, toolName: exec.name, callId: exec.callId,
         reason: verdict.reason ?? formatApprovalReason({
           locale: autoApprove.locale(),
           toolName: exec.name,
           arguments: exec.arguments,
-          ...(decision.kind === 'ask' && decision.reason !== undefined ? { rawReason: decision.reason } : {}),
+          ...(rawReason !== undefined ? { rawReason } : {}),
         }),
         signal: exec.signal,
       }
@@ -1189,6 +1224,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       listPromptSections: async () => runtime.extensionPromptCatalog(await promptSections.listSections()),
       listAlwaysSharedTools: () => runtime.listAlwaysSharedTools(),
       listSharedBundles: () => runtime.listSharedBundles(),
+      resolveOpenFilePath: (path, sessionId, cwd) => runtime.resolveOpenFilePath(path, sessionId, cwd),
       resolveProfileDir: () => resolveActiveProfileDir({
         ctx: routeCtx,
         moduleFilePath: fileURLToPath(import.meta.url),

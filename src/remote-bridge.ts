@@ -120,6 +120,8 @@ export interface RemoteBridgeSettings extends SystemPromptSettings, SelectionAva
   readonly favoriteModels?: readonly FavoriteModel[]
   /** Whether the last selection was made from the Favorites tab or a Harness tab. */
   readonly lastPickerTab?: 'favorites' | 'harness'
+  /** Per-device flag set once the user clicks the GitHub repository button to dismiss its star animation. */
+  readonly githubStarClicked?: boolean
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = {
@@ -231,6 +233,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     ...(parsedAgentTeamMode === undefined ? {} : { agentTeamMode: parsedAgentTeamMode }),
     ...(parsedFavoriteModels === undefined ? {} : { favoriteModels: parsedFavoriteModels }),
     ...(parsedLastPickerTab === undefined ? {} : { lastPickerTab: parsedLastPickerTab }),
+    ...((parsed as { githubStarClicked?: unknown }).githubStarClicked === true ? { githubStarClicked: true } : {}),
   }
 }
 
