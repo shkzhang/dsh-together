@@ -395,11 +395,14 @@ const TOOLS = [
   ),
   ...toolEntry(
     "dsh_skill_read",
-    "读取一个 DSH 技能的完整说明（技能全文）。会话上下文里的技能目录只带一行描述；组件词汇表、字段规范、编排范式等完整内容都在技能体里。需要某个 DSH 技能的细节时先读它。 / Read one DSH skill's full instructions (skill body). The skill catalog in the context carries one description line only; the component vocabularies, field specs, and orchestration patterns live in the body. Read it before relying on a DSH skill's details.",
+    "读取一个 DSH 技能的完整说明或其附带资源文件，支持按 UTF-8 字节分页（技能全文）。会话上下文里的技能目录只带一行描述；组件词汇表、字段规范、编排范式等完整内容都在技能体及同级资源目录里。传 resource（如 \"references/guide.md\" 或 \".\" 列出目录）可读取沙箱外的技能附带文件；超出单页上限（默认 16384 字节，范围 256–98304）时传 offset/limit 续读。 / Read one DSH skill's full instructions or a companion resource file, paged by UTF-8 bytes (default limit 16384, range 256–98304). The skill catalog in the context carries one description line only; pass resource (a relative path like \"references/guide.md\" or \".\" to list files) to access companion files even outside the workspace sandbox, and pass offset/limit to read subsequent pages.",
     {
       type: "object",
       properties: {
         name: { type: "string", description: "技能名，与目录中列出的完全一致 / The skill name exactly as the catalog lists it." },
+        resource: { type: "string", description: "可选，技能目录内的相对路径（读取附带文件或列出目录，如 \"references/guide.md\" 或 \".\"）/ Optional relative path within the skill's resource directory (file to read or directory to list, e.g. \"references/guide.md\" or \".\")." },
+        offset: { type: "integer", minimum: 0, description: "可选，起始 UTF-8 字节偏移（默认 0）/ Optional starting UTF-8 byte offset (default 0)." },
+        limit: { type: "integer", minimum: 256, maximum: 98304, description: "可选，单页最大 UTF-8 字节数（默认 16384，范围 256–98304）/ Optional maximum UTF-8 bytes per page (default 16384, clamped to 256–98304)." },
       },
       required: ["name"],
     },

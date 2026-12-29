@@ -920,4 +920,51 @@ describe('federated MCP server', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('advertises resource and paging arguments on dsh_skill_read and forwards them to the host', async () => {
+    const directory = await tempWorkspace()
+    const requestsDir = join(directory, 'dsh-tool-requests')
+    await mkdir(requestsDir, { recursive: true })
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-skill-page',
+      tools: [],
+    }), 'utf8')
+    const server = await launch(directory, 'dsh_skill_read')
+    try {
+      const listed = await server.request('tools/list')
+      const skillTool = (listed.result?.tools ?? []).find(tool => tool.name === 'dsh_skill_read') as
+        | { inputSchema?: { properties?: Record<string, unknown>; required?: string[] } }
+        | undefined
+      expect(skillTool?.inputSchema?.required).toEqual(['name'])
+      expect(Object.keys(skillTool?.inputSchema?.properties ?? {}).sort()).toEqual(['limit', 'name', 'offset', 'resource'])
+
+      const args = { name: 'intelligent-ui', resource: 'references/compare.md', offset: 16384, limit: 8192 }
+      const pending = server.request('tools/call', { name: 'dsh_skill_read', arguments: args })
+      let requestFile = ''
+      await vi.waitFor(async () => {
+        const files = (await readdir(requestsDir)).filter(file => file.endsWith('.request.json'))
+        expect(files).toHaveLength(1)
+        requestFile = files[0]!
+      }, { timeout: 3000 })
+      const sent = JSON.parse(await readFile(join(requestsDir, requestFile), 'utf8')) as {
+        id: string
+        tool: string
+        arguments: Record<string, unknown>
+      }
+      expect(sent.tool).toBe('dsh_skill_read')
+      expect(sent.arguments).toEqual(args)
+      await writeFile(
+        join(requestsDir, `${sent.id}.response.json`),
+        JSON.stringify({ ok: true, text: 'page two content' }),
+        'utf8',
+      )
+      const reply = await pending
+      expect(reply.result?.isError).toBe(false)
+      expect(reply.result?.content?.[0]?.text).toBe('page two content')
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

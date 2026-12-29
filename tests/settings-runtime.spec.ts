@@ -135,36 +135,63 @@ describe('settings on external turns', () => {
     await expect(run(fixture, 'codex')).rejects.toMatchObject({ message: 'native timed out', code: 'FEDERATED_HARNESS_TIMEOUT' })
   })
 
-  it('reads a DSH skill through the request bridge with the current turn view', async () => {
+  it('reads a DSH skill and paged companion resources through the request bridge with the current turn view', async () => {
     const fixture = await mount()
+    const skillRoot = await mkdtemp(join(tmpdir(), 'dsh-runtime-skill-'))
+    await mkdir(join(skillRoot, 'references'), { recursive: true })
+    await writeFile(join(skillRoot, 'references', 'guide.md'), '0123456789'.repeat(40), 'utf8')
     let seen: DshSkillLookupOptions | undefined
     class ScopedSkills extends Service {
       constructor(ctx: Context) { super(ctx, 'skills') }
       async get(name: string, options?: DshSkillLookupOptions) {
         seen = options
         return name === 'genui-plus' && options?.scope === fixture.agent && options.cwd === fixture.session.header.cwd
-          ? { name, content: '# GenUI Plus fixture' } : undefined
+          ? { name, content: '# GenUI Plus fixture', resourceBase: { kind: 'directory', path: skillRoot } } : undefined
       }
       async list() { return [] }
     }
     new ScopedSkills(fixture.ctx)
-    fixture.ctx.federatedHarness.register({
-      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
-      async runTurn(request) {
-        const args = request.federatedMcp?.args ?? []
-        const directory = args[args.indexOf('--handoff') + 1]!
-        const requests = join(directory, 'dsh-tool-requests')
-        await mkdir(requests, { recursive: true })
-        await writeFile(join(requests, 'scoped-skill.request.json'), JSON.stringify({ ...sharedToolEnvelope(directory), id: 'scoped-skill', tool: 'dsh_skill_read', arguments: { name: 'genui-plus' } }))
-        await vi.waitFor(async () => {
-          expect(JSON.parse(await readFile(join(requests, 'scoped-skill.response.json'), 'utf8'))).toEqual({ ok: true, text: '# GenUI Plus fixture' })
-        }, { timeout: 5000 })
-        expect(seen?.signal).toBeInstanceOf(AbortSignal)
-        expect(seen?.signal?.aborted).toBe(false)
-        return complete(request)
-      },
-    })
-    await run(fixture, 'codex')
+    try {
+      fixture.ctx.federatedHarness.register({
+        info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [] },
+        async runTurn(request) {
+          const args = request.federatedMcp?.args ?? []
+          const directory = args[args.indexOf('--handoff') + 1]!
+          const requests = join(directory, 'dsh-tool-requests')
+          await mkdir(requests, { recursive: true })
+          await writeFile(join(requests, 'scoped-skill.request.json'), JSON.stringify({
+            ...sharedToolEnvelope(directory),
+            id: 'scoped-skill',
+            tool: 'dsh_skill_read',
+            arguments: { name: 'genui-plus' },
+          }))
+          await vi.waitFor(async () => {
+            const response = JSON.parse(await readFile(join(requests, 'scoped-skill.response.json'), 'utf8')) as { ok: boolean; text: string }
+            expect(response.ok).toBe(true)
+            expect(response.text).toContain('# GenUI Plus fixture')
+            expect(response.text).toContain('Companion resources: references/ (1)')
+          }, { timeout: 5000 })
+          await writeFile(join(requests, 'scoped-resource.request.json'), JSON.stringify({
+            ...sharedToolEnvelope(directory),
+            id: 'scoped-resource',
+            tool: 'dsh_skill_read',
+            arguments: { name: 'genui-plus', resource: 'references/guide.md', offset: 256, limit: 256 },
+          }))
+          await vi.waitFor(async () => {
+            const response = JSON.parse(await readFile(join(requests, 'scoped-resource.response.json'), 'utf8')) as { ok: boolean; text: string }
+            expect(response.ok).toBe(true)
+            expect(response.text).toContain('0123456789'.repeat(40).slice(256))
+            expect(response.text).toContain('[end of skill resource "references/guide.md" (bytes 256–400 of 400)]')
+          }, { timeout: 5000 })
+          expect(seen?.signal).toBeInstanceOf(AbortSignal)
+          expect(seen?.signal?.aborted).toBe(false)
+          return complete(request)
+        },
+      })
+      await run(fixture, 'codex')
+    } finally {
+      await rm(skillRoot, { recursive: true, force: true })
+    }
   })
   it.each(['codex', 'claude', 'zcode'] as const)('passes ordered additions to %s without attaching the remote bridge', async harness => {
     const fixture = await mount()

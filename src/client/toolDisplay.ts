@@ -47,7 +47,7 @@ const tools = {
   dsh_notes_append: [IconListPenOutlineRegular, ['heading', 'entry']],
   dsh_open_file: [IconFolderOpenOutlineRegular, ['path']],
   dsh_goal_update: [IconGoalOutlineRegular, ['action']],
-  dsh_skill_read: [IconSkillOutlineRegular, ['name']],
+  dsh_skill_read: [IconSkillOutlineRegular, ['resource', 'name']],
   dsh_job_run: [IconPlayOutlineRegular, ['description', 'command']],
   dsh_job_output: [IconCodeOutlineRegular, ['job_id']],
   dsh_job_kill: [IconCloseOutlineRegular, ['job_id']],

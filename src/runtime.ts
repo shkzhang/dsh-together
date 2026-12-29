@@ -4156,10 +4156,24 @@ export class FederatedHarnessRuntime extends Service {
         return
       }
       if (request.tool === SKILL_READ_TOOL) {
-        // 技能全文读取：目录行只带一句话描述，工具按名字取完整技能体。
-        const name = String((request.arguments as { name?: unknown } | undefined)?.name ?? '')
+        // 技能全文与附带资源读取：支持 resource 相对路径及 UTF-8 字节分页（offset/limit）。
+        const args = (request.arguments ?? {}) as {
+          readonly name?: unknown
+          readonly resource?: unknown
+          readonly offset?: unknown
+          readonly limit?: unknown
+        }
+        const name = String(args.name ?? '')
+        const resource = typeof args.resource === 'string' ? args.resource : undefined
+        const offset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? args.offset : undefined
+        const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
         const outcome = await readDshSkill(this.ctx, name, {
-          cwd: turn.agent.session.header.cwd, scope: turn.agent, signal: requestSignal,
+          cwd: turn.agent.session.header.cwd,
+          scope: turn.agent,
+          signal: requestSignal,
+          ...(resource === undefined ? {} : { resource }),
+          ...(offset === undefined ? {} : { offset }),
+          ...(limit === undefined ? {} : { limit }),
         })
         await writeFile(responsePath, `${JSON.stringify(outcome, null, 2)}\n`, 'utf8')
         return
