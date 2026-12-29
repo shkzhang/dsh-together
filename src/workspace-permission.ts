@@ -18,6 +18,7 @@
 import { realpathSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { HarnessPermission } from './permissions.ts'
+import { unwrapFederatedProxyCall } from './tool-exposure.ts'
 
 /** Facts one adapter supplies when asking the deterministic permission gate. */
 export interface WorkspacePermissionInput {
@@ -62,6 +63,7 @@ const READ_ONLY_DSH_TOOLS = new Set<string>([
   'dsh_context_read',
   'dsh_skill_read',
   'dsh_session_query',
+  'dsh_tool_search',
   'list_team_members',
   'get_team_member_template',
   'get_team_member_output',
@@ -200,6 +202,7 @@ function normalizeBridgeToolName(raw: string): string {
   name = name.replace(/^mcp__dsh(?:[-_]federated)?__/u, '')
   name = name.replace(/^mcp_dsh(?:[-_]federated)?_/u, '')
   name = name.replace(/^dsh(?:[-_]federated)?__/u, '')
+  if (READ_ONLY_DSH_TOOLS.has(name)) return name
   if (name.startsWith('dm_') && name.length > 3) name = `mcp__${name.slice(3)}`
   else name = name.replace(/^(?:dsh_tool_|dt_)/u, '')
   return name.trim()
@@ -275,12 +278,24 @@ export function evaluateWorkspacePermission(input: WorkspacePermissionInput): Wo
   if (permission.sandbox === 'danger-full-access' && permission.approval === 'never') {
     return { decision: 'allow' }
   }
-  if (isReadOnlyDshTool(input.toolName, input.title)) {
+  const unwrapped = unwrapFederatedProxyCall(input.toolName, input.arguments)
+    ?? unwrapFederatedProxyCall(input.title, input.arguments)
+  const effective: WorkspacePermissionInput = unwrapped === undefined
+    ? input
+    : {
+        permission: input.permission,
+        cwd: input.cwd,
+        toolName: unwrapped.name,
+        arguments: unwrapped.arguments,
+        ...(input.locations === undefined ? {} : { locations: input.locations }),
+        ...(input.content === undefined ? {} : { content: input.content }),
+      }
+  if (isReadOnlyDshTool(effective.toolName, effective.title)) {
     return { decision: 'allow' }
   }
 
-  const category = classifyTool(input.toolName, input.title, input.kind)
-  const paths = extractTargetPaths(input)
+  const category = classifyTool(effective.toolName, effective.title, effective.kind)
+  const paths = extractTargetPaths(effective)
   const allInside = paths.every(target => isPathInsideWorkspace(target, cwd))
 
   if (permission.sandbox === 'read-only') {

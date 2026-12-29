@@ -1455,6 +1455,71 @@ describe('managed ACP provider', () => {
     })
   })
 
+  it('Antigravity unwraps dsh_tool_call proxy invocations for display, read-only permission, and user approval', async () => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        send({
+          id: 901,
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'native-1',
+            toolCall: {
+              toolCallId: 'proxy-ro',
+              title: 'Run mcp_dsh_dsh_tool_call',
+              kind: 'execute',
+              rawInput: { name: 'dt_list_team_members', arguments: {}, toolSummary: 'List templates' },
+            },
+            options: [
+              { optionId: 'allow-1', kind: 'allow_once', name: 'Allow' },
+              { optionId: 'reject-1', kind: 'reject_once', name: 'Reject' },
+            ],
+          },
+        })
+        send({
+          id: 902,
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'native-1',
+            toolCall: {
+              toolCallId: 'proxy-effect',
+              title: 'Run mcp_dsh_dsh_tool_call',
+              kind: 'execute',
+              rawInput: { name: 'dsh_job_run', arguments: { command: 'npm test' }, toolSummary: 'Run tests' },
+            },
+            options: [
+              { optionId: 'allow-2', kind: 'allow_once', name: 'Allow' },
+              { optionId: 'reject-2', kind: 'reject_once', name: 'Reject' },
+            ],
+          },
+        })
+      }
+      if (frame.id === 902) send({ id: f.sent.find(item => item.method === 'session/prompt')!.id!, result: { stopReason: 'end_turn' } })
+    }, ANTIGRAVITY_ACP)
+    const approve = vi.fn(async () => true)
+    await f.provider.runTurn({
+      ...f.request,
+      permission: { sandbox: 'workspace-write', approval: 'ask', network: false, autoApprove: false },
+      interaction: { ...f.request.interaction, approve },
+    })
+    // Read-only inner tool was auto-allowed; effectful inner tool prompted with unwrapped name and arguments.
+    expect(approve).toHaveBeenCalledTimes(1)
+    expect(approve.mock.calls[0]?.[0]).toMatchObject({
+      toolName: 'mcp__dsh__dsh_job_run',
+      arguments: { command: 'npm test' },
+    })
+    const started = f.events.filter(event => event.type === 'tool-started')
+    expect(started).toContainEqual(expect.objectContaining({
+      name: 'mcp__dsh__dt_list_team_members',
+      arguments: {},
+    }))
+    expect(started).toContainEqual(expect.objectContaining({
+      name: 'mcp__dsh__dsh_job_run',
+      arguments: { command: 'npm test' },
+    }))
+  })
+
   it('removes the private rules snapshot when the subprocess cannot start', async () => {
     const f = fixture(() => {}, CURSOR_ACP)
     let file: string | undefined

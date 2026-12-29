@@ -17,6 +17,9 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { TOOL_CALL_TOOL, TOOL_SEARCH_TOOL, type ToolExposureMode } from './tool-exposure.ts'
+
+export { TOOL_CALL_TOOL, TOOL_SEARCH_TOOL }
 
 /** MCP server id used in every harness's server configuration. */
 export const FEDERATED_MCP_ID = 'dsh'
@@ -246,6 +249,8 @@ export interface FederatedMcpLaunch {
   readonly env?: Readonly<Record<string, string>>
   /** Tool ids the server exposes this turn. */
   readonly tools: readonly string[]
+  /** Exposure strategy applied to the federated MCP tool catalog. */
+  readonly toolExposure?: ToolExposureMode
 }
 
 /**
@@ -263,12 +268,15 @@ export function federatedMcpLaunch(input: {
   readonly electron?: boolean
   /** Session workspace root; enables project-scope notes for the MCP server. */
   readonly cwd?: string
+  /** Optional catalog exposure strategy (`direct`, `deferred`, or `deferred-proxy`). */
+  readonly toolExposure?: ToolExposureMode
 }): FederatedMcpLaunch | undefined {
   if (input.tools.length === 0) return undefined
   const script = join(dirname(fileURLToPath(import.meta.url)), 'federated-mcp.js')
   const env: Record<string, string> = {}
   if (input.httpOrigin !== undefined) env.DSH_FEDERATED_HTTP = input.httpOrigin
   if (input.electron) env.ELECTRON_RUN_AS_NODE = '1'
+  const toolExposure = input.toolExposure
   return {
     command: process.execPath,
     args: [
@@ -277,8 +285,10 @@ export function federatedMcpLaunch(input: {
       '--session', input.sessionId,
       '--tools', input.tools.join(','),
       ...(input.cwd === undefined ? [] : ['--cwd', input.cwd]),
+      ...(toolExposure === undefined || toolExposure === 'direct' ? [] : ['--tool-exposure', toolExposure]),
     ],
     tools: [...input.tools],
+    ...(toolExposure === undefined || toolExposure === 'direct' ? {} : { toolExposure }),
     ...(Object.keys(env).length === 0 ? {} : { env }),
   }
 }

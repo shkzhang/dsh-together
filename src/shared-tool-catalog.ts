@@ -350,6 +350,7 @@ export function sharedToolWireName(dshTool: string): string {
  * @returns the bare DSH tool name, or `undefined` when `wireName` is not a shared tool.
  */
 export function unwrapSharedToolWireName(wireName: string): string | undefined {
+  if (FEDERATED_BUILTIN_TOOL_NAMES.has(wireName)) return undefined
   if (wireName.startsWith(SHARED_MCP_TOOL_PREFIX) && wireName.length > SHARED_MCP_TOOL_PREFIX.length) {
     return `mcp__${wireName.slice(SHARED_MCP_TOOL_PREFIX.length)}`
   }
@@ -388,6 +389,8 @@ export const FEDERATED_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'dsh_job_run',
   'dsh_job_output',
   'dsh_job_kill',
+  'dsh_tool_search',
+  'dsh_tool_call',
 ])
 
 /**

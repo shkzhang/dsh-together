@@ -26,6 +26,7 @@ import { readCursorCliQuota } from './cursor-quota.ts'
 import { kimiCatalog } from './kimi-catalog.ts'
 import { readStandaloneCliQuota } from './quota-cli.ts'
 import { acpToolDisplay, acpToolReady, mergeAcpTool, type AcpToolState } from './acp-tools.ts'
+import { unwrapFederatedProxyCall } from '../tool-exposure.ts'
 import { evaluateWorkspacePermission } from '../workspace-permission.ts'
 
 const require = createRequire(import.meta.url)
@@ -930,6 +931,7 @@ export class AcpManagedProvider implements HarnessProvider {
           showTool(callId, call, true)
           const state = tools.get(callId)!.state
           const display = acpToolDisplay(state, request.cwd)
+          const unwrappedProxy = unwrapFederatedProxyCall(state.title, state.rawInput)
           // ACP cannot remove a product's own subagent tool, so a member that
           // may not delegate refuses the launch when the product asks for it.
           const kimiAgent = this.product.id === 'kimi' && [initialTitle, state.title].some(title => title === 'Agent' || title === 'AgentSwarm')
@@ -941,9 +943,9 @@ export class AcpManagedProvider implements HarnessProvider {
             permission: request.permission,
             cwd: request.cwd,
             toolName: display.name,
-            ...(state.title === undefined ? {} : { title: state.title }),
-            ...(state.kind === undefined ? {} : { kind: state.kind }),
-            arguments: state.rawInput ?? display.arguments,
+            ...(unwrappedProxy !== undefined ? {} : state.title === undefined ? {} : { title: state.title }),
+            ...(unwrappedProxy !== undefined ? {} : state.kind === undefined ? {} : { kind: state.kind }),
+            arguments: unwrappedProxy !== undefined ? display.arguments : (state.rawInput ?? display.arguments),
             ...(state.locations === undefined ? {} : { locations: state.locations }),
             ...(state.content === undefined ? {} : { content: state.content }),
           })
@@ -951,15 +953,15 @@ export class AcpManagedProvider implements HarnessProvider {
             return interactionSignal.aborted ? cancelled : { outcome: { outcome: 'selected', optionId: allow.optionId } }
           }
           if (verdict.decision === 'deny') {
-            this.ctx.logger?.info('federated-harness: %s tool %s denied by permission policy: %s', this.product.name, state.title ?? display.name, verdict.reason)
+            this.ctx.logger?.info('federated-harness: %s tool %s denied by permission policy: %s', this.product.name, unwrappedProxy !== undefined ? display.name : (state.title ?? display.name), verdict.reason)
             return interactionSignal.aborted || reject === undefined
               ? cancelled
               : { outcome: { outcome: 'selected', optionId: reject.optionId } }
           }
           try {
             const approved = await request.interaction.approve({
-              nativeCallId: callId, toolName: state.title ?? 'ACP tool',
-              arguments: state.rawInput ?? display.arguments, signal: interactionSignal,
+              nativeCallId: callId, toolName: unwrappedProxy !== undefined ? display.name : (state.title ?? 'ACP tool'),
+              arguments: unwrappedProxy !== undefined ? display.arguments : (state.rawInput ?? display.arguments), signal: interactionSignal,
             })
             const chosen = approved ? allow : reject
             return interactionSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }

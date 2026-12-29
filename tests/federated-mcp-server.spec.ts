@@ -85,13 +85,18 @@ class Server {
   }
 }
 
-async function launch(handoff: string, tools: string, env: Record<string, string> = {}): Promise<Server> {
+async function launch(
+  handoff: string,
+  tools: string,
+  env: Record<string, string> = {},
+  extraArgs: readonly string[] = [],
+): Promise<Server> {
   try { await readFile(join(handoff, 'shared-tools.json'), 'utf8') }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     await writeFile(join(handoff, 'shared-tools.json'), JSON.stringify({ sessionId: 'sess-test', turnId: 'fixture-turn', tools: [] }))
   }
-  const child = spawn(process.execPath, [SERVER, '--handoff', handoff, '--session', 'sess-test', '--tools', tools], {
+  const child = spawn(process.execPath, [SERVER, '--handoff', handoff, '--session', 'sess-test', '--tools', tools, ...extraArgs], {
     env: { ...process.env, ...env },
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -653,6 +658,202 @@ describe('federated MCP server', () => {
       expect(queryTool?.inputSchema?.properties?.action?.enum).toEqual(['read'])
       expect(queryTool?.inputSchema?.properties?.query).toBeUndefined()
       expect(queryTool?.inputSchema?.required).toEqual(['action', 'sessionId'])
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('deferred-proxy keeps tools/list compact, searches with budget cap, and proxies calls with self-healing errors', async () => {
+    const directory = await tempWorkspace()
+    const bigSchema = {
+      type: 'object',
+      properties: Object.fromEntries(Array.from({ length: 30 }, (_, index) => [
+        `param_${index}`,
+        { type: 'string', description: `Detailed parameter description number ${index} `.repeat(4) },
+      ])),
+    }
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-proxy',
+      tools: [
+        { name: 'dt_present', title: '交付文件', description: 'Deliver files.', inputSchema: { type: 'object', properties: {} }, dshTool: 'present' },
+        {
+          name: 'dt_generate_image',
+          title: '生成图片',
+          description: 'Generate high-resolution images from a text prompt.',
+          inputSchema: {
+            type: 'object',
+            properties: { prompt: { type: 'string' }, metadata: { type: 'object' } },
+            required: ['prompt'],
+          },
+          dshTool: 'generate_image',
+        },
+        {
+          name: 'dm_paper_library__search_papers',
+          description: 'Search academic papers by keyword.',
+          inputSchema: bigSchema,
+          dshTool: 'mcp__paper_library__search_papers',
+        },
+        {
+          name: 'dm_paper_library__get_paper',
+          description: 'Fetch full paper metadata.',
+          inputSchema: bigSchema,
+          dshTool: 'mcp__paper_library__get_paper',
+        },
+      ],
+    }), 'utf8')
+    const server = await launch(
+      directory,
+      'dsh_context_read,dsh_notes_read,dsh_notes_write,dsh_notes_append,dsh_open_file,dsh_goal_update,dsh_skill_read,dsh_job_run,dsh_job_output,dsh_job_kill',
+      {},
+      ['--tool-exposure', 'deferred-proxy'],
+    )
+    try {
+      const init = await server.request('initialize', { protocolVersion: '2025-06-18' })
+      expect((init.result as { instructions?: string } | undefined)?.instructions).toContain('dsh_tool_search')
+      expect((init.result as { instructions?: string } | undefined)?.instructions).toContain('dsh_tool_call')
+
+      const listed = await server.request('tools/list')
+      const names = (listed.result?.tools ?? []).map(t => t.name)
+      expect(names).toContain('dsh_context_read')
+      expect(names).toContain('dsh_notes_read')
+      expect(names).toContain('dsh_skill_read')
+      expect(names).toContain('dsh_open_file')
+      expect(names).toContain('dt_present')
+      expect(names).toContain('dsh_tool_search')
+      expect(names).toContain('dsh_tool_call')
+      // Non-core builtins and non-core shared tools stay hidden from tools/list.
+      expect(names).not.toContain('dsh_job_run')
+      expect(names).not.toContain('dsh_goal_update')
+      expect(names).not.toContain('dt_generate_image')
+      expect(names).not.toContain('dm_paper_library__search_papers')
+
+      // Search finds hidden tools with schemas.
+      const foundImage = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: '生成图片' },
+      })
+      expect(foundImage.result?.isError).toBe(false)
+      const imagePayload = JSON.parse(foundImage.result!.content![0]!.text) as {
+        tools: { name: string; inputSchema?: { required?: string[] } }[]
+      }
+      expect(imagePayload.tools[0]?.name).toBe('dt_generate_image')
+      expect(imagePayload.tools[0]?.inputSchema?.required).toEqual(['prompt'])
+
+      // Budget cap keeps search response bounded even for huge schemas.
+      const foundPapers = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: 'paper', limit: 10 },
+      })
+      expect(foundPapers.result?.isError).toBe(false)
+      const papersText = foundPapers.result!.content![0]!.text
+      expect(Buffer.byteLength(papersText, 'utf8')).toBeLessThanOrEqual(8_500)
+      const papersPayload = JSON.parse(papersText) as { tools: { name: string }[]; notice?: string }
+      expect(papersPayload.tools.length).toBeGreaterThanOrEqual(1)
+      expect(papersPayload.notice).toContain('inputSchema')
+
+      // Proxy call dispatches cleanly, strips undeclared toolSummary, and unwraps quoted keys.
+      const requestsDir = join(directory, 'dsh-tool-requests')
+      const pendingOk = server.request('tools/call', {
+        name: 'dsh_tool_call',
+        arguments: {
+          name: 'dt_generate_image',
+          arguments: { prompt: 'mountain', metadata: { '"a@b"': 1 }, toolSummary: 'strip-me' },
+          toolSummary: 'outer-summary',
+        },
+      })
+      let reqFile: string | undefined
+      await vi.waitFor(async () => {
+        const files = await readdir(requestsDir).catch(() => [])
+        reqFile = files.find(f => f.endsWith('.request.json'))
+        expect(reqFile).toBeDefined()
+      }, { timeout: 3_000 })
+      const okReq = JSON.parse(await readFile(join(requestsDir, reqFile!), 'utf8')) as {
+        id: string
+        tool: string
+        arguments: Record<string, unknown>
+      }
+      expect(okReq.tool).toBe('generate_image')
+      expect(okReq.arguments).toEqual({ prompt: 'mountain', metadata: { 'a@b': 1 } })
+      await rm(join(requestsDir, reqFile!), { force: true })
+      await writeFile(join(requestsDir, `${okReq.id}.response.json`), JSON.stringify({ ok: true, text: 'ok [dsh-shared-result:11111111-1111-4111-8111-111111111111]' }), 'utf8')
+      const okReply = await pendingOk
+      expect(okReply.result?.isError).toBe(false)
+      expect(okReply.result?.content?.[0]?.text).toContain('[dsh-shared-result:11111111-1111-4111-8111-111111111111]')
+
+      // Self-healing error appends Expected inputSchema when target tool returns an error.
+      const pendingErr = server.request('tools/call', {
+        name: 'dsh_tool_call',
+        arguments: { name: 'dt_generate_image', arguments: {} },
+      })
+      reqFile = undefined
+      await vi.waitFor(async () => {
+        const files = await readdir(requestsDir).catch(() => [])
+        reqFile = files.find(f => f.endsWith('.request.json'))
+        expect(reqFile).toBeDefined()
+      }, { timeout: 3_000 })
+      const errReq = JSON.parse(await readFile(join(requestsDir, reqFile!), 'utf8')) as { id: string }
+      await rm(join(requestsDir, reqFile!), { force: true })
+      await writeFile(join(requestsDir, `${errReq.id}.response.json`), JSON.stringify({ ok: false, error: 'prompt is required' }), 'utf8')
+      const errReply = await pendingErr
+      expect(errReply.result?.isError).toBe(true)
+      expect(errReply.result?.content?.[0]?.text).toContain('prompt is required')
+      expect(errReply.result?.content?.[0]?.text).toContain('Expected inputSchema for dt_generate_image')
+
+      // Rejects unknown top-level keys and recursive proxy/search invocation.
+      const badTop = await server.request('tools/call', {
+        name: 'dsh_tool_call',
+        arguments: { name: 'dt_generate_image', prompt: 'misplaced' },
+      })
+      expect(badTop.result?.isError).toBe(true)
+      expect(badTop.result?.content?.[0]?.text).toContain('unexpected top-level key')
+
+      const recursive = await server.request('tools/call', {
+        name: 'dsh_tool_call',
+        arguments: { name: 'dsh_tool_call', arguments: {} },
+      })
+      expect(recursive.result?.isError).toBe(true)
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('deferred mode unlocks matched tools via notifications/tools/list_changed without exposing dsh_tool_call', async () => {
+    const directory = await tempWorkspace()
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-deferred',
+      tools: [
+        { name: 'dt_present', title: '交付文件', description: 'Deliver files.', inputSchema: { type: 'object', properties: {} }, dshTool: 'present' },
+        { name: 'dt_latex_build', title: '编译 LaTeX', description: 'Compile LaTeX project to PDF.', inputSchema: { type: 'object', properties: {} }, dshTool: 'latex_build' },
+      ],
+    }), 'utf8')
+    const server = await launch(
+      directory,
+      'dsh_context_read,dsh_notes_read,dsh_job_run',
+      {},
+      ['--tool-exposure', 'deferred'],
+    )
+    try {
+      const firstList = await server.request('tools/list')
+      const initialNames = (firstList.result?.tools ?? []).map(t => t.name)
+      expect(initialNames).toContain('dsh_tool_search')
+      expect(initialNames).not.toContain('dsh_tool_call')
+      expect(initialNames).not.toContain('dt_latex_build')
+
+      const search = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: 'latex' },
+      })
+      expect(search.result?.isError).toBe(false)
+      const notice = await server.nextNotification()
+      expect(notice.method).toBe('notifications/tools/list_changed')
+
+      const secondList = await server.request('tools/list')
+      const unlockedNames = (secondList.result?.tools ?? []).map(t => t.name)
+      expect(unlockedNames).toContain('dt_latex_build')
     } finally {
       server.stop()
       await rm(directory, { recursive: true, force: true })

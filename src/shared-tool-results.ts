@@ -8,6 +8,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ExternalHarnessId, HarnessEvent, HarnessToolCompletedEvent } from './contracts.ts'
 import { federatedBuiltinToolName, sharedDshToolName } from './shared-tool-catalog.ts'
+import { unwrapFederatedProxyCall } from './tool-exposure.ts'
 import { isToolResultContent } from './tool-result-content.ts'
 
 /** Original registry output. Attachment blocks and presentation metadata are preserved for standard tool/result publication. */
@@ -144,15 +145,32 @@ export class SharedToolEventMapper {
     if (event.type === 'assistant') return [{ ...event, content: event.content.map(block => {
       if (block.type !== 'tool-call') return block
       const id = block.id.replace(/^(?:claude|codex):/u, '')
-      const name = this.name(block.name)
-      this.calls.set(id, { name, original: block.name, args: this.args(block.arguments) })
+      const parsedArgs = this.args(block.arguments)
+      const unwrapped = unwrapFederatedProxyCall(block.name, parsedArgs)
+      const effectiveName = unwrapped?.name ?? block.name
+      const effectiveArgs = unwrapped !== undefined ? unwrapped.arguments : parsedArgs
+      const name = this.name(effectiveName)
+      this.calls.set(id, { name, original: effectiveName, args: effectiveArgs })
+      if (unwrapped !== undefined) {
+        return {
+          ...block,
+          name,
+          arguments: JSON.stringify(effectiveArgs),
+        }
+      }
       return { ...block, name }
     }) }]
     if (event.type === 'tool-args-delta') return [{ ...event, name: this.name(event.name) }]
     if (event.type === 'tool-started') {
-      const name = this.name(event.name)
-      this.calls.set(event.id, { name, original: event.name, args: this.args(event.arguments) })
-      return [{ ...event, name }]
+      const parsedArgs = this.args(event.arguments)
+      const unwrapped = unwrapFederatedProxyCall(event.name, parsedArgs)
+      const effectiveName = unwrapped?.name ?? event.name
+      const effectiveArgs = unwrapped !== undefined ? unwrapped.arguments : parsedArgs
+      const name = this.name(effectiveName)
+      this.calls.set(event.id, { name, original: effectiveName, args: effectiveArgs })
+      return unwrapped !== undefined
+        ? [{ ...event, name, arguments: effectiveArgs }]
+        : [{ ...event, name }]
     }
     if (event.type !== 'tool-completed') return [event]
     if (this.completed.has(event.id)) return []

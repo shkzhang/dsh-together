@@ -9,6 +9,7 @@
  * @module dsh-federated-harness/providers/acp-tools
  */
 import { isAbsolute, resolve } from 'node:path'
+import { unwrapFederatedProxyCall } from '../tool-exposure.ts'
 
 /** ACP tool call fields accumulated over `tool_call` and `tool_call_update` frames. */
 export interface AcpToolState {
@@ -178,6 +179,10 @@ function cardOf(state: AcpToolState, input: Fields | undefined, path: string | u
  * @returns The card-facing name and arguments; calls that fit no card keep their title and input.
  */
 export function acpToolDisplay(state: AcpToolState, cwd: string): AcpToolDisplay {
+  const unwrappedProxy = unwrapFederatedProxyCall(state.title, state.rawInput)
+  if (unwrappedProxy !== undefined) {
+    return { name: unwrappedProxy.name, arguments: unwrappedProxy.arguments }
+  }
   const input = record(state.rawInput)
   const location = state.locations?.[0]
   const diff = diffOf(state.content)

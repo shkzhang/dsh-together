@@ -49,6 +49,23 @@ function activeSession() {
 // Cross-session history requires a managed, session-bound MCP launch. The
 // static Codex fallback follows a global active-session pointer.
 const SESSION_QUERY_TOOL = "dsh_session_query";
+const TOOL_SEARCH_TOOL = "dsh_tool_search";
+const TOOL_CALL_TOOL = "dsh_tool_call";
+const VALID_TOOL_EXPOSURE_MODES = new Set(["direct", "deferred", "deferred-proxy"]);
+const toolExposure = VALID_TOOL_EXPOSURE_MODES.has(args["tool-exposure"]) ? args["tool-exposure"] : "direct";
+const MAX_PROXY_SCHEMA_BYTES = 8_000;
+const MAX_ERROR_SCHEMA_BYTES = 2_500;
+const CORE_DIRECT_TOOLS = new Set([
+  "dsh_context_read",
+  "dsh_notes_read",
+  "dsh_notes_write",
+  "dsh_notes_append",
+  "dsh_skill_read",
+  "dsh_open_file",
+  SESSION_QUERY_TOOL,
+  "dt_present",
+  "dsh_tool_present",
+]);
 const enabledTools = sessionsRoot === undefined
   ? String(args.tools ?? "").split(",").map((t) => t.trim()).filter((t) => t !== "")
   : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_notes_append", "dsh_open_file", "dsh_goal_update", "dsh_skill_read", "dsh_job_run", "dsh_job_output", "dsh_job_kill"];
@@ -61,13 +78,19 @@ const sessionBound = sessionsRoot === undefined && typeof args.handoff === "stri
 const TEAM_TASKS = new Set(["team_task_create", "team_task_list", "team_task_get", "team_task_update"]);
 const unwrapSharedToolName = name => {
   if (typeof name !== "string") return undefined;
+  if (name === TOOL_SEARCH_TOOL || name === TOOL_CALL_TOOL) return undefined;
   if (name.startsWith("dm_") && name.length > 3) return `mcp__${name.slice(3)}`;
   if (name.startsWith("dt_") && name.length > 3) return name.slice(3);
   if (name.startsWith("dsh_tool_") && name.length > 9) return name.slice(9);
   return undefined;
 };
 const needsBoundSession = name => TEAM_TASKS.has(unwrapSharedToolName(name) ?? "");
-const SERVER_INSTRUCTIONS = "DeepSeek Harness (DSH) federated bridge. Builtin tools include dsh_session_query (read DSH session history for @session references, plus fast workspace/all-workspace search when enabled), dsh_context_read (shared handoff transcript), dsh_notes_read/write/append (session and project notes), dsh_open_file, dsh_goal_update, dsh_skill_read, and dsh_job_*. Shared DSH tools are exposed with compact prefixes: dt_<tool> for DSH tools and dm_<server>__<tool> for DSH-bridged MCP tools.";
+const SERVER_INSTRUCTIONS = "DeepSeek Harness (DSH) federated bridge. Builtin tools include dsh_session_query (read DSH session history for @session references, plus fast workspace/all-workspace search when enabled), dsh_context_read (shared handoff transcript), dsh_notes_read/write/append (session and project notes), dsh_open_file, dsh_goal_update, dsh_skill_read, and dsh_job_*. Shared DSH tools are exposed with compact prefixes: dt_<tool> for DSH tools and dm_<server>__<tool> for DSH-bridged MCP tools."
+  + (toolExposure === "deferred-proxy"
+    ? " Only core tools plus dsh_tool_search and dsh_tool_call are listed directly; use dsh_tool_search to discover other DSH or bridged MCP tools and dsh_tool_call to invoke them."
+    : toolExposure === "deferred"
+      ? " Only core tools plus dsh_tool_search are listed initially; use dsh_tool_search to load additional DSH or bridged MCP tools into the active tool list."
+      : "");
 const initial = activeSession();
 if (initial.handoffDir === undefined || initial.sessionId === undefined) {
   process.stderr.write("usage: node federated-mcp.js --handoff <dir> --session <id> [--tools a,b] | --sessions-root <dir>\n");
@@ -618,18 +641,450 @@ function visibleBuiltins(manifest) {
 }
 
 function visibleToolFingerprint(manifest) {
-  const builtins = visibleBuiltins(manifest).map((tool) => [
-    tool.id,
-    tool.description ?? "",
-    tool.inputSchema ?? null,
-  ]);
-  const shared = visibleSharedTools(manifest).map((tool) => [
-    tool.name,
-    typeof tool.title === "string" ? tool.title : "",
-    typeof tool.description === "string" ? tool.description : "",
-    tool.inputSchema ?? null,
-  ]);
-  return JSON.stringify([builtins, shared]);
+  return JSON.stringify(
+    advertisedTools(manifest).map((tool) => [
+      tool.name,
+      typeof tool.title === "string" ? tool.title : "",
+      typeof tool.description === "string" ? tool.description : "",
+      tool.inputSchema ?? null,
+    ]),
+  );
+}
+
+const unlockedTools = new Set();
+
+function toolSearchDefinition() {
+  return {
+    name: TOOL_SEARCH_TOOL,
+    title: "搜索 DSH 工具",
+    description: toolExposure === "deferred-proxy"
+      ? "搜索当前会话中可用的 DSH 共享工具和桥接 MCP 工具（如生图、LaTeX、论文库、远程 SSH、团队与后台作业等），返回精确工具名与参数 Schema，随后用 dsh_tool_call 调用。 / Search available DSH and bridged MCP tools by keyword and return exact names and inputSchemas for invocation via dsh_tool_call."
+      : "搜索并解锁当前会话中可用的 DSH 共享工具和桥接 MCP 工具，将匹配的工具加载到当前工具列表以便直接调用。 / Search and load additional DSH and bridged MCP tools into the active tool list so they can be called directly.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "搜索关键词（支持中英文工具名、功能或领域词；传入 \"*\" 可浏览工具目录）。 / Search keywords (tool name, domain, or capability; pass \"*\" to browse).",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 30,
+          description: "最多返回的工具数量（默认 10，最大 30）。 / Maximum number of matching tools to return (default 10, max 30).",
+        },
+      },
+      required: ["query"],
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  };
+}
+
+function toolCallDefinition() {
+  return {
+    name: TOOL_CALL_TOOL,
+    title: "调用 DSH 工具",
+    description: "按工具名代理调用经 dsh_tool_search 发现的任意 DSH 工具或桥接 MCP 工具；已知工具名与参数时可直接调用，无需重复搜索。 / Invoke any DSH or bridged MCP tool discovered via dsh_tool_search by exact name and JSON arguments; reuse directly once known.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "目标工具的精确名称（如 dt_generate_image、dm_paper_library__search_papers 或 dsh_job_run）。 / Exact target tool name returned by dsh_tool_search.",
+        },
+        arguments: {
+          type: "object",
+          description: "传给目标工具的参数对象（与目标工具的 inputSchema 一致）。 / Arguments JSON object matching the target tool's inputSchema.",
+        },
+      },
+      required: ["name"],
+    },
+  };
+}
+
+function formatBuiltinListing(tool) {
+  return {
+    name: tool.id,
+    description: READ_IDS.has(tool.id) ? `${READ_PREFIX}${tool.id}]\n${tool.description}` : tool.description,
+    inputSchema: tool.inputSchema,
+    ...(tool.title === undefined ? {} : { title: tool.title }),
+  };
+}
+
+function formatSharedListing(tool) {
+  return {
+    name: tool.name,
+    ...(typeof tool.title === "string" ? { title: tool.title } : {}),
+    description: typeof tool.description === "string" && tool.description.startsWith(READ_PREFIX)
+      ? `Shared DSH tool: ${tool.description}` : tool.description,
+    inputSchema: tool.inputSchema,
+  };
+}
+
+function advertisedTools(manifest) {
+  const builtins = visibleBuiltins(manifest);
+  const shared = visibleSharedTools(manifest);
+  if (toolExposure === "direct") {
+    return [
+      ...builtins.map(formatBuiltinListing),
+      ...shared.map(formatSharedListing),
+    ];
+  }
+  if (toolExposure === "deferred-proxy") {
+    return [
+      ...builtins.filter((tool) => CORE_DIRECT_TOOLS.has(tool.id)).map(formatBuiltinListing),
+      ...shared.filter((tool) => CORE_DIRECT_TOOLS.has(tool.name)).map(formatSharedListing),
+      toolSearchDefinition(),
+      toolCallDefinition(),
+    ];
+  }
+  // deferred mode: core subset + dynamically unlocked tools + dsh_tool_search
+  return [
+    ...builtins.filter((tool) => CORE_DIRECT_TOOLS.has(tool.id) || unlockedTools.has(tool.id)).map(formatBuiltinListing),
+    ...shared.filter((tool) => CORE_DIRECT_TOOLS.has(tool.name) || unlockedTools.has(tool.name)).map(formatSharedListing),
+    toolSearchDefinition(),
+  ];
+}
+
+function truncateText(text, maxChars) {
+  if (typeof text !== "string" || text.length <= maxChars) return text ?? "";
+  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function tokenizeQuery(query) {
+  const rawParts = query
+    .toLowerCase()
+    .split(/[\s,.;:/\\|()[\]{}<>"'`~!?！？，。、；：]+/u)
+    .filter((part) => part !== "");
+  const tokens = new Set();
+  for (const part of rawParts) {
+    tokens.add(part);
+    for (const sub of part.split(/[_-]+/u)) {
+      if (sub !== "") tokens.add(sub);
+    }
+  }
+  return [...tokens];
+}
+
+function catalogEntries(manifest) {
+  const entries = [];
+  for (const tool of visibleBuiltins(manifest)) {
+    entries.push({
+      name: tool.id,
+      bareName: tool.id,
+      title: typeof tool.title === "string" ? tool.title : undefined,
+      description: typeof tool.description === "string" ? tool.description : "",
+      inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
+      isCore: CORE_DIRECT_TOOLS.has(tool.id),
+    });
+  }
+  for (const tool of visibleSharedTools(manifest)) {
+    entries.push({
+      name: tool.name,
+      bareName: unwrapSharedToolName(tool.name) ?? tool.name,
+      title: typeof tool.title === "string" ? tool.title : undefined,
+      description: typeof tool.description === "string" ? tool.description : "",
+      inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
+      isCore: CORE_DIRECT_TOOLS.has(tool.name),
+    });
+  }
+  return entries;
+}
+
+function searchCatalog(manifest, rawQuery, rawLimit) {
+  const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
+  const parsedLimit = Math.floor(Number(rawLimit));
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 30) : 10;
+  const entries = catalogEntries(manifest);
+  const wildcard = query === "" || query === "*" || query.toLowerCase() === "all";
+  if (wildcard) {
+    const ordered = [...entries].sort((a, b) => {
+      if (a.isCore !== b.isCore) return a.isCore ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    });
+    return { matches: ordered.slice(0, limit), totalMatches: ordered.length };
+  }
+  const queryLower = query.toLowerCase();
+  const tokens = tokenizeQuery(query);
+  const scored = [];
+  for (const entry of entries) {
+    const nameLower = entry.name.toLowerCase();
+    const bareLower = entry.bareName.toLowerCase();
+    const titleLower = (entry.title ?? "").toLowerCase();
+    const descLower = entry.description.toLowerCase();
+    const segments = new Set([
+      ...nameLower.split(/[_-]+/u),
+      ...bareLower.split(/[_-]+/u),
+    ]);
+    let score = 0;
+    if (nameLower === queryLower || bareLower === queryLower) score += 100;
+    else if (nameLower.includes(queryLower) || bareLower.includes(queryLower)) score += 40;
+    let matchedTokens = 0;
+    for (const token of tokens) {
+      let tokenScore = 0;
+      if (segments.has(token)) tokenScore += 15;
+      else if (nameLower.startsWith(token) || bareLower.startsWith(token)) tokenScore += 12;
+      else if (nameLower.includes(token) || bareLower.includes(token)) tokenScore += 6;
+      if (titleLower.includes(token)) tokenScore += 5;
+      if (descLower.includes(token)) tokenScore += 2;
+      if (tokenScore > 0) {
+        matchedTokens += 1;
+        score += tokenScore;
+      }
+    }
+    if (tokens.length > 0 && matchedTokens === tokens.length) score += 20;
+    if (score > 0) scored.push({ entry, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
+  return {
+    matches: scored.slice(0, limit).map((item) => item.entry),
+    totalMatches: scored.length,
+  };
+}
+
+function handleToolSearch(input, manifest) {
+  if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input))) {
+    return { text: "dsh_tool_search arguments must be a JSON object with a string `query`.", isError: true };
+  }
+  const { matches, totalMatches } = searchCatalog(manifest, input?.query, input?.limit);
+  if (toolExposure === "deferred") {
+    const newlyUnlocked = [];
+    for (const match of matches) {
+      if (!CORE_DIRECT_TOOLS.has(match.name) && !unlockedTools.has(match.name)) {
+        unlockedTools.add(match.name);
+        newlyUnlocked.push(match.name);
+      }
+    }
+    if (newlyUnlocked.length > 0 && !inputEnded) {
+      lastAdvertisedFingerprint = visibleToolFingerprint(manifest);
+      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
+    }
+    const payload = {
+      tools: matches.map((entry) => ({
+        name: entry.name,
+        ...(entry.title === undefined ? {} : { title: entry.title }),
+        description: truncateText(entry.description, 240),
+      })),
+      ...(newlyUnlocked.length > 0 ? { unlocked: newlyUnlocked } : {}),
+      ...(totalMatches > matches.length ? { notice: `Showing ${matches.length} of ${totalMatches} matches; refine query for more specific tools.` } : {}),
+    };
+    return { text: JSON.stringify(payload) };
+  }
+  // deferred-proxy (and fallback): return inline schemas within MAX_PROXY_SCHEMA_BYTES.
+  const selected = [];
+  let schemaOmitted = 0;
+  let truncatedCount = 0;
+  const serializedSize = (list, notice) => Buffer.byteLength(
+    JSON.stringify({ tools: list, ...(notice === undefined ? {} : { notice }) }),
+    "utf8",
+  );
+  for (const entry of matches) {
+    const fullItem = {
+      name: entry.name,
+      ...(entry.title === undefined ? {} : { title: entry.title }),
+      description: truncateText(entry.description, 500),
+      inputSchema: entry.inputSchema,
+    };
+    if (serializedSize([...selected, fullItem]) <= MAX_PROXY_SCHEMA_BYTES) {
+      selected.push(fullItem);
+      continue;
+    }
+    const compactItem = {
+      name: entry.name,
+      ...(entry.title === undefined ? {} : { title: entry.title }),
+      description: truncateText(entry.description, 180),
+    };
+    if (selected.length === 0) {
+      // Even a single tool's full schema exceeded the budget: return truncated description + schema if possible, else compact.
+      const trimmedFull = {
+        name: entry.name,
+        ...(entry.title === undefined ? {} : { title: entry.title }),
+        description: truncateText(entry.description, 160),
+        inputSchema: entry.inputSchema,
+      };
+      if (serializedSize([trimmedFull]) <= MAX_PROXY_SCHEMA_BYTES) {
+        selected.push(trimmedFull);
+      } else {
+        selected.push(compactItem);
+        schemaOmitted += 1;
+      }
+      continue;
+    }
+    if (serializedSize([...selected, compactItem]) <= MAX_PROXY_SCHEMA_BYTES) {
+      selected.push(compactItem);
+      schemaOmitted += 1;
+    } else {
+      truncatedCount += 1;
+    }
+  }
+  const notices = [];
+  if (schemaOmitted > 0) {
+    notices.push(`${schemaOmitted} tool(s) omitted inputSchema to stay within the ${MAX_PROXY_SCHEMA_BYTES}-byte response budget; search by exact tool name to inspect its schema.`);
+  }
+  if (truncatedCount > 0 || totalMatches > matches.length) {
+    notices.push(`Showing ${selected.length} of ${totalMatches} matches; refine query to narrow results.`);
+  }
+  const payload = {
+    tools: selected,
+    ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),
+  };
+  return { text: JSON.stringify(payload) };
+}
+
+function stripServerPrefix(rawName) {
+  const prefixes = [
+    "mcp__dsh__",
+    "Run mcp_dsh_",
+    "mcp_dsh_",
+    "mcp__dsh_federated__",
+    "mcp__dsh-federated__",
+    "Run mcp_dsh-federated_",
+    "mcp_dsh-federated_",
+    "Run mcp_dsh_federated_",
+    "mcp_dsh_federated_",
+  ];
+  for (const prefix of prefixes) {
+    if (rawName.startsWith(prefix) && rawName.length > prefix.length) return rawName.slice(prefix.length);
+  }
+  return rawName;
+}
+
+function unwrapQuotedObjectKeys(value) {
+  if (Array.isArray(value)) return value.map(unwrapQuotedObjectKeys);
+  if (value === null || typeof value !== "object") return value;
+  const result = {};
+  for (const [key, entry] of Object.entries(value)) {
+    let resolvedKey = key;
+    if (key.length >= 2 && key.startsWith("\"") && key.endsWith("\"")) {
+      try {
+        const parsed = JSON.parse(key);
+        if (typeof parsed === "string" && parsed !== "" && !Object.hasOwn(value, parsed) && !Object.hasOwn(result, parsed)) {
+          resolvedKey = parsed;
+        }
+      } catch {
+        // Keep original key when it is not a JSON-quoted string.
+      }
+    }
+    result[resolvedKey] = unwrapQuotedObjectKeys(entry);
+  }
+  return result;
+}
+
+function stripUndeclaredToolSummary(toolArguments, inputSchema) {
+  if (toolArguments === null || typeof toolArguments !== "object" || Array.isArray(toolArguments)) {
+    return toolArguments;
+  }
+  if (!Object.hasOwn(toolArguments, "toolSummary")) return toolArguments;
+  const properties = inputSchema && typeof inputSchema === "object" ? inputSchema.properties : undefined;
+  if (properties && typeof properties === "object" && Object.hasOwn(properties, "toolSummary")) {
+    return toolArguments;
+  }
+  const copy = { ...toolArguments };
+  delete copy.toolSummary;
+  return copy;
+}
+
+async function dispatchCatalogTool(name, toolArguments, location, manifest) {
+  if (!sessionBound && needsBoundSession(name)) {
+    return {
+      text: "Team task tools require a managed session-bound MCP connection (--handoff and --session, without --sessions-root).",
+      isError: true,
+    };
+  }
+  const builtins = visibleBuiltins(manifest);
+  const builtin = typeof name === "string" ? builtins.find((tool) => tool.id === name) : undefined;
+  const requestedBare = typeof name === "string" ? unwrapSharedToolName(name) : undefined;
+  const shared = visibleSharedTools(manifest);
+  const matchedShared = typeof name === "string"
+    ? shared.find((tool) => tool.name === name
+      || (requestedBare !== undefined && unwrapSharedToolName(tool.name) === requestedBare)
+      || unwrapSharedToolName(tool.name) === name)
+    : undefined;
+  if (builtin === undefined && matchedShared === undefined) {
+    return {
+      text: `Tool ${JSON.stringify(name)} is not shared with the current MCP connection.${toolExposure !== "direct" ? ` Call ${TOOL_SEARCH_TOOL} to discover available tool names.` : ""}`,
+      isError: true,
+      notFound: true,
+    };
+  }
+  const targetSchema = matchedShared !== undefined ? matchedShared.inputSchema : builtin?.inputSchema;
+  const cleanedArgs = stripUndeclaredToolSummary(toolArguments ?? {}, targetSchema);
+  if (matchedShared !== undefined || OWNED_BRIDGE_TOOLS.has(builtin.id)) {
+    const tool = matchedShared !== undefined
+      ? (typeof matchedShared.dshTool === "string" && matchedShared.dshTool !== "" ? matchedShared.dshTool : unwrapSharedToolName(matchedShared.name))
+      : builtin.id;
+    const outcome = await callDshTool(tool, cleanedArgs, location, manifest);
+    return { text: outcome.text, isError: outcome.isError === true, targetName: matchedShared?.name ?? builtin.id, targetSchema };
+  }
+  const handler = Object.hasOwn(toolHandlers, builtin.id) ? toolHandlers[builtin.id] : undefined;
+  if (handler === undefined) return { rpcError: [-32602, "MCP tool handler unavailable"] };
+  try {
+    const { text, isError } = await handler({}, cleanedArgs);
+    return { text, isError: isError === true, targetName: builtin.id, targetSchema };
+  } catch (error) {
+    return {
+      text: error instanceof Error ? error.message : String(error),
+      isError: true,
+      targetName: builtin.id,
+      targetSchema,
+    };
+  }
+}
+
+async function handleProxyToolCall(rawInput, location, manifest) {
+  if (rawInput === null || typeof rawInput !== "object" || Array.isArray(rawInput)) {
+    return { text: "dsh_tool_call expects a JSON object: { name: string, arguments?: object }.", isError: true };
+  }
+  const allowedKeys = new Set(["name", "arguments", "toolSummary"]);
+  const unknownKeys = Object.keys(rawInput).filter((key) => !allowedKeys.has(key));
+  if (unknownKeys.length > 0) {
+    return {
+      text: `dsh_tool_call received unexpected top-level key(s): ${unknownKeys.join(", ")}. Pass only { name, arguments } and put target tool parameters inside arguments.`,
+      isError: true,
+    };
+  }
+  const rawName = typeof rawInput.name === "string" ? rawInput.name.trim() : "";
+  if (rawName === "") {
+    return { text: "dsh_tool_call requires a non-empty string `name`.", isError: true };
+  }
+  const targetName = stripServerPrefix(rawName);
+  if (targetName === TOOL_CALL_TOOL || targetName === TOOL_SEARCH_TOOL) {
+    return { text: `Cannot invoke ${targetName} through ${TOOL_CALL_TOOL}; call it directly.`, isError: true };
+  }
+  let parsedArgs = rawInput.arguments ?? {};
+  if (typeof parsedArgs === "string") {
+    try {
+      parsedArgs = JSON.parse(parsedArgs);
+    } catch {
+      return { text: "dsh_tool_call `arguments` must be a JSON object when provided.", isError: true };
+    }
+  }
+  if (parsedArgs === null || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+    return { text: "dsh_tool_call `arguments` must be a JSON object when provided.", isError: true };
+  }
+  const innerArgs = unwrapQuotedObjectKeys(parsedArgs);
+  const outcome = await dispatchCatalogTool(targetName, innerArgs, location, manifest);
+  if (outcome.rpcError !== undefined) {
+    return { text: outcome.rpcError[1], isError: true };
+  }
+  if (outcome.isError && !outcome.notFound && outcome.targetSchema !== undefined) {
+    try {
+      const schemaJson = JSON.stringify(outcome.targetSchema);
+      if (Buffer.byteLength(schemaJson, "utf8") <= MAX_ERROR_SCHEMA_BYTES && !outcome.text.includes("Expected inputSchema")) {
+        return {
+          text: `${outcome.text}\n\nExpected inputSchema for ${outcome.targetName ?? targetName}:\n${schemaJson}`,
+          isError: true,
+        };
+      }
+    } catch {
+      // Non-serializable schema is skipped cleanly.
+    }
+  }
+  return { text: outcome.text, isError: outcome.isError === true };
 }
 
 let lastAdvertisedFingerprint;
@@ -699,28 +1154,13 @@ async function handleRequest(message) {
       return jsonRpcResult(id, {});
     case "tools/list": {
       const manifest = sharedManifest();
-      const shared = visibleSharedTools(manifest);
       if (sessionBound) {
         lastAdvertisedFingerprint = visibleToolFingerprint(manifest);
         startManifestWatcher();
         writeMcpReadyMarker(manifest);
       }
       return jsonRpcResult(id, {
-        tools: [
-          ...visibleBuiltins(manifest).map((tool) => ({
-            name: tool.id,
-            description: READ_IDS.has(tool.id) ? `${READ_PREFIX}${tool.id}]\n${tool.description}` : tool.description,
-            inputSchema: tool.inputSchema,
-            ...(tool.title === undefined ? {} : { title: tool.title }),
-          })),
-          ...shared.map((tool) => ({
-            name: tool.name,
-            ...(typeof tool.title === "string" ? { title: tool.title } : {}),
-            description: typeof tool.description === "string" && tool.description.startsWith(READ_PREFIX)
-              ? `Shared DSH tool: ${tool.description}` : tool.description,
-            inputSchema: tool.inputSchema,
-          })),
-        ],
+        tools: advertisedTools(manifest),
       });
     }
     case "tools/call": {
@@ -728,35 +1168,19 @@ async function handleRequest(message) {
       // Capture once per call, including the manifest and response directory.
       const location = activeSession();
       const manifest = sharedManifest(location);
-      if (!sessionBound && needsBoundSession(name)) {
-        return jsonRpcResult(id, { content: [{ type: "text", text: "Team task tools require a managed session-bound MCP connection (--handoff and --session, without --sessions-root)." }], isError: true });
-      }
-      const builtin = typeof name === "string" && visibleBuiltins(manifest).some((tool) => tool.id === name);
-      const requestedBare = typeof name === "string" ? unwrapSharedToolName(name) : undefined;
-      const matchedShared = requestedBare !== undefined
-        ? visibleSharedTools(manifest).find((tool) => tool.name === name || unwrapSharedToolName(tool.name) === requestedBare)
-        : undefined;
-      if (!builtin && matchedShared === undefined) {
-        return jsonRpcResult(id, { content: [{ type: "text", text: "This tool is not shared with the current MCP connection." }], isError: true });
-      }
-      if (matchedShared !== undefined || OWNED_BRIDGE_TOOLS.has(name)) {
-        const tool = matchedShared !== undefined
-          ? (typeof matchedShared.dshTool === "string" && matchedShared.dshTool !== "" ? matchedShared.dshTool : unwrapSharedToolName(name))
-          : name;
-        const outcome = await callDshTool(tool, params?.arguments ?? {}, location, manifest);
+      if (name === TOOL_SEARCH_TOOL && toolExposure !== "direct") {
+        const outcome = handleToolSearch(params?.arguments ?? {}, manifest);
         return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }
-      const handler = Object.hasOwn(toolHandlers, name) ? toolHandlers[name] : undefined;
-      if (handler === undefined) return jsonRpcError(id, -32602, "MCP tool handler unavailable");
-      try {
-        const { text, isError } = await handler({}, params?.arguments ?? {});
-        return jsonRpcResult(id, { content: [{ type: "text", text }], isError: isError === true });
-      } catch (error) {
-        return jsonRpcResult(id, {
-          content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-          isError: true,
-        });
+      if (name === TOOL_CALL_TOOL && toolExposure === "deferred-proxy") {
+        const outcome = await handleProxyToolCall(params?.arguments ?? {}, location, manifest);
+        return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
       }
+      const outcome = await dispatchCatalogTool(name, params?.arguments ?? {}, location, manifest);
+      if (outcome.rpcError !== undefined) {
+        return jsonRpcError(id, outcome.rpcError[0], outcome.rpcError[1]);
+      }
+      return jsonRpcResult(id, { content: [{ type: "text", text: outcome.text }], isError: outcome.isError === true });
     }
     default:
       return jsonRpcError(id, -32601, `method not found: ${String(method)}`);

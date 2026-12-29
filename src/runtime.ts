@@ -78,6 +78,7 @@ import {
   JOB_RUN_TOOL, NOTES_APPEND_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, notesMechanismPrompt, OPEN_FILE_TOOL,
   SKILL_READ_TOOL, unifiedHandoffPrompt,
 } from './federated-mcp.ts'
+import { resolveToolExposure, toolExposurePrompt } from './tool-exposure.ts'
 import { executeGoalUpdate } from './goal-update.ts'
 import { executeSharedJobTool } from './job-tools.ts'
 import { attachmentPathNote, saveTurnImages } from './image-files.ts'
@@ -2664,6 +2665,7 @@ export class FederatedHarnessRuntime extends Service {
           error instanceof Error ? error.message : String(error))
       })
     this.startToolRequestPoller()
+    const toolExposure = resolveToolExposure(harness)
     const federatedTools = this.federatedToolIds()
     const federatedMcp = federatedMcpLaunch({
       handoffDirectory,
@@ -2673,15 +2675,19 @@ export class FederatedHarnessRuntime extends Service {
       electron: process.versions.electron !== undefined,
       // The workspace root lets the MCP server resolve project-scope notes.
       ...(cwd === undefined ? {} : { cwd }),
+      toolExposure,
     })
     this.ctx.logger.warn(
-      'federated-harness: %s turn — shared MCP tools injected: %s',
+      'federated-harness: %s turn — shared MCP tools injected (%s): %s',
       harness,
+      toolExposure,
       federatedMcp === undefined ? '(none)' : federatedTools.join(', '),
     )
     // 交接规则只在真正交接的回合出现；续接回合只带笔记机制指引——
     // 模型可以主动维护共享笔记，但不会把普通回合当成交接任务。
-    const unifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : notesMechanismPrompt()
+    const baseUnifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : notesMechanismPrompt()
+    const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
+    const unifiedPrompt = exposurePrompt === undefined ? baseUnifiedPrompt : `${baseUnifiedPrompt} ${exposurePrompt}`
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
     // target's own projector exists and reports the step offset.
@@ -3403,6 +3409,7 @@ export class FederatedHarnessRuntime extends Service {
       await runAdmittedTurn<SharedToolTurn, void>(toolTurn, async () => {
         this.materializeDshSkills(payload.agent, payload.signal)
         this.startToolRequestPoller()
+        const toolExposure = resolveToolExposure(harness)
         const federatedTools = this.federatedToolIds()
         const federatedMcp = federatedMcpLaunch({
           handoffDirectory,
@@ -3411,7 +3418,10 @@ export class FederatedHarnessRuntime extends Service {
           ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
           electron: process.versions.electron !== undefined,
           cwd,
+          toolExposure,
         })
+        const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
+        const syntheticSystemPrompt = [customSystemPrompt, exposurePrompt].filter(Boolean).join('\n\n') || undefined
         const synth = await this.runSyntheticExternalTurn({
           agent: payload.agent,
           turn: payload.turn,
@@ -3422,7 +3432,7 @@ export class FederatedHarnessRuntime extends Service {
           state,
           binding: state.bindings[harness],
           permission,
-          customSystemPrompt,
+          customSystemPrompt: syntheticSystemPrompt,
           federatedMcp,
           sharedToolsSignature: [...toolTurn.lease.publishedTools].sort().join(','),
           sharedToolNames: sharedDisplayToolNames(turnSettings, toolTurn.lease.publishedTools),
@@ -3792,17 +3802,21 @@ export class FederatedHarnessRuntime extends Service {
       this.startToolRequestPoller()
       const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
       const httpOrigin = this.webOrigin()
+      const toolExposure = resolveToolExposure(harness)
       const federatedMcp = federatedMcpLaunch({
         handoffDirectory: directory, sessionId: String(agent.id), cwd,
         tools: this.federatedToolIds(), electron: process.versions.electron !== undefined,
         ...(httpOrigin === undefined ? {} : { httpOrigin }),
+        toolExposure,
       })
+      const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
       const source = messages.find(message => message.source.kind === 'federated-background')?.source
       const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
       const selectedDshSections = await this.externalSections(agent, settings.dshPromptSections, harness)
       const customSystemPrompt = [
         systemPromptFor(settings, harness, { dshSections: selectedDshSections }),
         memberInstructions(String(agent.id), snapshot),
+        exposurePrompt,
       ].filter(Boolean).join('\n\n')
       const { model, effort } = snapshot.member
       const nativeSelection = { model, ...(effort === undefined ? {} : { effort }) }

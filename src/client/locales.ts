@@ -2128,6 +2128,8 @@ export const en = {
   'tool.dsh_job_run': 'Start background job',
   'tool.dsh_job_output': 'Read job output',
   'tool.dsh_job_kill': 'Stop background job',
+  'tool.dsh_tool_search': 'Search DSH tools',
+  'tool.dsh_tool_call': 'Call DSH tool',
   'tool.dsh_tool_present': 'Present files',
   'tool.dsh_tool_list_team_members': 'List member templates',
   'tool.dsh_tool_spawn_team_member': 'Start team member',

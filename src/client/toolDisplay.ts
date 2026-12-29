@@ -51,6 +51,8 @@ const tools = {
   dsh_job_run: [IconPlayOutlineRegular, ['description', 'command']],
   dsh_job_output: [IconCodeOutlineRegular, ['job_id']],
   dsh_job_kill: [IconCloseOutlineRegular, ['job_id']],
+  dsh_tool_search: [IconInspectOutlineRegular, ['query']],
+  dsh_tool_call: [IconCodeOutlineRegular, ['name']],
   dsh_tool_present: [IconShareOutlineRegular, []],
   dsh_tool_list_team_members: [IconUsersOutlineRegular, []],
   dsh_tool_spawn_team_member: [IconUserOutlineRegular, ['member']],
@@ -77,9 +79,12 @@ const tools = {
 type ToolId = keyof typeof tools
 const nativeTeamIds = new Set(['list_team_members', 'spawn_team_member', 'get_team_member_output', 'interrupt_team_member', 'get_team_member_template', 'manage_team_member_template'])
 
+/** Builtin tools whose wire ids begin with `dsh_tool_` rather than wrapping a shared DSH tool. */
+const BUILTIN_DSH_TOOL_PREFIX_IDS = new Set(['dsh_tool_search', 'dsh_tool_call'])
+
 /** Exact keyed views owned by the plugin; host-specialized cards stay registered by their owners. */
 export const registeredToolIds = [CUA_TOOL, ...Object.keys(tools).flatMap(wire => {
-  if (!wire.startsWith('dsh_tool_')) {
+  if (!wire.startsWith('dsh_tool_') || BUILTIN_DSH_TOOL_PREFIX_IDS.has(wire)) {
     return [wire, ...SERVER_PREFIXES.map(prefix => prefix + wire)]
   }
   const native = wire.slice('dsh_tool_'.length)
