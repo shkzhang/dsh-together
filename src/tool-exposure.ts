@@ -68,24 +68,85 @@ export function resolveToolExposure(
   return override ?? HARNESS_TOOL_EXPOSURE[harness]
 }
 
+/** Maximum character budget for the dynamic deferred-tool category summary in prompts. */
+export const MAX_CATEGORY_HINT_CHARS = 260
+
+/**
+ * Format a deduplicated, length-bounded summary of deferred tool categories
+ * (plugin labels, MCP server names, or feature groups) for prompt injection.
+ * Keeps the leading categories within `maxChars` and appends a `(+N more)` tail
+ * when additional categories do not fit.
+ */
+export function summarizeToolCategories(
+  categories: readonly string[],
+  maxChars: number = MAX_CATEGORY_HINT_CHARS,
+): string | undefined {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of categories) {
+    const trimmed = raw.trim()
+    if (trimmed === '') continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(trimmed)
+  }
+  if (unique.length === 0 || maxChars <= 0) return undefined
+
+  const full = unique.join(', ')
+  if (full.length <= maxChars) return full
+
+  const chosen: string[] = []
+  for (let i = 0; i < unique.length; i += 1) {
+    const next = unique[i]!
+    const remaining = unique.length - (i + 1)
+    const suffix = remaining > 0 ? ` (+${remaining} more)` : ''
+    const candidate = `${chosen.length === 0 ? next : `${chosen.join(', ')}, ${next}`}${suffix}`
+    if (candidate.length <= maxChars) {
+      chosen.push(next)
+      continue
+    }
+    if (chosen.length === 0) {
+      const firstSuffix = unique.length > 1 ? ` (+${unique.length - 1} more)` : ''
+      const budget = maxChars - firstSuffix.length
+      if (budget >= 4) return `${next.slice(0, budget - 1)}…${firstSuffix}`
+      return next.length <= maxChars ? next : `${next.slice(0, Math.max(1, maxChars - 1))}…`
+    }
+    break
+  }
+  const omitted = unique.length - chosen.length
+  return omitted > 0 ? `${chosen.join(', ')} (+${omitted} more)` : chosen.join(', ')
+}
+
 /**
  * Concise model-facing instructions describing how to discover and invoke
  * non-core federated tools when the MCP server is not in `'direct'` mode.
  * @param mode - Active exposure mode for the turn.
+ * @param categories - Dynamic list of available deferred capability categories (plugins, MCP servers, feature groups).
  * @returns Prompt fragment, or `undefined` when all tools are advertised directly.
  */
-export function toolExposurePrompt(mode: ToolExposureMode): string | undefined {
+export function toolExposurePrompt(
+  mode: ToolExposureMode,
+  categories?: readonly string[],
+): string | undefined {
+  const categorySummary = categories === undefined ? undefined : summarizeToolCategories(categories)
   if (mode === 'deferred-proxy') {
     return [
       `Only core DSH bridge tools plus ${TOOL_SEARCH_TOOL} and ${TOOL_CALL_TOOL} are declared directly to keep the tool surface compact.`,
-      `When you need another DSH or bridged MCP tool (for example image generation, LaTeX, paper library, remote SSH, team/goal, or background job tools), call ${TOOL_SEARCH_TOOL}({ query }) to retrieve its exact name and schema, then invoke it via ${TOOL_CALL_TOOL}({ name, arguments }).`,
+      categorySummary !== undefined
+        ? `Additional DSH and bridged MCP capabilities available via search include: ${categorySummary}.`
+        : 'Additional DSH and bridged MCP tools are available via search.',
+      `Call ${TOOL_SEARCH_TOOL}({ query }) (by tool name, plugin/MCP name, or keyword) to retrieve a tool's exact name and schema, then invoke it via ${TOOL_CALL_TOOL}({ name, arguments }).`,
       `Once you already know a tool's exact name and schema in this conversation, call ${TOOL_CALL_TOOL} directly without searching again.`,
     ].join(' ')
   }
   if (mode === 'deferred') {
     return [
       `Only core DSH bridge tools and ${TOOL_SEARCH_TOOL} are declared initially to keep the tool surface compact.`,
-      `When you need another DSH or bridged MCP tool, call ${TOOL_SEARCH_TOOL}({ query }) first to load matching tools into the active tool list, then invoke the loaded tool directly by name.`,
+      categorySummary !== undefined
+        ? `Additional DSH and bridged MCP capabilities available via search include: ${categorySummary}.`
+        : 'Additional DSH and bridged MCP tools are available via search.',
+      `Call ${TOOL_SEARCH_TOOL}({ query }) (by tool name, plugin/MCP name, or keyword) first to load matching tools into the active tool list, then invoke the loaded tool directly by name.`,
     ].join(' ')
   }
   return undefined

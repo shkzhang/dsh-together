@@ -55,6 +55,7 @@ const VALID_TOOL_EXPOSURE_MODES = new Set(["direct", "deferred", "deferred-proxy
 const toolExposure = VALID_TOOL_EXPOSURE_MODES.has(args["tool-exposure"]) ? args["tool-exposure"] : "direct";
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
 const MAX_ERROR_SCHEMA_BYTES = 2_500;
+const MAX_CATEGORY_HINT_CHARS = 180;
 const CORE_DIRECT_TOOLS = new Set([
   "dsh_context_read",
   "dsh_notes_read",
@@ -66,6 +67,24 @@ const CORE_DIRECT_TOOLS = new Set([
   "dt_present",
   "dsh_tool_present",
 ]);
+const BUILTIN_GROUP_METADATA = {
+  dsh_goal_update: {
+    group: "Goal",
+    keywords: ["goal", "objective", "目标"],
+  },
+  dsh_job_run: {
+    group: "Background Jobs",
+    keywords: ["job", "background", "command", "后台作业"],
+  },
+  dsh_job_output: {
+    group: "Background Jobs",
+    keywords: ["job", "background", "output", "后台作业"],
+  },
+  dsh_job_kill: {
+    group: "Background Jobs",
+    keywords: ["job", "background", "kill", "后台作业"],
+  },
+};
 const enabledTools = sessionsRoot === undefined
   ? String(args.tools ?? "").split(",").map((t) => t.trim()).filter((t) => t !== "")
   : ["dsh_context_read", "dsh_notes_read", "dsh_notes_write", "dsh_notes_append", "dsh_open_file", "dsh_goal_update", "dsh_skill_read", "dsh_job_run", "dsh_job_output", "dsh_job_kill"];
@@ -653,19 +672,83 @@ function visibleToolFingerprint(manifest) {
 
 const unlockedTools = new Set();
 
-function toolSearchDefinition() {
+function summarizeCategories(categories, maxChars = MAX_CATEGORY_HINT_CHARS) {
+  const unique = [];
+  const seen = new Set();
+  for (const raw of categories) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(trimmed);
+  }
+  if (unique.length === 0 || maxChars <= 0) return "";
+  const full = unique.join(", ");
+  if (full.length <= maxChars) return full;
+  const chosen = [];
+  for (let i = 0; i < unique.length; i += 1) {
+    const next = unique[i];
+    const remaining = unique.length - (i + 1);
+    const suffix = remaining > 0 ? ` (+${remaining} more)` : "";
+    const candidate = `${chosen.length === 0 ? next : `${chosen.join(", ")}, ${next}`}${suffix}`;
+    if (candidate.length <= maxChars) {
+      chosen.push(next);
+      continue;
+    }
+    if (chosen.length === 0) {
+      const firstSuffix = unique.length > 1 ? ` (+${unique.length - 1} more)` : "";
+      const budget = maxChars - firstSuffix.length;
+      if (budget >= 4) return `${next.slice(0, budget - 1)}…${firstSuffix}`;
+      return next.length <= maxChars ? next : `${next.slice(0, Math.max(1, maxChars - 1))}…`;
+    }
+    break;
+  }
+  const omitted = unique.length - chosen.length;
+  return omitted > 0 ? `${chosen.join(", ")} (+${omitted} more)` : chosen.join(", ");
+}
+
+function mcpServerFromWireName(name) {
+  if (typeof name !== "string" || !name.startsWith("dm_")) return undefined;
+  const rest = name.slice(3);
+  const sep = rest.indexOf("__");
+  return sep > 0 ? rest.slice(0, sep) : undefined;
+}
+
+function deferredCategoryHint(manifest) {
+  const labels = [];
+  for (const tool of visibleSharedTools(manifest)) {
+    if (CORE_DIRECT_TOOLS.has(tool.name)) continue;
+    const group = typeof tool.group === "string" && tool.group.trim() !== ""
+      ? tool.group.trim()
+      : mcpServerFromWireName(tool.name);
+    if (group !== undefined) labels.push(group);
+  }
+  for (const tool of visibleBuiltins(manifest)) {
+    if (CORE_DIRECT_TOOLS.has(tool.id)) continue;
+    const meta = BUILTIN_GROUP_METADATA[tool.id];
+    if (meta !== undefined) labels.push(meta.group);
+  }
+  return summarizeCategories(labels, MAX_CATEGORY_HINT_CHARS);
+}
+
+function toolSearchDefinition(manifest) {
+  const categoryHint = deferredCategoryHint(manifest);
+  const zhScope = categoryHint !== "" ? `（当前包含：${categoryHint}）` : "";
+  const enScope = categoryHint !== "" ? ` (including: ${categoryHint})` : "";
   return {
     name: TOOL_SEARCH_TOOL,
     title: "搜索 DSH 工具",
     description: toolExposure === "deferred-proxy"
-      ? "搜索当前会话中可用的 DSH 共享工具和桥接 MCP 工具（如生图、LaTeX、论文库、远程 SSH、团队与后台作业等），返回精确工具名与参数 Schema，随后用 dsh_tool_call 调用。 / Search available DSH and bridged MCP tools by keyword and return exact names and inputSchemas for invocation via dsh_tool_call."
-      : "搜索并解锁当前会话中可用的 DSH 共享工具和桥接 MCP 工具，将匹配的工具加载到当前工具列表以便直接调用。 / Search and load additional DSH and bridged MCP tools into the active tool list so they can be called directly.",
+      ? `搜索当前会话中可用的 DSH 共享工具和桥接 MCP 工具${zhScope}，支持按工具名、插件/MCP 名称或关键词搜索，返回精确工具名与参数 Schema，随后用 dsh_tool_call 调用。 / Search available DSH and bridged MCP tools${enScope} by tool name, plugin/MCP name, or keyword, returning exact names and inputSchemas for invocation via dsh_tool_call.`
+      : `搜索并解锁当前会话中可用的 DSH 共享工具和桥接 MCP 工具${zhScope}，支持按工具名、插件/MCP 名称或关键词搜索，将匹配的工具加载到当前工具列表以便直接调用。 / Search and load additional DSH and bridged MCP tools${enScope} by tool name, plugin/MCP name, or keyword into the active tool list so they can be called directly.`,
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "搜索关键词（支持中英文工具名、功能或领域词；传入 \"*\" 可浏览工具目录）。 / Search keywords (tool name, domain, or capability; pass \"*\" to browse).",
+          description: "搜索关键词（支持中英文工具名、插件/MCP 名称、插件关键词或功能词；传入 \"*\" 可浏览工具目录）。 / Search keywords (tool name, plugin/MCP name, plugin keywords, or capability; pass \"*\" to browse).",
         },
         limit: {
           type: "integer",
@@ -694,7 +777,7 @@ function toolCallDefinition() {
       properties: {
         name: {
           type: "string",
-          description: "目标工具的精确名称（如 dt_generate_image、dm_paper_library__search_papers 或 dsh_job_run）。 / Exact target tool name returned by dsh_tool_search.",
+          description: "目标工具的精确名称（如 dt_<tool>、dm_<server>__<tool> 或内置 dsh_* 名称）。 / Exact target tool name returned by dsh_tool_search.",
         },
         arguments: {
           type: "object",
@@ -738,7 +821,7 @@ function advertisedTools(manifest) {
     return [
       ...builtins.filter((tool) => CORE_DIRECT_TOOLS.has(tool.id)).map(formatBuiltinListing),
       ...shared.filter((tool) => CORE_DIRECT_TOOLS.has(tool.name)).map(formatSharedListing),
-      toolSearchDefinition(),
+      toolSearchDefinition(manifest),
       toolCallDefinition(),
     ];
   }
@@ -746,7 +829,7 @@ function advertisedTools(manifest) {
   return [
     ...builtins.filter((tool) => CORE_DIRECT_TOOLS.has(tool.id) || unlockedTools.has(tool.id)).map(formatBuiltinListing),
     ...shared.filter((tool) => CORE_DIRECT_TOOLS.has(tool.name) || unlockedTools.has(tool.name)).map(formatSharedListing),
-    toolSearchDefinition(),
+    toolSearchDefinition(manifest),
   ];
 }
 
@@ -773,20 +856,37 @@ function tokenizeQuery(query) {
 function catalogEntries(manifest) {
   const entries = [];
   for (const tool of visibleBuiltins(manifest)) {
+    const meta = BUILTIN_GROUP_METADATA[tool.id];
     entries.push({
       name: tool.id,
       bareName: tool.id,
       title: typeof tool.title === "string" ? tool.title : undefined,
+      group: meta?.group,
+      plugin: undefined,
+      keywords: meta?.keywords ?? [],
       description: typeof tool.description === "string" ? tool.description : "",
       inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
       isCore: CORE_DIRECT_TOOLS.has(tool.id),
     });
   }
   for (const tool of visibleSharedTools(manifest)) {
+    const mcpServer = mcpServerFromWireName(tool.name);
+    const group = typeof tool.group === "string" && tool.group.trim() !== ""
+      ? tool.group.trim()
+      : mcpServer;
+    const plugin = typeof tool.plugin === "string" && tool.plugin.trim() !== ""
+      ? tool.plugin.trim()
+      : mcpServer;
+    const keywords = Array.isArray(tool.keywords)
+      ? tool.keywords.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim())
+      : [];
     entries.push({
       name: tool.name,
       bareName: unwrapSharedToolName(tool.name) ?? tool.name,
       title: typeof tool.title === "string" ? tool.title : undefined,
+      group,
+      plugin,
+      keywords,
       description: typeof tool.description === "string" ? tool.description : "",
       inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
       isCore: CORE_DIRECT_TOOLS.has(tool.name),
@@ -815,20 +915,38 @@ function searchCatalog(manifest, rawQuery, rawLimit) {
     const nameLower = entry.name.toLowerCase();
     const bareLower = entry.bareName.toLowerCase();
     const titleLower = (entry.title ?? "").toLowerCase();
+    const groupLower = (entry.group ?? "").toLowerCase();
+    const pluginLower = (entry.plugin ?? "").toLowerCase();
+    const keywordsLower = entry.keywords.map((kw) => kw.toLowerCase());
     const descLower = entry.description.toLowerCase();
     const segments = new Set([
       ...nameLower.split(/[_-]+/u),
       ...bareLower.split(/[_-]+/u),
     ]);
+    const metaSegments = new Set([
+      ...tokenizeQuery(groupLower),
+      ...tokenizeQuery(pluginLower),
+      ...keywordsLower.flatMap((kw) => tokenizeQuery(kw)),
+    ]);
     let score = 0;
     if (nameLower === queryLower || bareLower === queryLower) score += 100;
     else if (nameLower.includes(queryLower) || bareLower.includes(queryLower)) score += 40;
+    if (groupLower === queryLower || pluginLower === queryLower || keywordsLower.includes(queryLower)) score += 35;
+    else if ((groupLower !== "" && groupLower.includes(queryLower)) || (pluginLower !== "" && pluginLower.includes(queryLower))) score += 20;
     let matchedTokens = 0;
     for (const token of tokens) {
       let tokenScore = 0;
       if (segments.has(token)) tokenScore += 15;
       else if (nameLower.startsWith(token) || bareLower.startsWith(token)) tokenScore += 12;
       else if (nameLower.includes(token) || bareLower.includes(token)) tokenScore += 6;
+      if (metaSegments.has(token)) tokenScore += 12;
+      else if (
+        (groupLower !== "" && groupLower.includes(token))
+        || (pluginLower !== "" && pluginLower.includes(token))
+        || keywordsLower.some((kw) => kw.includes(token))
+      ) {
+        tokenScore += 7;
+      }
       if (titleLower.includes(token)) tokenScore += 5;
       if (descLower.includes(token)) tokenScore += 2;
       if (tokenScore > 0) {
@@ -867,6 +985,7 @@ function handleToolSearch(input, manifest) {
       tools: matches.map((entry) => ({
         name: entry.name,
         ...(entry.title === undefined ? {} : { title: entry.title }),
+        ...(entry.group === undefined ? {} : { group: entry.group }),
         description: truncateText(entry.description, 240),
       })),
       ...(newlyUnlocked.length > 0 ? { unlocked: newlyUnlocked } : {}),
@@ -886,6 +1005,7 @@ function handleToolSearch(input, manifest) {
     const fullItem = {
       name: entry.name,
       ...(entry.title === undefined ? {} : { title: entry.title }),
+      ...(entry.group === undefined ? {} : { group: entry.group }),
       description: truncateText(entry.description, 500),
       inputSchema: entry.inputSchema,
     };
@@ -896,6 +1016,7 @@ function handleToolSearch(input, manifest) {
     const compactItem = {
       name: entry.name,
       ...(entry.title === undefined ? {} : { title: entry.title }),
+      ...(entry.group === undefined ? {} : { group: entry.group }),
       description: truncateText(entry.description, 180),
     };
     if (selected.length === 0) {
@@ -903,6 +1024,7 @@ function handleToolSearch(input, manifest) {
       const trimmedFull = {
         name: entry.name,
         ...(entry.title === undefined ? {} : { title: entry.title }),
+        ...(entry.group === undefined ? {} : { group: entry.group }),
         description: truncateText(entry.description, 160),
         inputSchema: entry.inputSchema,
       };

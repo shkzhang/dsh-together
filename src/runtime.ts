@@ -1,5 +1,5 @@
 import { SIDE_TOOL, sideContext, sidePrompt, sideToolEnabled } from './side-chat.ts'
-import type { SharedBundleRegistration } from './plugin-bundles.ts'
+import { resolveToolBundleHints, type SharedBundleRegistration, type ToolBundleHint } from './plugin-bundles.ts'
 import { harnessProgressOf } from './harness-progress.ts'
 import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from './shared-tool-results.ts'
 import { PersistedNativeTasks } from './native-task-state.ts'
@@ -267,6 +267,10 @@ export interface FederatedHarnessRuntimeConfig {
     readonly tools: ReadonlySet<string>
     readonly prompts: ReadonlySet<string>
   }
+  /** Attribute enabled DSH tools to their owning plugin / MCP / feature group and keywords. */
+  readonly resolveToolBundleHints?: (
+    tools: readonly { readonly name: string; readonly description: string }[],
+  ) => ReadonlyMap<string, ToolBundleHint>
 }
 
 interface PreStepPayload {
@@ -2686,7 +2690,7 @@ export class FederatedHarnessRuntime extends Service {
     // 交接规则只在真正交接的回合出现；续接回合只带笔记机制指引——
     // 模型可以主动维护共享笔记，但不会把普通回合当成交接任务。
     const baseUnifiedPrompt = needsHandoff ? unifiedHandoffPrompt(true) : notesMechanismPrompt()
-    const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
+    const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure, toolTurn.lease.deferredCategories)
     const unifiedPrompt = exposurePrompt === undefined ? baseUnifiedPrompt : `${baseUnifiedPrompt} ${exposurePrompt}`
     // Preparing a handoff may run a summarization turn on the source harness
     // first; it consumes steps of this same DSH turn, so it runs before the
@@ -3420,7 +3424,7 @@ export class FederatedHarnessRuntime extends Service {
           cwd,
           toolExposure,
         })
-        const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
+        const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure, toolTurn.lease.deferredCategories)
         const syntheticSystemPrompt = [customSystemPrompt, exposurePrompt].filter(Boolean).join('\n\n') || undefined
         const synth = await this.runSyntheticExternalTurn({
           agent: payload.agent,
@@ -3809,7 +3813,7 @@ export class FederatedHarnessRuntime extends Service {
         ...(httpOrigin === undefined ? {} : { httpOrigin }),
         toolExposure,
       })
-      const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure)
+      const exposurePrompt = federatedMcp === undefined ? undefined : toolExposurePrompt(toolExposure, turn.lease.deferredCategories)
       const source = messages.find(message => message.source.kind === 'federated-background')?.source
       const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
       const selectedDshSections = await this.externalSections(agent, settings.dshPromptSections, harness)
@@ -3993,17 +3997,46 @@ export class FederatedHarnessRuntime extends Service {
     else enabled.delete(SESSION_QUERY_TOOL)
     const bridgedPlanExit = planTurn !== undefined && planTurn.harness === 'codex'
     if (bridgedPlanExit) enabled.add('exit_plan_mode')
-    const entries = catalog
-      .filter(tool => enabled.has(tool.name) && !(agent.session.header.parentSession !== undefined && TEMPLATE_TOOLS.some(name => name === tool.name)))
-      .map(tool => ({
+    const publishedCatalog = catalog.filter(tool =>
+      enabled.has(tool.name) && !(agent.session.header.parentSession !== undefined && TEMPLATE_TOOLS.some(name => name === tool.name)),
+    )
+    const bundleHints = this.config.resolveToolBundleHints?.(publishedCatalog)
+      ?? resolveToolBundleHints({
+        tools: publishedCatalog,
+        explicitBundles: this.listSharedBundles(),
+      })
+    const entries = publishedCatalog.map(tool => {
+      const hint = bundleHints.get(tool.name)
+      return {
         name: tool.name === SESSION_QUERY_TOOL ? SESSION_QUERY_TOOL : sharedToolWireName(tool.name),
         ...sharedToolTitle(tool.name),
         description: tool.description === '' ? `DSH tool: ${tool.name}` : tool.description,
         inputSchema: tool.parameters,
         dshTool: tool.name,
-      }))
+        ...(hint === undefined ? {} : {
+          group: hint.group,
+          ...(hint.plugin === undefined ? {} : { plugin: hint.plugin }),
+          ...(hint.keywords === undefined || hint.keywords.length === 0 ? {} : { keywords: hint.keywords }),
+        }),
+      }
+    })
     publishTurnManifest(directory, lease.sessionId, lease.turnId, entries)
     lease.publishedTools = new Set(entries.map(entry => entry.dshTool))
+    const categories: string[] = []
+    for (const entry of entries) {
+      if (entry.dshTool === 'present' || entry.dshTool === SESSION_QUERY_TOOL) continue
+      if (typeof entry.group === 'string' && entry.group !== '') {
+        categories.push(entry.group)
+      } else if (entry.dshTool.startsWith('mcp__')) {
+        const rest = entry.dshTool.slice('mcp__'.length)
+        const sep = rest.indexOf('__')
+        if (sep > 0) categories.push(rest.slice(0, sep))
+      }
+    }
+    const federatedBuiltins = this.federatedToolIds()
+    if (federatedBuiltins.includes(JOB_RUN_TOOL)) categories.push('Background Jobs')
+    if (federatedBuiltins.includes(GOAL_UPDATE_TOOL)) categories.push('Goal')
+    lease.deferredCategories = categories
   }
 
   /**

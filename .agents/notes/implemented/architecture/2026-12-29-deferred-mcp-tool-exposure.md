@@ -21,6 +21,7 @@ To keep UX, permissions, and durable receipts transparent:
 - `unwrapFederatedProxyCall` decodes `dsh_tool_call` (including quoted non-identifier keys) into the underlying `mcp__dsh__<wireName>` and inner arguments.
 - `acpToolDisplay`, ACP `session/request_permission`, `evaluateWorkspacePermission`, and `SharedToolEventMapper` unwrap proxy calls before display, permission checks, approval prompts, and receipt restoration, so proxied tools render native DSH cards in place.
 - Antigravity continues sending `_meta.antigravity.eagerMcpServers: ['dsh', ...]`, now with a ~10-tool core surface (~9.5 KB) well under its 20,000-token budget.
+- Instead of hardcoding example plugins in prompts or `dsh_tool_search`, `writeSharedToolsManifest` enriches each published tool entry with its owning plugin/MCP `group`, `plugin` package name, and filtered `package.json` `keywords` (via `resolveToolBundleHints`). Both `toolExposurePrompt` (260-char budget) and `dsh_tool_search`'s description (180-char budget) dynamically summarize only the active deferred categories with a `(+N more)` cap, and `dsh_tool_search` scores matches against `group`, `plugin`, and plugin `keywords` in addition to tool names and descriptions.
 
 ## Alternatives considered
 

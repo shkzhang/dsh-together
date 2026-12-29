@@ -50,6 +50,8 @@ export class SharedToolLease {
   readonly pending = new Set<Promise<unknown>>()
   accepting = false
   publishedTools: ReadonlySet<string> = new Set()
+  /** Dynamic category labels for non-core deferred tools published this turn. */
+  deferredCategories: readonly string[] = []
   admission: ToolAdmission | undefined
   private readonly controller = new AbortController()
   private closing: Promise<void> | undefined

@@ -21,6 +21,7 @@ Status: implemented
 - `unwrapFederatedProxyCall` 将 `dsh_tool_call`（含带引号的特殊键名）还原为真实目标 `mcp__dsh__<wireName>` 与内部参数。
 - `acpToolDisplay`、ACP `session/request_permission`、`evaluateWorkspacePermission` 与 `SharedToolEventMapper` 均先解包代理调用，再做卡片展示、权限判定、用户审批与回执替换，因此代理调用仍原地渲染为原生 DSH 工具卡片。
 - Antigravity 继续发送 `_meta.antigravity.eagerMcpServers: ['dsh', ...]`，但实际加载的仅是约 10 个核心工具（约 9.5 KB），远低于 20,000 Token 预算上限。
+- 提示词与 `dsh_tool_search` 不再写死示例插件名：`writeSharedToolsManifest` 通过 `resolveToolBundleHints` 为每个共享工具附带所属插件/MCP 的 `group`、`plugin` 包名与过滤后的 `package.json` `keywords`；`toolExposurePrompt`（上限 260 字符）和 `dsh_tool_search` 描述（上限 180 字符）按当前会话实际激活的隐藏类别动态生成大类引导并在超长时以 `(+N more)` 截断，`dsh_tool_search` 搜索打分同时匹配 `group`、`plugin` 和插件 `keywords`。
 
 ## 考虑过的替代方案
 

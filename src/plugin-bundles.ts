@@ -48,6 +48,15 @@ export interface SharedBundleRegistration {
   readonly tools?: readonly string[]
   /** DSH system prompt section names owned by this plugin. */
   readonly prompts?: readonly string[]
+  /** Optional search keywords describing this plugin's capabilities. */
+  readonly keywords?: readonly string[]
+}
+
+/** Attribution metadata for one shared tool used for search and category hints. */
+export interface ToolBundleHint {
+  readonly group: string
+  readonly plugin?: string
+  readonly keywords?: readonly string[]
 }
 
 /** Input tool row passed from the Host control route. */
@@ -70,7 +79,25 @@ export interface BuildCapabilitiesCatalogOptions {
   readonly cachePath?: string
 }
 
-const SCAN_CACHE_VERSION = 2
+const SCAN_CACHE_VERSION = 3
+const MAX_PACKAGE_KEYWORDS = 24
+const BOILERPLATE_PACKAGE_KEYWORDS = new Set([
+  'dsh',
+  'dsh-plugin',
+  'dsh-web',
+  'deepseek',
+  'deepseek-harness',
+  'harness',
+  'harness-together',
+  'plugin',
+  'plugins',
+  'cordis',
+  'mcp',
+  'ai',
+  'ai-agent',
+  'agent',
+  'llm',
+])
 const MAX_SCAN_FILES_PER_BUNDLE = 400
 const MAX_SCAN_FILE_BYTES = 512 * 1024
 const IGNORED_SCAN_DIRS = new Set([
@@ -95,6 +122,7 @@ interface InstalledBundleScan {
   readonly version: string
   readonly label: string
   readonly description?: string
+  readonly keywords?: readonly string[]
   readonly tools: readonly string[]
   readonly literalTools: readonly string[]
   readonly prompts: readonly string[]
@@ -109,6 +137,7 @@ interface ScanCacheEntry {
   readonly scanMtimeMs: number
   readonly label: string
   readonly description?: string
+  readonly keywords?: readonly string[]
   readonly tools: readonly string[]
   readonly literalTools: readonly string[]
   readonly prompts: readonly string[]
@@ -128,6 +157,7 @@ interface MutableBundle {
   label: string
   description?: string
   packageName?: string
+  keywords?: readonly string[]
   source: CapabilityAttributionSource
   readonly tools: Set<string>
   readonly prompts: Set<string>
@@ -158,6 +188,23 @@ function asStringArray(value: unknown): readonly string[] | undefined {
   const out = value
     .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
     .map(item => item.trim())
+  return out.length > 0 ? out : undefined
+}
+
+function extractPackageKeywords(manifest: Record<string, unknown>): readonly string[] | undefined {
+  const raw = asStringArray(manifest.keywords)
+  if (raw === undefined) return undefined
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const normalized = item.trim()
+    if (normalized === '' || normalized.length > 48) continue
+    const key = normalized.toLowerCase()
+    if (BOILERPLATE_PACKAGE_KEYWORDS.has(key) || seen.has(key)) continue
+    seen.add(key)
+    out.push(normalized)
+    if (out.length >= MAX_PACKAGE_KEYWORDS) break
+  }
   return out.length > 0 ? out : undefined
 }
 
@@ -462,6 +509,7 @@ export function scanProfileBundles(
         version,
         label: cached.label,
         ...(cached.description === undefined ? {} : { description: cached.description }),
+        ...(cached.keywords === undefined ? {} : { keywords: cached.keywords }),
         tools: cached.tools,
         literalTools: cached.literalTools ?? [],
         prompts: cached.prompts,
@@ -478,6 +526,7 @@ export function scanProfileBundles(
       ?? humanizeSlug(packageName)
     const description = explicit?.description
       ?? (typeof manifest.description === 'string' && manifest.description.trim() !== '' ? manifest.description.trim() : undefined)
+    const keywords = extractPackageKeywords(manifest)
     const scanned = scanSingleBundleDirectory(packageName, bundleDir, manifest)
 
     const entry: ScanCacheEntry = {
@@ -486,6 +535,7 @@ export function scanProfileBundles(
       scanMtimeMs: scanned.scanMtimeMs,
       label: displayName,
       ...(description === undefined ? {} : { description }),
+      ...(keywords === undefined ? {} : { keywords }),
       tools: scanned.tools,
       literalTools: scanned.literalTools,
       prompts: scanned.prompts,
@@ -501,6 +551,7 @@ export function scanProfileBundles(
       version,
       label: displayName,
       ...(description === undefined ? {} : { description }),
+      ...(keywords === undefined ? {} : { keywords }),
       tools: scanned.tools,
       literalTools: scanned.literalTools,
       prompts: scanned.prompts,
@@ -597,12 +648,16 @@ export function buildSharedCapabilitiesCatalog(
     readonly label: string
     readonly description?: string
     readonly packageName?: string
+    readonly keywords?: readonly string[]
     readonly source: CapabilityAttributionSource
   }): MutableBundle => {
     const existing = bundles.get(init.id)
     if (existing) {
       if (!existing.description && init.description) existing.description = init.description
       if (!existing.packageName && init.packageName) existing.packageName = init.packageName
+      if ((!existing.keywords || existing.keywords.length === 0) && init.keywords && init.keywords.length > 0) {
+        existing.keywords = init.keywords
+      }
       return existing
     }
     const created: MutableBundle = {
@@ -611,6 +666,7 @@ export function buildSharedCapabilitiesCatalog(
       label: init.label,
       ...(init.description === undefined ? {} : { description: init.description }),
       ...(init.packageName === undefined ? {} : { packageName: init.packageName }),
+      ...(init.keywords === undefined || init.keywords.length === 0 ? {} : { keywords: init.keywords }),
       source: init.source,
       tools: new Set<string>(),
       prompts: new Set<string>(),
@@ -648,6 +704,7 @@ export function buildSharedCapabilitiesCatalog(
       kind: 'plugin',
       label: reg.label,
       ...(reg.description === undefined ? {} : { description: reg.description }),
+      ...(reg.keywords === undefined || reg.keywords.length === 0 ? {} : { keywords: reg.keywords }),
       packageName: reg.packageName ?? reg.id,
       source: 'explicit',
     })
@@ -1058,12 +1115,14 @@ export function buildSharedCapabilitiesCatalog(
         ...(companionAlwaysShared || sec.alwaysShared === true ? { alwaysShared: true } : {}),
       }))
     const description = entry.description ?? meta?.description
+    const keywords = entry.keywords ?? meta?.keywords
     hydrated.push({
       id: entry.id,
       kind: entry.kind,
       label: entry.label,
       ...(description === undefined ? {} : { description }),
       ...(entry.packageName === undefined ? {} : { packageName: entry.packageName }),
+      ...(keywords === undefined || keywords.length === 0 ? {} : { keywords }),
       source: entry.source,
       tools,
       prompts,
@@ -1089,4 +1148,45 @@ export function buildSharedCapabilitiesCatalog(
     collaborationPrompt: options.promptCatalog.collaborationPrompt,
     ...(options.promptCatalog.updatedAt === undefined ? {} : { updatedAt: options.promptCatalog.updatedAt }),
   }
+}
+
+/**
+ * Attribute a set of enabled DSH tools to their owning plugin / MCP / feature
+ * group along with discovery keywords for deferred MCP tool search and compact
+ * category hints.
+ */
+export function resolveToolBundleHints(options: {
+  readonly tools: readonly { readonly name: string; readonly description: string }[]
+  readonly explicitBundles?: readonly SharedBundleRegistration[]
+  readonly profileDir?: string
+  readonly cachePath?: string
+}): ReadonlyMap<string, ToolBundleHint> {
+  const hints = new Map<string, ToolBundleHint>()
+  if (options.tools.length === 0) return hints
+  const catalog = buildSharedCapabilitiesCatalog({
+    tools: options.tools.map(tool => ({
+      name: tool.name,
+      description: tool.description,
+      shared: true,
+    })),
+    promptCatalog: { source: 'unavailable', sections: [], collaborationPrompt: '' },
+    automaticallyShared: [],
+    ...(options.explicitBundles === undefined ? {} : { explicitBundles: options.explicitBundles }),
+    ...(options.profileDir === undefined ? {} : { profileDir: options.profileDir }),
+    ...(options.cachePath === undefined ? {} : { cachePath: options.cachePath }),
+  })
+  for (const bundle of catalog.bundles) {
+    if (bundle.id === OFFICIAL_STANDALONE_BUNDLE_ID || bundle.tools.length === 0) continue
+    const plugin = bundle.packageName
+      ?? (bundle.kind === 'mcp' ? bundle.id.replace(/^mcp:/u, '') : undefined)
+    const hint: ToolBundleHint = {
+      group: bundle.label,
+      ...(plugin === undefined || plugin === '' ? {} : { plugin }),
+      ...(bundle.keywords === undefined || bundle.keywords.length === 0 ? {} : { keywords: bundle.keywords }),
+    }
+    for (const tool of bundle.tools) {
+      hints.set(tool.name, hint)
+    }
+  }
+  return hints
 }

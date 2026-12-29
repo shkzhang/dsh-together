@@ -115,7 +115,7 @@ export {
   type SyntheticToolCardPresentation,
 } from './synthetic-projector.ts'
 export { createTogetherResponsesApi } from './responses-api.ts'
-import { resolveCompanionCapabilities, type SharedBundleRegistration } from './plugin-bundles.ts'
+import { resolveCompanionCapabilities, resolveToolBundleHints, type SharedBundleRegistration } from './plugin-bundles.ts'
 export type { SharedBundleRegistration }
 export {
   SHARED_CAPABILITIES_CATALOG_ROUTE,
@@ -854,6 +854,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     resolveCompanionCapabilities: () => {
       const profileDir = resolveHostProfileDir()
       return resolveCompanionCapabilities({
+        ...(profileDir === undefined ? {} : { profileDir }),
+        cachePath: pluginScanCachePath,
+        explicitBundles: runtime.listSharedBundles(),
+      })
+    },
+    resolveToolBundleHints: (tools) => {
+      const profileDir = resolveHostProfileDir()
+      return resolveToolBundleHints({
+        tools,
         ...(profileDir === undefined ? {} : { profileDir }),
         cachePath: pluginScanCachePath,
         explicitBundles: runtime.listSharedBundles(),

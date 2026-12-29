@@ -859,4 +859,65 @@ describe('federated MCP server', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('generates bounded dynamic category hints in dsh_tool_search and matches plugin keywords', async () => {
+    const directory = await tempWorkspace()
+    const manyCategories = Array.from({ length: 12 }, (_, index) => ({
+      name: `dt_plugin_tool_${index}`,
+      description: `Action ${index}.`,
+      inputSchema: { type: 'object', properties: {} },
+      dshTool: `plugin_tool_${index}`,
+      group: `Plugin Category ${index + 1}`,
+      plugin: `dsh-category-${index + 1}`,
+      keywords: index === 0 ? ['desktop-automation', '桌面提醒', 'accessibility'] : [`kw_${index}`],
+    }))
+    await writeFile(join(directory, 'shared-tools.json'), JSON.stringify({
+      sessionId: 'sess-test',
+      turnId: 'turn-keywords',
+      tools: manyCategories,
+    }), 'utf8')
+    const server = await launch(
+      directory,
+      'dsh_context_read,dsh_notes_read',
+      {},
+      ['--tool-exposure', 'deferred-proxy'],
+    )
+    try {
+      const listed = await server.request('tools/list')
+      const searchTool = (listed.result?.tools ?? []).find(tool => tool.name === 'dsh_tool_search')
+      expect(searchTool?.description).toBeDefined()
+      expect(searchTool!.description).toContain('Plugin Category 1')
+      expect(searchTool!.description).toMatch(/\(\+\d+ more\)/u)
+      expect(searchTool!.description).not.toContain('LaTeX')
+
+      // Search by plugin English keyword that does not appear in tool name or description.
+      const byEnKw = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: 'accessibility' },
+      })
+      expect(byEnKw.result?.isError).toBe(false)
+      const enPayload = JSON.parse(byEnKw.result!.content![0]!.text) as { tools: { name: string; group?: string }[] }
+      expect(enPayload.tools[0]?.name).toBe('dt_plugin_tool_0')
+      expect(enPayload.tools[0]?.group).toBe('Plugin Category 1')
+
+      // Search by plugin Chinese keyword.
+      const byZhKw = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: '桌面提醒' },
+      })
+      const zhPayload = JSON.parse(byZhKw.result!.content![0]!.text) as { tools: { name: string }[] }
+      expect(zhPayload.tools[0]?.name).toBe('dt_plugin_tool_0')
+
+      // Search by plugin package name.
+      const byPkg = await server.request('tools/call', {
+        name: 'dsh_tool_search',
+        arguments: { query: 'dsh-category-2' },
+      })
+      const pkgPayload = JSON.parse(byPkg.result!.content![0]!.text) as { tools: { name: string }[] }
+      expect(pkgPayload.tools[0]?.name).toBe('dt_plugin_tool_1')
+    } finally {
+      server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

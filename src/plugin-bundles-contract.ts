@@ -81,6 +81,8 @@ export interface SharedCapabilityBundle {
   readonly label: string
   readonly description?: string
   readonly packageName?: string
+  /** Filtered discovery keywords declared by the owning plugin manifest, when present. */
+  readonly keywords?: readonly string[]
   readonly source: CapabilityAttributionSource
   readonly tools: readonly SharedBundleTool[]
   readonly prompts: readonly SharedBundlePrompt[]

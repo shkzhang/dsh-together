@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { federatedMcpLaunch, TOOL_CALL_TOOL, TOOL_SEARCH_TOOL } from '../src/federated-mcp.ts'
@@ -7,9 +7,11 @@ import {
   HARNESS_TOOL_EXPOSURE,
   isToolExposureMode,
   resolveToolExposure,
+  summarizeToolCategories,
   toolExposurePrompt,
   unwrapFederatedProxyCall,
 } from '../src/tool-exposure.ts'
+import { resolveToolBundleHints } from '../src/plugin-bundles.ts'
 import { acpToolDisplay } from '../src/providers/acp-tools.ts'
 import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from '../src/shared-tool-results.ts'
 import { evaluateWorkspacePermission } from '../src/workspace-permission.ts'
@@ -32,15 +34,72 @@ describe('tool exposure policy and launch flags', () => {
     expect(isToolExposureMode('unknown')).toBe(false)
   })
 
-  it('builds concise prompts only for non-direct modes', () => {
+  it('builds concise dynamic category prompts with max-length capping and no hardcoded plugin names', () => {
     expect(toolExposurePrompt('direct')).toBeUndefined()
     const proxyPrompt = toolExposurePrompt('deferred-proxy')
     expect(proxyPrompt).toContain(TOOL_SEARCH_TOOL)
     expect(proxyPrompt).toContain(TOOL_CALL_TOOL)
     expect(proxyPrompt).toContain('without searching again')
-    const deferredPrompt = toolExposurePrompt('deferred')
+    expect(proxyPrompt).not.toContain('LaTeX')
+    expect(proxyPrompt).not.toContain('paper library')
+
+    const dynamicPrompt = toolExposurePrompt('deferred-proxy', ['Image Gen', 'Image Gen', 'Computer Use', 'paper-library'])
+    expect(dynamicPrompt).toContain('Image Gen, Computer Use, paper-library')
+
+    const bounded = summarizeToolCategories([
+      'Image Gen',
+      'Computer Use',
+      'Latex Workshop',
+      'Google Drive',
+      'Music Player',
+      'Remote SSH',
+    ], 45)
+    expect(bounded).toBeDefined()
+    expect(bounded!.length).toBeLessThanOrEqual(45)
+    expect(bounded).toMatch(/\(\+\d+ more\)$/u)
+
+    const deferredPrompt = toolExposurePrompt('deferred', ['Modsearch'])
     expect(deferredPrompt).toContain(TOOL_SEARCH_TOOL)
+    expect(deferredPrompt).toContain('Modsearch')
     expect(deferredPrompt).not.toContain(TOOL_CALL_TOOL)
+  })
+
+  it('extracts plugin display groups and filtered package keywords for tool search attribution', () => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'fh-plugin-kw-'))
+    try {
+      const pkgDir = join(profileDir, 'node_modules', 'dsh-notify-me')
+      mkdirSync(join(pkgDir, 'lib'), { recursive: true })
+      writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+        dsh: { profile: { bundles: ['dsh-notify-me'] } },
+      }), 'utf8')
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+        name: 'dsh-notify-me',
+        version: '1.0.0',
+        displayName: 'Notify Me',
+        keywords: ['dsh-plugin', 'deepseek-harness', 'desktop-notification', '桌面通知', 'feishu'],
+      }), 'utf8')
+      writeFileSync(join(pkgDir, 'lib', 'index.js'), "tools.register({ name: 'send_alert' })", 'utf8')
+
+      const hints = resolveToolBundleHints({
+        tools: [
+          { name: 'send_alert', description: 'Send a user alert.' },
+          { name: 'mcp__paper_library__find', description: 'Find papers.' },
+        ],
+        profileDir,
+        cachePath: join(profileDir, 'cache.json'),
+      })
+      expect(hints.get('send_alert')).toEqual({
+        group: 'Notify Me',
+        plugin: 'dsh-notify-me',
+        keywords: ['desktop-notification', '桌面通知', 'feishu'],
+      })
+      expect(hints.get('mcp__paper_library__find')).toEqual({
+        group: 'paper_library',
+        plugin: 'paper_library',
+      })
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true })
+    }
   })
 
   it('passes --tool-exposure to federatedMcpLaunch only when non-direct', () => {
