@@ -111,9 +111,13 @@ import { actionText } from './tool-gate.ts'
  * Async DSH subsystem notices injected into `inbox.nextStep` with `wakeup = false`
  * while an external turn is active. They must not interrupt in-flight external
  * turns via mid-turn steering; instead they wake a clean follow-up turn once
- * the current external turn settles.
+ * the current external turn settles. Only these next-step notice kinds wake a turn;
+ * passive context such as federated-harness approval notices stays queued.
  */
-const ASYNC_WAKE_NOTICE_KINDS: ReadonlySet<string> = new Set(['tool-jobs', 'subagent', 'schedule'])
+const ASYNC_WAKE_NOTICE_KINDS: ReadonlySet<string> = new Set([
+  'tool-jobs', 'subagent', 'schedule',
+  'agent-message', 'subagent-settled', 'team-message',
+])
 /** Upper bound for one host-side shared tool request, matching federated-mcp.mjs (120s). */
 
 function pendingAsyncWakeNotice(agent: Agent): UserMessage | undefined {
@@ -3209,33 +3213,33 @@ export class FederatedHarnessRuntime extends Service {
       sidechainSink?.dispose()
     }
     }, turn => this.closeSharedToolTurn(turn))
-    // The loop treats a rejected pre-step result as "turn complete" and returns
-    // without the queue-continuation check — the external leg runs inside this
-    // pre-step, so queued `nextTurn` messages and async `nextStep` notices
-    // (such as `tool-jobs` completions injected with `wakeup = false` during
-    // the turn or its teardown) would otherwise stay parked until the user
-    // sends another message. Once this driver winds down and the agent returns
-    // to idle, promote one queued message or the latest async notice via
-    // `followup()` so DSH opens the next turn (and `inbox.claim('next-turn')`
-    // drains any earlier pending `nextStep` notices in chronological order).
-    if (!payload.signal.aborted && (payload.agent.inbox.nextTurn.length > 0 || pendingAsyncWakeNotice(payload.agent) !== undefined)) {
-      const agent = payload.agent
-      void (async () => {
-        try {
-          await agent.whenIdle()
-          const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
-          if (next === undefined) return
-          agent.inbox.remove(next.id)
-          agent.followup(next)
-        } catch (error: unknown) {
-          this.ctx.logger.warn(
-            'federated-harness: queued-message wake failed: %s',
-            error instanceof Error ? error.message : String(error),
-          )
-        }
-      })()
-    }
+    void this.wakePendingExternalInput(payload.agent, payload.signal)
     return externalDecision
+  }
+
+  // A rejected pre-step skips the driver's queue check. Never await this
+  // from the pre-step itself: the driver cannot become idle until it returns.
+  private async wakePendingExternalInput(agent: Agent & { wake?(): void }, signal: AbortSignal): Promise<void> {
+    try {
+      await agent.whenIdle()
+      // A notice can arrive during teardown, or another turn can drain it.
+      if (signal.aborted) return
+      const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
+      if (next === undefined) return
+      if (typeof agent.wake === 'function') {
+        // Let the host claim pending input in order without logging a cancellation.
+        agent.wake()
+      } else {
+        // Hosts without wake() still require a follow-up to start the driver.
+        agent.inbox.remove(next.id)
+        agent.followup(next)
+      }
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        'federated-harness: queued-message wake failed: %s',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 
   private settleDshSyntheticTurn(
@@ -3457,23 +3461,7 @@ export class FederatedHarnessRuntime extends Service {
     } finally {
       this.streamFrameRevisions.set(payload.agent, frameRevision)
     }
-    if (!payload.signal.aborted && (payload.agent.inbox.nextTurn.length > 0 || pendingAsyncWakeNotice(payload.agent) !== undefined)) {
-      const agent = payload.agent
-      void (async () => {
-        try {
-          await agent.whenIdle()
-          const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
-          if (next === undefined) return
-          agent.inbox.remove(next.id)
-          agent.followup(next)
-        } catch (error: unknown) {
-          this.ctx.logger.warn(
-            'federated-harness: queued-message wake failed after synthetic turn: %s',
-            error instanceof Error ? error.message : String(error),
-          )
-        }
-      })()
-    }
+    void this.wakePendingExternalInput(payload.agent, payload.signal)
     return { kind: 'reject' }
   }
 

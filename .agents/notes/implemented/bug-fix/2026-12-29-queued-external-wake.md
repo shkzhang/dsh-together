@@ -1,0 +1,17 @@
+# Resume pending team messages after an external turn
+
+Implemented · English | [中文](2026-12-29-queued-external-wake.zh.md)
+
+## Symptom and cause
+
+A member reports progress or finishes while the parent runs an external turn. The report reaches the inbox, yet the parent may wait for another user message. Together handles the turn inside `agent/pre-step` and returns `reject`, which ends the driver before its usual pending-input check. The previous wake list omitted team messages. Checking before idle also missed notices arriving during teardown.
+
+## Decision and effect
+
+Delivery already succeeded. The missing operation is waking the driver. Both ordinary and synthetic turns schedule the same check after `whenIdle()` without blocking the pre-step. Skip canceled turns and drained queues. Pending next-turn input or an eligible next-step notice can wake the driver. Include `agent-message`, `subagent-settled` and legacy `team-message`. Reports and settlements remain distinct. Approval and unknown context alone stay silent.
+
+Use `agent.wake()` where available. The host claims queued messages in order without a canceled removal or a new insertion. Older hosts retain the existing remove-and-followup fallback. No polling, additional queue or change to mid-turn steering is needed.
+
+## Verification
+
+Run `tests/steering.spec.ts`. Cover each source alone, mixed queues, late arrivals, consumption or cancellation before idle, passive notices, older hosts and synthetic turns. The tests use a simulated provider and observe the wake request and inbox mutations.
