@@ -265,8 +265,8 @@ type PreparingHandoffProps = Extract<HandoffCardProps, { readonly phase: 'prepar
 
 /** Read buffered fragments from a DSH 0.3.x `PartialArguments` preparing block when no partial hook is injected. */
 function legacyPartialText(block: PreparingHandoffProps['block']): string {
-  const args = (block as { readonly args?: { readonly chunks?: readonly unknown[] } }).args
-  if (!Array.isArray(args?.chunks)) return ''
+  const args: unknown = 'args' in block ? block.args : undefined
+  if (typeof args !== 'object' || args === null || !('chunks' in args) || !Array.isArray(args.chunks)) return ''
   return args.chunks.filter((chunk): chunk is string => typeof chunk === 'string').join('')
 }
 
