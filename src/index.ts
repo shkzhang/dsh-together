@@ -40,6 +40,12 @@ import { NativeQuotaStore } from './native-quota-store.ts'
 import { ZcodeManagedProvider, probeZcodeLaunch, zcodeProviderInfo, type ZcodeProviderConfig } from './providers/zcode.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffLimits, type HandoffMode } from './handoff-v2.ts'
 import { materializeNotesSkill, materializeUnifiedSkill, materializeTeamSkill } from './federated-mcp.ts'
+import {
+  installSessionCreate,
+  resolveSessionCreatePolicy,
+  type SessionCreateConfig,
+  type SessionCreatePolicy,
+} from './session-create.ts'
 import { installLightweightSessionReferences } from './session-mentions.ts'
 import { sessionQueryDefinition } from './session-query-tool.ts'
 import { TogetherSessionSearchIndex } from './session-search-index.ts'
@@ -310,6 +316,8 @@ export interface ZcodeConfig {
 export interface Config {
   /** Resolve canonical session mentions to ids and a retrieval hint instead of a snapshot. */
   readonly lightweightSessionReferences?: boolean
+  /** Policy for the model-facing `create_session` tool that opens an independent Session. */
+  readonly sessionCreate?: SessionCreateConfig
   /** Deployment limits for configured official member children. */
   readonly team?: Partial<TeamLimits>
   /** Unified Harness and mode defaults for Sessions created without sidecar state. */
@@ -493,6 +501,13 @@ const zcodeSchema: z<ZcodeConfig> = z.object({
 
 export const Config: z<Config> = z.object({
   lightweightSessionReferences: z.boolean().default(true),
+  sessionCreate: z.object({
+    enabled: z.boolean().default(true),
+    requireUserAuthorization: z.boolean().default(true),
+    allowSubagentSenders: z.boolean().default(false),
+    inheritPermissionPreset: z.boolean().default(true),
+    maxTaskChars: z.number().step(1).min(1).max(1_000_000).default(24_000),
+  }),
   team: z.object({
     maxDepth: z.number().step(1).min(1).max(16).default(DEFAULT_TEAM_LIMITS.maxDepth),
     outputPageChars: z.number().step(1).min(256).max(65536).default(DEFAULT_TEAM_LIMITS.outputPageChars),
@@ -543,6 +558,7 @@ export const Config: z<Config> = z.object({
 
 interface ResolvedConfig {
   readonly lightweightSessionReferences: boolean
+  readonly sessionCreate: SessionCreatePolicy
   readonly newConversationDefaults: NewConversationDefaults
   readonly handoffRoot: string
   readonly maxHistoryMessages: number
@@ -579,6 +595,7 @@ function resolveConfig(config: Config): ResolvedConfig {
   }
   return {
     lightweightSessionReferences: config.lightweightSessionReferences ?? true,
+    sessionCreate: resolveSessionCreatePolicy(config.sessionCreate),
     newConversationDefaults,
     handoffRoot: config.handoffRoot ?? DEFAULT_HANDOFF_ROOT,
     maxHistoryMessages: config.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES,
@@ -1208,6 +1225,14 @@ export function apply(ctx: Context, config: Config = {}): void {
       return () => { catalogSettingsListeners.delete(listener) }
     },
   }))
+  // Each Session-creation tool runs where the Host can route Sessions, ask
+  // the user, and read the Harness/model catalogs; otherwise it is not offered.
+  ctx.inject(['tools', 'sessionController', 'agents', 'userQuestions', 'togetherHost'], (createCtx) => {
+    createCtx.effect(
+      () => installSessionCreate(createCtx, runtime, resolved.sessionCreate),
+      'federated-harness: session creation tool',
+    )
+  })
   // The routes wait for the web server: a profile composes it after this
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
