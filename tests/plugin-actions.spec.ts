@@ -529,6 +529,69 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(overlay()!.textContent).toContain('关闭')
   })
 
+  it.each([
+    ['remove', 0, false],
+    ['remove', 3, false],
+    ['remove', 4, true],
+    ['install', 4, false],
+  ] as const)('does not attribute unnamed policy errors to the target (%s, %i diagnosed)', async (step, count, confirmed) => {
+    const stable = bumpMajor(1)
+    const diagnostic = [
+      '✓ Lockfile passes supply-chain policies (verified 23s ago)',
+      '[ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED] 4 resolution-policy violations were produced but no handleResolutionPolicyViolations callback was wired to react to them.',
+    ].join('\n')
+    const entries = ['cc-switch', 'cc-switch-darwin-arm64', 'cc-switch-darwin-x64', 'cc-switch-win32-x64']
+      .slice(0, count).map(name => ({ name: `@harness-together/${name}`, version: '0.4.4' }))
+    const bundle = { name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const }
+    const setBundleEnabled = vi.fn(async () => ({ ok: true as const, value: { application: 'applied' } }))
+    const removeBundle = vi.fn()
+    const updateBundle = vi.fn(async () => ({ ok: true as const, value: {
+      step, from: PLUGIN_VERSION, to: stable,
+      result: { application: 'failed', changed: true, error: { code: 'operation-error', diagnostic } },
+    } }))
+    const manager = {
+      listBundles: async () => ({ ok: true as const, value: [{ ...bundle, enabled: false }] }),
+      listVersions: async () => ({ ok: true as const, value: { status: 'listed' as const, registry: null,
+        installed: PLUGIN_VERSION, versions: [{ version: stable, bundle: true, prerelease: false }] } }),
+      updateBundle, setBundleEnabled, removeBundle, installBundle: vi.fn(),
+    }
+    const diagnostics = vi.fn(() => count === 0 ? new Response('', { status: 503 }) : catalogResponse({ entries }))
+    const exemptions = vi.fn()
+    fetcher.mockImplementation(async (url, init) => {
+      if (url === PLUGIN_RELEASES_ROUTE) return catalogResponse({ latestStable: stable, mirrorSynced: { [stable]: true },
+        releases: [{ version: stable, tag: `v${stable}`, prerelease: false, source: 'github' }] })
+      if (url === '/api/federated-harness/plugin-release-age-diagnose') return diagnostics()
+      if (url === PLUGIN_RELEASE_AGE_EXEMPT_ROUTE) exemptions(JSON.parse(String(init?.body)))
+      return new Response('', { status: 409 })
+    })
+    await render(zh, async () => ({ manager, bundles: [bundle] }))
+    await openModal()
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!.click()
+    await flush()
+    const banner = overlay()!.querySelector('[data-role="release-age-banner"]')!
+    expect(banner.textContent).not.toContain(`${PLUGIN_PACKAGE_NAME}@${stable}`)
+    expect(banner.textContent).toContain(step === 'remove' ? '卸载旧版失败' : '安装目标版本失败')
+    expect(banner.textContent).not.toContain('锁文件')
+    expect(removeBundle).not.toHaveBeenCalled()
+    expect(setBundleEnabled).toHaveBeenCalledTimes(step === 'remove' ? 1 : 0)
+    expect(diagnostics).toHaveBeenCalledTimes(step === 'remove' ? 1 : 0)
+    expect(exemptions).not.toHaveBeenCalled()
+    const button = overlay()!.querySelector<HTMLButtonElement>('[data-role="exempt-release-age-retry"]')
+    if (confirmed) {
+      expect([...banner.querySelectorAll('code')].map(node => node.textContent)).toEqual(entries.map(e => `${e.name}@${e.version}`))
+      expect(banner.textContent).toContain('离线')
+      button!.click()
+      await flush()
+      expect(exemptions).toHaveBeenCalledWith({ entries, diagnosed: true })
+      expect(updateBundle).toHaveBeenCalledTimes(1)
+    } else {
+      expect(button).toBeNull()
+      expect(banner.textContent).toContain('4 项')
+      expect(banner.textContent).toContain('未能确认')
+      expect(overlay()!.textContent).toContain('ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED')
+    }
+  })
+
   it('shows Scheme B release-age blocker list and allows user-confirmed exemption + immediate retry', async () => {
     const stable = bumpMajor(1)
     const violationDiag = [

@@ -17,6 +17,8 @@ export const PLUGIN_UPDATE_ROUTE = '/api/federated-harness/plugin-update'
 export const PLUGIN_RELEASES_ROUTE = '/api/federated-harness/plugin-releases'
 /** Authenticated POST endpoint to add user-confirmed exact versions to `minimumReleaseAgeExclude`. */
 export const PLUGIN_RELEASE_AGE_EXEMPT_ROUTE = '/api/federated-harness/plugin-release-age-exempt'
+/** Read-only, authenticated diagnostic for unnamed pnpm removal conflicts. */
+export const PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE = '/api/federated-harness/plugin-release-age-diagnose'
 
 const STABLE_SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u
 const FULL_SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/u
@@ -222,6 +224,10 @@ export interface ReleaseAgeFailureInfo {
   readonly code: ReleaseAgeErrorCode
   readonly packages: readonly ReleaseAgeViolation[]
   readonly cutoff?: string
+  /** Count reported by the resolver, not a list of identified packages. */
+  readonly violationCount?: number
+  /** Some names were present, but the log and the reported count disagree. */
+  readonly incomplete?: true
 }
 
 /** Exact `name@version` entry submitted for user-confirmed `minimumReleaseAgeExclude` exemption. */
@@ -232,10 +238,16 @@ export const releaseAgeExemptEntrySchema = z.object({
 
 export type ReleaseAgeExemptEntry = z.infer<typeof releaseAgeExemptEntrySchema>
 
+/** A partial diagnosis is not actionable; the client also checks the original count. */
+export const releaseAgeDiagnosisSchema = z.object({
+  entries: z.array(releaseAgeExemptEntrySchema).max(50),
+})
+
 /** Request payload for `PLUGIN_RELEASE_AGE_EXEMPT_ROUTE`. */
 export const releaseAgeExemptRequestSchema = z.object({
   entries: z.array(releaseAgeExemptEntrySchema).min(1).max(50),
   targetSpec: releaseAgeExemptEntrySchema.optional(),
+  diagnosed: z.literal(true).optional(),
 })
 
 export type ReleaseAgeExemptRequest = z.infer<typeof releaseAgeExemptRequestSchema>
@@ -296,7 +308,7 @@ export function parseReleaseAgeFailure(rawText: string | undefined): ReleaseAgeF
 
   // Pattern 1 (pnpm 11.20+ lockfile supply-chain verification):
   // `@harness-together/goal-plus@0.1.3 was published at 2026-12-24T07:51:37.409Z, within the minimumReleaseAge cutoff (...)`
-  const lockfileViolationRe = /((?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\s+was\s+published\s+at\s+([^\s,)]+)/giu
+  const lockfileViolationRe = /((?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\s+was\s+published\s+at\s+([^\s,)]+),?[ \t]+within the minimumReleaseAge cutoff/giu
   for (const match of text.matchAll(lockfileViolationRe)) {
     addViolation(packages, seen, match[1] ?? '', match[2] ?? '', match[3]?.trim())
   }
@@ -315,10 +327,15 @@ export function parseReleaseAgeFailure(rawText: string | undefined): ReleaseAgeF
     addViolation(packages, seen, match[1] ?? '', match[2] ?? '')
   }
 
+  const countMatch = /\b(\d+) resolution-policy violations? (?:was|were) produced/iu.exec(text)
+  const incomplete = countMatch && packages.length > 0 && packages.length !== Number(countMatch[1])
   const cutoffMatch = /minimumReleaseAge\s+cutoff\s*\(([^)\s]+)\)/iu.exec(text)
   return {
     code,
-    packages,
+    // A truncated log can name only part of the set. Never offer a partial exemption.
+    packages: incomplete ? [] : packages,
+    ...(incomplete ? { incomplete: true } : {}),
+    ...(countMatch ? { violationCount: Number(countMatch[1]) } : {}),
     ...(cutoffMatch?.[1] ? { cutoff: cutoffMatch[1] } : {}),
   }
 }

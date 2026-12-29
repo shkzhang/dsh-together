@@ -34,6 +34,8 @@ English | [中文](README.zh.md)
 
 Choose **Check for updates** beside **Settings → Agent Engine**. For registry installs, Together asks the DSH plugin manager for npm versions first. A definitive answer skips GitHub. Unsupported installs or failed checks fall back to GitHub Releases. Checking does not install or restart anything. Without GitHub, release notes, issue links and fallback checks may be unavailable; model insights can still use bundled or cached snapshots.
 
+If an update fails, check which step failed and whether the old version is available. When pnpm reports only a conflict count during removal, Together tries an offline check in a temporary directory using the Desktop runtime and local cache. If it cannot identify the exact versions, the window shows the log without an exemption button. Review the listed packages before allowing them. Together rechecks offline findings before adding only the confirmed versions to the active profile’s `minimumReleaseAgeExclude` and retrying.
+
 The minimum full-support baseline is DSH `0.2.2-rc.5` with Cordis `4.1.0`. Tools remains optional: without the service or `tools.resolve()`, ordinary external turns and non-registry bridge tools remain available, but registry sharing (including goal/job proxies) is disabled. An available but broken admission API fails the turn; it never falls back to unrestricted execution. The published Tools `0.2.0-rc.2` package is tested for this limited fallback, not as a supported complete older host.
 
 ### 1.1 Install in Desktop (recommended)

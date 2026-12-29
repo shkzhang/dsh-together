@@ -19,6 +19,7 @@ import {
   isExperimentalExtension,
   listExtensions,
   loadSelfUpdateDialogData,
+  matchesPluginLog,
   pickSmartRegistry,
   publishedPackageName,
   readPreviousVersion,
@@ -205,7 +206,7 @@ it('detects pending restarts, incompatible releases, profile changes, and automa
   await expect(applySelfUpdate(async () => ({ manager: { listBundles, updateBundle }, bundles: [{ name: olderBundle.name, enabled: olderBundle.enabled, version: olderBundle.version, source: 'link:/dev/together' }] }), plan))
     .rejects.toThrow('profile-changed')
   await expect(applySelfUpdate(async () => ({ manager: { listBundles, updateBundle }, bundles: [olderBundle] }), plan))
-    .resolves.toEqual({ status: 'failed', detail: 'ERR_PNPM_FETCH_500', restoredFrom: '0.1.12' })
+    .resolves.toEqual({ status: 'failed', failedStep: 'install', detail: 'ERR_PNPM_FETCH_500', restoredFrom: '0.1.12' })
 })
 
 it('tracks previous version history and selects mirror registry automatically when synced', () => {
@@ -322,7 +323,7 @@ it('builds 3 selectable channels (previous, stable default, beta) and supports s
     registry: NPM_MIRROR_REGISTRY,
     source: '0.1.25',
   })
-  expect(failedDown).toEqual({ status: 'failed', detail: 'ECONNRESET', restoredFrom: '0.1.25' })
+  expect(failedDown).toEqual({ status: 'failed', failedStep: 'install', detail: 'ECONNRESET', restoredFrom: '0.1.25' })
 
   // Failed downgrade + failed auto-restore signals needsManualRecovery, recoverable via recoverSelfBundle
   installBundle
@@ -335,7 +336,7 @@ it('builds 3 selectable channels (previous, stable default, beta) and supports s
     registry: NPM_MIRROR_REGISTRY,
     source: '0.1.25',
   })
-  expect(lost).toEqual({ status: 'failed', detail: 'ETIMEDOUT', needsManualRecovery: true })
+  expect(lost).toEqual({ status: 'failed', failedStep: 'install', detail: 'ETIMEDOUT', needsManualRecovery: true })
 
   installBundle.mockResolvedValueOnce({ ok: true, value: { application: 'applied' } })
   expect(await recoverSelfBundle(manager, '0.1.25', { registry: OFFICIAL_NPM_REGISTRY, requestId: 'req-rec' }))
@@ -439,6 +440,7 @@ it('retries Windows EPERM during removeBundle and heals half-removed dependencie
   }, { requestId: 'win-fail-1', sleep: noSleep })
   expect(needsRecovery).toEqual({
     status: 'failed',
+    failedStep: 'remove',
     detail: 'EPERM: operation not permitted, rename package.json',
     needsManualRecovery: true,
   })
@@ -559,6 +561,75 @@ it('does not misclassify ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION as a Windows EPE
     expect(downgradeRes.needsManualRecovery).toBeUndefined()
     expect(downgradeRes.releaseAgeFailure?.packages).toHaveLength(2)
   }
+})
+
+it('associates requestless removal logs with the exact package, not other plugin operations', () => {
+  const chunk = { argv: ['pnpm', 'remove', 'dsh-harness-together'], jobId: '1', cwd: '/tmp', stream: 'stderr' as const, text: 'pnpm error' }
+  expect(matchesPluginLog(chunk, 'active', 'dsh-harness-together')).toBe(true)
+  expect(matchesPluginLog(chunk, 'active', 'dsh-harness')).toBe(false)
+  expect(matchesPluginLog({ ...chunk, requestId: 'other' }, 'active', 'dsh-harness-together')).toBe(false)
+})
+
+const anonymousPolicy = '[ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED] 4 resolution-policy violations were produced'
+
+it.each([true, false])('checks the old bundle when only the removal log names the policy (present: %s)', async present => {
+  const current = { name: 'dsh-harness-together', version: '0.1.29-beta.4', enabled: true, source: '0.1.29-beta.4', update: 'registry' as const }
+  const manager = {
+    listBundles: () => ok(present ? [{ ...current, enabled: false }] : []),
+    updateBundle: () => ok({ step: 'remove', result: { application: 'failed' as const, changed: present,
+      error: { code: 'operation-error', diagnostic: 'pnpm failed' } } }),
+    removeBundle: vi.fn(), installBundle: vi.fn(),
+    setBundleEnabled: vi.fn(() => ok({ application: 'applied' as const })),
+  }
+  const result = await applySelfUpdate(async () => ({ manager, bundles: [current] }), {
+    packageName: current.name, version: '0.1.29-beta.6', installed: current.version, registry: null, source: current.source,
+  }, { logs: [anonymousPolicy], sleep: async () => {} })
+  expect(result).toMatchObject({ status: 'failed', failedStep: 'remove', releaseAgeFailure: { packages: [], violationCount: 4 },
+    ...(present ? { restoredFrom: current.version } : { needsManualRecovery: true }) })
+  expect(manager.setBundleEnabled).toHaveBeenCalledTimes(present ? 1 : 0)
+  expect(manager.removeBundle).not.toHaveBeenCalled()
+  expect(manager.installBundle).not.toHaveBeenCalled()
+})
+
+it('does not retry a downgrade removal if the policy refusal appeared only in the log', async () => {
+  const current = { name: 'dsh-harness-together', version: '0.1.29-beta.4', enabled: true, source: '0.1.29-beta.4', update: 'registry' as const }
+  const logs: string[] = []
+  const manager = {
+    listBundles: () => ok([current]),
+    removeBundle: vi.fn(() => {
+      logs.push(anonymousPolicy)
+      return ok({ application: 'failed' as const, changed: true, error: { code: 'operation-error' } })
+    }),
+    installBundle: vi.fn(),
+  }
+  await expect(applySelfUpdate(async () => ({ manager, bundles: [current] }), {
+    packageName: current.name, version: '0.1.29-beta.1', installed: current.version, registry: null, source: current.source,
+  }, { logs, sleep: async () => {} })).resolves.toMatchObject({
+    status: 'failed', failedStep: 'remove', restoredFrom: current.version, releaseAgeFailure: { violationCount: 4 },
+  })
+  expect(manager.removeBundle).toHaveBeenCalledOnce()
+  expect(manager.installBundle).not.toHaveBeenCalled()
+})
+
+it('keeps the original policy refusal if cleanup during manual recovery fails', async () => {
+  const manager = {
+    listBundles: () => ok([{ name: 'dsh-harness-together', version: '0.1.29-beta.4', enabled: false, error: { code: 'incomplete' } }]),
+    removeBundle: vi.fn(() => ok({ application: 'failed' as const, changed: true, error: { code: 'operation-error', diagnostic: anonymousPolicy } })),
+    installBundle: vi.fn(),
+  }
+  await expect(recoverSelfBundle(manager, '0.1.29-beta.4', { sleep: async () => {} })).resolves.toMatchObject({
+    status: 'failed', failedStep: 'restore', detail: anonymousPolicy, needsManualRecovery: true,
+    releaseAgeFailure: { packages: [], violationCount: 4 },
+  })
+  expect(manager.removeBundle).toHaveBeenCalledOnce()
+  expect(manager.installBundle).not.toHaveBeenCalled()
+})
+
+it('does not retry after the host skips an unverified exemption', async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({
+    ok: true, profileDir: '/tmp', workspaceFile: 'pnpm-workspace.yaml', added: [], alreadyExcluded: [], skipped: ['lib@1.2.3'],
+  })))
+  await expect(exemptReleaseAgeBlockers([{ name: 'lib', version: '1.2.3' }], { fetcher })).resolves.toMatchObject({ ok: false })
 })
 
 it('re-enables host plugin and retries when release-age exemption endpoint transiently returns 404', async () => {
@@ -745,6 +816,13 @@ it('syncs only installed registry-managed companion extensions and skips local l
     ['@harness-together/intelligent-ui', '0.16.0'],
     ['@harness-together/style-plus', '0.20.5'],
   ])
+
+  const blocked = await syncInstalledExtensions(async () => ({ bundles, manager: {
+    listBundles, listVersions,
+    updateBundle: () => ok({ result: { application: 'failed' as const, error: { code: 'operation-error', diagnostic: anonymousPolicy } } }),
+  } }))
+  expect(blocked.failedCount).toBe(2)
+  expect(blocked.releaseAgeEntries).toEqual([])
 
   updateBundle.mockClear()
   const unbounded = await syncInstalledExtensions(load, { enforceUpperBound: false })

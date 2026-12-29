@@ -67,12 +67,14 @@ import { COST_CONTROL_ROUTE, costControlPatchSchema, type CostControlPatch } fro
 import type { CostControlService } from './cost-service.ts'
 import {
   PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
+  PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE,
   PLUGIN_RELEASES_ROUTE,
   PLUGIN_UPDATE_ROUTE,
   releaseAgeExemptRequestSchema,
   type PluginRelease,
   type PluginReleaseCatalog,
   type ReleaseAgeExemptRequest,
+  type ReleaseAgeExemptEntry,
 } from './plugin-update-contract.ts'
 import type { ExemptReleaseAgeResult } from './profile-release-age.ts'
 
@@ -240,6 +242,7 @@ interface ControlRouteOptions {
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install' | 'pending' | 'progress'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
   readonly listPluginReleases?: (options?: { readonly includeBeta?: boolean }) => Promise<PluginReleaseCatalog>
+  readonly diagnoseReleaseAge?: () => Promise<readonly ReleaseAgeExemptEntry[]>
   readonly exemptReleaseAge?: (request: ReleaseAgeExemptRequest) => Promise<ExemptReleaseAgeResult>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
@@ -524,6 +527,34 @@ export function registerControlRoutes(
       catch (error) {
         ctx.logger.debug('federated-harness: plugin release catalog lookup failed: %s', error)
         json(response, 503, { error: 'PLUGIN_RELEASES_LOOKUP_FAILED' })
+      }
+    },
+  }))
+  const diagnoseReleaseAge = options?.diagnoseReleaseAge
+  let pendingDiagnosis: Promise<readonly ReleaseAgeExemptEntry[]> | undefined
+  if (diagnoseReleaseAge) disposers.push(webServer.register({
+    kind: 'exact', path: PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE,
+    handler: async (request, response, peer) => {
+      if (request.method !== 'POST') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!isAuthenticatedSameOriginJsonPost(ctx, request, peer)) {
+        json(response, 403, { error: 'Authenticated same-origin request required' })
+        return
+      }
+      try {
+        const input = await readBody(request, 256)
+        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length) {
+          json(response, 400, { error: 'Expected an empty object' })
+          return
+        }
+      } catch {
+        json(response, 400, { error: 'Invalid diagnostic request' })
+        return
+      }
+      try {
+        pendingDiagnosis ??= diagnoseReleaseAge().finally(() => { pendingDiagnosis = undefined })
+        json(response, 200, { entries: await pendingDiagnosis })
+      } catch {
+        json(response, 503, { error: 'Diagnostic unavailable' })
       }
     },
   }))

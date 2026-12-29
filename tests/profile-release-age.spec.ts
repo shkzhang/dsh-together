@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -9,10 +9,12 @@ import { exemptReleaseAgeBlockers } from '../src/client/extension-manager.ts'
 import { registerControlRoutes, type ControlRouteHost } from '../src/control-routes.ts'
 import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
 import {
+  PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE,
   PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
   parseReleaseAgeFailure,
 } from '../src/plugin-update-contract.ts'
 import {
+  diagnoseProfileRemoval,
   exemptProfileReleaseAgeBlockers,
   mergeMinimumReleaseAgeExcludesInYaml,
   readProfileLockedPackages,
@@ -116,6 +118,15 @@ describe('parseReleaseAgeFailure', () => {
       code: 'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED',
       packages: [],
     })
+  })
+
+  it('does not infer packages from publication notices or incomplete diagnostics', () => {
+    const code = 'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED'
+    const notice = 'dsh-harness-together@0.1.29-beta.6 was published at 2026-12-29T12:00:00.000Z'
+    expect(parseReleaseAgeFailure(`${code} 1 resolution-policy violation was produced\n${notice}`))
+      .toEqual({ code, violationCount: 1, packages: [] })
+    expect(parseReleaseAgeFailure(`${code} 4 resolution-policy violations were produced\nlib@1.0.0 violates minimumReleaseAge`))
+      .toEqual({ code, violationCount: 4, packages: [], incomplete: true })
   })
 
   it('ignores non-release-age errors and invalid version tokens', () => {
@@ -241,6 +252,87 @@ describe('resolveActiveProfileDir & exemptProfileReleaseAgeBlockers', () => {
       await writeFile(join(dir, 'pnpm-workspace.yaml'), options.workspace)
     }
   }
+
+  async function seedRemovalProbe() {
+    const dir = join(root, 'profile')
+    const name = '@harness-together/cc-switch'
+    const platform = `${name}-darwin-arm64`
+    const version = '0.4.4'
+    const entries = [{ name, version }, { name: platform, version }]
+    const workspace = 'minimumReleaseAge: 600\nminimumReleaseAgeExclude:\n  - dsh-harness-together@0.1.29-beta.6\n'
+    const lockfile = `packages:\n  '${name}@0.4.3': {}\n  stable@1.2.3: {}\n`
+    await seedProfile(dir, { workspace, lockfile, pkg: { dependencies: {
+      [name]: version, 'dsh-harness-together': '0.1.29-beta.4', stable: '1.2.3', local: 'link:../dev', range: '^2.0.0',
+    } } })
+    const installed = join(dir, 'node_modules', name)
+    await mkdir(installed, { recursive: true })
+    await writeFile(join(installed, 'package.json'), JSON.stringify({ name, version, optionalDependencies: { [platform]: version } }))
+    const cache = join(root, 'cache')
+    for (const kind of ['metadata', 'metadata-full']) {
+      const registry = join(cache, 'v12', kind, 'https%3A+registry.npmjs.org')
+      await mkdir(join(registry, '@harness-together'), { recursive: true })
+      for (const pin of entries) await writeFile(join(registry, `${pin.name}.jsonl`), '{}')
+    }
+    const entry = join(root, 'pnpm.mjs')
+    await writeFile(entry, `
+      import assert from 'node:assert/strict'
+      import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      const cwd = process.cwd()
+      assert.equal(realpathSync(process.env.HOME), cwd)
+      assert.equal(realpathSync(process.env.PNPM_CONFIG_CACHE_DIR), join(cwd, 'cache'))
+      assert.equal(process.env.DSH_HOME, undefined)
+      assert.equal(existsSync('pnpm-lock.yaml'), false)
+      assert.equal(existsSync('node_modules'), false)
+      assert.deepEqual(JSON.parse(readFileSync('package.json')).dependencies, { '${name}': '${version}' })
+      const policy = JSON.parse(readFileSync('pnpm-workspace.yaml'))
+      assert.equal(policy.minimumReleaseAgeStrict, true)
+      assert.equal(policy.minimumReleaseAge, 600)
+      for (const arg of ['install', '--offline', '--lockfile-only', '--ignore-scripts', '--config.ignore-pnpmfile=true']) {
+        assert.ok(process.argv.slice(2).includes(arg))
+      }
+      writeFileSync(new URL('./probe-path', import.meta.url), cwd)
+      console.error('[ERR_PNPM_NO_MATURE_MATCHING_VERSION]')
+      console.error('Version ${version} of ${name} does not meet the minimumReleaseAge constraint')
+      console.error('Version ${version} of ${platform} does not meet the minimumReleaseAge constraint')
+      process.exitCode = 1
+    `)
+    const ctx = { profileContext: { dir, packageManager: { command: process.execPath, args: [entry] } } }
+    return { options: { ctx, env: { PNPM_CONFIG_CACHE_DIR: cache } }, dir, workspace, lockfile, entries, cache, entry }
+  }
+
+  it('isolates offline resolution and rechecks the exact confirmed set, including optional pins outside the lockfile', async () => {
+    const { options, dir, workspace, lockfile, entries } = await seedRemovalProbe()
+    const workspaceFile = join(dir, 'pnpm-workspace.yaml')
+    const manifest = await readFile(join(dir, 'package.json'), 'utf8')
+    expect(await diagnoseProfileRemoval(options)).toEqual(entries)
+    const probePath = await readFile(join(root, 'probe-path'), 'utf8')
+    await expect(stat(probePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(workspaceFile, 'utf8')).toBe(workspace)
+    for (const invalid of [entries.slice(0, 1), [entries[0]!, entries[0]!], [entries[0]!, { name: 'stable', version: '1.2.3' }]]) {
+      await expect(exemptProfileReleaseAgeBlockers({ entries: invalid, diagnosed: true }, options))
+        .resolves.toMatchObject({ ok: false, code: 'no-eligible-entries' })
+    }
+    expect(await readFile(workspaceFile, 'utf8')).toBe(workspace)
+    const confirmed = await exemptProfileReleaseAgeBlockers({ entries, diagnosed: true }, options)
+    expect(confirmed).toMatchObject({ ok: true, added: entries.map(p => `${p.name}@${p.version}`), skipped: [] })
+    expect(await readFile(workspaceFile, 'utf8')).toBe(workspace + entries.map(p => `  - '${p.name}@${p.version}'\n`).join(''))
+    expect(await readFile(join(dir, 'package.json'), 'utf8')).toBe(manifest)
+    expect(await readFile(join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe(lockfile)
+  })
+
+  it('rejects stale findings, unknown metadata and a caller-supplied target without writing', async () => {
+    const { options, entries, dir, workspace, cache, entry } = await seedRemovalProbe()
+    const request = { entries, diagnosed: true as const }
+    await expect(exemptProfileReleaseAgeBlockers({ ...request, targetSpec: entries[0]! }, options))
+      .resolves.toMatchObject({ ok: false })
+    await writeFile(entry, `console.error('ERR_PNPM_NO_MATURE_MATCHING_VERSION unknown@1.0.0 violates minimumReleaseAge'); process.exitCode=1`)
+    expect(await diagnoseProfileRemoval(options)).toEqual([])
+    await rm(cache, { recursive: true })
+    expect(await diagnoseProfileRemoval(options)).toEqual([])
+    await expect(exemptProfileReleaseAgeBlockers(request, options)).resolves.toMatchObject({ ok: false })
+    expect(await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspace)
+  })
 
   it('resolves Tier 1 profileContext safely even when child ctx throws Cordis 4.2 strict inject error on .root, .baseDir, and .profileContext', async () => {
     const profileDir = join(root, 'profiles', 'desktop')
@@ -403,6 +495,7 @@ describe('POST plugin-release-age-exempt route auth & DSH version compatibility'
   let reviewer: AutoApproveReviewer
   let dispose: readonly (() => void)[]
   const exemptReleaseAge = vi.fn()
+  const diagnoseReleaseAge = vi.fn()
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'dsh-release-age-route-'))
@@ -414,6 +507,7 @@ describe('POST plugin-release-age-exempt route auth & DSH version compatibility'
       permissionDefaults: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
       presets: () => undefined,
     }, join(root, 'audit.jsonl'))
+    diagnoseReleaseAge.mockReset().mockResolvedValue([])
     exemptReleaseAge.mockReset().mockResolvedValue({
       ok: true,
       profileDir: join(root, 'profiles', 'desktop'),
@@ -425,6 +519,7 @@ describe('POST plugin-release-age-exempt route auth & DSH version compatibility'
     dispose = registerControlRoutes(ctx, reviewer, {
       onCatalogSettingsChanged: vi.fn(),
       federatedRoot: join(root, 'federated-harness'),
+      diagnoseReleaseAge,
       exemptReleaseAge,
     })
   })
@@ -435,6 +530,20 @@ describe('POST plugin-release-age-exempt route auth & DSH version compatibility'
     await ctx.fiber.dispose()
     vi.unstubAllEnvs()
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('accepts only authenticated same-origin diagnostic POSTs with no caller-supplied settings', async () => {
+    const route = host.routes.get(PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE)!
+    const headers = { host: '127.0.0.1:49216', 'content-type': 'application/json', [DESKTOP_RUNTIME_PATH_HEADER]: '1' }
+    const peer = { id: 'peer-1' }
+    expect((await invokeRoute(route, makeRequest('GET', {}, headers), peer)).status).toBe(405)
+    expect((await invokeRoute(route, makeRequest('POST', { cwd: '/tmp' }, headers), peer)).status).toBe(400)
+    expect((await invokeRoute(route, makeRequest('POST', {}, { ...headers, origin: 'https://evil.example' }), peer)).status).toBe(403)
+    expect((await invokeRoute(route, makeRequest('POST', {}, { ...headers, [DESKTOP_RUNTIME_PATH_HEADER]: undefined }), peer)).status).toBe(403)
+    expect(diagnoseReleaseAge).not.toHaveBeenCalled()
+    expect(await invokeRoute(route, makeRequest('POST', {}, headers), peer)).toEqual({ status: 200, body: { entries: [] } })
+    expect(diagnoseReleaseAge).toHaveBeenCalledOnce()
+    expect(exemptReleaseAge).not.toHaveBeenCalled()
   })
 
   it('admits DSH 0.3.0+ Desktop proxy via peer + desktop header and rejects missing header or cross-origin', async () => {

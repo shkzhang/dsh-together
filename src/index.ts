@@ -1,7 +1,7 @@
 import { createDownloadNetwork } from './public-download.ts'
 import { CliInstaller } from './cli-install.ts'
 import { checkPluginUpdate, fetchPluginReleaseCatalog } from './plugin-update.ts'
-import { exemptProfileReleaseAgeBlockers, resolveActiveProfileDir } from './profile-release-age.ts'
+import { diagnoseProfileRemoval, exemptProfileReleaseAgeBlockers, resolveActiveProfileDir } from './profile-release-age.ts'
 import { installedCliVersion, verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
 import { HARNESS_IDS, isAcpHarness } from './harness-ids.ts'
@@ -1251,6 +1251,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
         includeBeta: opts?.includeBeta === true,
       }),
+      diagnoseReleaseAge: () => diagnoseProfileRemoval({ ctx: routeCtx }),
       exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
         ctx: routeCtx,
         moduleFilePath: fileURLToPath(import.meta.url),

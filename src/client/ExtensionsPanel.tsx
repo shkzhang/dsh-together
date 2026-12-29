@@ -15,6 +15,7 @@ import {
   inspectPublished,
   isExperimentalExtension,
   isExtensionVersionBelowMin,
+  matchesPluginLog,
   publishedPackageName,
   syncInstalledExtensions,
   type Extension,
@@ -385,7 +386,7 @@ export function ExtensionsPanel({
           })
         },
         onInstallLog(chunk: PluginInstallLogChunk) {
-          if (chunk.requestId && chunk.requestId !== requestId) return
+          if (!matchesPluginLog(chunk, requestId, action.packageName)) return
           appendExtLogs(logsBuf, chunk)
           const snapshot = [...logsBuf]
           setActiveOp(curr => (curr && curr.requestId === requestId ? { ...curr, logs: snapshot } : curr))
@@ -406,21 +407,7 @@ export function ExtensionsPanel({
           })
         } else if (outcome.status === 'failed') {
           const combinedText = [outcome.detail ?? '', ...logsBuf].filter(Boolean).join('\n')
-          const parsedFailure = parseReleaseAgeFailure(combinedText)
-          const mergedFailure = outcome.releaseAgeFailure && parsedFailure
-            ? {
-                code: outcome.releaseAgeFailure.code,
-                packages: [
-                  ...outcome.releaseAgeFailure.packages,
-                  ...parsedFailure.packages.filter(
-                    pkg => !outcome.releaseAgeFailure!.packages.some(existing => existing.spec === pkg.spec),
-                  ),
-                ],
-                ...(outcome.releaseAgeFailure.cutoff ?? parsedFailure.cutoff
-                  ? { cutoff: outcome.releaseAgeFailure.cutoff ?? parsedFailure.cutoff }
-                  : {}),
-              }
-            : outcome.releaseAgeFailure ?? parsedFailure
+          const mergedFailure = parseReleaseAgeFailure(combinedText) ?? outcome.releaseAgeFailure
           setNotice({
             name: action.name,
             text: outcome.restoredFrom
@@ -483,13 +470,7 @@ export function ExtensionsPanel({
     </div>
   }
   function releaseAgeEntriesForNotice(item: Notice): ReleaseAgeExemptEntry[] {
-    const listed = item.releaseAgeFailure?.packages.map(pkg => ({ name: pkg.name, version: pkg.version })) ?? []
-    if (listed.length > 0) return listed
-    if (item.retryAction) {
-      const normalized = normalizePluginVersion(item.retryAction.version)
-      if (normalized) return [{ name: item.retryAction.packageName, version: normalized }]
-    }
-    return []
+    return item.releaseAgeFailure?.packages.map(({ name, version }) => ({ name, version })) ?? []
   }
   async function exemptAndRetryNotice(item: Notice) {
     if (!item.retryAction || item.exempting || busy !== undefined) return

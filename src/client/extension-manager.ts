@@ -4,6 +4,7 @@ import { DESKTOP_RUNTIME_PATH_HEADER } from '../invocations.ts'
 import {
   PLUGIN_PACKAGE_NAME,
   PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
+  PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE,
   PLUGIN_RELEASES_ROUTE,
   comparePluginVersions,
   isPrereleaseVersion,
@@ -12,6 +13,7 @@ import {
   pluginReleaseCatalogSchema,
   pluginUpdateState,
   releaseAgeExemptResponseSchema,
+  releaseAgeDiagnosisSchema,
   type PluginReleaseCatalog,
   type PluginReleaseEntry,
   type ReleaseAgeExemptEntry,
@@ -124,6 +126,13 @@ export interface PluginInstallLogChunk {
   readonly text: string
   readonly exitCode?: number | null
 }
+
+/** DSH can emit `pnpm remove <name>` without a request id, even during a managed upgrade. */
+export function matchesPluginLog(chunk: PluginInstallLogChunk, requestId: string, packageName: string): boolean {
+  if (chunk.requestId) return chunk.requestId === requestId
+  return chunk.argv.some(arg => arg === packageName || arg.startsWith(`${packageName}@`))
+}
+
 export interface PluginManagerEventHandlers {
   readonly onUpdateState?: (progress: PluginUpdateProgress) => void
   readonly onInstallState?: (progress: PluginInstallProgress) => void
@@ -555,9 +564,6 @@ export async function syncInstalledExtensions(
       for (const pkg of item.releaseAgeFailure.packages) {
         releaseAgeMap.set(`${pkg.name}@${pkg.version}`, { name: pkg.name, version: pkg.version })
       }
-      if (item.releaseAgeFailure.packages.length === 0 && item.toVersion) {
-        releaseAgeMap.set(`${item.packageName}@${item.toVersion}`, { name: item.packageName, version: item.toVersion })
-      }
     }
   }
 
@@ -678,11 +684,34 @@ export type SelfUpdateOutcome =
   | { readonly status: 'cancelled'; readonly restoredFrom?: string; readonly needsManualRecovery?: boolean }
   | {
       readonly status: 'failed'
+      readonly failedStep?: 'remove' | 'install' | 'restore' | 'check'
       readonly detail: string
       readonly restoredFrom?: string
       readonly needsManualRecovery?: boolean
       readonly releaseAgeFailure?: ReleaseAgeFailureInfo
     }
+
+/** Request an isolated diagnostic only. No log text, paths or update targets cross this route. */
+export async function diagnoseRemovalBlockers(count: number, fetcher: typeof fetch = fetch): Promise<ReleaseAgeExemptEntry[]> {
+  if (count < 1 || count > 50) return []
+  try {
+    const response = await fetcher(PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+      headers: { 'content-type': 'application/json', [DESKTOP_RUNTIME_PATH_HEADER]: '1' },
+      body: '{}',
+    })
+    if (!response.ok) return []
+    const parsed = releaseAgeDiagnosisSchema.safeParse(await response.json())
+    if (!parsed.success) return []
+    const { entries } = parsed.data
+    if (entries.length !== count || entries.some(entry => entry.name === PLUGIN_PACKAGE_NAME)
+      || new Set(entries.map(entry => `${entry.name}@${entry.version}`)).size !== count) return []
+    return entries
+  } catch {
+    // The Host may have been unloaded. Keep the original pnpm error and recovery controls.
+    return []
+  }
+}
 
 export type ExemptReleaseAgeResult =
   | { readonly ok: true; readonly data: ReleaseAgeExemptResponse }
@@ -695,6 +724,7 @@ export type ExemptReleaseAgeResult =
 export async function exemptReleaseAgeBlockers(
   entries: readonly ReleaseAgeExemptEntry[],
   options?: {
+    readonly diagnosed?: boolean
     readonly targetSpec?: ReleaseAgeExemptEntry
     readonly fetcher?: typeof fetch
     readonly ensureHostEnabled?: () => Promise<void>
@@ -709,7 +739,7 @@ export async function exemptReleaseAgeBlockers(
   let triedReenable = false
   const body = JSON.stringify({
     entries,
-    ...(options?.targetSpec ? { targetSpec: options.targetSpec } : {}),
+    ...(options?.diagnosed ? { diagnosed: true } : options?.targetSpec ? { targetSpec: options.targetSpec } : {}),
   })
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -752,6 +782,9 @@ export async function exemptReleaseAgeBlockers(
       const parsed = releaseAgeExemptResponseSchema.safeParse(payload)
       if (!parsed.success) {
         return { ok: false, error: 'Invalid host response while updating pnpm-workspace.yaml.' }
+      }
+      if (parsed.data.skipped.length > 0) {
+        return { ok: false, error: `Unconfirmed package versions: ${parsed.data.skipped.join(', ')}` }
       }
       return { ok: true, data: parsed.data }
     } catch (error) {
@@ -1172,6 +1205,7 @@ async function removeBundleWithRetry(
   manager: Manager,
   packageName: string,
   sleep: (ms: number) => Promise<void>,
+  logs?: readonly string[],
 ): Promise<Change> {
   if (!manager.removeBundle) throw new Error('downgrade-unavailable')
   let last: Change = { application: 'failed', error: { code: 'operation-error', diagnostic: 'removeBundle unavailable' } }
@@ -1195,7 +1229,7 @@ async function removeBundleWithRetry(
       return anyChanged ? { ...last, changed: true } : last
     }
     const detail = changeDetail(last)
-    if (isReleaseAgeError(detail)) {
+    if (isReleaseAgeError(detail) || isReleaseAgeError(logs?.join('\n'))) {
       break
     }
     if (attempt < 3 && (isTransientFsLockError(detail) || (attempt === 1 && anyChanged))) {
@@ -1245,7 +1279,7 @@ async function installBundleWithRetry(
       if (cleaned.application === 'applied' || cleaned.application === 'restart-required') {
         continue
       }
-      return last
+      return isReleaseAgeError(changeDetail(cleaned)) ? cleaned : last
     }
     if (attempt === 1 && isTransientFsLockError(detail)) {
       await sleep(1200)
@@ -1296,17 +1330,18 @@ async function switchViaRemoveAndInstall(
     readonly onStep?: (step: PluginUpdateStep) => void
     readonly sleep: (ms: number) => Promise<void>
     readonly alreadyRemovedChanged?: boolean
+    readonly logs?: readonly string[]
   },
 ): Promise<SelfUpdateOutcome> {
   if (!manager.removeBundle || !manager.installBundle) {
     throw new Error('downgrade-unavailable')
   }
   options.onStep?.('removing')
-  const removed = await removeBundleWithRetry(manager, plan.packageName, options.sleep)
+  const removed = await removeBundleWithRetry(manager, plan.packageName, options.sleep, options.logs)
   const removeMutated = Boolean(removed.changed || options.alreadyRemovedChanged)
   if (removed.application === 'failed' || removed.application === 'cancelled') {
     const detail = changeDetail(removed)
-    const releaseAgeFailure = parseReleaseAgeFailure(detail)
+    const releaseAgeFailure = parseReleaseAgeFailure([detail, ...(options.logs ?? [])].join('\n'))
     const intact = (!removeMutated || releaseAgeFailure !== undefined)
       && await ensureBundleIntactAndEnabled(manager, plan.packageName, plan.installed)
     if (intact) {
@@ -1314,6 +1349,7 @@ async function switchViaRemoveAndInstall(
         ? { status: 'cancelled', restoredFrom: plan.installed }
         : {
             status: 'failed',
+            failedStep: 'remove',
             detail,
             restoredFrom: plan.installed,
             ...(releaseAgeFailure ? { releaseAgeFailure } : {}),
@@ -1322,6 +1358,7 @@ async function switchViaRemoveAndInstall(
     if (releaseAgeFailure) {
       return {
         status: 'failed',
+        failedStep: 'remove',
         detail,
         needsManualRecovery: true,
         releaseAgeFailure,
@@ -1343,6 +1380,7 @@ async function switchViaRemoveAndInstall(
     }
     return {
       status: 'failed',
+      failedStep: 'remove',
       detail,
       ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
     }
@@ -1388,6 +1426,7 @@ async function switchViaRemoveAndInstall(
   const releaseAgeFailure = parseReleaseAgeFailure(detail)
   return {
     status: 'failed',
+    failedStep: 'install',
     detail,
     ...(restored ? { restoredFrom: plan.installed } : { needsManualRecovery: true }),
     ...(releaseAgeFailure ? { releaseAgeFailure } : {}),
@@ -1408,6 +1447,7 @@ export async function applySelfUpdate(
   options?: {
     readonly requestId?: string
     readonly registryOverride?: string | null
+    readonly logs?: readonly string[]
     readonly onStep?: (step: PluginUpdateStep) => void
     readonly sleep?: (ms: number) => Promise<void>
   },
@@ -1448,7 +1488,7 @@ export async function applySelfUpdate(
       return { status: outcome.result.application, version: plan.version }
     }
     const detail = changeDetail(outcome.result)
-    const releaseAgeFailure = parseReleaseAgeFailure(detail)
+    const releaseAgeFailure = parseReleaseAgeFailure([detail, ...(options?.logs ?? [])].join('\n'))
     // On Windows, `updateBundle`'s internal `removeBundle` can fail mid-way with EPERM
     // after disabling the bundle and deleting `node_modules`. Retry the removal and continue,
     // but never treat pnpm supply-chain release-age policy violations as transient FS locks.
@@ -1467,19 +1507,18 @@ export async function applySelfUpdate(
         ...(options?.onStep ? { onStep: options.onStep } : {}),
         sleep,
         alreadyRemovedChanged: Boolean(outcome.result.changed),
+        ...(options?.logs ? { logs: options.logs } : {}),
       })
     }
 
     const restored = outcome.restore?.application === 'applied' || outcome.restore?.application === 'restart-required'
-    // When pnpm aborts during `remove` due to minimumReleaseAge lockfile verification,
-    // DSH has already disabled/unloaded the bundle before `pnpm remove` failed. Verify it
-    // is still installed and re-enable it so Host routes remount and no false recovery is shown.
+    // A policy failure during either lockfile verification or resolution can leave Together disabled.
     const intactAfterReleaseAge = !restored
       && outcome.result.application === 'failed'
       && outcome.step === 'remove'
       && releaseAgeFailure !== undefined
       && await ensureBundleIntactAndEnabled(manager, plan.packageName, plan.installed)
-    const needsRecovery = !restored && !intactAfterReleaseAge && (outcome.step === 'install' || (outcome.step === 'remove' && Boolean(outcome.result.changed)))
+    const needsRecovery = !restored && !intactAfterReleaseAge && (outcome.step === 'install' || outcome.step === 'restore' || (outcome.step === 'remove' && Boolean(outcome.result.changed || releaseAgeFailure)))
     if (outcome.result.application === 'cancelled') {
       return {
         status: 'cancelled',
@@ -1488,6 +1527,7 @@ export async function applySelfUpdate(
     }
     return {
       status: 'failed',
+      ...(outcome.step === 'remove' || outcome.step === 'install' || outcome.step === 'restore' || outcome.step === 'check' ? { failedStep: outcome.step } : {}),
       detail,
       ...(restored || intactAfterReleaseAge
         ? { restoredFrom: outcome.from || plan.installed }
@@ -1501,6 +1541,7 @@ export async function applySelfUpdate(
   return switchViaRemoveAndInstall(manager, plan, {
     requestId,
     registry,
+    ...(options?.logs ? { logs: options.logs } : {}),
     ...(options?.onStep ? { onStep: options.onStep } : {}),
     sleep,
   })
@@ -1535,7 +1576,13 @@ export async function recoverSelfBundle(
       const bundles = await callListBundles(manager)
       const existing = bundles.find(item => item.name === PLUGIN_PACKAGE_NAME)
       if (existing && (!existing.enabled || existing.error || existing.version !== normalized)) {
-        await removeBundleWithRetry(manager, PLUGIN_PACKAGE_NAME, sleep)
+        const cleanup = await removeBundleWithRetry(manager, PLUGIN_PACKAGE_NAME, sleep)
+        if (cleanup.application === 'cancelled') return { status: 'cancelled', needsManualRecovery: true }
+        if (cleanup.application === 'failed') {
+          const detail = changeDetail(cleanup)
+          const releaseAgeFailure = parseReleaseAgeFailure(detail)
+          if (releaseAgeFailure) return { status: 'failed', failedStep: 'restore', detail, needsManualRecovery: true, releaseAgeFailure }
+        }
       }
     } catch {
       // Fall through to `installBundleWithRetry`, which also handles `already-installed` reactively.
@@ -1564,6 +1611,7 @@ export async function recoverSelfBundle(
   const releaseAgeFailure = parseReleaseAgeFailure(detail)
   return {
     status: 'failed',
+    failedStep: 'restore',
     detail,
     needsManualRecovery: true,
     ...(releaseAgeFailure ? { releaseAgeFailure } : {}),

@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { probeReleaseAge } from './profile-policy-probe.ts'
 import {
   NPM_PACKAGE_NAME_RE,
   PLUGIN_PACKAGE_NAME,
@@ -79,7 +80,10 @@ function isAbsolutePathAny(candidate: string): boolean {
 }
 
 function readJsonRecord(filePath: string): Record<string, unknown> | undefined {
-  const text = safeReadText(filePath)
+  return parseJsonRecord(safeReadText(filePath))
+}
+
+function parseJsonRecord(text: string | undefined): Record<string, unknown> | undefined {
   if (text === undefined) return undefined
   try {
     const parsed: unknown = JSON.parse(text)
@@ -285,8 +289,7 @@ function addLockedSpec(target: Set<string>, rawName: string, rawVersion: string)
  * to the user's profile rather than arbitrary unrequested packages.
  */
 export function readProfileLockedPackages(profileDir: string): ReadonlySet<string> {
-  const found = new Set<string>()
-
+  const found = parseLockfilePackages(safeReadText(join(profileDir, 'pnpm-lock.yaml')))
   const manifest = readJsonRecord(join(profileDir, 'package.json'))
   for (const section of ['dependencies', 'optionalDependencies', 'devDependencies'] as const) {
     const record = manifest?.[section]
@@ -298,7 +301,11 @@ export function readProfileLockedPackages(profileDir: string): ReadonlySet<strin
     }
   }
 
-  const lockText = safeReadText(join(profileDir, 'pnpm-lock.yaml'))
+  return found
+}
+
+function parseLockfilePackages(lockText: string | undefined): Set<string> {
+  const found = new Set<string>()
   if (lockText !== undefined) {
     const lines = lockText.split(/\r?\n/u)
     let section: 'none' | 'importers' | 'packages' | 'snapshots' = 'none'
@@ -737,6 +744,64 @@ async function writeFileAtomicCrossPlatform(targetPath: string, content: string)
   }
 }
 
+/** Skip links, ranges, executable package sources and path segments in cache lookups. */
+function exactPins(manifest: Record<string, unknown> | undefined): ReleaseAgeExemptEntry[] {
+  const pins: ReleaseAgeExemptEntry[] = []
+  for (const section of ['dependencies', 'optionalDependencies']) {
+    const deps = manifest?.[section]
+    if (!deps || typeof deps !== 'object' || Array.isArray(deps)) continue
+    for (const [name, version] of Object.entries(deps)) {
+      if (name === PLUGIN_PACKAGE_NAME || !NPM_PACKAGE_NAME_RE.test(name)
+        || name.split('/').some(part => part === '.' || part === '..')) continue
+      if (typeof version === 'string' && normalizePluginVersion(version) === version) pins.push({ name, version })
+    }
+  }
+  return pins
+}
+
+/** Diagnose the active Desktop profile without resolving an update target or modifying any live files. */
+export async function diagnoseProfileRemoval(options: ResolveProfileDirOptions): Promise<ReleaseAgeExemptEntry[]> {
+  const context = safeContextGet(options.ctx, 'profileContext')
+  const dir = extractProfileContextDir(context)
+  const manager = safeReadProp(context, 'packageManager')
+  if (!dir || !manager || !isAbsolute(dir)) return []
+  const lockfile = join(dir, 'pnpm-lock.yaml')
+  const workspaceFile = join(dir, 'pnpm-workspace.yaml')
+  const manifestFile = join(dir, 'package.json')
+  const lockText = safeReadText(lockfile)
+  const locked = parseLockfilePackages(lockText)
+  const workspace = safeReadText(workspaceFile)
+  if (workspace === undefined || !locked.size) return []
+  const manifestText = safeReadText(manifestFile)
+  const manifest = parseJsonRecord(manifestText)
+  const roots = exactPins(manifest).filter(pin => !locked.has(`${pin.name}@${pin.version}`))
+  if (!roots.length || roots.length > 50) return []
+  const pins = [...roots]
+  for (const pin of roots) {
+    const installed = readJsonRecord(join(dir, 'node_modules', pin.name, 'package.json'))
+    if (installed?.name === pin.name && installed.version === pin.version) pins.push(...exactPins(installed))
+  }
+  const candidates = [...new Map(pins.map(pin => [`${pin.name}@${pin.version}`, pin])).values()]
+  if (candidates.length > 50) return []
+  const age = /^minimumReleaseAge:[ \t]*([^#\r\n]*)/mu.exec(workspace)?.[1]?.trim()
+  if (age !== undefined && !/^\d+$/u.test(age)) return []
+  const env = options.env ?? process.env
+  const home = options.homeDir ?? homedir()
+  const cacheDir = env.PNPM_CONFIG_CACHE_DIR || join(env.XDG_CACHE_HOME || (process.platform === 'darwin'
+    ? join(home, 'Library', 'Caches') : env.LOCALAPPDATA || join(home, '.cache')), 'pnpm')
+  try {
+    const { alreadyExcluded } = mergeMinimumReleaseAgeExcludesInYaml(workspace, candidates)
+    const result = await probeReleaseAge({ manager, cacheDir, roots, candidates, excluded: alreadyExcluded,
+      ...(age === undefined ? {} : { age: Number(age) }) })
+    if (safeReadText(lockfile) !== lockText || safeReadText(manifestFile) !== manifestText
+      || safeReadText(workspaceFile) !== workspace || extractProfileContextDir(safeContextGet(options.ctx, 'profileContext')) !== dir) return []
+    return result
+  } catch {
+    // Missing metadata, unsupported profile syntax or an unavailable runtime is not evidence of a blocker.
+    return []
+  }
+}
+
 function isAllowedTargetPackage(name: string): boolean {
   return name === PLUGIN_PACKAGE_NAME || name.startsWith('@harness-together/')
 }
@@ -744,7 +809,7 @@ function isAllowedTargetPackage(name: string): boolean {
 /**
  * Add user-confirmed exact `name@version` entries to `<profileDir>/pnpm-workspace.yaml`'s
  * `minimumReleaseAgeExclude`. Only entries already present in the profile's lockfile/manifest
- * or matching the explicitly requested Together target package are admitted.
+ * or matching the requested Together target are admitted. Offline findings require an exact fresh recheck.
  */
 export async function exemptProfileReleaseAgeBlockers(
   request: ReleaseAgeExemptRequest,
@@ -763,7 +828,19 @@ export async function exemptProfileReleaseAgeBlockers(
   }
 
   const profileDir = resolved.dir
-  const locked = readProfileLockedPackages(profileDir)
+  let locked: ReadonlySet<string>
+  if (request.diagnosed) {
+    const requested = new Set(request.entries.map(pkg => `${pkg.name}@${pkg.version}`))
+    const verified = resolved.source === 'profileContext' && !request.targetSpec
+      ? await diagnoseProfileRemoval(options) : []
+    if (!verified.length || requested.size !== request.entries.length || verified.length !== requested.size
+      || verified.some(pkg => !requested.has(`${pkg.name}@${pkg.version}`))) {
+      return { ok: false, code: 'no-eligible-entries', error: 'The offline diagnosis could not be reconfirmed.', profileDir }
+    }
+    locked = requested
+  } else {
+    locked = readProfileLockedPackages(profileDir)
+  }
   const targetKey = request.targetSpec && isAllowedTargetPackage(request.targetSpec.name)
     ? `${request.targetSpec.name}@${request.targetSpec.version}`
     : undefined

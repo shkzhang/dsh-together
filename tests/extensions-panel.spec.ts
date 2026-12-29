@@ -253,7 +253,7 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     expect(container.textContent).not.toContain('Orbit 调度台')
   })
 
-  it('streams live progress/logs and reports automatic rollback during extension updates', async () => {
+  it.each(['TIMEOUT', 'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED'])('shows rollback and offers no unverified exemption for %s', async diagnostic => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
     let handlers: {
       onUpdateState?: (p: { requestId: string; step: 'checking' | 'removing' | 'installing' | 'restoring' }) => void
@@ -322,7 +322,7 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
         value: {
           from: '0.1.0',
           to: '0.2.0',
-          result: { application: 'failed', error: { code: 'err', diagnostic: 'TIMEOUT' } },
+          result: { application: 'failed', error: { code: 'err', diagnostic } },
           restore: { application: 'applied' },
         },
       })
@@ -330,7 +330,8 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
       await Promise.resolve()
     })
 
-    expect(container.textContent).toContain('更新失败，已自动回退到 v0.1.0：TIMEOUT')
+    expect(container.textContent).toContain(`更新失败，已自动回退到 v0.1.0：${diagnostic}`)
+    expect(container.querySelector('[data-release-age-notice]')).toBeNull()
   })
 
   it('shows outdated compatibility banner and batch-syncs installed outdated registry extensions', async () => {

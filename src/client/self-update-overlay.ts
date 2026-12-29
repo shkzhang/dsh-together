@@ -23,8 +23,10 @@ import {
   NPM_MIRROR_REGISTRY,
   OFFICIAL_NPM_REGISTRY,
   applySelfUpdate,
+  diagnoseRemovalBlockers,
   exemptReleaseAgeBlockers,
   loadSelfUpdateDialogData,
+  matchesPluginLog,
   readBetaChannelEnabled,
   recoverSelfBundle,
   syncInstalledExtensions,
@@ -107,6 +109,8 @@ type OverlayView =
       readonly outcome: SelfUpdateOutcome
       readonly logs: string[]
       readonly logsExpanded: boolean
+      readonly diagnosed?: readonly ReleaseAgeExemptEntry[]
+      readonly diagnosing?: boolean
       readonly exempting?: boolean
       readonly exemptError?: string
       readonly syncExtensions?: boolean
@@ -1085,30 +1089,7 @@ function resolveResultReleaseAgeFailure(
 ): ReleaseAgeFailureInfo | undefined {
   if (outcome.status !== 'failed') return undefined
   const combined = logs.length > 0 ? `${outcome.detail}\n${logs.join('\n')}` : outcome.detail
-  const parsed = parseReleaseAgeFailure(combined)
-  const direct = outcome.releaseAgeFailure
-  if (!direct) return parsed
-  if (!parsed) return direct
-  const merged = new Map<string, ReleaseAgeFailureInfo['packages'][number]>()
-  for (const item of direct.packages) merged.set(item.spec, item)
-  for (const item of parsed.packages) {
-    if (!merged.has(item.spec)) merged.set(item.spec, item)
-  }
-  return {
-    code: direct.code,
-    packages: [...merged.values()],
-    ...(direct.cutoff ?? parsed.cutoff ? { cutoff: direct.cutoff ?? parsed.cutoff } : {}),
-  }
-}
-
-function buildExemptionEntries(
-  failure: ReleaseAgeFailureInfo,
-  fallbackTargetVersion: string,
-): ReleaseAgeExemptEntry[] {
-  if (failure.packages.length > 0) {
-    return failure.packages.map(pkg => ({ name: pkg.name, version: pkg.version }))
-  }
-  return [{ name: PLUGIN_PACKAGE_NAME, version: fallbackTargetVersion }]
+  return parseReleaseAgeFailure(combined) ?? outcome.releaseAgeFailure
 }
 
 /** Close any active standalone self-update overlay (useful for tests and cleanup). */
@@ -1294,7 +1275,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         },
         onInstallLog(chunk: PluginInstallLogChunk) {
           if (closed || view.kind !== 'running') return
-          if (chunk.requestId && chunk.requestId !== requestId) return
+          if (!matchesPluginLog(chunk, requestId, PLUGIN_PACKAGE_NAME)) return
           appendLogChunk(view.logs, chunk)
           if (logPreNode) {
             logPreNode.textContent = view.logs.length > 0 ? view.logs.join('\n') : t('settings.plugin.modal.logs.empty')
@@ -1368,6 +1349,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         {
           requestId,
           registryOverride: registry,
+          logs,
           onStep(step) {
             if (closed || view.kind !== 'running' || view.requestId !== requestId) return
             const failedAtStep = step === 'restoring'
@@ -1425,7 +1407,11 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     }
 
     if (closed) return
-    const releaseAgeDetected = resolveResultReleaseAgeFailure(outcome, logs) !== undefined
+    const policy = resolveResultReleaseAgeFailure(outcome, logs)
+    const diagnoseCount = outcome.status === 'failed' && outcome.failedStep === 'remove'
+      && policy?.code === 'ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED' && !policy.packages.length && !policy.incomplete
+      ? policy.violationCount : undefined
+    if (policy && outcome.status === 'failed' && !logs.join('\n').includes(outcome.detail)) logs.push(outcome.detail)
     view = {
       kind: 'result',
       data,
@@ -1435,12 +1421,20 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       registry,
       outcome,
       logs,
-      logsExpanded: outcome.status === 'failed' && !releaseAgeDetected,
+      logsExpanded: outcome.status === 'failed' && !policy?.packages.length,
+      diagnosing: Boolean(diagnoseCount),
       syncExtensions: shouldSyncExtensions,
       ...(extensionSyncResult ? { extensionSyncResult } : {}),
     }
     render()
     options.onOutcome?.(outcome)
+    if (diagnoseCount) {
+      const entries = await diagnoseRemovalBlockers(diagnoseCount, options.fetcher)
+      // A delayed response must never populate a later attempt's exemption list.
+      if (closed || view.kind !== 'result' || view.outcome !== outcome) return
+      view = { ...view, diagnosing: false, ...(entries.length ? { diagnosed: entries } : {}) }
+      render()
+    }
   }
 
   async function startRecovery(
@@ -1463,7 +1457,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         fromVersion,
         targetVersion: version,
         registry,
-        outcome: { status: 'failed', detail: 'management-unavailable', needsManualRecovery: true },
+        outcome: { status: 'failed', failedStep: 'restore', detail: 'management-unavailable', needsManualRecovery: true },
         logs: [],
         logsExpanded: false,
       }
@@ -1495,13 +1489,14 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     try {
       outcome = await recoverSelfBundle(manager, version, { registry, requestId })
     } catch (error) {
-      outcome = { status: 'failed', detail: errorMessage(error), needsManualRecovery: true }
+      outcome = { status: 'failed', failedStep: 'restore', detail: errorMessage(error), needsManualRecovery: true }
     } finally {
       stopRuntimeSubscriptions()
     }
 
     if (closed) return
-    const releaseAgeDetected = resolveResultReleaseAgeFailure(outcome, logs) !== undefined
+    const policy = resolveResultReleaseAgeFailure(outcome, logs)
+    if (policy && outcome.status === 'failed' && !logs.join('\n').includes(outcome.detail)) logs.push(outcome.detail)
     view = {
       kind: 'result',
       data,
@@ -1511,7 +1506,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       registry,
       outcome,
       logs,
-      logsExpanded: outcome.status === 'failed' && !releaseAgeDetected,
+      logsExpanded: outcome.status === 'failed' && !policy?.packages.length,
     }
     render()
     options.onOutcome?.(outcome)
@@ -2025,9 +2020,9 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     const needsRecovery = (outcome.status === 'failed' || outcome.status === 'cancelled') && Boolean(outcome.needsManualRecovery)
     const releaseAgeFailure = resolveResultReleaseAgeFailure(outcome, resultView.logs)
     const retryTargetVersion = needsRecovery ? resultView.fromVersion : resultView.targetVersion
-    const exemptionEntries = releaseAgeFailure
-      ? buildExemptionEntries(releaseAgeFailure, retryTargetVersion)
-      : []
+    const exemptionEntries = resultView.diagnosed ?? releaseAgeFailure?.packages.map(({ name, version }) => ({ name, version })) ?? []
+    const failedStep = outcome.status === 'failed' ? outcome.failedStep : undefined
+    const stage = failedStep ? t(`settings.plugin.modal.failure.${failedStep}`) : undefined
 
     dialog.appendChild(renderHeader(
       outcome.status === 'applied' ? outcome.version : resultView.data.currentVersion,
@@ -2042,23 +2037,28 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       banner.setAttribute('role', 'alert')
 
       const content = el('div', 'together-su-release-age')
-      content.appendChild(el('div', 'together-su-release-age-title', t('settings.plugin.modal.releaseAge.title')))
-      content.appendChild(el(
-        'div',
-        undefined,
-        needsRecovery
-          ? t('settings.plugin.modal.releaseAge.bodyLost')
-          : t('settings.plugin.modal.releaseAge.body', {
-              from: (outcome.status === 'failed' ? outcome.restoredFrom : undefined) ?? resultView.fromVersion,
-            }),
-      ))
-
-      const chips = el('div', 'together-su-blockers')
-      for (const entry of exemptionEntries) {
-        chips.appendChild(el('code', 'together-su-chip', `${entry.name}@${entry.version}`))
+      content.appendChild(el('div', 'together-su-release-age-title', stage ?? t('settings.plugin.modal.releaseAge.title')))
+      if (needsRecovery) {
+        content.appendChild(el('div', undefined, t('settings.plugin.modal.releaseAge.bodyLost', { from: resultView.fromVersion })))
+      } else if (outcome.status === 'failed' && outcome.restoredFrom) {
+        content.appendChild(el('div', undefined, t('settings.plugin.modal.releaseAge.body', { from: outcome.restoredFrom })))
       }
-      content.appendChild(chips)
-      content.appendChild(el('div', 'together-su-release-age-note', t('settings.plugin.modal.releaseAge.scopeNote')))
+      if (exemptionEntries.length > 0) {
+        content.appendChild(el('div', undefined, t(resultView.diagnosed
+          ? 'settings.plugin.modal.releaseAge.diagnosed' : 'settings.plugin.modal.releaseAge.named')))
+        const chips = el('div', 'together-su-blockers')
+        for (const entry of exemptionEntries) {
+          chips.appendChild(el('code', 'together-su-chip', `${entry.name}@${entry.version}`))
+        }
+        content.appendChild(chips)
+        content.appendChild(el('div', 'together-su-release-age-note', t('settings.plugin.modal.releaseAge.scopeNote')))
+      } else {
+        const count = releaseAgeFailure.violationCount
+        content.appendChild(el('div', undefined, resultView.diagnosing
+          ? t('settings.plugin.modal.releaseAge.diagnosing')
+          : count ? t('settings.plugin.modal.releaseAge.unknownCount', { count })
+            : t('settings.plugin.modal.releaseAge.unknown')))
+      }
 
       if (resultView.exemptError) {
         content.appendChild(el(
@@ -2093,7 +2093,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         bannerTone = 'danger'
       }
 
-      const banner = el('div', 'together-su-banner', bannerText)
+      const banner = el('div', 'together-su-banner', stage ? `${stage}: ${bannerText}` : bannerText)
       banner.dataset.tone = bannerTone
       banner.setAttribute('role', bannerTone === 'danger' ? 'alert' : 'status')
       body.appendChild(banner)
@@ -2177,7 +2177,9 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         render()
         void (async () => {
           const result = await exemptReleaseAgeBlockers(exemptionEntries, {
-            targetSpec: { name: PLUGIN_PACKAGE_NAME, version: retryTargetVersion },
+            ...(resultView.diagnosed
+              ? { diagnosed: true }
+              : { targetSpec: { name: PLUGIN_PACKAGE_NAME, version: retryTargetVersion } }),
             ...(options.fetcher ? { fetcher: options.fetcher } : {}),
             ...(resultView.data.hostManager?.setBundleEnabled
               ? {
@@ -2187,7 +2189,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
                 }
               : {}),
           })
-          if (closed || view.kind !== 'result') return
+          if (closed || view.kind !== 'result' || view.outcome !== resultView.outcome) return
           if (!result.ok) {
             view = { ...view, exempting: false, exemptError: result.error }
             render()
@@ -2210,7 +2212,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         t('settings.plugin.modal.action.recoverMirror', { version: resultView.fromVersion }),
       )
       recoverMirrorBtn.type = 'button'
-      if (!releaseAgeFailure) recoverMirrorBtn.dataset.variant = 'danger'
+      if (!exemptionEntries.length) recoverMirrorBtn.dataset.variant = 'danger'
       recoverMirrorBtn.dataset.role = 'recover-mirror'
       recoverMirrorBtn.disabled = Boolean(resultView.exempting)
       recoverMirrorBtn.addEventListener('click', () => {
