@@ -2131,6 +2131,7 @@ export const en = {
   'tool.dsh_tool_search': 'Search DSH tools',
   'tool.dsh_tool_call': 'Call DSH tool',
   'tool.dsh_tool_present': 'Present files',
+  'tool.dsh_tool_create_session': 'Create session',
   'tool.dsh_tool_list_team_members': 'List member templates',
   'tool.dsh_tool_spawn_team_member': 'Start team member',
   'tool.dsh_tool_get_team_member_output': 'Read member output',

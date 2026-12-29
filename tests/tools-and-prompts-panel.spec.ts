@@ -56,7 +56,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
 const SAMPLE_CATALOG: SharedCapabilitiesCatalog = {
   promptSource: 'live',
   collaborationPrompt: COLLABORATION_SYSTEM_PROMPT,
-  automaticallyShared: ['dsh_tool_spawn_team_member'],
+  automaticallyShared: ['dsh_tool_spawn_team_member', 'dt_create_session'],
   bundles: [
     {
       id: 'plugin:dsh-remote-ssh',
@@ -373,6 +373,7 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
     await act(async () => { Simulate.click(showAlways) })
     expect(container.querySelector('[title="dt_present"]')).not.toBeNull()
     expect(container.querySelector('[title="dsh_tool_spawn_team_member"]')).not.toBeNull()
+    expect(container.querySelector('[title="dt_create_session"]')?.textContent).toBe('创建会话')
 
     // Switch to Custom prompts sub-view
     const customTab = [...container.querySelectorAll<HTMLButtonElement>('button')]

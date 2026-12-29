@@ -25,7 +25,9 @@ To target another project, use a registered workspace ID. The ID below is an exa
 
 ## Approval and retries
 
-By default only root sessions can call the tool and explicit user approval is required. The tool captures workspace ID, default environment and directory before approval and checks them again before creation. A changed target aborts creation. This check cannot guarantee atomicity inside the host controller. Full authority requires a delegable grant and an audit record.
+Together lists the tool under “Always available” and exposes it to external harnesses as `dt_create_session`. By default, only root sessions can use it. Set `sessionCreate.allowSubagentSenders` to allow subagents as well. Sharing does not grant approval: by default the user must authorize each creation.
+
+The tool captures workspace ID, default environment and directory before approval and checks them again before creation. A changed target aborts creation. This check cannot guarantee atomicity inside the host controller. Full authority requires a delegable grant and an audit record.
 
 An explicit `permissionPreset` requires `sessionCreate.inheritPermissionPreset` and a host preset service. The tool rejects an unavailable explicit preset before approval. Cancelling during setup prevents delivery but does not remove a session already created.
 

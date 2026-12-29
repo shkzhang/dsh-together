@@ -3,7 +3,7 @@
  * context: no real Session, Agent, profile, or user is touched.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_SESSION_CREATE_POLICY,
   installSessionCreate,
@@ -122,7 +122,10 @@ function createHost(options: HostOptions = {}) {
     tools: {
       register(definition: unknown) {
         registrations.push(definition)
-        return () => {}
+        return () => {
+          const index = registrations.indexOf(definition)
+          if (index !== -1) registrations.splice(index, 1)
+        }
       },
       get: options.toolLookup ?? (() => undefined),
     },
@@ -186,6 +189,7 @@ function createHost(options: HostOptions = {}) {
   const ephemeral = new WeakSet<FakeSession>()
   const rememberedEfforts: string[] = []
   const runtime = {
+    registerAlwaysSharedTools: vi.fn(() => () => {}),
     async withEphemeralEffort<T>(session: FakeSession, select: () => Promise<T>) {
       ephemeral.add(session)
       try { return await select() } finally { ephemeral.delete(session) }
@@ -272,11 +276,20 @@ describe('session-creation tool registration', () => {
     const host = createHost()
     installSessionCreate(host.ctx, host.runtime, resolveSessionCreatePolicy({ enabled: false }))
     expect(host.registrations).toHaveLength(0)
+    expect(host.runtime.registerAlwaysSharedTools).not.toHaveBeenCalled()
   })
 
   it('leaves an existing create_session owner untouched instead of registering twice', () => {
     const host = createHost({ toolLookup: () => ({ name: 'create_session' }) })
     expect(() => installSessionCreate(host.ctx, host.runtime, resolveSessionCreatePolicy())).not.toThrow()
+    expect(host.registrations).toHaveLength(0)
+    expect(host.runtime.registerAlwaysSharedTools).not.toHaveBeenCalled()
+  })
+
+  it('removes the tool if sharing registration fails', () => {
+    const host = createHost()
+    vi.mocked(host.runtime.registerAlwaysSharedTools).mockImplementationOnce(() => { throw new Error('sharing failed') })
+    expect(() => installSessionCreate(host.ctx, host.runtime, resolveSessionCreatePolicy())).toThrow('sharing failed')
     expect(host.registrations).toHaveLength(0)
   })
 

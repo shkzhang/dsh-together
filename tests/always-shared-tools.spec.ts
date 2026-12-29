@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { registerControlRoutes } from '../src/control-routes.ts'
 import { SHARED_TOOLS_CATALOG_ROUTE } from '../src/invocations.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { installSessionCreate, resolveSessionCreatePolicy } from '../src/session-create.ts'
 import { zhToolTitles } from '../src/tool-titles.ts'
 import { en } from '../src/client/locales.ts'
 import { toolDisplay } from '../src/client/toolDisplay.ts'
@@ -142,8 +143,35 @@ describe('registerAlwaysSharedTools', () => {
     expect(coreNamesWithout).toEqual(['get_goal_plus', 'update_goal_plus', 'custom_manual_tool'])
   })
 
-  it('provides Chinese/English display titles and icons for all Goal Plus bridged tools', () => {
+  it.each([false, true])('shares create_session for eligible callers only (allowSubagentSenders=%s)', async allowSubagentSenders => {
+    const ctx = new Context()
+    const runtime = new FederatedHarnessRuntime(ctx, {
+      newConversationDefaults: { harness: 'dsh', mode: 'default' }, maxHistoryMessages: 20,
+    })
+    const unregister = vi.fn()
+    class SessionTools extends Service {
+      constructor() { super(ctx, 'tools') }
+      get() { return undefined }
+      register() { return unregister }
+    }
+    new SessionTools()
+    try {
+      const policy = resolveSessionCreatePolicy(allowSubagentSenders ? { allowSubagentSenders: true } : {})
+      const dispose = installSessionCreate(ctx, runtime, policy)
+      expect(runtime.listAlwaysSharedTools()).toEqual(['create_session'])
+      expect(runtime.isAlwaysSharedTool('create_session', fakeAgent('root'))).toBe(true)
+      expect(runtime.isAlwaysSharedTool('create_session', fakeAgent('child', 'subagent'))).toBe(allowSubagentSenders)
+      dispose()
+      expect(runtime.listAlwaysSharedTools()).toEqual([])
+      expect(unregister).toHaveBeenCalledOnce()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('provides Chinese/English display titles and icons for session creation and Goal Plus bridged tools', () => {
     for (const id of [
+      'dsh_tool_create_session',
       'dsh_tool_get_goal_plus',
       'dsh_tool_create_goal_plus',
       'dsh_tool_update_goal_plus',

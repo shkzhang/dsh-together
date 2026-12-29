@@ -14,6 +14,7 @@ import {
   DESKTOP_RUNTIME_PATH_HEADER, PROMPT_SECTIONS_CATALOG_ROUTE, SHARED_CAPABILITIES_CATALOG_ROUTE, SHARED_TOOLS_CATALOG_ROUTE,
 } from '../src/invocations.ts'
 import { readRemoteBridgeSettings, remoteBridgeSettingsPath, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
+import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { MODEL_INSIGHTS_ROUTE } from '../src/model-insights.ts'
 import { PLUGIN_RELEASES_ROUTE, PLUGIN_UPDATE_ROUTE, type PluginRelease, type PluginReleaseCatalog } from '../src/plugin-update-contract.ts'
 import { DEFAULT_SYSTEM_PROMPT } from '../src/system-prompts.ts'
@@ -629,6 +630,21 @@ describe('Harness settings routes', () => {
     const cleared = await call(SHARED_TOOLS_CATALOG_ROUTE, 'GET')
     expect(cleared.body.automaticallyShared).toEqual(always.map(name => `dt_${name}`))
     expect(cleared.body.groups[0].tools.map((tool: { name: string }) => tool.name)).toEqual(['bash', ...MEMBER_TOOLS, ...MEMBER_CONTROL_TOOLS])
+  })
+
+  it('lists active session creation in the always-available footer without moving managed extension tools', async () => {
+    const runtime = new FederatedHarnessRuntime(ctx, {
+      newConversationDefaults: { harness: 'dsh', mode: 'default' }, maxHistoryMessages: 20,
+    })
+    catalog.available = ['create_session', 'extension_tool']
+    const unshare = runtime.registerAlwaysSharedTools(catalog.available)
+    const active = await call(SHARED_CAPABILITIES_CATALOG_ROUTE, 'GET')
+    expect(active.body.automaticallyShared).toEqual(['dt_create_session'])
+    expect(active.body.bundles).toMatchObject([{ tools: [{ name: 'extension_tool', alwaysShared: true }] }])
+    unshare()
+    const inactive = await call(SHARED_CAPABILITIES_CATALOG_ROUTE, 'GET')
+    expect(inactive.body.automaticallyShared).toEqual([])
+    expect(inactive.body.bundles[0].tools).toContainEqual({ name: 'create_session', description: 'create_session', shared: false })
   })
 
   it('serves the unified shared capabilities catalog pairing MCP tools and official tools', async () => {

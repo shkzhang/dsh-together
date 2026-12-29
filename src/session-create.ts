@@ -98,7 +98,8 @@ export function resolveSessionCreatePolicy(config?: SessionCreateConfig): Sessio
   }
 }
 
-const TOOL_NAME = 'create_session'
+/** Bare name used by the host registry and the always-available tools list. */
+export const SESSION_CREATE_TOOL = 'create_session'
 const QUESTION_ID = 'create-session'
 const APPROVE_LABEL = '允许创建'
 const REJECT_LABEL = '拒绝'
@@ -252,12 +253,12 @@ function normalizeArgs(raw: unknown, policy: SessionCreatePolicy): NormalizedArg
   } catch (error: unknown) {
     if (error instanceof z.ZodError) {
       const detail = error.issues.map(issue => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; ')
-      throw invalid(`${TOOL_NAME} arguments are invalid: ${detail}`)
+      throw invalid(`${SESSION_CREATE_TOOL} arguments are invalid: ${detail}`)
     }
     throw error
   }
   const task = parsed.task.trim()
-  if (task === '') throw invalid(`${TOOL_NAME} requires non-whitespace text in "task"`)
+  if (task === '') throw invalid(`${SESSION_CREATE_TOOL} requires non-whitespace text in "task"`)
   if (task.length > policy.maxTaskChars) {
     throw invalid(`"task" exceeds the ${policy.maxTaskChars}-character limit of this deployment`)
   }
@@ -724,6 +725,11 @@ interface CreationOperation {
   promise?: Promise<CreateSessionValue>
 }
 
+/** Apply the same caller policy to external tool sharing and direct execution. */
+function canCreateSession(agent: Agent, policy: SessionCreatePolicy): boolean {
+  return policy.allowSubagentSenders || agent.session.header.origin !== 'subagent'
+}
+
 /**
  * Create one Session after the configured authorization checks and hand it the first task.
  * @param ctx - Host context carrying Session routing, Agents, and user questions.
@@ -744,11 +750,11 @@ async function createSession(
 ): Promise<CreateSessionValue> {
   const sender = exec.agent
   if (sender === undefined) {
-    throw new Error(`${TOOL_NAME} requires a calling Agent (exec.agent was undefined)`)
+    throw new Error(`${SESSION_CREATE_TOOL} requires a calling Agent (exec.agent was undefined)`)
   }
   const senderSessionId = String(sender.id)
-  if (!policy.allowSubagentSenders && sender.session.header.origin === 'subagent') {
-    throw new Error(`${TOOL_NAME} is a root-Session capability; a subagent opens Sessions through its own `
+  if (!canCreateSession(sender, policy)) {
+    throw new Error(`${SESSION_CREATE_TOOL} is a root-Session capability; a subagent opens Sessions through its own `
       + 'runtime, not as a new top-level conversation')
   }
   const normalized = normalizeArgs(args, policy)
@@ -883,7 +889,7 @@ async function createAuthorizedSession(
       if (presets === undefined) throw new Error('the permissionPresets service is unavailable')
       presets.set(target.session, permissionPreset)
       if (delegation !== undefined) {
-        delegation.appendGrant(target.session, { preset: permissionPreset, via: TOOL_NAME, parentSessionId: senderSessionId, requestId })
+        delegation.appendGrant(target.session, { preset: permissionPreset, via: SESSION_CREATE_TOOL, parentSessionId: senderSessionId, requestId })
       }
     } catch (error: unknown) {
       throw new Error(`Session ${JSON.stringify(newSessionId)} was created, but its permission preset `
@@ -983,30 +989,30 @@ const createSessionOutput: ToolDefinition['output'] = {
 }
 
 /**
- * Register the Session-creation tool.
+ * Register the Session-creation tool and share it with eligible external Harness turns.
  * @param ctx - Host context carrying tools, Session routing, Agents, and user questions.
  * @param runtime - Together Harness router.
  * @param config - resolved Session-creation policy.
- * @returns the tool registration disposer.
+ * @returns a disposer for both sharing and tool registration.
  */
 export function installSessionCreate(ctx: Context, runtime: FederatedHarnessRuntime, config: SessionCreatePolicy): () => void {
   if (!config.enabled) return () => {}
   let existing: ToolDefinition | undefined
   try {
-    existing = ctx.tools.get(TOOL_NAME)
+    existing = ctx.tools.get(SESSION_CREATE_TOOL)
   } catch (error) {
     // Tools can register before the host mounts its root registry, but lookup needs a root.
     if (!(error instanceof Error && error.name === 'ToolRegistryUnavailableError')) throw error
   }
   if (existing !== undefined) {
     ctx.logger.warn(
-      `session-create: a "${TOOL_NAME}" tool is already registered; Together leaves it in place and does not register its own`,
+      `session-create: a "${SESSION_CREATE_TOOL}" tool is already registered; Together leaves it in place and does not register its own`,
     )
     return () => {}
   }
   const requests = new Map<string, CreationOperation>()
-  return ctx.tools.register({
-    name: TOOL_NAME,
+  const unregister = ctx.tools.register({
+    name: SESSION_CREATE_TOOL,
     description:
       'Open a new independent DSH Session in this Host and hand it a first task, exactly as if the user '
       + 'clicked New Session and sent that message: same profile, credentials and workspace. The new '
@@ -1028,4 +1034,15 @@ export function installSessionCreate(ctx: Context, runtime: FederatedHarnessRunt
       return createSession(ctx, runtime, config, requests, args, exec)
     },
   })
+  try {
+    const unshare = runtime.registerAlwaysSharedTools([SESSION_CREATE_TOOL], {
+      when: agent => canCreateSession(agent, config),
+    })
+    return () => {
+      try { unshare() } finally { unregister() }
+    }
+  } catch (error) {
+    unregister()
+    throw error
+  }
 }

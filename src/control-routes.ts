@@ -60,6 +60,7 @@ import {
 } from './system-prompts.ts'
 import { templateRevision } from './team-template-tools.ts'
 import { parseTeamSettings, sharedMemberTools } from './team-settings.ts'
+import { SESSION_CREATE_TOOL } from './session-create.ts'
 import { MODEL_INSIGHTS_ROUTE } from './model-insights.ts'
 import { createModelInsightStore } from './model-insight-store.ts'
 import { COST_CONTROL_ROUTE, costControlPatchSchema, type CostControlPatch } from './cost-control.ts'
@@ -1037,7 +1038,7 @@ export function registerControlRoutes(
         json(response, 503, { error: 'DSH capabilities catalog unavailable' })
         return
       }
-      const memberTools: readonly string[] = sharedMemberTools((settings.team?.members.length ?? 0) > 0)
+      const footerTools = new Set(sharedMemberTools((settings.team?.members.length ?? 0) > 0))
       const runtimeFacade = (ctx as unknown as { get?(key: string): unknown }).get?.('federatedHarness') as {
         listAlwaysSharedTools?: () => readonly string[]
         listSharedBundles?: () => readonly SharedBundleRegistration[]
@@ -1046,7 +1047,8 @@ export function registerControlRoutes(
         ?? runtimeFacade?.listAlwaysSharedTools?.()
         ?? []
       const dynamicAlwaysSet = new Set(dynamicAlwaysShared)
-      const builtInAutoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present', ...memberTools])
+      if (dynamicAlwaysSet.has(SESSION_CREATE_TOOL)) footerTools.add(SESSION_CREATE_TOOL)
+      const builtInAutoInjected = new Set([OPEN_FILE_TOOL, GOAL_UPDATE_TOOL, 'job_output', 'job_kill', 'present', ...footerTools])
       const capabilityTools: CapabilityToolInput[] = []
       for (const tool of rawTools) {
         if (builtInAutoInjected.has(tool.name)) continue
@@ -1070,7 +1072,7 @@ export function registerControlRoutes(
         tools: capabilityTools,
         promptCatalog,
         automaticallyShared: rawTools
-          .filter(tool => memberTools.includes(tool.name))
+          .filter(tool => footerTools.has(tool.name))
           .map(tool => sharedToolWireName(tool.name)),
         explicitBundles,
         ...(profileDir === undefined ? {} : { profileDir }),
