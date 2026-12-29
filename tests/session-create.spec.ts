@@ -60,10 +60,11 @@ function createAgent(id: string, cwd: string | undefined, options: { origin?: st
   return agent
 }
 
-interface FakeWorkspace { id: string; title?: string; path?: string; defaultEnvironmentId?: string }
+interface FakeWorkspace { id: string; title?: string; path?: string; defaultEnvironmentId?: string; sessionIds?: string[] }
 
 interface HostOptions {
   sender?: FakeAgent
+  toolLookup?: () => unknown
   answer?: unknown
   askError?: unknown
   onAsk?: () => void
@@ -71,6 +72,7 @@ interface HostOptions {
   environmentDirectories?: Record<string, string>
   workspaceOwner?: string
   registryGet?: boolean
+  registryResolveBySession?: boolean
   presets?: boolean
   presetNames?: string[]
   currentPreset?: (session: unknown) => string | undefined
@@ -89,7 +91,7 @@ interface HostOptions {
   }
   onCreateError?: Error
   resolveError?: { message: string; code?: string }
-  onSelect?: (agent: FakeAgent, selection: unknown) => void
+  onSelect?: (agent: FakeAgent, selection: { harness: HarnessId; model?: string; effort?: string }) => void
   onFollowup?: (agent: FakeAgent) => void
   preservedDisposed?: boolean
 }
@@ -122,7 +124,7 @@ function createHost(options: HostOptions = {}) {
         registrations.push(definition)
         return () => {}
       },
-      get: () => undefined,
+      get: options.toolLookup ?? (() => undefined),
     },
     agents: { get: (id: string) => live.get(id) },
     get(name: string) {
@@ -154,9 +156,11 @@ function createHost(options: HostOptions = {}) {
       if (name === 'workspaceRegistry') return options.workspaces === undefined ? undefined : {
         list: () => options.workspaces,
         ...options.registryGet === false ? {} : { get: (id: string) => options.workspaces?.find(row => row.id === id) },
-        resolveBySession: (sessionId: string) => sessionId === sender.session.id
-          ? options.workspaces?.find(row => row.id === options.workspaceOwner)
-          : undefined,
+        ...options.registryResolveBySession === false ? {} : {
+          resolveBySession: (sessionId: string) => sessionId === sender.session.id
+            ? options.workspaces?.find(row => row.id === options.workspaceOwner)
+            : undefined,
+        },
         ...options.environmentDirectories === undefined ? {} : {
           environments: { mainDirectory(environmentId: string) {
             const directory = options.environmentDirectories?.[environmentId]
@@ -179,15 +183,22 @@ function createHost(options: HostOptions = {}) {
     },
     logger: { warn() {} },
   }
+  const ephemeral = new WeakSet<FakeSession>()
+  const rememberedEfforts: string[] = []
   const runtime = {
+    async withEphemeralEffort<T>(session: FakeSession, select: () => Promise<T>) {
+      ephemeral.add(session)
+      try { return await select() } finally { ephemeral.delete(session) }
+    },
     async select(agent: FakeAgent, harness: HarnessId, mode: string, model?: string, resetModel?: boolean, effort?: string) {
       const selected = { harness, mode, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) }
       selections.push({ agent, harness, args: [agent, harness, mode, model, resetModel, effort] })
       options.onSelect?.(agent, selected)
+      if (selected.effort && !ephemeral.has(agent.session)) rememberedEfforts.push(selected.effort)
       return { selected }
     },
   }
-  return { ctx: ctx as unknown as Context, registrations, creates, asked, presetSets, renames, selections, live, sender, runtime: runtime as unknown as FederatedHarnessRuntime }
+  return { ctx: ctx as unknown as Context, registrations, creates, asked, presetSets, renames, selections, rememberedEfforts, live, sender, runtime: runtime as unknown as FederatedHarnessRuntime }
 }
 
 function install(config: SessionCreateConfig | undefined, options: HostOptions = {}) {
@@ -264,11 +275,19 @@ describe('session-creation tool registration', () => {
   })
 
   it('leaves an existing create_session owner untouched instead of registering twice', () => {
-    const host = createHost()
-    const tools = (host.ctx as unknown as { tools: { get: () => unknown } }).tools
-    tools.get = () => ({ name: 'create_session' })
+    const host = createHost({ toolLookup: () => ({ name: 'create_session' }) })
     expect(() => installSessionCreate(host.ctx, host.runtime, resolveSessionCreatePolicy())).not.toThrow()
     expect(host.registrations).toHaveLength(0)
+  })
+
+  it('registers before the root is mounted without swallowing unrelated lookup failures', () => {
+    const error = new Error('registry lookup failed')
+    const host = createHost({ toolLookup() { throw error } })
+    const register = () => installSessionCreate(host.ctx, host.runtime, resolveSessionCreatePolicy())
+    expect(register).toThrow(error)
+    error.name = 'ToolRegistryUnavailableError'
+    register()
+    expect(host.registrations).toHaveLength(1)
   })
 
   it('resolves defaults for an empty configuration', () => {
@@ -394,6 +413,44 @@ describe('authorization and delivery', () => {
     expect(presetSets).toEqual([{ session: expect.anything(), preset: 'read-only' }])
   })
 
+  it.each([
+    { inheritPermissionPreset: true, presets: false },
+    { inheritPermissionPreset: false, presets: true },
+  ])('refuses an explicit preset it cannot apply: %j', async ({ inheritPermissionPreset, presets }) => {
+    const { run, asked, creates } = install({ inheritPermissionPreset }, { presets, presetNames: ['read-only'] })
+    await expect(run({ task: 'x', permissionPreset: 'read-only' })).rejects.toThrow(/permission preset/u)
+    expect(asked).toHaveLength(0)
+    expect(creates).toHaveLength(0)
+    expect(await run({ task: 'x' })).not.toHaveProperty('permissionPreset')
+  })
+
+  it('does not claim user approval when the profile disables the prompt', async () => {
+    const { run, asked, live } = install({ requireUserAuthorization: false })
+    await run({ task: 'x' })
+    expect(asked).toHaveLength(0)
+    expect(live.get('session-created')!.delivered).toMatchObject([{ content: [{ text: expect.not.stringContaining('用户已在创建时明确授权') }] }])
+  })
+
+  it('fails before approval if the inherited permission cannot be read', async () => {
+    const { run, asked, creates } = install(undefined, { presets: true, currentPreset() { throw new Error('preset unavailable') } })
+    await expect(run({ task: 'x' })).rejects.toThrow(/preset unavailable/u)
+    expect(asked).toHaveLength(0)
+    expect(creates).toHaveLength(0)
+  })
+
+  it.each(['revoked', 'audit failed'])('stops full-authority delegation when %s', async failure => {
+    let allowed = true
+    const { run, creates, live, presetSets } = install(undefined, {
+      presets: true, presetNames: ['full-authority'], currentPreset: () => 'full-authority',
+      onAsk() { if (failure === 'revoked') allowed = false },
+      delegation: { canDelegate: () => allowed, recordCreation: async () => false, appendGrant() {} },
+    })
+    await expect(run({ task: 'x' })).rejects.toThrow(failure === 'revoked' ? /delegable/u : /audited/u)
+    expect(creates).toHaveLength(failure === 'revoked' ? 0 : 1)
+    expect(presetSets).toHaveLength(0)
+    expect(live.get('session-created')?.delivered ?? []).toHaveLength(0)
+  })
+
   it('full-authority inheritance requires a recorded grant and states its scope on the card', async () => {
     const full = 'full-authority'
     const options: HostOptions = {
@@ -440,6 +497,31 @@ describe('authorization and delivery', () => {
     expect(blocks[0]!.text).toContain('session-x')
     expect(blocks[0]!.text).toContain('on codex/gpt-6.1-sol (effort high)')
     expect(blocks[0]!.text).toContain('workspace workspace-alpha')
+  })
+})
+
+describe('workspace membership without resolveBySession (DSH 0.3)', () => {
+  it('inherits the registered owner, not the first workspace with the same directory', async () => {
+    const { run, creates, asked } = install(undefined, {
+      registryResolveBySession: false,
+      workspaces: [
+        { id: 'other', path: '/work/alpha', sessionIds: ['other-session'] },
+        { id: 'owner', path: '/work/alpha', sessionIds: ['session-creator'] },
+      ],
+    })
+    expect(await run({ task: 'x' })).toMatchObject({ cwd: '/work/alpha', workspaceId: 'owner' })
+    expect(creates).toEqual([{ workspaceId: 'owner', agentPreset: 'standard' }])
+    expect(asked[0]!.questions[0]!.detail).toContain('目标工作区：owner')
+  })
+
+  it('checks membership again after approval even when the directory stays the same', async () => {
+    const sessionIds = ['session-creator']
+    const { run, creates } = install(undefined, {
+      registryResolveBySession: false, workspaces: [{ id: 'owner', path: '/work/alpha', sessionIds }],
+      onAsk() { sessionIds.pop() },
+    })
+    await expect(run({ task: 'x' })).rejects.toThrow(/target changed/u)
+    expect(creates).toHaveLength(0)
   })
 })
 
@@ -561,8 +643,11 @@ describe('workspace identity targets', () => {
     expect(value.cwd).toBe(workspaceId === 'beta' ? '/work/beta' : '/work/alpha')
   })
 
-  it('keeps an unowned default independent even when a legacy row matches the cwd', async () => {
-    const { run, creates, asked } = install(undefined, { workspaces: [{ id: 'legacy', path: '/work/alpha' }] })
+  it.each([true, false])('keeps unowned callers independent with resolveBySession=%s', async registryResolveBySession => {
+    const { run, creates, asked } = install(undefined, {
+      registryResolveBySession,
+      workspaces: [{ id: 'legacy', path: '/work/alpha', sessionIds: registryResolveBySession ? ['session-creator'] : [] }],
+    })
     const value = await run({ task: 'x' })
     expect(creates).toEqual([{ cwd: '/work/alpha', agentPreset: 'standard' }])
     expect(value.workspaceId).toBeUndefined()
@@ -732,6 +817,37 @@ describe.each(['legacy', '0.4'] as const)('%s workspace and first-turn selection
 })
 
 describe('Harness and model selection', () => {
+  const model = 'gpt-5.6-luna'
+  const host = externalHost({
+    getExternalModels: () => ({ models: [{ id: model, name: model, reasoningEfforts: [{ id: 'high', name: 'high' }] }] }),
+  })
+  it.each([{ effort: 'low' }, { effort: undefined }, { harness: 'claude' }, { model: 'other' }])(
+    'withholds the task when the external selection changes: %j', async readback => {
+      const { run, live, creates, rememberedEfforts } = install(undefined, {
+        host, onSelect(_agent, selected) { Object.assign(selected, readback) },
+      })
+      const request = { task: 'x', harness: 'codex', model, reasoningEffort: 'high', requestId: 'retry' }
+      await expect(run(request)).rejects.toThrow(/does not match the request .*; nothing was delivered/u)
+      await expect(run(request)).rejects.toThrow(/nothing was delivered/u)
+      expect(creates).toHaveLength(1)
+      expect(live.get('session-created')!.delivered).toHaveLength(0)
+      expect(rememberedEfforts).toEqual([])
+    },
+  )
+
+  it('keeps the external default effort when none is requested', async () => {
+    const { run, live } = install(undefined, { host, onSelect(_agent, selected) { selected.effort = 'high' } })
+    expect(await run({ task: 'x', harness: 'codex', model })).toMatchObject({ reasoningEffort: 'high' })
+    expect(live.get('session-created')!.delivered).toHaveLength(1)
+  })
+
+  it('withholds the task if cancelled during selection', async () => {
+    const controller = new AbortController()
+    const { run, live } = install(undefined, { host, onSelect() { controller.abort() } })
+    await expect(run({ task: 'x', harness: 'codex', model }, { signal: controller.signal })).rejects.toThrow(/abort/iu)
+    expect(live.get('session-created')!.delivered).toHaveLength(0)
+  })
+
   it('switches an external Harness through the shared router before delivering the task', async () => {
     const { run, selections, creates, asked, live } = install(undefined, { host: externalHost(), presets: true })
     const value = await run({ task: 'do something', harness: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'high' })
@@ -799,6 +915,35 @@ describe('Harness and model selection', () => {
     expect(selections).toHaveLength(1)
     expect(selections[0]!.args.slice(0, 3)).toEqual([expect.anything(), 'dsh', 'default'])
     expect(value).toMatchObject({ harness: 'dsh', provider: 'deepseek-flash-1017', model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'max' })
+  })
+
+  it('checks each provider exactly once when inferring a DSH route', async () => {
+    const calls: string[] = []
+    const llm = llmStub()
+    llm.isModelInCatalog = async provider => { calls.push(provider); return provider === 'deepseek-flash-1017' }
+    const { run } = install(undefined, { llm })
+    expect(await run({ task: 'x', harness: 'dsh', model: 'deepseek-v4.1-flash' })).toHaveProperty('provider', 'deepseek-flash-1017')
+    expect(calls).toEqual(['deepseek-flash-1017', 'openai'])
+  })
+
+  it.each([undefined, 'openai'])('does not infer or reject a model from a failed catalog: provider=%s', async provider => {
+    const llm = llmStub()
+    llm.isModelInCatalog = async id => {
+      if (id === 'openai') throw new Error('offline')
+      return true
+    }
+    const { run, asked, creates } = install(undefined, { llm })
+    await expect(run({ task: 'x', harness: 'dsh', model: 'deepseek-v4.1-flash', provider })).rejects.toThrow(/catalog.*openai/u)
+    expect(asked).toHaveLength(0)
+    expect(creates).toHaveLength(0)
+  })
+
+  it('distinguishes a missing catalog API from a missing model', async () => {
+    const llm = llmStub()
+    Reflect.deleteProperty(llm, 'isModelInCatalog')
+    const { run, creates } = install(undefined, { llm })
+    await expect(run({ task: 'x', harness: 'dsh', model: 'deepseek-v4.1-flash' })).rejects.toThrow(/isModelInCatalog/u)
+    expect(creates).toHaveLength(0)
   })
 
   it('resolves the sole DSH provider for a model, and requires provider when several advertise it', async () => {
