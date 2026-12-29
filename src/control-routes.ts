@@ -263,11 +263,11 @@ function admittedBrowser(ctx: Context, request: RouteRequest, peer?: unknown): b
   // DSH 0.3.0+ authorizes routes in webServer and passes the admitted Peer as the third handler argument;
   // invoking connection.admit() from a context that only injects `webServer` throws on 0.3.0+.
   if (isAdmittedPeer(peer)) return true
-  const connection: {
-    admit?(request: { headers: IncomingHttpHeaders }): { peer: object } | { rejection: number }
-    requestRejection?(request: { headers: IncomingHttpHeaders }): number | undefined
-  } | undefined = ctx.get('connection')
   try {
+    const connection = ctx.get('connection') as {
+      admit?(request: { headers: IncomingHttpHeaders }): { peer: object } | { rejection: number }
+      requestRejection?(request: { headers: IncomingHttpHeaders }): number | undefined
+    } | undefined
     if (typeof connection?.admit === 'function') {
       const admission = connection.admit({ headers: request.headers ?? {} })
       return admission !== undefined && 'peer' in admission
