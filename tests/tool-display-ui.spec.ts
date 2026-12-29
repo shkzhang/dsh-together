@@ -201,6 +201,74 @@ describe('federated call rows', () => {
     }
   })
 
+  it('degrades cleanly on Desktop hosts without useToolCallArgumentsPartial so the handoff card never abdicates', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const t = (key: keyof typeof zh) => zh[key]
+    const legacyPreparingProps = {
+      toolName: 'federated_handoff',
+      callId: 'codex:federated-handoff-legacy',
+      t,
+      phase: 'preparing',
+      block: {
+        phase: 'preparing',
+        callId: 'codex:federated-handoff-legacy',
+        name: 'federated_handoff',
+        turn: 2,
+        step: 2,
+        time: 0,
+        subCalls: [],
+        args: { chunks: [] },
+      },
+    } as unknown as ComponentProps<typeof FederatedHandoffCard>
+    try {
+      act(() => root.render(createElement(FederatedHandoffCard, legacyPreparingProps)))
+      expect(host.querySelector('[data-tool="federated_handoff"]')?.getAttribute('data-state')).toBe('preparing')
+      expect(host.textContent).toContain('Codex · 正在生成摘要…')
+      expect(host.querySelector('pre')).toBeNull()
+
+      // Buffered legacy PartialArguments.chunks still render when present.
+      const chunkedProps = {
+        ...legacyPreparingProps,
+        block: {
+          ...legacyPreparingProps.block,
+          args: { chunks: ['目标：', '排查工具卡片丢失'] },
+        },
+      } as unknown as ComponentProps<typeof FederatedHandoffCard>
+      act(() => root.render(createElement(FederatedHandoffCard, chunkedProps)))
+      expect(host.textContent).toContain('正在生成摘要 · 11 字')
+      expect(host.querySelector('pre')?.textContent).toBe('目标：排查工具卡片丢失')
+
+      // Transition to settled error summarize and then deliver card renders both cleanly.
+      const settledErrorProps = {
+        toolName: 'federated_handoff',
+        callId: 'codex:federated-handoff-legacy',
+        t,
+        phase: 'result',
+        block: {
+          kind: 'tool-result',
+          callId: 'codex:federated-handoff-legacy',
+          call: {
+            name: 'federated_handoff',
+            argsRaw: JSON.stringify({ phase: 'summarize', source: 'codex', strategy: 'summary', prompt: 'Summarize.' }),
+          },
+          content: [{ type: 'text', text: 'Handoff summarization failed: timed out.' }],
+          isError: true,
+          subCalls: [],
+          seq: 282,
+          time: 1,
+          callTime: 0,
+        },
+      } as unknown as ComponentProps<typeof FederatedHandoffCard>
+      act(() => root.render(createElement(FederatedHandoffCard, settledErrorProps)))
+      expect(host.querySelector('[data-tool="federated_handoff"]')?.getAttribute('data-state')).toBe('error')
+      expect(host.textContent).toContain('Handoff summarization failed: timed out.')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
   it('leaves foreign servers and specialized native toolviews alone', () => {
     for (const name of ['mcp__other__dsh_skill_read', 'mcp__other__js', 'render_ui', 'skill', 'present', 'list_agents']) {
       expect(registeredToolIds).not.toContain(name)

@@ -261,14 +261,24 @@ function sourceFromCallId(callId: string): string {
 }
 
 type HandoffCardProps = ToolCallViewProps & PropsLocale<'federatedHarness'>
+type PreparingHandoffProps = Extract<HandoffCardProps, { readonly phase: 'preparing' }>
 
-/**
- * Live streaming view during handoff summarization (`phase === 'preparing'`).
- * Subscribes to `useToolCallArgumentsPartial` (only valid while preparing) so
- * the source harness's summary text streams live inside the card.
- */
-function PreparingHandoffCard({ callId, useToolCallArgumentsPartial, t }: Extract<HandoffCardProps, { readonly phase: 'preparing' }>) {
-  const streamedText = useToolCallArgumentsPartial()
+/** Read buffered fragments from a DSH 0.3.x `PartialArguments` preparing block when no partial hook is injected. */
+function legacyPartialText(block: PreparingHandoffProps['block']): string {
+  const args = (block as { readonly args?: { readonly chunks?: readonly unknown[] } }).args
+  if (!Array.isArray(args?.chunks)) return ''
+  return args.chunks.filter((chunk): chunk is string => typeof chunk === 'string').join('')
+}
+
+function PreparingHandoffView({
+  callId,
+  streamedText,
+  t,
+}: {
+  readonly callId: string
+  readonly streamedText: string
+  readonly t: PropsLocale<'federatedHarness'>['t']
+}) {
   const from = sourceFromCallId(callId)
   const expandable = streamedText !== ''
   const { open, disclosureProps } = useDisclosure(expandable, true)
@@ -290,6 +300,46 @@ function PreparingHandoffCard({ callId, useToolCallArgumentsPartial, t }: Extrac
         </div>
       ) : null}
     </div>
+  )
+}
+
+function PreparingHandoffStreamed({
+  callId,
+  usePartial,
+  t,
+}: {
+  readonly callId: string
+  readonly usePartial: () => string
+  readonly t: PropsLocale<'federatedHarness'>['t']
+}) {
+  const raw = usePartial()
+  const streamedText = typeof raw === 'string' ? raw : ''
+  return <PreparingHandoffView callId={callId} streamedText={streamedText} t={t} />
+}
+
+/**
+ * Live streaming view during handoff summarization (`phase === 'preparing'`).
+ * Subscribes to `useToolCallArgumentsPartial` when the host injects it (DSH
+ * 0.4+), and degrades cleanly to buffered `PartialArguments.chunks` on older
+ * Desktop hosts (e.g. DSH 0.3.x) so the slot boundary never abdicates the card.
+ */
+function PreparingHandoffCard(props: PreparingHandoffProps) {
+  const usePartial = (props as { readonly useToolCallArgumentsPartial?: unknown }).useToolCallArgumentsPartial
+  if (typeof usePartial === 'function') {
+    return (
+      <PreparingHandoffStreamed
+        callId={props.callId}
+        usePartial={usePartial as () => string}
+        t={props.t}
+      />
+    )
+  }
+  return (
+    <PreparingHandoffView
+      callId={props.callId}
+      streamedText={legacyPartialText(props.block)}
+      t={props.t}
+    />
   )
 }
 
