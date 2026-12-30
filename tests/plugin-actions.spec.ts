@@ -871,4 +871,29 @@ describe('settings plugin actions & persistent self-update modal', () => {
     })
     await flush()
   })
+
+  it('uses dark-theme-safe primary button and switch foreground tokens in the update overlay stylesheet', async () => {
+    const loadExtensions = vi.fn(async () => ({
+      manager: { listBundles: async () => ({ ok: true as const, value: [] }) },
+      bundles: [],
+    }))
+    await render(zh, loadExtensions)
+    await openModal()
+
+    const style = document.head.querySelector('style[data-together-self-update-style]')?.textContent ?? ''
+    expect(style).toContain('.together-su-btn[data-variant="primary"]')
+    const primaryRule = style.slice(
+      style.indexOf('.together-su-btn[data-variant="primary"]'),
+      style.indexOf('.together-su-btn[data-variant="danger"]'),
+    )
+    expect(primaryRule).toContain('--dsw-alias-button-primary-fill')
+    expect(primaryRule).toContain('--dsw-alias-label-primary-foreground')
+    expect(primaryRule).not.toMatch(/color:\s*#ffffff\s*;/)
+
+    const thumbRule = style.slice(
+      style.indexOf('.together-su-switch-track::after'),
+      style.indexOf('.together-su-switch input:checked'),
+    )
+    expect(thumbRule).toContain('--dsw-alias-label-primary-foreground')
+  })
 })

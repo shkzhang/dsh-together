@@ -36,7 +36,7 @@ function fixture() {
   const tools = { get: (name: string) => definitions.get(name), register(tool: ToolDefinition) {
     definitions.set(tool.name, tool); return () => definitions.delete(tool.name)
   } }
-  const ctx = { togetherHost: host, tools, get: (name: string) => name === 'llm' ? llm : undefined, logger: { warn: vi.fn() } }
+  const ctx = { togetherHost: host, tools, get: (name: string) => name === 'llm' ? llm : name === 'tools' ? tools : undefined, logger: { warn: vi.fn() } }
   const unshare = vi.fn()
   const runtime = { registerAlwaysSharedTools: vi.fn(() => unshare), turnExecutionFor: vi.fn(() => undefined) }
   const install = () => installHarnessModels(ctx as never, runtime as never)

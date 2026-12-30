@@ -9,7 +9,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
@@ -28,6 +28,7 @@ import { FederatedHarnessCatalogService, REMOTE_NAMESPACE } from '../src/remote.
 import { readRemoteBridgeSettings, writeRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { executeDshTool } from '../src/shared-tool-catalog.ts'
 import { testAgent, testSession } from './harness.ts'
+import { testPreStep } from './tool-turn-fixture.ts'
 
 let root: string | undefined
 let context: Context | undefined
@@ -681,6 +682,29 @@ describe('real Loader composition', () => {
       agent, name: 'fixture_plugin', callId: 'shared-1', arguments: {}, signal: new AbortController().signal,
     })).toMatchObject({ ok: false, text: expect.stringContaining('cannot request approval') })
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('runs a native DSH pre-step on the loader plugin fiber without top-level tools inject', async () => {
+    const ctx = await boot([])
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    const message = createUserMessage({ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } })
+    const session = testSession(root!, 'native-pre-step-with-tools')
+    session.append('turn/start', { turn: 1 })
+    const agent = testAgent(ctx, session)
+    const result = await testPreStep(
+      ctx,
+      ctx,
+      'agent/pre-step',
+      { agent, messages: [message], turn: 1, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [message] }),
+    )
+    expect(result.kind).toBe('enter')
+    if (result.kind === 'enter') {
+      const reminder = result.messages.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
+      expect(reminder).toContain('Together selection for this turn:')
+      expect(reminder).toContain('list_harness_models')
+    }
   })
 
   it('keeps the function-plugin namespace free of a default export', () => {

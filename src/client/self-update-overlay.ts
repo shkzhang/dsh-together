@@ -295,17 +295,18 @@ function ensureStyles(): void {
   cursor: not-allowed;
 }
 .together-su-btn[data-variant="primary"] {
-  border-color: var(--dsw-alias-brand-primary, #2563eb);
-  background: var(--dsw-alias-brand-primary, #2563eb);
-  color: #ffffff;
+  border-color: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #2563eb));
+  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #2563eb));
+  color: var(--dsw-alias-label-primary-foreground, #ffffff);
 }
 .together-su-btn[data-variant="primary"]:hover:not(:disabled) {
-  filter: brightness(1.06);
+  border-color: var(--dsw-alias-button-primary-hover, var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #1d4ed8)));
+  background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #1d4ed8)));
 }
 .together-su-btn[data-variant="danger"] {
   border-color: var(--dsw-alias-label-error, #dc2626);
   background: var(--dsw-alias-label-error, #dc2626);
-  color: #ffffff;
+  color: var(--dsw-alias-label-on-color, #ffffff);
 }
 .together-su-btn[data-variant="ghost"] {
   border-color: transparent;
@@ -379,7 +380,7 @@ function ensureStyles(): void {
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: #ffffff;
+  background: var(--dsw-alias-label-primary-foreground, #ffffff);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
   transition: transform 150ms ease;
 }

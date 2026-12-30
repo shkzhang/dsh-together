@@ -165,7 +165,7 @@ export function isHarnessModelsTool(definition: unknown): boolean {
 /** A scoped restriction or another plugin's same-name definition must not trigger a discovery hint. */
 export function harnessModelsDefinition(ctx: Context, agent?: Agent): ToolDefinition | undefined {
   try {
-    return ctx.tools.get(HARNESS_MODELS_TOOL, agent)
+    return ctx.get('tools')?.get(HARNESS_MODELS_TOOL, agent)
   } catch (error) {
     if (!(error instanceof Error && error.name === 'ToolRegistryUnavailableError')) throw error
     return undefined
