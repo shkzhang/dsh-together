@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, IconLinkOutlineRegular, IconRefreshOutlineRegular, LinkIconRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  PLUGIN_FEEDBACK_URL, PLUGIN_REPOSITORY_URL, PLUGIN_VERSION,
+  PLUGIN_FEEDBACK_URL, PLUGIN_PACKAGE_NAME, PLUGIN_REPOSITORY_URL, PLUGIN_VERSION,
 } from '../plugin-update-contract.ts'
 import type { ExtensionActions, SelfUpdateOutcome } from './extension-manager.ts'
 import { openSelfUpdateOverlay } from './self-update-overlay.ts'
+import type { SuiteUpdateStore } from './update-checker-store.ts'
 import css from './PluginActions.module.css'
 
 /** Browser-local key recording that this device has already clicked the GitHub Star button. */
@@ -78,6 +79,8 @@ interface PluginActionsProps extends PropsLocale<'federatedHarness'> {
   readonly onGithubStarClick?: (() => void) | undefined
   /** Notify the suite update store when Together itself finishes updating. */
   readonly onTogetherUpdated?: ((version: string) => void) | undefined
+  /** Shared suite update store so the unified modal also manages companion extension updates. */
+  readonly updateStore?: SuiteUpdateStore | undefined
 }
 
 /**
@@ -94,6 +97,7 @@ export function PluginActions({
   settingsLoaded = true,
   onGithubStarClick,
   onTogetherUpdated,
+  updateStore,
 }: PluginActionsProps) {
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>({ kind: 'idle' })
   const [starDismissed, setStarDismissed] = useState<boolean>(() => githubStarClicked === true || readGithubStarClicked())
@@ -147,7 +151,13 @@ export function PluginActions({
       t,
       ...(loadExtensions ? { loadExtensions } : {}),
       ...(subscribePluginEvents ? { subscribePluginEvents } : {}),
-      onOutcome: handleOutcome,
+      ...(updateStore ? { updateStore, triggerManualCheck: true } : {}),
+      onOutcome: outcome => {
+        if (outcome.status === 'applied' || outcome.status === 'restart-required') {
+          updateStore?.markItemUpdated(PLUGIN_PACKAGE_NAME, outcome.version)
+        }
+        handleOutcome(outcome)
+      },
     })
   }
 

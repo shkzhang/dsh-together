@@ -31,6 +31,7 @@ import {
 } from '../src/client/update-checker-store.ts'
 import { UpdateSidebarPill } from '../src/client/UpdateSidebarPill.tsx'
 import { UpdateOverlayHost } from '../src/client/UpdateOverlayHost.tsx'
+import { closeSelfUpdateOverlay } from '../src/client/self-update-overlay.ts'
 import { zh, type FederatedHarnessKey } from '../src/client/locales.ts'
 
 const t = (key: FederatedHarnessKey, vars?: Record<string, string>) => {
@@ -49,13 +50,14 @@ function makeMemoryStorage() {
   }
 }
 
-describe('suite auto-update store & official Slot UI', () => {
+describe('suite auto-update store & unified overlay UI', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   })
 
   afterEach(() => {
+    closeSelfUpdateOverlay()
     vi.useRealTimers()
     document.body.innerHTML = ''
   })
@@ -121,15 +123,12 @@ describe('suite auto-update store & official Slot UI', () => {
     })
 
     const stop = store.start()
-    // Flush initial BRIDGE_SETTINGS_ROUTE fetch
     await vi.advanceTimersByTimeAsync(10)
     expect(checkCalls).toHaveLength(0)
 
-    // Startup delay fires auto check
     await vi.advanceTimersByTimeAsync(1_000)
     expect(checkCalls).toHaveLength(1)
     expect(checkCalls[0]?.mode).toBe('auto')
-    // Local link: install is skipped; Together + registry remote-ssh are checked.
     expect(checkCalls[0]?.packages).toHaveLength(2)
 
     const snap1 = store.getSnapshot()
@@ -137,20 +136,17 @@ describe('suite auto-update store & official Slot UI', () => {
     expect(snap1.toast?.count).toBe(2)
     expect(storage.getItem(AUTO_UPDATE_TOAST_SIG_STORAGE)).toBe('@harness-together/remote-ssh@0.4.5,dsh-harness-together@0.1.28')
 
-    // Dismiss Toast and advance 6 hours -> periodic check fires, but same signature must NOT re-toast.
     store.dismissToast()
     expect(store.getSnapshot().toast).toBeNull()
     await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS)
     expect(checkCalls).toHaveLength(2)
     expect(store.getSnapshot().toast).toBeNull()
 
-    // Disabling autoCheckUpdates via settings event stops periodic checks and hides pill/toast.
     window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: { autoCheckUpdates: false } }))
     expect(store.getSnapshot().autoCheckEnabled).toBe(false)
     await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS * 2)
     expect(checkCalls).toHaveLength(2)
 
-    // Manual check still works even while auto-check is disabled.
     await store.checkNow('manual', { force: true })
     expect(checkCalls).toHaveLength(3)
     expect(checkCalls[2]?.mode).toBe('manual')
@@ -158,7 +154,7 @@ describe('suite auto-update store & official Slot UI', () => {
     stop()
   })
 
-  it('renders UpdateSidebarPill and UpdateOverlayHost (Toast + UpdateCenterModal) via pure React state', async () => {
+  it('opens the single unified body-mounted overlay on pill click with Extensions tab active above settings', async () => {
     const storage = makeMemoryStorage()
     const fetcher = vi.fn(async () => new Response(JSON.stringify({
       checkedAt: '2026-12-30T12:00:00.000Z',
@@ -204,11 +200,15 @@ describe('suite auto-update store & official Slot UI', () => {
     const toast = container.querySelector('[data-mock-toast="true"]')
     expect(toast).not.toBeNull()
 
-    // Clicking the sidebar pill opens the Update Center modal and clears the Toast.
+    // Clicking the sidebar pill opens the unified body-mounted overlay on the Extensions tab.
     await act(async () => {
       pill?.click()
     })
-    expect(container.querySelector('[data-together-update-center="open"]')).not.toBeNull()
+    const overlay = document.body.querySelector<HTMLElement>('[data-together-self-update-overlay="true"]')
+    expect(overlay).not.toBeNull()
+    expect(overlay?.parentElement).toBe(document.body)
+    expect(overlay?.querySelector('[data-tab="extensions"]')?.getAttribute('aria-selected')).toBe('true')
+    expect(overlay?.querySelector('[data-update-package="@harness-together/remote-ssh"]')).not.toBeNull()
     expect(container.querySelector('[data-mock-toast="true"]')).toBeNull()
 
     // Marking the item updated removes the sidebar pill immediately.

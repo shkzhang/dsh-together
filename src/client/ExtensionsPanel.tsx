@@ -36,8 +36,19 @@ import {
 import { EMPTY_EXTENSION_SETTINGS_SNAPSHOT } from './extension-settings-contract.ts'
 import { ExtensionIntroView } from './ExtensionIntroView.tsx'
 import { SettingsSubviewLead } from './SettingsSubviewLead.tsx'
+import type { SuiteUpdateState, SuiteUpdateStore } from './update-checker-store.ts'
 import css from './ExtensionsPanel.module.css'
 import rows from './SettingsRows.module.css'
+
+const EMPTY_UPDATE_STATE: SuiteUpdateState = {
+  autoCheckEnabled: true,
+  checking: false,
+  items: [],
+  availableUpdates: [],
+  heldBackUpdates: [],
+  toast: null,
+  centerOpen: false,
+}
 
 type Profile = Awaited<ReturnType<NonNullable<ExtensionActions['loadExtensions']>>>
 type Notice = {
@@ -168,6 +179,7 @@ function curatedTitle(name: Extension, t: PropsLocale<'federatedHarness'>['t']):
 export interface ExtensionsPanelProps extends PropsLocale<'federatedHarness'>, ExtensionActions {
   readonly closeSettings?: () => void
   readonly expEnabled?: boolean
+  readonly updateStore?: SuiteUpdateStore
 }
 
 /** Only probe active interfaces while the tab is visible. */
@@ -181,6 +193,7 @@ export function ExtensionsPanel({
   renderExtensionSettings,
   closeSettings,
   expEnabled = false,
+  updateStore,
 }: ExtensionsPanelProps) {
   const [profile, setProfile] = useState<Profile>()
   const [problem, setProblem] = useState<string>()
@@ -204,6 +217,11 @@ export function ExtensionsPanel({
     extensionSettings ? extensionSettings.subscribe : NOOP_SUBSCRIBE,
     extensionSettings ? extensionSettings.getSnapshot : EMPTY_SNAPSHOT,
     extensionSettings ? extensionSettings.getSnapshot : EMPTY_SNAPSHOT,
+  )
+  const updateState = useSyncExternalStore(
+    updateStore ? updateStore.subscribe : NOOP_SUBSCRIBE,
+    updateStore ? updateStore.getSnapshot : () => EMPTY_UPDATE_STATE,
+    () => EMPTY_UPDATE_STATE,
   )
 
   useEffect(() => {
@@ -395,6 +413,11 @@ export function ExtensionsPanel({
 
       try {
         const outcome = await applyExtensionDetailed(loadExtensions, action, { requestId })
+        if (outcome.status === 'applied' || outcome.status === 'restart-required') {
+          if (action.kind === 'update' || action.kind === 'install') {
+            updateStore?.markItemUpdated(action.packageName, action.version)
+          }
+        }
         if (outcome.status === 'restart-required') {
           setNotice({ name: action.name, text: t('extensions.restart') })
         } else if (outcome.status === 'cancelled') {
@@ -597,6 +620,11 @@ export function ExtensionsPanel({
           setSyncing(progress)
         },
       })
+      for (const item of result.items) {
+        if ((item.status === 'updated' || item.status === 'restart-required') && item.toVersion) {
+          updateStore?.markItemUpdated(item.packageName, item.toVersion)
+        }
+      }
       if (result.failedCount > 0) {
         const failedDetail = result.items
           .filter(i => i.status === 'failed' || i.status === 'cancelled')
@@ -847,6 +875,9 @@ export function ExtensionsPanel({
         && !bundle.readOnlyReason
         && isExtensionVersionBelowMin(name, bundle.version),
       )
+      const detectedUpdate = bundle?.update === 'registry' && !bundle.readOnlyReason
+        ? updateState.availableUpdates.find(item => item.id === name && item.targetVersion !== undefined)
+        : undefined
 
       return <div key={name} className={css.item}>
         <ExtensionIcon kind={name} />
@@ -860,7 +891,12 @@ export function ExtensionsPanel({
             {isExperimentalExtension(name) && (
               <span className={rows.experimentTag}>{t('settings.experiments.tag')}</span>
             )}
-            {isOutdatedRegistry && (
+            {detectedUpdate?.targetVersion && (
+              <span className={css.updateTag} data-extension-update={name}>
+                v{detectedUpdate.installedVersion} → v{detectedUpdate.targetVersion}
+              </span>
+            )}
+            {isOutdatedRegistry && !detectedUpdate && (
               <span className={css.compatTag} data-extension-outdated={name}>
                 {t('extensions.compat.outdatedBadge', { min: EXTENSION_COMPAT_MANIFEST[name].minVersion })}
               </span>
@@ -904,15 +940,42 @@ export function ExtensionsPanel({
             </Button>
           )}
           {bundle?.update === 'registry' && !bundle.readOnlyReason && manager?.listVersions && manager.updateBundle &&
-            <Button size="sm" variant="outline" disabled={disabled} onClick={() => void run(name, async () => {
-              const checked = await checkUpdateDetailed(manager, name, bundle)
-              if (checked.status === 'update') setPlan(checked.plan)
-              else if (checked.blockedNewerVersion) {
-                setNotice({ name, text: t('extensions.compat.latestWithNewer', { version: checked.blockedNewerVersion }) })
-              } else {
-                setNotice({ name, text: t('extensions.latest') })
-              }
-            })}>{t('extensions.check')}</Button>}
+            <Button
+              size="sm"
+              variant={detectedUpdate ? 'primary' : 'outline'}
+              disabled={disabled}
+              onClick={() => {
+                if (detectedUpdate?.targetVersion) {
+                  setNotice(undefined)
+                  setPlan({
+                    name,
+                    packageName: bundle.name,
+                    kind: 'update',
+                    version: detectedUpdate.targetVersion,
+                    registry: detectedUpdate.registry ?? null,
+                    installed: bundle.version ?? detectedUpdate.installedVersion,
+                    source: bundle.source,
+                    ...(detectedUpdate.blockedByTogetherVersion
+                      ? { newerRequiresTogetherUpdate: detectedUpdate.blockedByTogetherVersion }
+                      : {}),
+                  })
+                  return
+                }
+                void run(name, async () => {
+                  const checked = await checkUpdateDetailed(manager, name, bundle)
+                  if (checked.status === 'update') setPlan(checked.plan)
+                  else if (checked.blockedNewerVersion) {
+                    setNotice({ name, text: t('extensions.compat.latestWithNewer', { version: checked.blockedNewerVersion }) })
+                  } else {
+                    setNotice({ name, text: t('extensions.latest') })
+                  }
+                })
+              }}
+            >
+              {detectedUpdate?.targetVersion
+                ? t('settings.plugin.update', { version: detectedUpdate.targetVersion })
+                : t('extensions.check')}
+            </Button>}
           {bundle ? <Switch label={title} checked={bundle.enabled} disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
             onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })} /> : manager?.inspect && manager.installBundle &&
             <>

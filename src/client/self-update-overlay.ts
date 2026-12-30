@@ -18,13 +18,16 @@ import {
   type PluginReleaseEntry,
   type ReleaseAgeExemptEntry,
   type ReleaseAgeFailureInfo,
+  type SuiteUpdateCheckItem,
 } from '../plugin-update-contract.ts'
 import {
   NPM_MIRROR_REGISTRY,
   OFFICIAL_NPM_REGISTRY,
+  applyExtensionDetailed,
   applySelfUpdate,
   diagnoseRemovalBlockers,
   exemptReleaseAgeBlockers,
+  findExtension,
   loadSelfUpdateDialogData,
   matchesPluginLog,
   readBetaChannelEnabled,
@@ -34,6 +37,7 @@ import {
   type Extension,
   type ExtensionActions,
   type Manager,
+  type Plan,
   type PluginInstallLogChunk,
   type PluginInstallProgress,
   type PluginUpdateProgress,
@@ -46,6 +50,7 @@ import {
   type VersionChannelKind,
 } from './extension-manager.ts'
 import { renderReleaseMarkdown } from './release-markdown.ts'
+import type { SuiteUpdateStore } from './update-checker-store.ts'
 
 const OVERLAY_GLOBAL_KEY = Symbol.for('dsh-together.self-update-overlay')
 const STYLE_ATTR = 'data-together-self-update-style'
@@ -60,6 +65,9 @@ export interface OpenSelfUpdateOverlayOptions {
   readonly subscribePluginEvents?: SubscribePluginManagerEvents
   readonly fetcher?: typeof fetch
   readonly storage?: Pick<Storage, 'getItem' | 'setItem'>
+  readonly updateStore?: SuiteUpdateStore
+  readonly initialTab?: 'together' | 'extensions'
+  readonly triggerManualCheck?: boolean
   readonly onOutcome?: (outcome: SelfUpdateOutcome) => void
   readonly onClose?: () => void
 }
@@ -961,11 +969,158 @@ function ensureStyles(): void {
 .together-su-sync-row[data-tone="success"] {
   color: var(--dsw-alias-state-success-primary, #059669);
 }
+.together-su-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.03));
+}
+.together-su-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #57606a);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.together-su-tab:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.09));
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-tab[aria-selected="true"] {
+  border-color: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, #ffffff));
+  color: var(--dsw-alias-label-primary, #1f2328);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+.together-su-tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.together-su-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary, #2563eb);
+  flex: none;
+}
+.together-su-ext-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.together-su-ext-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-ext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.together-su-ext-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
+}
+.together-su-ext-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.together-su-ext-info {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.together-su-ext-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.together-su-ext-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-ext-pkg {
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.together-su-ext-ver-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-ext-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-ext-status[data-tone="success"] {
+  color: var(--dsw-alias-state-success-primary, #059669);
+}
+.together-su-ext-status[data-tone="danger"] {
+  color: var(--dsw-alias-label-error, #dc2626);
+}
+.together-su-ext-status[data-tone="warn"] {
+  color: var(--dsw-alias-state-warn-label, #b45309);
+}
+.together-su-ext-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-held-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.05));
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
 `
   let style = document.head.querySelector(`style[${STYLE_ATTR}]`) as HTMLStyleElement | null
   if (!style) {
     style = document.createElement('style')
     style.setAttribute(STYLE_ATTR, '1')
+    style.setAttribute('data-plugin', PLUGIN_PACKAGE_NAME)
     document.head.appendChild(style)
   }
   if (style.textContent !== cssText) {
@@ -1125,17 +1280,137 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
   document.body.appendChild(backdrop)
 
   let view: OverlayView = { kind: 'loading' }
+  let activeTab: 'together' | 'extensions' = options.updateStore && options.initialTab === 'extensions'
+    ? 'extensions'
+    : 'together'
+  interface ExtRowOp {
+    readonly kind: 'updating' | 'updated' | 'restart-required' | 'failed'
+    readonly detail?: string
+    readonly releaseAgeFailure?: ReleaseAgeFailureInfo
+    readonly exempting?: boolean
+  }
+  const extOps = new Map<string, ExtRowOp>()
+  let extBatchBusy = false
   let includeBeta = readBetaChannelEnabled(options.storage)
   let closed = false
   let loadController: AbortController | undefined
   let disposeEvents: (() => void) | undefined
+  let unsubscribeUpdateStore: (() => void) | undefined
   let elapsedTimer: ReturnType<typeof setInterval> | undefined
   let elapsedNode: HTMLElement | null = null
   let logPreNode: HTMLPreElement | null = null
   let logToggleBtn: HTMLButtonElement | null = null
 
   function isBusy(): boolean {
-    return view.kind === 'running' || (view.kind === 'result' && Boolean(view.exempting))
+    return extBatchBusy || view.kind === 'running' || (view.kind === 'result' && Boolean(view.exempting))
+  }
+
+  function formatRelativeAge(iso: string | undefined): string | undefined {
+    if (!iso) return undefined
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms)) return undefined
+    const diffMs = Math.max(0, Date.now() - ms)
+    const hours = Math.floor(diffMs / (60 * 60 * 1000))
+    if (hours < 1) return t('updates.age.justNow')
+    if (hours < 24) return t('updates.age.hours', { count: String(hours) })
+    const days = Math.floor(hours / 24)
+    return t('updates.age.days', { count: String(days) })
+  }
+
+  async function updateExtensionItem(item: SuiteUpdateCheckItem): Promise<boolean> {
+    if (!options.loadExtensions || !item.targetVersion || item.id === 'together') return false
+    const extId = item.id as Extension
+    extOps.set(item.packageName, { kind: 'updating' })
+    render()
+    try {
+      const { bundles } = await options.loadExtensions()
+      const current = findExtension(bundles, extId)
+      if (!current || current.name !== item.packageName || current.update !== 'registry' || current.readOnlyReason) {
+        extOps.set(item.packageName, { kind: 'failed', detail: t('updates.center.localUnsupported') })
+        render()
+        return false
+      }
+      const plan: Extract<Plan, { kind: 'update' }> = {
+        name: extId,
+        packageName: item.packageName,
+        kind: 'update',
+        version: item.targetVersion,
+        registry: item.registry ?? null,
+        installed: current.version ?? item.installedVersion,
+        source: current.source,
+      }
+      const outcome = await applyExtensionDetailed(options.loadExtensions, plan, {
+        ...(item.registry ? { registryOverride: item.registry } : {}),
+      })
+      if (outcome.status === 'applied' || outcome.status === 'restart-required') {
+        extOps.set(item.packageName, {
+          kind: outcome.status === 'restart-required' ? 'restart-required' : 'updated',
+        })
+        options.updateStore?.markItemUpdated(item.packageName, item.targetVersion)
+        render()
+        return true
+      }
+      extOps.set(item.packageName, {
+        kind: 'failed',
+        detail: outcome.detail ?? outcome.status,
+        ...(outcome.releaseAgeFailure ? { releaseAgeFailure: outcome.releaseAgeFailure } : {}),
+      })
+      render()
+      return false
+    } catch (error) {
+      extOps.set(item.packageName, {
+        kind: 'failed',
+        detail: errorMessage(error),
+      })
+      render()
+      return false
+    }
+  }
+
+  async function exemptAndRetryExtension(item: SuiteUpdateCheckItem, failure: ReleaseAgeFailureInfo): Promise<void> {
+    if (!item.targetVersion) return
+    const entries = failure.packages.length > 0
+      ? failure.packages.map(p => ({ name: p.name, version: p.version }))
+      : [{ name: item.packageName, version: item.targetVersion }]
+    const prevDetail = extOps.get(item.packageName)?.detail
+    extOps.set(item.packageName, {
+      kind: 'failed',
+      ...(prevDetail !== undefined ? { detail: prevDetail } : {}),
+      releaseAgeFailure: failure,
+      exempting: true,
+    })
+    render()
+    const res = await exemptReleaseAgeBlockers(entries, {
+      targetSpec: { name: item.packageName, version: item.targetVersion },
+    })
+    if (!res.ok) {
+      extOps.set(item.packageName, {
+        kind: 'failed',
+        detail: res.error,
+        releaseAgeFailure: failure,
+      })
+      render()
+      return
+    }
+    await updateExtensionItem(item)
+  }
+
+  async function updateAllExtensions(): Promise<void> {
+    const uStore = options.updateStore
+    if (!uStore || extBatchBusy) return
+    const extItems = uStore.getSnapshot().availableUpdates.filter(item => item.id !== 'together')
+    if (extItems.length === 0) return
+    extBatchBusy = true
+    render()
+    try {
+      for (const item of extItems) {
+        if (closed) break
+        await updateExtensionItem(item)
+      }
+    } finally {
+      extBatchBusy = false
+      render()
+    }
   }
 
   function stopRuntimeSubscriptions(): void {
@@ -1152,6 +1427,8 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     closed = true
     loadController?.abort()
     loadController = undefined
+    unsubscribeUpdateStore?.()
+    unsubscribeUpdateStore = undefined
     stopRuntimeSubscriptions()
     document.removeEventListener('keydown', onKeyDown)
     backdrop.remove()
@@ -1580,6 +1857,246 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     return box
   }
 
+  function renderTabBar(): HTMLElement | null {
+    const uStore = options.updateStore
+    if (!uStore) return null
+    const snap = uStore.getSnapshot()
+    const hasTogetherUpdate = snap.availableUpdates.some(item => item.id === 'together')
+    const extCount = snap.availableUpdates.filter(item => item.id !== 'together').length
+
+    const bar = el('div', 'together-su-tabs')
+    bar.setAttribute('role', 'tablist')
+
+    const togetherTab = el('button', 'together-su-tab')
+    togetherTab.type = 'button'
+    togetherTab.setAttribute('role', 'tab')
+    togetherTab.dataset.tab = 'together'
+    togetherTab.setAttribute('aria-selected', String(activeTab === 'together'))
+    togetherTab.disabled = isBusy()
+    togetherTab.appendChild(el('span', undefined, t('updates.tab.together')))
+    if (hasTogetherUpdate) {
+      togetherTab.appendChild(el('span', 'together-su-tab-dot'))
+    }
+    togetherTab.addEventListener('click', () => {
+      if (activeTab === 'together' || isBusy()) return
+      activeTab = 'together'
+      render()
+    })
+
+    const extTab = el('button', 'together-su-tab')
+    extTab.type = 'button'
+    extTab.setAttribute('role', 'tab')
+    extTab.dataset.tab = 'extensions'
+    extTab.setAttribute('aria-selected', String(activeTab === 'extensions'))
+    extTab.disabled = isBusy()
+    extTab.appendChild(el('span', undefined, t('updates.tab.extensions')))
+    if (extCount > 0) {
+      const badge = el('span', 'together-su-pill', String(extCount))
+      badge.dataset.tone = 'brand'
+      extTab.appendChild(badge)
+    }
+    extTab.addEventListener('click', () => {
+      if (activeTab === 'extensions' || isBusy()) return
+      activeTab = 'extensions'
+      render()
+    })
+
+    bar.append(togetherTab, extTab)
+    return bar
+  }
+
+  function renderExtensionsTab(currentVersion: string): void {
+    const uStore = options.updateStore!
+    const snap = uStore.getSnapshot()
+    dialog.appendChild(renderHeader(currentVersion, !isBusy()))
+    const tabs = renderTabBar()
+    if (tabs) dialog.appendChild(tabs)
+
+    const body = el('div', 'together-su-body')
+    const toolbar = el('div', 'together-su-ext-toolbar')
+    const meta = el('div', 'together-su-ext-meta')
+    if (snap.lastMode) {
+      const modePill = el(
+        'span',
+        'together-su-pill',
+        snap.lastMode === 'manual' ? t('updates.center.modeManual') : t('updates.center.modeAuto'),
+      )
+      meta.appendChild(modePill)
+    }
+    meta.appendChild(el(
+      'span',
+      undefined,
+      snap.lastCheckedAt
+        ? t('updates.center.lastChecked', {
+          time: new Date(snap.lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        })
+        : t('updates.center.neverChecked'),
+    ))
+    toolbar.appendChild(meta)
+
+    const checkBtn = el(
+      'button',
+      'together-su-btn',
+      snap.checking ? t('settings.plugin.checking') : t('updates.center.manualCheck'),
+    )
+    checkBtn.type = 'button'
+    checkBtn.dataset.role = 'manual-check-extensions'
+    checkBtn.disabled = snap.checking || extBatchBusy
+    checkBtn.addEventListener('click', () => {
+      void uStore.checkNow('manual', { force: true })
+    })
+    toolbar.appendChild(checkBtn)
+    body.appendChild(toolbar)
+
+    if (snap.error) {
+      const err = el('div', 'together-su-banner', t('updates.center.checkError', { detail: snap.error }))
+      err.dataset.tone = 'danger'
+      err.setAttribute('role', 'alert')
+      body.appendChild(err)
+    }
+
+    const extUpdates = snap.availableUpdates
+      .filter(item => item.id !== 'together')
+      .sort((a, b) => a.id.localeCompare(b.id))
+    const heldBackExts = snap.heldBackUpdates.filter(item => item.id !== 'together')
+    const blockedExts = snap.items.filter(item => item.id !== 'together' && item.blockedByTogetherVersion !== undefined)
+
+    if (snap.checking && extUpdates.length === 0) {
+      const loading = el('div', 'together-su-loading')
+      loading.setAttribute('role', 'status')
+      loading.append(el('span', 'together-su-spinner'), el('span', undefined, t('settings.plugin.checking')))
+      body.appendChild(loading)
+    } else if (extUpdates.length === 0) {
+      body.appendChild(el('div', 'together-su-ext-empty', t('updates.center.upToDate')))
+    } else {
+      const list = el('div', 'together-su-ext-list')
+      for (const item of extUpdates) {
+        const row = el('div', 'together-su-ext-row')
+        row.dataset.updatePackage = item.packageName
+        const main = el('div', 'together-su-ext-main')
+        const info = el('div', 'together-su-ext-info')
+
+        const nameLine = el('div', 'together-su-ext-name-line')
+        nameLine.append(
+          el('span', 'together-su-ext-name', extensionLabel(item.id as Extension, t)),
+          el('span', 'together-su-ext-pkg', item.packageName),
+        )
+        info.appendChild(nameLine)
+
+        const verLine = el('div', 'together-su-ext-ver-line')
+        const verPill = el('span', 'together-su-pill', `v${item.installedVersion} → v${item.targetVersion}`)
+        verPill.dataset.tone = 'brand'
+        verLine.appendChild(verPill)
+        if (item.withinReleaseAgeCooldown) {
+          const coolPill = el('span', 'together-su-pill', t('updates.center.within24h'))
+          coolPill.dataset.tone = 'warn'
+          verLine.appendChild(coolPill)
+        }
+        const ageText = formatRelativeAge(item.targetPublishedAt)
+        if (ageText) verLine.appendChild(el('span', undefined, ageText))
+        info.appendChild(verLine)
+
+        const op = extOps.get(item.packageName)
+        const btn = el(
+          'button',
+          'together-su-btn',
+          op?.kind === 'updating' ? t('settings.plugin.updating') : t('updates.center.updateItem'),
+        )
+        btn.type = 'button'
+        btn.disabled = extBatchBusy || op?.kind === 'updating' || !options.loadExtensions
+        btn.addEventListener('click', () => { void updateExtensionItem(item) })
+
+        main.append(info, btn)
+        row.appendChild(main)
+
+        if (op?.kind === 'updated') {
+          const st = el('div', 'together-su-ext-status', t('updates.center.itemUpdated'))
+          st.dataset.tone = 'success'
+          row.appendChild(st)
+        } else if (op?.kind === 'restart-required') {
+          const st = el('div', 'together-su-ext-status', t('updates.center.itemRestart'))
+          st.dataset.tone = 'success'
+          row.appendChild(st)
+        } else if (op?.kind === 'failed') {
+          const st = el('div', 'together-su-ext-status')
+          st.dataset.tone = 'danger'
+          st.appendChild(el('span', undefined, t('settings.plugin.updateFailed', { detail: op.detail ?? '' })))
+          if (op.releaseAgeFailure) {
+            const exemptBtn = el(
+              'button',
+              'together-su-btn',
+              op.exempting ? t('settings.plugin.updating') : t('updates.center.exemptAndRetry'),
+            )
+            exemptBtn.type = 'button'
+            exemptBtn.disabled = Boolean(op.exempting)
+            exemptBtn.addEventListener('click', () => { void exemptAndRetryExtension(item, op.releaseAgeFailure!) })
+            st.appendChild(exemptBtn)
+          }
+          row.appendChild(st)
+        }
+        list.appendChild(row)
+      }
+      body.appendChild(list)
+    }
+
+    if (heldBackExts.length > 0) {
+      const held = el('div', 'together-su-held-row')
+      held.dataset.togetherHeldBack = 'true'
+      held.appendChild(el('span', undefined, t('updates.center.heldBackHint', { count: String(heldBackExts.length) })))
+      const showBtn = el('button', 'together-su-btn', t('updates.center.showAllNow'))
+      showBtn.type = 'button'
+      showBtn.disabled = snap.checking || extBatchBusy
+      showBtn.addEventListener('click', () => { void uStore.checkNow('manual', { force: true }) })
+      held.appendChild(showBtn)
+      body.appendChild(held)
+    }
+
+    if (blockedExts.length > 0) {
+      const warn = el(
+        'div',
+        'together-su-ext-status',
+        t('updates.center.blockedByTogether', {
+          packages: blockedExts
+            .map(item => `${extensionLabel(item.id as Extension, t)} v${item.blockedByTogetherVersion}`)
+            .join('、'),
+        }),
+      )
+      warn.dataset.tone = 'warn'
+      body.appendChild(warn)
+    }
+
+    dialog.appendChild(body)
+
+    const footer = el('div', 'together-su-footer')
+    footer.appendChild(el(
+      'span',
+      'together-su-ext-meta',
+      snap.autoCheckEnabled ? t('updates.center.autoOn') : t('updates.center.autoOff'),
+    ))
+    const actions = el('div', 'together-su-footer-actions')
+    if (extUpdates.length > 0 && options.loadExtensions) {
+      const allBtn = el(
+        'button',
+        'together-su-btn',
+        extBatchBusy
+          ? t('settings.plugin.updating')
+          : t('updates.center.updateAllExtensions', { count: String(extUpdates.length) }),
+      )
+      allBtn.type = 'button'
+      allBtn.dataset.variant = 'primary'
+      allBtn.disabled = extBatchBusy || snap.checking
+      allBtn.addEventListener('click', () => { void updateAllExtensions() })
+      actions.appendChild(allBtn)
+    }
+    const closeBtn = el('button', 'together-su-btn', t('settings.plugin.modal.close'))
+    closeBtn.type = 'button'
+    closeBtn.disabled = isBusy()
+    closeBtn.addEventListener('click', () => { if (!isBusy()) close() })
+    actions.appendChild(closeBtn)
+    footer.appendChild(actions)
+    dialog.appendChild(footer)
+  }
+
   function render(): void {
     if (closed) return
     elapsedNode = null
@@ -1587,8 +2104,16 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     logToggleBtn = null
     dialog.replaceChildren()
 
+    if (options.updateStore && activeTab === 'extensions' && view.kind !== 'running' && view.kind !== 'result') {
+      const currentVer = view.kind === 'select' ? view.data.currentVersion : options.currentVersion
+      renderExtensionsTab(currentVer)
+      return
+    }
+
     if (view.kind === 'loading') {
       dialog.appendChild(renderHeader(options.currentVersion, true))
+      const tabs = renderTabBar()
+      if (tabs) dialog.appendChild(tabs)
       const body = el('div', 'together-su-body')
       const loading = el('div', 'together-su-loading')
       loading.setAttribute('role', 'status')
@@ -1600,6 +2125,8 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
 
     if (view.kind === 'load-error') {
       dialog.appendChild(renderHeader(options.currentVersion, true))
+      const tabs = renderTabBar()
+      if (tabs) dialog.appendChild(tabs)
       const body = el('div', 'together-su-body')
       const banner = el('div', 'together-su-banner', `${t('settings.plugin.modal.loadError')} (${view.detail})`)
       banner.dataset.tone = 'danger'
@@ -1627,6 +2154,8 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       const { data } = selectView
       const selected = getSelectedOption(data, selectView.selectedChannel)
       dialog.appendChild(renderHeader(data.currentVersion, true))
+      const tabs = renderTabBar()
+      if (tabs) dialog.appendChild(tabs)
 
       const body = el('div', 'together-su-body')
 
@@ -2282,6 +2811,14 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     isBusy,
   }
   store.active = handle
+  if (options.updateStore) {
+    unsubscribeUpdateStore = options.updateStore.subscribe(() => {
+      if (!closed) render()
+    })
+    if (options.triggerManualCheck) {
+      void options.updateStore.checkNow('manual', { force: true })
+    }
+  }
   void refreshCatalog()
   return handle
 }

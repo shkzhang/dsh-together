@@ -342,11 +342,13 @@ export function HarnessSettingsPage({
     value,
     label: (
       <span className={css.tabLabel}>
-        <span className={css.tabIcon} aria-hidden>{marks[value]}</span>
+        <span className={css.tabIcon} aria-hidden>
+          {marks[value]}
+          {value === 'extensions' && extensionUpdateCount > 0 && (
+            <span className={css.tabBadge} data-tab-update-badge="extensions">{extensionUpdateCount}</span>
+          )}
+        </span>
         <span className={css.tabText}>{tabLabel(value)}</span>
-        {value === 'extensions' && extensionUpdateCount > 0 && (
-          <span className={css.tabBadge} aria-hidden="true">{extensionUpdateCount}</span>
-        )}
       </span>
     ),
     id: `${id}-${value}-tab`,
@@ -372,6 +374,7 @@ export function HarnessSettingsPage({
         settingsLoaded={!model.loading}
         onGithubStarClick={dismissGithubStar}
         onTogetherUpdated={version => { updateStore?.markItemUpdated('dsh-harness-together', version) }}
+        updateStore={updateStore}
         saveStatus={<SaveStatus t={t} onRetry={model.retry}
           state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />}
       />
@@ -395,6 +398,7 @@ export function HarnessSettingsPage({
             <ExtensionsPanel
               t={t}
               expEnabled={experiments(model.settings).expEnabled}
+              {...(updateStore && { updateStore })}
               {...(loadExtensions && { loadExtensions })}
               {...(subscribePluginEvents && { subscribePluginEvents })}
               {...(openPluginsWithClose && { openPlugins: openPluginsWithClose })}
@@ -432,8 +436,10 @@ export function HarnessSettingsPage({
                           size="sm"
                           disabled={updateState.checking}
                           onClick={() => {
-                            updateStore.openCenter()
-                            void updateStore.checkNow('manual', { force: true })
+                            updateStore.openCenter({
+                              tab: extensionUpdateCount > 0 ? 'extensions' : 'together',
+                              manualCheck: true,
+                            })
                           }}
                         >
                           {updateState.checking ? t('settings.plugin.checking') : t('settings.autoUpdate.checkNow')}

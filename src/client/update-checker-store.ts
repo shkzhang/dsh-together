@@ -46,6 +46,11 @@ export interface SuiteUpdateToast {
   readonly firstVersion?: string
 }
 
+export interface OpenCenterOptions {
+  readonly tab?: 'together' | 'extensions'
+  readonly manualCheck?: boolean
+}
+
 export interface SuiteUpdateState {
   readonly autoCheckEnabled: boolean
   readonly checking: boolean
@@ -57,6 +62,8 @@ export interface SuiteUpdateState {
   readonly heldBackUpdates: readonly SuiteUpdateCheckItem[]
   readonly toast: SuiteUpdateToast | null
   readonly centerOpen: boolean
+  readonly centerTab?: 'together' | 'extensions'
+  readonly centerManualCheck?: boolean
 }
 
 export interface SuiteUpdateStore {
@@ -65,7 +72,7 @@ export interface SuiteUpdateStore {
   start(): () => void
   checkNow(mode: 'auto' | 'manual', options?: { readonly force?: boolean }): Promise<SuiteUpdateCheckResponse | undefined>
   setAutoCheckEnabled(enabled: boolean): void
-  openCenter(): void
+  openCenter(options?: OpenCenterOptions): void
   closeCenter(): void
   dismissToast(): void
   markItemUpdated(packageName: string, newVersion: string): void
@@ -347,12 +354,20 @@ export function createSuiteUpdateStore(options: CreateSuiteUpdateStoreOptions = 
     }
   }
 
-  function openCenter(): void {
-    emit({ ...state, centerOpen: true, toast: null })
+  function openCenter(openOptions?: OpenCenterOptions): void {
+    const { centerTab: _t, centerManualCheck: _m, ...rest } = state
+    emit({
+      ...rest,
+      centerOpen: true,
+      toast: null,
+      ...(openOptions?.tab ? { centerTab: openOptions.tab } : {}),
+      ...(openOptions?.manualCheck ? { centerManualCheck: true } : {}),
+    })
   }
 
   function closeCenter(): void {
-    emit({ ...state, centerOpen: false })
+    const { centerTab: _t, centerManualCheck: _m, ...rest } = state
+    emit({ ...rest, centerOpen: false })
   }
 
   function dismissToast(): void {
