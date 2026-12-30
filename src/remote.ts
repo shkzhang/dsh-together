@@ -37,6 +37,7 @@ export const TYPERT_MANIFEST = {
         { kind: 'method' as const, name: 'memberActivity', signature: 'memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null' },
         { kind: 'method' as const, name: 'models', signature: 'models(harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult>' },
         { kind: 'method' as const, name: 'selectHarness', signature: 'selectHarness(sessionId: string, args: string): Promise<HarnessSelection>' },
+        { kind: 'method' as const, name: 'readNativeContext', signature: 'readNativeContext(sessionId: string): Promise<NativeContextView>' },
         { kind: 'method' as const, name: 'readSelection', signature: 'readSelection(sessionId: string): Promise<HarnessSelection | null>' },
       ],
       types: [],
@@ -72,6 +73,9 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
   selectHarness(sessionId: string, args: string): Promise<HarnessSelection> {
     return this.runtime.selectByRemote(sessionId, args)
   }
+
+  /** Read only the current live thread's validated observation. */
+  readNativeContext(sessionId: string) { return this.runtime.readNativeContext(sessionId) }
 
   /** Read the session's authoritative Harness selection without activating a cold Agent. */
   readSelection(sessionId: string): Promise<HarnessSelection | null> {

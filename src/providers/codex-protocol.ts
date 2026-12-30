@@ -1,3 +1,4 @@
+import { CodexContextObserver } from './codex-context.ts'
 import { codexSkillInput } from './codex-skills.ts'
 import { nativeTodos } from '../native-tasks.ts'
 import { nativeHarnessError } from '../harness-errors.ts'
@@ -839,6 +840,7 @@ export function codexInitializeParams(clientVersion: string) {
 
 /** Stateful Codex app-server client for one resumed or newly created thread. */
 export class CodexAppServerProtocol {
+  private readonly context: CodexContextObserver
   private readonly transport: JsonRpcLineTransport
   private readonly completed = Promise.withResolvers<JsonObject>()
   private interruptTimer: NodeJS.Timeout | undefined
@@ -890,6 +892,7 @@ export class CodexAppServerProtocol {
     private readonly config: CodexProtocolConfig,
     readonly usage = new CodexTurnUsage(),
   ) {
+    this.context = new CodexContextObserver(config.emit)
     for (const key of config.delivered ?? []) this.delivered.add(key)
     this.transport = new JsonRpcLineTransport(input, output)
     this.transport.onNotification((method, params) => {
@@ -1021,6 +1024,7 @@ export class CodexAppServerProtocol {
     const input = await this.turnInput(prompt, images, userText)
     // A fast server can report the new turn before returning its start id.
     this.collectingUsage = true
+    this.context.start()
     const response = object(await this.transport.request('turn/start', {
       threadId,
       input,
@@ -1037,6 +1041,7 @@ export class CodexAppServerProtocol {
     this.config.onMessage?.([prompt], images)
     this.config.onPromptAccepted?.()
     this.commitTurnId(turnId)
+    this.context.confirm(threadId, turnId)
     this.turnActive = true
     this.lastActivityAt = Date.now()
     this.startWatchdog()
@@ -1667,6 +1672,7 @@ export class CodexAppServerProtocol {
 
   private async onNotification(method: string, params: JsonObject): Promise<void> {
     if (params.threadId !== undefined && this.threadId !== undefined && params.threadId !== this.threadId) return
+    this.context.observe(method, params, this.threadId)
     switch (method) {
       case 'mcpServer/startupStatus/updated': {
         // The first model request captures the step's tool set; a server that

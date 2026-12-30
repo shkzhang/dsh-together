@@ -372,6 +372,7 @@ export interface HarnessTasksEvent {
 
 /** Ordered events accepted by the DSH projector. */
 export type HarnessEvent =
+  | { readonly type: 'native-context'; readonly threadId: string; readonly state: 'unknown' | 'compacted' | 'sample'; readonly contextTokens?: number; readonly contextWindow?: number }
   | HarnessTasksEvent
   | HarnessAssistantEvent
   | HarnessAssistantDeltaEvent

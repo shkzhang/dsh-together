@@ -1,3 +1,4 @@
+import { nativeContextSchema } from './native-context-view.ts'
 import { parseNativeQuota } from './native-quota.ts'
 /**
  * Wire contract shared verbatim by the Host model service and the Client
@@ -356,6 +357,16 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
     { name: 'args', wire: 'args', source: 'json', codec: codec('HarnessArgs', parseString) },
   ],
   result: codec('HarnessSelection', parseHarnessSelection),
+}, {
+  id: 'dsh-harness-together#federatedHarnessModels/readNativeContext',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'readNativeContext',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'sessionId', wire: 'sessionId', source: 'json', codec: codec('SessionId', parseString) },
+  ],
+  result: codec('NativeContextView', value => nativeContextSchema.parse(value)),
 }, {
   id: 'dsh-harness-together#federatedHarnessModels/readSelection',
   service: REMOTE_NAMESPACE,

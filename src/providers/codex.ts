@@ -692,6 +692,7 @@ export class CodexManagedProvider implements HarnessProvider {
   ): Promise<HarnessTurnResult> {
     const binding = request.binding
     if (binding === undefined) throw cause
+    request.emit({ type: 'native-context', threadId: binding.nativeSessionId, state: 'unknown' })
     this.ctx.logger.warn(
       'federated-harness: reconnecting Codex thread %s after the app-server stopped answering',
       binding.nativeSessionId,
@@ -796,6 +797,7 @@ export class CodexManagedProvider implements HarnessProvider {
     if (request.allowSubagents !== undefined || this.config.attachedOwner === false || threadId === undefined || !isActiveWriterConflict(cause)) {
       return undefined
     }
+    request.emit({ type: 'native-context', threadId, state: 'unknown' })
     const socketPath = codexIpcSocketPath(this.config.home)
     if (!existsSync(socketPath)) return undefined
     let ipc: CodexIpcClient
