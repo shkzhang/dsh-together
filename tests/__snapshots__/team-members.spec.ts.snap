@@ -3,7 +3,7 @@
 exports[`configured member settings > resolves exact names but requires an id for ambiguous names and prioritizes ids 1`] = `
 "You are the team member "child" with the role "审查员".
 
-Execution Harness: codex; configured model: gpt-5.6-luna. DSH owns orchestration, not your native Harness identity. Report this as the configured route, not independent provider attestation.
+Execution Harness: codex; configured model: gpt-5.6-luna; reasoning effort: native default. DSH owns orchestration, not your native Harness identity. Report this as the configured route, not independent provider attestation.
 
 Work on the delegated task. The working directory and files are shared; respect the assigned write scope. Return findings to the lead; the lead consolidates project notes.
 

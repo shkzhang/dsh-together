@@ -14,6 +14,7 @@ import { applyMemberPermission, officialMemberServices, selectMemberModel } from
 import { memberInstructions, memberTask, DEFAULT_MEMBER_MAX_PARALLEL, INTERRUPT_MEMBER_TOOL, MEMBER_TOOLS, TEMPLATE_TOOLS, TEAM_PROVIDER, resolveTeamMember, supportsMemberPermission, teamContextModeSchema, type TeamContextMode, type TeamMemberSnapshot, type TeamPermissionMode } from './team-settings.ts'
 import { isFederatedMember, loggedMemberSnapshot } from './team-launch-log.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
+import { memberReadMeta, readSettlement } from './member-settlement.ts'
 import { systemPromptFor } from './system-prompts.ts'
 
 /** Validated deployment limits, independent of the user-editable role catalog. */
@@ -96,8 +97,8 @@ export class ConfiguredMembers {
       schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
       render: (_args, value) => [{ type: 'text', text: z.object({ text: z.string() }).parse(value).text }],
     }
-    const register = (name: string, description: string, parameters: Record<string, unknown>, execute: ToolDefinition['execute']): void => {
-      disposers.push(this.ctx.tools.register({ name, description, parameters, output, execute }))
+    const register = (name: string, description: string, parameters: Record<string, unknown>, execute: ToolDefinition['execute'], result = output): void => {
+      disposers.push(this.ctx.tools.register({ name, description, parameters, output: result, execute }))
     }
     const manager = (exec: ToolRunContext): Agent => {
       const agent = this.caller(exec)
@@ -146,7 +147,11 @@ export class ConfiguredMembers {
       type: 'object', properties: { id: { type: 'string', description: 'Official child session id returned by spawn_team_member.' }, cursor: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: this.limits.outputPageChars } }, required: ['id'], additionalProperties: false,
     }, async (args, exec) => {
       const input = z.object({ id: z.string().min(1), cursor: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(this.limits.outputPageChars).default(this.limits.outputPageChars) }).strict().parse(args)
-      return { text: JSON.stringify(await this.output(this.caller(exec), SessionId(input.id), input.cursor, input.limit, exec.signal)) }
+      return this.output(this.caller(exec), SessionId(input.id), input.cursor, input.limit, exec.signal)
+    }, {
+      schema: toolParameters(z.strictObject({ text: z.string(), memberSettlementId: z.string().optional() })),
+      render: output.render,
+      presentationMeta: (_args, value) => memberReadMeta(value),
     })
     const instance = z.strictObject({ id: z.string().min(1).describe('Exact child session id returned by spawn_team_member, not the template id or messaging target.') })
     register(INTERRUPT_MEMBER_TOOL, 'Interrupt the current turn of a running configured member owned by the caller. Preserves the session and pending messages. Use the exact id returned by spawn_team_member.', toolParameters(instance), async (args, exec) => {
@@ -355,6 +360,9 @@ export class ConfiguredMembers {
     const terminal = child.events.findLast(event => event.type === 'turn/end')
     if (cursor > text.length) throw new Error(`Output cursor ${cursor} exceeds the current text length ${text.length}.`)
     const end = Math.min(text.length, cursor + limit)
-    return { id, status: this.ctx.agents.get(id)?.status ?? 'unloaded', lastOutcome: terminal?.type === 'turn/end' ? terminal.data : null, cursor, nextCursor: end, hasMore: end < text.length, text: text.slice(cursor, end) }
+    signal.throwIfAborted()
+    const page = { id, status: this.ctx.agents.get(id)?.status ?? 'unloaded', lastOutcome: terminal?.type === 'turn/end' ? terminal.data : null, cursor, nextCursor: end, hasMore: end < text.length, text: text.slice(cursor, end) }
+    const memberSettlementId = readSettlement(caller, id, child.events)
+    return { text: JSON.stringify(page), ...(memberSettlementId === undefined ? {} : { memberSettlementId }) }
   }
 }

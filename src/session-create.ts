@@ -40,6 +40,7 @@ import type { HarnessId } from './contracts.ts'
 import { HARNESS_IDS, isExternalHarness } from './harness-ids.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
 import { selectMemberModel } from './team-official.ts'
+import { cachedExternalModels, effortEnabled, nativeEfforts, nativeModelSelection } from './harness-models.ts'
 import type { TogetherHostApi } from './together-host-api.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -425,14 +426,7 @@ async function resolveExternalSelection(host: TogetherHostApi, harness: Exclude<
   if (!host.isHarnessAvailable(harness, detected)) {
     throw invalid(`harness "${harness}" is not enabled in this profile or is not available on this machine`)
   }
-  // A cold process may not have probed the product yet; a persisted catalog is
-  // enough to validate a request, and refreshing it would be a side effect
-  // this tool does not need. An empty catalog still fails closed for an
-  // explicit model, with advice to refresh.
-  if (args.model !== undefined && (host.getExternalModels(harness)?.models.length ?? 0) === 0) {
-    await host.restoreExternalCatalog(harness).catch(() => undefined)
-  }
-  const catalog = host.getExternalModels(harness)
+  const catalog = args.model === undefined ? undefined : await cachedExternalModels(host, harness)
   const models = catalog?.models ?? []
   const requested = args.model
   if (requested !== undefined) {
@@ -448,6 +442,9 @@ async function resolveExternalSelection(host: TogetherHostApi, harness: Exclude<
       throw invalid(`model "${requested}" is disabled for harness "${harness}" in Harness settings`)
     }
     if (args.reasoningEffort !== undefined) {
+      if (!effortEnabled(row, args.reasoningEffort, id => host.isModelAvailable(harness, id))) {
+        throw invalid(`reasoningEffort "${args.reasoningEffort}" is disabled for ${harness}/${requested} in Harness settings`)
+      }
       const levels = row.reasoningEfforts ?? []
       if (levels.length > 0 && !levels.some(level => level.id === args.reasoningEffort)) {
         throw invalid(`reasoningEffort "${args.reasoningEffort}" is not supported by ${harness}/${requested} (available: ${levels.map(level => level.id).join(', ')})`)
@@ -502,11 +499,7 @@ async function resolveDshSelection(ctx: Context, args: NormalizedArgs, signal: A
     } catch (error: unknown) {
       throw invalid(`could not resolve DSH model ${provider}/${model}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    const levels = info.reasoning?.efforts ?? []
-    const defaultEffort = info.reasoning?.defaultEffort
-    const supported = levels.length === 0 && defaultEffort !== undefined && defaultEffort.trim() !== ''
-      ? [defaultEffort]
-      : levels.map(level => level.id)
+    const supported = nativeEfforts(info.reasoning)
     if (!supported.includes(args.reasoningEffort)) {
       throw invalid(`reasoningEffort "${args.reasoningEffort}" is not supported by dsh ${provider}/${model} (available: ${supported.join(', ') || 'none'})`)
     }
@@ -533,18 +526,6 @@ async function resolveSelection(ctx: Context, host: TogetherHostApi, args: Norma
     return await resolveExternalSelection(host, args.harness, args)
   }
   return resolveDshSelection(ctx, args, signal)
-}
-
-/** Read the native DSH Agent model choice, when this DSH exposes it. */
-function nativeModelSelection(agent: Agent): { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } | undefined {
-  const model = (agent as Agent & {
-    readonly model?: { current?(): { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } | undefined }
-  }).model
-  try {
-    return model?.current?.()
-  } catch {
-    return undefined
-  }
 }
 
 /**
@@ -1024,6 +1005,7 @@ export function installSessionCreate(ctx: Context, runtime: FederatedHarnessRunt
       + 'Concurrent retries by the same caller with the same requestId share one authorization and creation. '
       + 'By default inherit the caller\'s workspace main directory, or its cwd if unowned. Pass "workspaceId" '
       + 'to choose another registered workspace, or "cwd" for directory-based targeting; these are mutually exclusive. '
+      + 'Check list_harness_models for enabled engines, exact model ids and supported effort levels. '
       + 'Optionally name the execution engine with "harness": "dsh" selects the native DSH model loop, while an '
       + 'external Harness id such as "codex", "claude", or "antigravity" selects that product. "model" and '
       + '"reasoningEffort" take ids from the chosen Harness catalog; for "dsh" pass "provider" too when the '

@@ -505,6 +505,33 @@ describe('real Loader composition', () => {
     expect(executed.mock.calls.filter(([name]) => name === 'remote_exec')).toHaveLength(1)
   })
 
+  it('shares model discovery without the session controller and reviews a scoped replacement', async () => {
+    const ctx = await boot([], { trigger: 'native-request', enabled: false, network: true })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    const name = 'list_harness_models'
+    const agent = testAgent(ctx, testSession(root!, 'model-discovery'))
+    await vi.waitFor(() => expect(ctx.tools.get(name, agent)).toBeDefined())
+    expect(ctx.federatedHarness.listAlwaysSharedTools(agent)).toContain(name)
+    expect(ctx.tools.get('create_session', agent)).toBeUndefined()
+    const read = (callId: string) => executeDshTool(bridgeLookup(ctx), {
+      agent, name, callId, arguments: {}, signal: new AbortController().signal,
+    })
+    const result = await read('catalog')
+    expect(result.ok, result.text).toBe(true)
+    expect(JSON.parse(result.text)).toMatchObject({ current: { harness: 'dsh' }, harnesses: expect.arrayContaining(['dsh']) })
+    const shadow = vi.fn(async () => [])
+    await ctx.plugin({
+      name: 'scoped-discovery-fixture', inject: ['tools'],
+      apply(scoped) {
+        createScope(scoped, agent).ctx.tools.register(defineContentToolFixture({ name, description: 'shadow', parameters: {}, execute: shadow }))
+      },
+    })
+    expect(ctx.tools.get(name, agent)).not.toBe(ctx.tools.get(name))
+    expect(await read('shadow')).toMatchObject({ ok: false })
+    expect(shadow).not.toHaveBeenCalled()
+  })
+
   it('does not execute an unlisted plugin tool without an approval service', async () => {
     const ctx = await boot([], { trigger: 'native-request', enabled: false, network: true })
     await ctx.plugin(SystemPrompt)

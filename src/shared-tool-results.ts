@@ -115,7 +115,8 @@ export class SharedToolEventMapper {
   private readonly completed = new Set<string>()
 
   constructor(private readonly harness: ExternalHarnessId, private readonly names: ReadonlySet<string>,
-    private readonly receipts: SharedToolReceipts, private readonly owner: string) {}
+    private readonly receipts: SharedToolReceipts, private readonly owner: string,
+    private readonly onDelivered?: (receipt: SharedToolReceipt, output: string) => void) {}
 
   private name(name: string): string {
     const shared = sharedDshToolName(this.harness, name)
@@ -177,6 +178,9 @@ export class SharedToolEventMapper {
     this.completed.add(event.id)
     const call = this.calls.get(event.id)
     const receipts = this.receipts.take(`${this.owner}:${event.id}`, event.output)
+    if (!event.isError) {
+      for (const entry of receipts) if (entry.result.ok) this.onDelivered?.(entry, event.output)
+    }
     const receipt = receipts[0]
     if (receipts.length === 1 && receipt !== undefined && call?.name === receipt.tool && call.name !== call.original
       && this.sameReceiptArgs(call.args, this.args(receipt.arguments))) {

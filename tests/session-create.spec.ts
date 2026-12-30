@@ -910,6 +910,19 @@ describe('Harness and model selection', () => {
     expect(creates).toHaveLength(0)
   })
 
+  it('refuses a disabled effort alias before authorizing or creating a session', async () => {
+    const model = 'gpt-5.6-luna'
+    const host = externalHost({
+      isModelAvailable: (_harness, id) => id === model,
+      getExternalModels: () => ({ models: [{ id: model, name: model, reasoningEfforts: [{ id: 'low', name: 'low' }],
+        reasoningModelAliases: [{ id: 'disabled', effort: 'low' }] }] }),
+    })
+    const { run, asked, creates } = install(undefined, { host })
+    await expect(run({ task: 'check', harness: 'codex', model, reasoningEffort: 'low' })).rejects.toThrow(/disabled/)
+    expect(asked).toHaveLength(0)
+    expect(creates).toHaveLength(0)
+  })
+
   it('rejects a model disabled in Harness settings', async () => {
     const { run, asked, creates } = install(undefined, { host: externalHost({ isModelAvailable: (_harness, model) => model !== 'gpt-6.1-sol' }) })
     await expect(run({ task: 'do something', harness: 'codex', model: 'gpt-6.1-sol' }))

@@ -14,6 +14,9 @@ import type { HarnessId, HarnessProvider, HarnessTurnRequest } from '../src/cont
 import { AcpManagedProvider, ANTIGRAVITY_ACP } from '../src/providers/acp.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
+import { recordSharedToolResult } from '../src/shared-tool-results.ts'
+import { ConfiguredMembers, DEFAULT_TEAM_LIMITS } from '../src/team-runtime.ts'
+import { TEAM_PROVIDER } from '../src/team-settings.ts'
 
 // Use the same detached session APIs as conditional-tools/published-approvals.
 async function wakeTestSession(ctx: Context, cwd: string, name: string): Promise<SessionType> {
@@ -175,9 +178,11 @@ async function queuedExternalTurn(signal = new AbortController().signal) {
   const registered = deferred<void>()
   const finishTurn = deferred<void>()
   const idle = deferred<void>()
+  let active!: HarnessTurnRequest
   const steered = vi.fn()
   const closeSession = vi.fn(async () => {})
   const external = provider(async (request) => {
+    active = request
     request.steering(async message => { steered(message.text) })
     registered.resolve()
     await finishTurn.promise
@@ -199,10 +204,11 @@ async function queuedExternalTurn(signal = new AbortController().signal) {
   const running = runStep(ctx, agent, input('run parallel work'), signal)
   await registered.promise
   return {
-    agent, session, steered, idle, wake, followup, closeSession,
+    agent, session, steered, idle, wake, followup, closeSession, request: active,
     async finish() {
       finishTurn.resolve()
-      await expect(running).resolves.toEqual({ kind: 'reject' })
+      if (signal.aborted) await expect(running).rejects.toBe(signal.reason)
+      else await expect(running).resolves.toEqual({ kind: 'reject' })
       expect(wake).not.toHaveBeenCalled()
       expect(followup).not.toHaveBeenCalled()
     },
@@ -571,6 +577,91 @@ describe('mid-turn steering', () => {
         event.type === 'agent/inbox/spliced' && event.data.outcome !== undefined)).toBe(false)
     },
   )
+
+  it.each([
+    'read', 'mixed', 'partial', 'paged', 'gap', 'truncated', 'failed tool', 'failed child', 'stale', 'ambiguous',
+    'no receipt', 'new turn', 'legacy', 'next turn', 'duplicate', 'marker only', 'serialized', 'canceled', 'no stop reason', 'image', 'reasoning',
+  ])('settles only confirmed full member reads: %s', async scenario => {
+    const controller = new AbortController()
+    const f = await queuedExternalTurn(controller.signal)
+    const id = sessions.SessionId('child')
+    const content = (text: string) => [{ type: 'text' as const, text }]
+    const settlement = () => createUserMessage({
+      source: { kind: 'subagent-settled', form: 'notice', summary: 'Done', senderSessionId: id,
+        ...(scenario === 'no stop reason' ? {} : { stopReason: 'completed' as const }) },
+      content: [...content('Done'), ...content('Its closing message:'), ...content('done')],
+    })
+    const pending = settlement()
+    f.agent.inbox.append(scenario === 'next turn' ? 'next-turn' : 'next-step', pending)
+    const duplicate = scenario === 'duplicate' ? settlement() : undefined
+    if (duplicate) f.agent.inbox.append('next-step', duplicate)
+    const history = [
+      { type: 'subagent/descriptor', data: { provider: TEAM_PROVIDER } },
+      ...[1, 2].flatMap(turn => [
+        { type: 'turn/start', data: { turn } },
+        { type: 'assistant/message', data: { turn, message: { content: [
+          ...(scenario === 'image' ? [{ type: 'image', data: 'image-data' }] : []),
+          ...(scenario === 'reasoning' ? [{ type: 'reasoning', text: 'private' }] : []),
+          ...content(turn === 1 && scenario !== 'ambiguous' ? 'first' : 'done'),
+        ] } } },
+        { type: 'turn/end', data: { turn, reason: { kind: scenario === 'failed child' ? 'error' : 'completed' } } },
+      ]),
+    ]
+    if (scenario === 'stale') history.push({ type: 'turn/start', data: { turn: 3 } })
+    const definitions = new Map()
+    const child = { header: { parentSession: f.agent.id }, snapshotEvents: () => history }
+    const ctx = {
+      tools: { register: (tool: { name: string }) => { definitions.set(tool.name, tool); return () => {} }, guard: () => () => {} },
+      agents: { get: (key: string) => key === f.agent.id ? f.agent : undefined }, sessions: { get: () => child },
+      subagents: { startActivation: vi.fn(), interrupt: vi.fn(), registerProvider: () => () => {} }, on: () => () => {},
+      get(name: string) { return this[name as keyof typeof this] },
+    }
+    const dispose = new ConfiguredMembers(ctx as never, {} as never, DEFAULT_TEAM_LIMITS).install()
+    const tool = definitions.get('get_team_member_output')
+    const read = async (cursor: number, limit?: number) => {
+      const args = { id, cursor, ...(limit ? { limit } : {}) }
+      const value = await tool.execute(args, { agent: f.agent, signal: f.request.signal })
+      const rendered = tool.output.render(args, value)[0].text
+      const meta = tool.output.presentationMeta?.(args, value)
+      const text = scenario === 'truncated' ? rendered.slice(0, 20) : rendered
+      expect(text).not.toContain(pending.id)
+      const directory = f.request.federatedMcp!.args
+      const marker = recordSharedToolResult(directory[directory.indexOf('--handoff') + 1]!, String(f.agent.id), 1,
+        tool.name, args, { ok: true, text, ...(meta === undefined ? {} : { meta }) })
+      f.request.emit({ type: 'tool-started', name: 'mcp__dsh__dt_get_team_member_output', id: `read-${cursor}`, arguments: args })
+      const raw = `${text}\n\n${marker}`
+      const output = scenario === 'no receipt' ? text : scenario === 'marker only' ? marker
+        : scenario === 'serialized' ? JSON.stringify(content(raw)) : raw
+      f.request.emit({ type: 'tool-completed', id: `read-${cursor}`, output, isError: scenario === 'failed tool' })
+    }
+    await read(0, ['partial', 'paged', 'gap'].includes(scenario) ? 2 : undefined)
+    if (scenario === 'paged' || scenario === 'gap') await read(scenario === 'paged' ? 2 : 3)
+    dispose()
+    expect([...f.agent.inbox.nextStep, ...f.agent.inbox.nextTurn]).toContainEqual(pending)
+    if (scenario === 'legacy') Reflect.deleteProperty(f.agent, 'wake')
+    const other = scenario === 'mixed' ? notice('agent-message') : scenario === 'new turn' ? settlement() : undefined
+    if (other) f.agent.inbox.append('next-step', other)
+    if (scenario === 'canceled') controller.abort()
+    await f.finish()
+    f.idle.resolve()
+    await f.idle.promise
+    const consumed = ['read', 'mixed', 'new turn', 'legacy', 'paged', 'next turn', 'serialized', 'no stop reason', 'reasoning'].includes(scenario)
+    expect(f.agent.inbox.nextStep).toEqual([...(consumed ? [] : [pending]), ...(duplicate ? [duplicate] : []), ...(other ? [other] : [])])
+    expect(f.agent.inbox.nextTurn).toEqual([])
+    expect(f.wake).toHaveBeenCalledTimes(scenario !== 'canceled' && (!consumed || other) ? 1 : 0)
+    expect(f.followup).not.toHaveBeenCalled()
+  })
+
+  it('wakes for a child that finishes after the parent returns but before idle', async () => {
+    const f = await queuedExternalTurn()
+    await f.finish()
+    const late = notice('subagent-settled')
+    f.agent.inbox.append('next-step', late)
+    f.idle.resolve()
+    await f.idle.promise
+    expect(f.wake).toHaveBeenCalledOnce()
+    expect(f.agent.inbox.nextStep).toEqual([late])
+  })
 
   it('preserves passive context, distinct reports and settlements, and multiple nextTurn items in claim order', async () => {
     const fixture = await queuedExternalTurn()

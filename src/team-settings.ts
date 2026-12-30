@@ -154,7 +154,7 @@ export function stripMemberSnapshot(text: string): string {
 export function memberInstructions(name: string, snapshot: TeamMemberSnapshot): string {
   return [
     'You are the team member "' + name + '" with the role "' + snapshot.member.name + '".',
-    `Execution Harness: ${snapshot.member.harness}; configured model: ${snapshot.member.model}${snapshot.member.provider === undefined ? '' : `; DSH provider: ${snapshot.member.provider}`}. DSH owns orchestration, not your native Harness identity. Report this as the configured route, not independent provider attestation.`,
+    `Execution Harness: ${snapshot.member.harness}; configured model: ${snapshot.member.model}${snapshot.member.provider === undefined ? '' : `; DSH provider: ${snapshot.member.provider}`}; reasoning effort: ${snapshot.member.effort ?? 'native default'}. DSH owns orchestration, not your native Harness identity. Report this as the configured route, not independent provider attestation.`,
     'Work on the delegated task. The working directory and files are shared; respect the assigned write scope. Return findings to the lead; the lead consolidates project notes.',
     snapshot.allowSubagents
       ? 'Delegation is permitted only within the configured depth limit.'

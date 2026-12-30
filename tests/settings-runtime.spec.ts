@@ -10,6 +10,7 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalHarnessId, HarnessTurnRequest } from '../src/contracts.ts'
 import { HarnessCatalog } from '../src/catalog.ts'
+import { installHarnessModels } from '../src/harness-models.ts'
 import { FederatedHarnessCatalogService } from '../src/remote.ts'
 import { AcpProbeError } from '../src/providers/acp-connection.ts'
 import type { HarnessRuntimeDetails } from '../src/contracts.ts'
@@ -206,6 +207,62 @@ describe('settings on external turns', () => {
     expect(requests[0]?.customSystemPrompt).toBe(`${DEFAULT_SYSTEM_PROMPT}\n\nShared\n\nSpecific`)
     expect(requests[0]?.remoteMcp).toBeUndefined()
     expect(fixture.remote.mcpCommand).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('uses the external turn selection and hints only an admitted discovery tool (admitted=%s)', async admitted => {
+    const fixture = await mount()
+    const { ctx, tools, agent } = fixture
+    const runtime = ctx.federatedHarness
+    const name = 'list_harness_models'
+    if (admitted) tools.available.push(name)
+    runtime.registerAlwaysSharedTools([name])
+    runtime.register({
+      info: { id: 'codex', name: 'Fixture Codex', transport: 'managed-cli', capabilities: [], defaultModel: 'gpt-5.6-luna' },
+      async runTurn(request) {
+        expect(runtime.turnExecutionFor(agent)).toEqual({ harness: 'codex', model: 'gpt-5.6-luna', mode: 'default', reasoningEffort: 'high' })
+        expect(request.prompt).toContain('"model":"gpt-5.6-luna"')
+        expect(request.prompt).toContain('"reasoningEffort":"high"')
+        expect(request.prompt).not.toContain('deepseek-v4.1-flash')
+        expect(request.prompt.includes('dt_list_harness_models')).toBe(admitted)
+        expect(request.customSystemPrompt).not.toContain('Together selection')
+        expect(request.currentMessages?.[0]?.content).toEqual([{ type: 'text', text: 'Make the requested output' }])
+        const args = request.federatedMcp!.args
+        const manifest = JSON.parse(await readFile(join(args[args.indexOf('--handoff') + 1]!, 'shared-tools.json'), 'utf8'))
+        expect(manifest.tools.some((tool: { name: string }) => tool.name === `dt_${name}`)).toBe(admitted)
+        return complete(request)
+      },
+    })
+    await runtime.select(agent, 'codex', 'default', 'gpt-5.6-luna', false, 'high')
+    await run(fixture, 'codex')
+  })
+
+  it.each([true, false])('adds a scoped native selection once, then releases the turn snapshot (visible=%s)', async visible => {
+    const { ctx, agent, session, tools } = await mount()
+    const runtime = ctx.federatedHarness
+    let registered: object | undefined
+    Object.assign(tools, {
+      get: (name: string, scope?: object) => name === 'list_harness_models' && (scope === undefined || (visible && scope === agent)) ? registered : undefined,
+      register: (tool: object) => { registered = tool; return () => { registered = undefined } },
+    })
+    const dispose = installHarnessModels(ctx, runtime)
+    const modelSelection = { provider: 'fixture', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }
+    const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
+    const step = (step: number) => testPreStep(ctx, ctx, 'agent/pre-step', {
+      agent, messages: [message], turn: 1, step, modelSelection, signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [message] }))
+    session.append('turn/start', { turn: 1 })
+    const first = await step(1)
+    expect(first.messages[0]).toBe(message)
+    expect(first.messages[1]?.source).toMatchObject({ kind: 'federated-synthetic', phase: 'suffix' })
+    expect(first.messages[1]?.content[0]).toMatchObject({ text: expect.stringContaining('"provider":"fixture"') })
+    expect(JSON.stringify(first.messages[1]?.content).includes('list_harness_models')).toBe(visible)
+    expect(runtime.turnExecutionFor(agent)).toEqual({ harness: 'dsh', mode: 'default', ...modelSelection })
+    expect((await step(2)).messages).toEqual([message])
+    const end = { turn: 1, reason: { kind: 'completed' as const } }
+    session.append('turn/end', end)
+    ctx.emit('session/event', session, session.snapshotEvents().at(-1)!)
+    expect(runtime.turnExecutionFor(agent)).toBeUndefined()
+    dispose()
   })
 
   it('writes the available delivery manifest before provider startup and executes it in the owning agent scope', async () => {

@@ -150,6 +150,8 @@ describe('evaluateWorkspacePermission', () => {
     expect(federatedBuiltinToolName('mcp__dsh__dsh_notes_read')).toBe('dsh_notes_read')
     expect(federatedBuiltinToolName('Run mcp_dsh_dt_read')).toBeUndefined()
 
+    expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp__dsh__dt_list_harness_models' }))
+      .toEqual({ decision: 'allow' })
     expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp_dsh_dt_list_team_members' }))
       .toEqual({ decision: 'allow' })
     expect(evaluateWorkspacePermission({ permission: readOnly, cwd: workspace, toolName: 'mcp__dsh__dt_job_status' }))

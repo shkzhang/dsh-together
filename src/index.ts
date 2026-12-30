@@ -28,6 +28,7 @@ import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
 import { isDshToolApproval, productReviewFields } from './approval-origin.ts'
+import { installHarnessModels, isHarnessModelsTool } from './harness-models.ts'
 import { HarnessCatalog } from './catalog.ts'
 import type { AcpHarnessId, RuntimePathHarnessId } from './harness-ids.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP, COPILOT_ACP, CURSOR_ACP, GROK_ACP, KIMI_ACP, OPENCODE_ACP, acpProviderInfo, type AcpProviderConfig } from './providers/acp.ts'
@@ -1055,7 +1056,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (call.agent !== undefined) {
         for (const key of scopeChainOf(call.agent).slice(1)) inherited.push(lookupDefinition(call.name, key))
       }
-      const unclassified = !isIsolatedTool(call.agent, resolvedDefinition) && requiresHostToolReview(call.name, isInheritedDefinition(resolvedDefinition, inherited))
+      const unclassified = !isIsolatedTool(call.agent, resolvedDefinition) && !isHarnessModelsTool(resolvedDefinition)
+        && requiresHostToolReview(call.name, isInheritedDefinition(resolvedDefinition, inherited))
       return { unclassified, required: unclassified || gatedTool(call.name, resolved.gatedToolPrefixes) }
     }
     const approvedExecutions = new WeakSet<object>()
@@ -1225,6 +1227,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       return () => { catalogSettingsListeners.delete(listener) }
     },
   }))
+  ctx.inject(['tools', 'togetherHost'], scope => {
+    scope.effect(() => installHarnessModels(scope, runtime), 'federated-harness: model discovery tool')
+  })
   // Each Session-creation tool runs where the Host can route Sessions, ask
   // the user, and read the Harness/model catalogs; otherwise it is not offered.
   ctx.inject(['tools', 'sessionController', 'agents', 'userQuestions', 'togetherHost'], (createCtx) => {

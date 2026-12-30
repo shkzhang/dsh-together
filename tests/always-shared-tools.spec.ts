@@ -171,6 +171,7 @@ describe('registerAlwaysSharedTools', () => {
 
   it('provides Chinese/English display titles and icons for session creation and Goal Plus bridged tools', () => {
     for (const id of [
+      'dsh_tool_list_harness_models',
       'dsh_tool_create_session',
       'dsh_tool_get_goal_plus',
       'dsh_tool_create_goal_plus',

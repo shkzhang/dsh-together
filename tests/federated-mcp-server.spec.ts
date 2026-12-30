@@ -826,6 +826,7 @@ describe('federated MCP server', () => {
       sessionId: 'sess-test',
       turnId: 'turn-deferred',
       tools: [
+        { name: 'dt_list_harness_models', description: 'List models.', inputSchema: { type: 'object', properties: {} }, dshTool: 'list_harness_models' },
         { name: 'dt_present', title: '交付文件', description: 'Deliver files.', inputSchema: { type: 'object', properties: {} }, dshTool: 'present' },
         { name: 'dt_latex_build', title: '编译 LaTeX', description: 'Compile LaTeX project to PDF.', inputSchema: { type: 'object', properties: {} }, dshTool: 'latex_build' },
       ],
@@ -840,6 +841,7 @@ describe('federated MCP server', () => {
       const firstList = await server.request('tools/list')
       const initialNames = (firstList.result?.tools ?? []).map(t => t.name)
       expect(initialNames).toContain('dsh_tool_search')
+      expect(initialNames).toContain('dt_list_harness_models')
       expect(initialNames).not.toContain('dsh_tool_call')
       expect(initialNames).not.toContain('dt_latex_build')
 

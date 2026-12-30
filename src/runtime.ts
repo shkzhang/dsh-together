@@ -1,6 +1,8 @@
 import { SIDE_TOOL, sideContext, sidePrompt, sideToolEnabled } from './side-chat.ts'
 import { resolveToolBundleHints, type SharedBundleRegistration, type ToolBundleHint } from './plugin-bundles.ts'
 import { harnessProgressOf } from './harness-progress.ts'
+import { executionReminder, executionSelection, HARNESS_MODELS_TOOL, harnessModelsDefinition, isHarnessModelsTool, nativeModelSelection } from './harness-models.ts'
+import { DeliveredMemberReads } from './member-settlement.ts'
 import { SharedToolEventMapper, SharedToolReceipts, recordSharedToolResult } from './shared-tool-results.ts'
 import { PersistedNativeTasks } from './native-task-state.ts'
 import { createLlmError, federatedError } from './harness-errors.ts'
@@ -741,6 +743,13 @@ export class FederatedHarnessRuntime extends Service {
   private readonly openFileResolvers = new Set<OpenFileResolver>()
   private readonly turnHooks = new Map<string, TurnPromptHook>()
   private readonly pendingSynthetic = new Map<string, PendingSyntheticRequest>()
+  private readonly turnExecutions = new WeakMap<Agent['session'], ReturnType<typeof executionSelection>>()
+
+  /** Read the running turn, not a picker change scheduled for the next turn. */
+  turnExecutionFor(agent: Agent) {
+    return this.turnExecutions.get(agent.session)
+  }
+
   private readonly legacyWakeRemovals = new WeakMap<Agent, UserMessage['id']>()
   private readonly dshAfterTurnRan = new WeakMap<Agent['session'], Map<number, Set<string>>>()
   private readonly dshSyntheticTurns = new WeakMap<Agent['session'], Map<number, PendingSyntheticRequest>>()
@@ -1521,6 +1530,7 @@ export class FederatedHarnessRuntime extends Service {
     }, { global: true, prepend: true })
     ctx.on('session/event', (session, event) => {
       if (event.type === 'turn/end') {
+        this.turnExecutions.delete(session)
         this.handoffCompactionGuards.delete(session.id)
         this.dshAfterTurnRan.get(session)?.delete(event.data.turn)
         const pendingMap = this.dshSyntheticTurns.get(session)
@@ -2457,6 +2467,8 @@ export class FederatedHarnessRuntime extends Service {
     if (syntheticRequestId !== undefined && pendingSynthetic !== undefined) {
       this.pendingSynthetic.delete(syntheticRequestId)
     }
+    const execution = executionSelection(state.selected, payload.modelSelection ?? (harness === 'dsh' ? nativeModelSelection(payload.agent) : undefined))
+    if (payload.step === 1) this.turnExecutions.set(payload.agent.session, execution)
     if (payload.step === 1 && !this.usesEphemeralEffort(payload.agent.session)) this.recordModelEffort(state.selected)
     // The native loop owns its steps and admitted input. An external leg's
     // oversized surface is replaced before returning, without synthetic steps.
@@ -2477,21 +2489,27 @@ export class FederatedHarnessRuntime extends Service {
         map.set(payload.turn, pendingSynthetic)
         return decision
       }
+      const modelDiscovery = this.isAlwaysSharedTool(HARNESS_MODELS_TOOL, payload.agent)
+      const humanInput = decision.messages.some(message => message.source.kind === 'user')
       if (
         payload.step === 1
-        && this.turnHooks.size > 0
+        && (modelDiscovery || (humanInput && this.turnHooks.size > 0))
         && !command
-        && decision.messages.some(message => message.source.kind === 'user')
+        && !decision.messages.some(message => message.source.kind === 'federated-background')
         && !decision.messages.some(message => message.source.kind === 'federated-synthetic')
       ) {
-        const suffixes = await this.collectUserSuffixes({
+        const suffixes = humanInput ? await this.collectUserSuffixes({
           agent: payload.agent,
           session: payload.agent.session,
           harness: 'dsh',
           turn: payload.turn,
           userText: userMessageText(decision.messages),
           signal: payload.signal,
-        })
+        }) : []
+        if (modelDiscovery) {
+          const visible = isHarnessModelsTool(harnessModelsDefinition(this.ctx, payload.agent))
+          suffixes.push(executionReminder(execution, visible ? HARNESS_MODELS_TOOL : undefined))
+        }
         if (suffixes.length > 0 && !payload.signal.aborted) {
           return {
             ...decision,
@@ -2797,9 +2815,10 @@ export class FederatedHarnessRuntime extends Service {
     })
     const sessionKey = String(payload.agent.session.id)
     let nativeTaskSource = binding?.nativeSessionId
+    const memberReads = new DeliveredMemberReads()
     const sharedEvents = new SharedToolEventMapper(harness,
       sharedDisplayToolNames(turnSettings, toolTurn.lease.publishedTools),
-      new SharedToolReceipts(handoffDirectory, sessionKey, payload.turn), sessionKey)
+      new SharedToolReceipts(handoffDirectory, sessionKey, payload.turn), sessionKey, memberReads.observe)
     const projector = new DshTurnProjector(
       payload.agent.session,
       payload.turn,
@@ -2921,6 +2940,10 @@ export class FederatedHarnessRuntime extends Service {
           signal: payload.signal,
         })
         : []
+      if (!command && !syntheticMessage && continuation === undefined && this.isAlwaysSharedTool(HARNESS_MODELS_TOOL, payload.agent)) {
+        const admitted = toolTurn.lease.publishedTools.has(HARNESS_MODELS_TOOL)
+        hookSuffixes.push(executionReminder(execution, admitted ? sharedToolWireName(HARNESS_MODELS_TOOL) : undefined))
+      }
       const hookSuffixText = hookSuffixes.length > 0 ? `\n\n${hookSuffixes.join('\n\n')}` : ''
       const turnInstructions = command ? '' : imageNote + planExitNote + hookSuffixText
       const prompt = command && incoming ? userMessageText([incoming]) : (handoff?.prompt ?? userMessageText(modelMessages)) + turnInstructions
@@ -3183,6 +3206,8 @@ export class FederatedHarnessRuntime extends Service {
         'federated-harness: external leg finished for session %s turn %s; ending the turn as rejected',
         String(payload.agent.session.id), String(payload.turn),
       )
+      payload.signal.throwIfAborted()
+      memberReads.consume(payload.agent)
       // End with `reject` unconditionally: the empty `enter` this returned
       // before is repopulated by any pre-step listener that re-registered in
       // front (time-context after a mid-leg plugin reload), and the loop then
@@ -3833,13 +3858,15 @@ export class FederatedHarnessRuntime extends Service {
       const source = messages.find(message => message.source.kind === 'federated-background')?.source
       const continuation = source?.kind === 'federated-background' ? source.continuation : undefined
       const selectedDshSections = await this.externalSections(agent, settings.dshPromptSections, harness)
+      const { model, effort } = snapshot.member
+      const nativeSelection = { model, ...(effort === undefined ? {} : { effort }) }
+      const execution = executionSelection({ harness, ...nativeSelection })
+      this.turnExecutions.set(agent.session, execution)
       const customSystemPrompt = [
         systemPromptFor(settings, harness, { dshSections: selectedDshSections }),
         memberInstructions(String(agent.id), snapshot),
         exposurePrompt,
       ].filter(Boolean).join('\n\n')
-      const { model, effort } = snapshot.member
-      const nativeSelection = { model, ...(effort === undefined ? {} : { effort }) }
       const request: MemberTurnResult['request'] = {
         ...nativeSelection, prompt, systemPrompt: customSystemPrompt,
         sharedTools: JSON.parse(await readFile(join(directory, 'shared-tools.json'), 'utf8')),

@@ -64,6 +64,7 @@ const CORE_DIRECT_TOOLS = new Set([
   "dsh_skill_read",
   "dsh_open_file",
   SESSION_QUERY_TOOL,
+  "dt_list_harness_models",
   "dt_present",
   "dsh_tool_present",
 ]);

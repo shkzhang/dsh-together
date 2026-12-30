@@ -163,6 +163,10 @@ Open the model picker at the bottom-right of the chat composer to:
   - **Picker layout**: Choose between **Harnesses on the left** (two-column view) and **Harnesses on top** (compact tabs).
   - **Working logo animations**: Display each active engine's mark in the live status pill with **Bounce**, **Spin**, **Breathe**, or static styling.
 
+**What the assistant sees.** On a regular turn, Together tells the assistant which Harness, mode, model ID and reasoning effort it selected, including the provider for native DSH when available. A `null` model or effort leaves that choice to the engine. The selection is not confirmation of what a remote provider ultimately ran.
+
+The read-only `list_harness_models` tool (`dt_list_harness_models` on an admitted external connection) returns the current selection and enabled Harness IDs with no arguments. Pass `harness` to list models, then add either `model` for an exact ID or `query` to search by name or ID and inspect available effort levels and context limits. For `dsh`, use `provider` to distinguish identical IDs. Pass `nextCursor` as `cursor` with the same filters for another page. External catalogs come from cache; refresh a missing catalog in Together settings.
+
 ### 3.2 `/harness` Slash Command Reference
 
 Run `/harness` to see the current binding, mode, model and available catalogs. Switch these values from the composer, or use `@native` to let the external engine choose its own model or reasoning effort.
@@ -306,7 +310,7 @@ In **Settings → Agent Engine → Team Members**, create reusable specialist te
 - **Lead-agent delegation tools**: When authorized to delegate, any lead agent can call:
   - `list_team_members`: Inspect configured specialist roles and model routes.
   - `spawn_team_member`: Launch a continuable child agent that notifies the lead upon completion. If the lead is busy with an external harness, it automatically picks up pending reports and completion notices once idle. Reports claimed alongside a hidden prompt wait for a regular turn and stay out of the hidden request.
-  - `get_team_member_output` / `send_message` / `interrupt_team_member`: Read paged output, send follow-up instructions, or interrupt an active child turn.
+  - `get_team_member_output` / `send_message` / `interrupt_team_member`: Read paged output, send follow-up instructions, or interrupt an active child turn. If an external lead receives the complete output in the same turn and Together can identify the queued completion notice, that notice does not wake the lead again. A member that finishes later still wakes the lead. Partial or uncertain reads and separate reports keep their notifications.
   - `team_task_create` / `list` / `get` / `update`: Coordinate task dependencies and advisory `write_scopes` on the CAS-protected shared Team task board.
 - **Kimi Code members**: Explicitly choose **Automatic approval** in the member settings. Child sessions cannot answer native approval requests by default, and Together does not enable approval on your behalf. Kimi Code can lead a team or serve as a regular member, but it does not support `task-only`.
 - **Blind-review isolation (`contextMode: "task-only"`)**: Passing `contextMode: "task-only"` to `spawn_team_member` runs the child on an isolated text-only route with zero workspace file access or tools — ideal for blind manuscript/code review or unbiased ranking.

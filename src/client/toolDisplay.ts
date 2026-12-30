@@ -54,6 +54,7 @@ const tools = {
   dsh_tool_search: [IconInspectOutlineRegular, ['query']],
   dsh_tool_call: [IconCodeOutlineRegular, ['name']],
   dsh_tool_present: [IconShareOutlineRegular, []],
+  dsh_tool_list_harness_models: [IconInspectOutlineRegular, ['harness', 'provider', 'model', 'query']],
   dsh_tool_create_session: [IconPlusOutlineRegular, ['title', 'workspaceId', 'harness']],
   dsh_tool_list_team_members: [IconUsersOutlineRegular, []],
   dsh_tool_spawn_team_member: [IconUserOutlineRegular, ['member']],

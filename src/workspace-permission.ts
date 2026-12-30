@@ -64,6 +64,7 @@ const READ_ONLY_DSH_TOOLS = new Set<string>([
   'dsh_skill_read',
   'dsh_session_query',
   'dsh_tool_search',
+  'list_harness_models',
   'list_team_members',
   'get_team_member_template',
   'get_team_member_output',
