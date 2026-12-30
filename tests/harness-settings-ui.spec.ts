@@ -2529,8 +2529,10 @@ describe('Harness settings interactions', () => {
     expect(panel.textContent).not.toContain('Orbit 调度台')
 
     // Click Side Chat's Settings button -> opens in-place subview
-    const settingsButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '设置')
+    const settingsButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => (b.getAttribute('aria-label') || b.textContent) === '设置')
     expect(settingsButtons).toHaveLength(3)
+    // "插件详情" button is removed from row controls
+    expect([...panel.querySelectorAll<HTMLButtonElement>('button')].some(b => (b.getAttribute('aria-label') || b.textContent) === '插件详情')).toBe(false)
     await click(settingsButtons[0]!)
     expect(panel.querySelector('[data-extension-settings="dsh-side-chat"]')).not.toBeNull()
     expect(panel.textContent).toContain('Settings for dsh-side-chat')
@@ -2552,7 +2554,7 @@ describe('Harness settings interactions', () => {
     expect(panel.querySelector('[data-extension-settings]')).toBeNull()
 
     // Click Smart Titles's Settings button (only registered on official plugins.bundle.config) -> jumps to Plugin Manager detail
-    const smartTitlesSettings = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '设置')[1]!
+    const smartTitlesSettings = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => (b.getAttribute('aria-label') || b.textContent) === '设置')[1]!
     await click(smartTitlesSettings)
     expect(close).toHaveBeenCalledTimes(2)
     expect(openPluginBundle).toHaveBeenCalledWith('dsh-smart-titles')
@@ -2565,7 +2567,7 @@ describe('Harness settings interactions', () => {
     await render({ loadExtensions: async () => ({ manager, bundles: [] }) })
     await tab('扩展功能')
     const panel = find<HTMLElement>('[id$="-extensions-panel"]')
-    const action = (label: string) => [...panel.querySelectorAll('button')].find(button => button.textContent === label)!
+    const action = (label: string) => [...panel.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') || button.textContent) === label)!
     await click(action('本地安装'))
     await change(panel.querySelector('input')!, '/trusted/chat')
     await act(async () => { Simulate.submit(panel.querySelector('form')!) })
@@ -2613,7 +2615,7 @@ describe('Harness settings interactions', () => {
     expect(panel.textContent).toContain('增强目标')
 
     // Open Goal Plus rich-text introduction
-    const introButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '介绍')
+    const introButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => (b.getAttribute('aria-label') || b.textContent) === '介绍')
     expect(introButtons).toHaveLength(8)
     expect(panel.textContent).toContain('CC Switch')
     expect(panel.textContent).toContain('智能界面')

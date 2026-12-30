@@ -1,6 +1,6 @@
 /** Profile selection, live extension availability, and hosted extension settings. */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Button, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   EXTENSION_COMPAT_MANIFEST,
@@ -87,6 +87,118 @@ function appendExtLogs(buf: string[], chunk: PluginInstallLogChunk): void {
 }
 
 function message(error: unknown) { return error instanceof Error ? error.message : String(error) }
+
+function ActionIconButton({
+  label,
+  icon,
+  onClick,
+  disabled,
+  primary,
+  spinning,
+  action,
+}: {
+  readonly label: string
+  readonly icon: ReactNode
+  readonly onClick: () => void
+  readonly disabled?: boolean
+  readonly primary?: boolean
+  readonly spinning?: boolean
+  readonly action?: string
+}) {
+  return (
+    <Tooltip label={label} side="top" portal>
+      <button
+        type="button"
+        className={primary ? `${css.iconBtn} ${css.iconBtnPrimary}` : css.iconBtn}
+        aria-label={label}
+        disabled={disabled}
+        data-ext-action={action}
+        data-spinning={spinning ? 'true' : undefined}
+        onClick={onClick}
+      >
+        {icon}
+      </button>
+    </Tooltip>
+  )
+}
+
+function IntroActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 7.25v3.5" />
+      <circle cx="8" cy="5.1" r="0.7" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+function SettingsActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M6.8 2.2h2.4l.4 1.55a4.6 4.6 0 0 1 1.15.48l1.38-.82 1.7 1.7-.82 1.38c.2.36.37.75.48 1.15l1.55.4v2.4l-1.55.4a4.6 4.6 0 0 1-.48 1.15l.82 1.38-1.7 1.7-1.38-.82a4.6 4.6 0 0 1-1.15.48l-.4 1.55H6.8l-.4-1.55a4.6 4.6 0 0 1-1.15-.48l-1.38.82-1.7-1.7.82-1.38a4.6 4.6 0 0 1-.48-1.15L1.06 9.2V6.8l1.55-.4c.11-.4.28-.79.48-1.15l-.82-1.38 1.7-1.7 1.38.82c.36-.2.75-.37 1.15-.48l.4-1.55Z" />
+    </svg>
+  )
+}
+
+function RefreshActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.73" />
+      <path d="M13.5 2.75v2.75h-2.75" />
+    </svg>
+  )
+}
+
+function UpgradeActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 12.25V4" />
+      <path d="M4.75 7.25 8 4l3.25 3.25" />
+      <path d="M3.5 13.75h9" />
+    </svg>
+  )
+}
+
+function LocalInstallActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 4.25A1.5 1.5 0 0 1 3.5 2.75h2.7l1.3 1.5h5A1.5 1.5 0 0 1 14 5.75v6A1.5 1.5 0 0 1 12.5 13.25h-9A1.5 1.5 0 0 1 2 11.75v-7.5Z" />
+    </svg>
+  )
+}
+
+function DownloadActionIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 2.75v7.5" />
+      <path d="M5 7.5 8 10.5l3-3" />
+      <path d="M2.75 11.75v.75A1.25 1.25 0 0 0 4 13.75h8a1.25 1.25 0 0 0 1.25-1.25v-.75" />
+    </svg>
+  )
+}
+
+function SyncAllActionIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M13 6.2A5.25 5.25 0 0 0 3.7 4.4" />
+      <path d="M3.2 2.4v2.5h2.5" />
+      <path d="M3 9.8a5.25 5.25 0 0 0 9.3 1.8" />
+      <path d="M12.8 13.6v-2.5h-2.5" />
+    </svg>
+  )
+}
+
+function ManagePluginsActionIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.25" y="2.25" width="4.75" height="4.75" rx="1.2" />
+      <rect x="9" y="2.25" width="4.75" height="4.75" rx="1.2" />
+      <rect x="2.25" y="9" width="4.75" height="4.75" rx="1.2" />
+      <path d="M11.375 9v4.75M9 11.375h4.75" />
+    </svg>
+  )
+}
 
 const NOOP_SUBSCRIBE = () => () => {}
 const EMPTY_SNAPSHOT = () => EMPTY_EXTENSION_SETTINGS_SNAPSHOT
@@ -713,11 +825,12 @@ export function ExtensionsPanel({
           <SettingsSubviewLead parent={t('settings.tab.extensions')} backLabel={t('extensions.back')}
             title={title} onBack={() => { reset(); setActiveIntro(undefined) }} />
           <div className={css.controls}>
-            {busy === name && <span role="status" className={css.detail}>{t('extensions.busy')}</span>}
+            {busy === name && <span role="status" className={css.srOnly}>{t('extensions.busy')}</span>}
             {canOpenInlineSettings && (
-              <Button
-                size="sm"
-                variant="outline"
+              <ActionIconButton
+                label={t('extensions.settings')}
+                icon={<SettingsActionIcon />}
+                action="settings"
                 disabled={disabled}
                 onClick={() => {
                   setActiveIntro(undefined)
@@ -728,26 +841,46 @@ export function ExtensionsPanel({
                     ...(bundle?.name ? { packageName: bundle.name } : {}),
                   })
                 }}
-              >
-                {t('extensions.settings')}
-              </Button>
+              />
             )}
             {canOpenOfficialSettings && (
-              <Button size="sm" variant="outline" disabled={disabled} onClick={() => openBundleSafe(bundle.name)}>
-                {t('extensions.settings')}
-              </Button>
+              <ActionIconButton
+                label={t('extensions.settings')}
+                icon={<SettingsActionIcon />}
+                action="settings"
+                disabled={disabled}
+                onClick={() => openBundleSafe(bundle.name)}
+              />
             )}
             {bundle ? (
-              <Switch
-                label={title}
-                checked={bundle.enabled}
-                disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
-                onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })}
-              />
+              <>
+                {(canOpenInlineSettings || canOpenOfficialSettings) && (
+                  <span className={css.controlDivider} aria-hidden="true" />
+                )}
+                <Switch
+                  label={title}
+                  checked={bundle.enabled}
+                  disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
+                  onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })}
+                />
+              </>
             ) : manager?.inspect && manager.installBundle && (
               <>
-                <Button size="sm" disabled={disabled} onClick={() => { setNotice(undefined); setEditing(name) }}>{t('extensions.local')}</Button>
-                <Button size="sm" variant="outline" disabled={disabled} onClick={() => void run(name, async signal => setPlan(await inspectPublished(manager, name, signal)))}>{t('extensions.install')}</Button>
+                <ActionIconButton
+                  label={t('extensions.local')}
+                  icon={<LocalInstallActionIcon />}
+                  action="local"
+                  disabled={disabled}
+                  onClick={() => { setNotice(undefined); setEditing(name) }}
+                />
+                <ActionIconButton
+                  label={t('extensions.install')}
+                  icon={<DownloadActionIcon />}
+                  action="install"
+                  primary
+                  disabled={disabled}
+                  onClick={() => void run(name, async signal => setPlan(await inspectPublished(manager, name, signal)))}
+                />
               </>
             )}
             {bundle && openPluginBundle && (
@@ -869,7 +1002,6 @@ export function ExtensionsPanel({
       const disabled = locked || !!plan || !!editing
       const canOpenInlineSettings = togetherEntryKey !== undefined && renderExtensionSettings !== undefined
       const canOpenOfficialSettings = !canOpenInlineSettings && hasOfficialConfig && bundle !== undefined && openPluginBundle !== undefined
-      const canOpenDetails = !canOpenInlineSettings && !canOpenOfficialSettings && bundle !== undefined && openPluginBundle !== undefined
       const isOutdatedRegistry = Boolean(
         bundle?.update === 'registry'
         && !bundle.readOnlyReason
@@ -878,6 +1010,12 @@ export function ExtensionsPanel({
       const detectedUpdate = bundle?.update === 'registry' && !bundle.readOnlyReason
         ? updateState.availableUpdates.find(item => item.id === name && item.targetVersion !== undefined)
         : undefined
+      const canCheckUpdate = Boolean(
+        bundle?.update === 'registry'
+        && !bundle.readOnlyReason
+        && manager?.listVersions
+        && manager.updateBundle,
+      )
 
       return <div key={name} className={css.item}>
         <ExtensionIcon kind={name} />
@@ -905,19 +1043,12 @@ export function ExtensionsPanel({
           <div className={css.detail} title={detail}>{detail}</div>
         </div>
         <div className={css.controls}>
-          {busy === name && <span role="status" className={css.detail}>{t('extensions.busy')}</span>}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled}
-            onClick={() => { setNotice(undefined); setActiveIntro(name) }}
-          >
-            {t('extensions.intro')}
-          </Button>
+          {busy === name && <span role="status" className={css.srOnly}>{t('extensions.busy')}</span>}
           {canOpenInlineSettings && (
-            <Button
-              size="sm"
-              variant="outline"
+            <ActionIconButton
+              label={t('extensions.settings')}
+              icon={<SettingsActionIcon />}
+              action="settings"
               disabled={disabled}
               onClick={() => setActiveSettings({
                 key: togetherEntryKey,
@@ -925,24 +1056,33 @@ export function ExtensionsPanel({
                 extension: name,
                 ...(bundle?.name ? { packageName: bundle.name } : {}),
               })}
-            >
-              {t('extensions.settings')}
-            </Button>
+            />
           )}
           {canOpenOfficialSettings && (
-            <Button size="sm" variant="outline" disabled={disabled} onClick={() => openBundleSafe(bundle.name)}>
-              {t('extensions.settings')}
-            </Button>
+            <ActionIconButton
+              label={t('extensions.settings')}
+              icon={<SettingsActionIcon />}
+              action="settings"
+              disabled={disabled}
+              onClick={() => openBundleSafe(bundle.name)}
+            />
           )}
-          {canOpenDetails && (
-            <Button size="sm" variant="outline" disabled={disabled} onClick={() => openBundleSafe(bundle.name)}>
-              {t('extensions.details')}
-            </Button>
-          )}
-          {bundle?.update === 'registry' && !bundle.readOnlyReason && manager?.listVersions && manager.updateBundle &&
-            <Button
-              size="sm"
-              variant={detectedUpdate ? 'primary' : 'outline'}
+          <ActionIconButton
+            label={t('extensions.intro')}
+            icon={<IntroActionIcon />}
+            action="intro"
+            disabled={disabled}
+            onClick={() => { setNotice(undefined); setActiveIntro(name) }}
+          />
+          {canCheckUpdate && bundle && manager && (
+            <ActionIconButton
+              label={detectedUpdate?.targetVersion
+                ? t('settings.plugin.update', { version: detectedUpdate.targetVersion })
+                : t('extensions.check')}
+              icon={detectedUpdate?.targetVersion ? <UpgradeActionIcon /> : <RefreshActionIcon />}
+              action={detectedUpdate?.targetVersion ? 'update' : 'check'}
+              primary={Boolean(detectedUpdate?.targetVersion)}
+              spinning={busy === name && !detectedUpdate?.targetVersion}
               disabled={disabled}
               onClick={() => {
                 if (detectedUpdate?.targetVersion) {
@@ -971,17 +1111,34 @@ export function ExtensionsPanel({
                   }
                 })
               }}
-            >
-              {detectedUpdate?.targetVersion
-                ? t('settings.plugin.update', { version: detectedUpdate.targetVersion })
-                : t('extensions.check')}
-            </Button>}
-          {bundle ? <Switch label={title} checked={bundle.enabled} disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
-            onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })} /> : manager?.inspect && manager.installBundle &&
+            />
+          )}
+          {bundle ? (
             <>
-              <Button size="sm" disabled={disabled} onClick={() => { setNotice(undefined); setEditing(name) }}>{t('extensions.local')}</Button>
-              <Button size="sm" variant="outline" disabled={disabled} onClick={() => void run(name, async signal => setPlan(await inspectPublished(manager, name, signal)))}>{t('extensions.install')}</Button>
-            </>}
+              <span className={css.controlDivider} aria-hidden="true" />
+              <Switch label={title} checked={bundle.enabled} disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
+                onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })} />
+            </>
+          ) : manager?.inspect && manager.installBundle && (
+            <>
+              <span className={css.controlDivider} aria-hidden="true" />
+              <ActionIconButton
+                label={t('extensions.local')}
+                icon={<LocalInstallActionIcon />}
+                action="local"
+                disabled={disabled}
+                onClick={() => { setNotice(undefined); setEditing(name) }}
+              />
+              <ActionIconButton
+                label={t('extensions.install')}
+                icon={<DownloadActionIcon />}
+                action="install"
+                primary
+                disabled={disabled}
+                onClick={() => void run(name, async signal => setPlan(await inspectPublished(manager, name, signal)))}
+              />
+            </>
+          )}
         </div>
         {state && <div className={css.extra}><span className={bundle?.error ? css.error : undefined}>{t(`extensions.${state}`)}{bundle?.error && ` · ${bundle.error.diagnostic ?? bundle.error.code}`}</span></div>}
         {editing === name && !plan && manager && <form className={css.extra} onSubmit={event => {
@@ -1018,18 +1175,17 @@ export function ExtensionsPanel({
               <div className={css.detail} title={detail}>{detail}</div>
             </div>
             <div className={css.controls}>
-              <Button
-                size="sm"
-                variant="outline"
+              <ActionIconButton
+                label={t('extensions.settings')}
+                icon={<SettingsActionIcon />}
+                action="settings"
                 disabled={locked || !!plan || !!editing}
                 onClick={() => setActiveSettings({
                   key: entry.key,
                   title,
                   ...(matchedBundle?.name ? { packageName: matchedBundle.name } : {}),
                 })}
-              >
-                {t('extensions.settings')}
-              </Button>
+              />
             </div>
           </div>
         })}
@@ -1038,14 +1194,24 @@ export function ExtensionsPanel({
     <div className={css.footer}>
       {problem && <span role="alert" className={css.error}>{problem}</span>}
       {canBatchSync && (
-        <Button size="sm" variant="outline" disabled={locked} onClick={() => { void runBatchSync(false) }}>
+        <Button size="sm" variant="outline" icon={<SyncAllActionIcon />} disabled={locked} onClick={() => { void runBatchSync(false) }}>
           {t('extensions.compat.syncAllAction')}
         </Button>
       )}
-      <Button size="sm" variant="outline" disabled={locked} onClick={() => { reset(); setNotice(undefined); setSyncNotice(undefined); refresh(n => n + 1) }}>{t('extensions.refresh')}</Button>
-      {openPlugins && <Button size="sm" variant="outline" disabled={locked} onClick={() => {
-        try { openPlugins() } catch (error) { setProblem(message(error)) }
-      }}>{t('extensions.manage')}</Button>}
+      {openPlugins && (
+        <Button size="sm" variant="outline" icon={<ManagePluginsActionIcon />} disabled={locked} onClick={() => {
+          try { openPlugins() } catch (error) { setProblem(message(error)) }
+        }}>
+          {t('extensions.manage')}
+        </Button>
+      )}
+      <ActionIconButton
+        label={t('extensions.refresh')}
+        icon={<RefreshActionIcon />}
+        action="refresh"
+        disabled={locked}
+        onClick={() => { reset(); setNotice(undefined); setSyncNotice(undefined); refresh(n => n + 1) }}
+      />
     </div>
   </div>
 }

@@ -7,8 +7,9 @@ import { extensions, isExperimentalExtension } from '../src/client/extension-man
 import { en, zh } from '../src/client/locales.ts'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  Button: ({ children, onClick, disabled, type = 'button', ...rest }: Record<string, unknown>) =>
-    createElement('button', { type, onClick, disabled, ...rest }, children as never),
+  Button: ({ children, onClick, disabled, type = 'button', icon, ...rest }: Record<string, unknown>) =>
+    createElement('button', { type, onClick, disabled, ...rest }, icon as never, children as never),
+  Tooltip: ({ children }: { children: unknown }) => children,
   Switch: ({ checked, disabled, label, onChange }: { checked?: boolean; disabled?: boolean; label?: string; onChange?: (v: boolean) => void }) =>
     createElement('input', {
       type: 'checkbox',
@@ -47,9 +48,13 @@ async function click(el: Element) {
   })
 }
 
+function buttonLabel(button: Element) {
+  return button.getAttribute('aria-label') || button.textContent || ''
+}
+
 function overviewButtons(label: string, expEnabled = false) {
   const expected = expEnabled ? extensions : extensions.filter(name => !isExperimentalExtension(name))
-  const buttons = [...container.querySelectorAll('button')].filter(button => button.textContent === label)
+  const buttons = [...container.querySelectorAll('button')].filter(button => buttonLabel(button) === label)
   expect(buttons).toHaveLength(expected.length)
   return new Map(expected.map(name => {
     const row = container.querySelector(`[title="${name}"], [title^="${name} · "]`)?.parentElement
@@ -95,6 +100,8 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     expect(container.textContent).toContain('侧边对话')
     expect(container.textContent).toContain('智能标题')
     expect(container.textContent).toContain('增强目标')
+    // "插件详情" button is removed from row actions even when openPluginBundle is available
+    expect([...container.querySelectorAll('button')].some(b => buttonLabel(b) === '插件详情')).toBe(false)
 
     // Open Goal Plus rich-text intro
     await click(overviewButtons('介绍').get('dsh-goal-plus')!)
@@ -296,7 +303,7 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     })
     await act(async () => { await Promise.resolve() })
 
-    const checkBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '检查更新')!
+    const checkBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => buttonLabel(b) === '检查更新')!
     await click(checkBtn)
     await act(async () => { await Promise.resolve() })
 
@@ -387,5 +394,84 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
 
     expect(updateBundle).toHaveBeenCalledWith('@harness-together/style-plus', '0.20.5', expect.objectContaining({ requestId: expect.any(String) }))
     expect(container.textContent).toContain('已更新 1 个扩展')
+  })
+
+  it('uses icon buttons for row actions, highlights detected updates, and omits the Plugin Details button', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+    const openPluginBundle = vi.fn()
+    const manager = {
+      listBundles: async () => ({ ok: true as const, value: [] }),
+      listVersions: async () => ({ ok: true as const, value: { status: 'listed' as const, versions: [] } }),
+      updateBundle: vi.fn(async () => ({ ok: true as const, value: { from: '0.1.0', to: '0.2.0', result: { application: 'applied' as const } } })),
+      inspect: vi.fn(async () => ({ ok: true as const, value: { status: 'accepted' as const, kind: 'path' as const, name: 'dsh-rewind', version: '0.1.1', bundle: true } })),
+      installBundle: vi.fn(async () => ({ ok: true as const, value: { application: 'applied' as const } })),
+    }
+    const updateSnapshot = {
+      autoCheckEnabled: true,
+      checking: false,
+      items: [],
+      availableUpdates: [
+        {
+          id: 'dsh-side-chat' as const,
+          packageName: '@harness-together/side-chat',
+          installedVersion: '0.1.0',
+          targetVersion: '0.1.5',
+          cacheStatus: 'fresh' as const,
+        },
+      ],
+      heldBackUpdates: [],
+      toast: null,
+      centerOpen: false,
+    }
+    const updateStore = {
+      getSnapshot: () => updateSnapshot,
+      subscribe: () => () => {},
+      start: () => () => {},
+      checkNow: async () => null,
+      dismissToast: () => {},
+      openCenter: () => {},
+      closeCenter: () => {},
+      markItemUpdated: () => {},
+      setAutoCheckEnabled: () => {},
+    }
+
+    await act(async () => {
+      root.render(createElement(ExtensionsPanel, {
+        t: (key: LocaleKey, params?: Record<string, string | number>) =>
+          Object.entries(params ?? {}).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), zh[key] ?? key) as never,
+        openPluginBundle,
+        updateStore,
+        loadExtensions: async () => ({
+          manager,
+          bundles: [
+            { name: '@harness-together/side-chat', enabled: true, version: '0.1.0', source: '0.1.0', update: 'registry' as const },
+            { name: '@harness-together/goal-plus', enabled: true, version: '0.1.4', source: '0.1.4', update: 'registry' as const },
+          ],
+        }),
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+
+    // No "插件详情" button should exist anywhere in the list even when openPluginBundle is provided
+    expect([...container.querySelectorAll('button')].some(b => buttonLabel(b) === '插件详情')).toBe(false)
+
+    // Side Chat row shows update badge and primary icon button for updating to v0.1.5
+    const sideRow = container.querySelector('[title^="@harness-together/side-chat"]')?.parentElement
+    expect(sideRow?.querySelector('[data-extension-update="dsh-side-chat"]')?.textContent).toContain('v0.1.0 → v0.1.5')
+    const updateBtn = sideRow?.querySelector<HTMLButtonElement>('button[data-ext-action="update"]')
+    expect(updateBtn).not.toBeNull()
+    expect(updateBtn?.getAttribute('aria-label')).toBe('更新到 v0.1.5')
+    expect(updateBtn?.querySelector('svg')).not.toBeNull()
+
+    // Goal Plus row has icon buttons for intro and check-update, no Plugin Details button
+    const goalRow = container.querySelector('[title^="@harness-together/goal-plus"]')?.parentElement
+    expect(goalRow?.querySelector('button[data-ext-action="intro"] svg')).not.toBeNull()
+    expect(goalRow?.querySelector('button[data-ext-action="check"] svg')).not.toBeNull()
+    expect(goalRow?.querySelectorAll('button')).toHaveLength(2)
+
+    // Uninstalled Rewind row shows icon buttons for intro, local install, and online install
+    const rewindRow = container.querySelector('[title="dsh-rewind"]')?.parentElement
+    expect(rewindRow?.querySelector('button[data-ext-action="local"]')?.getAttribute('aria-label')).toBe('本地安装')
+    expect(rewindRow?.querySelector('button[data-ext-action="install"]')?.getAttribute('aria-label')).toBe('安装')
   })
 })
