@@ -7,12 +7,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent, Inbox } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import * as sessions from '@deepseek-ai/dsh-session'
 import type { Session as SessionType } from '@deepseek-ai/dsh-session'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
-import type { HarnessId, HarnessProvider } from '../src/contracts.ts'
+import type { HarnessId, HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP } from '../src/providers/acp.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
+
+// Use the same detached session APIs as conditional-tools/published-approvals.
+async function wakeTestSession(ctx: Context, cwd: string, name: string): Promise<SessionType> {
+  if ('Session' in sessions) return testSession(cwd, name)
+  const { Session } = await import('@deepseek-ai/dsh-session-store')
+  const { ArraySessionData, SessionDataService } = await import('@deepseek-ai/dsh-session-data')
+  await ctx.plugin(SessionDataService)
+  const id = sessions.SessionId(name)
+  const header = { id, version: sessions.SESSION_FORMAT_VERSION, createdAt: 1, cwd, isSeeded: false, delegationDepth: 0 }
+  const data = new ArraySessionData(sessions.checkSessionLog(id, header, undefined, undefined, 'create'), ctx.sessionData)
+  return Session.fromData(data, { mode: 'create' })
+}
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -60,8 +73,8 @@ function provider(runTurn: HarnessProvider['runTurn']): HarnessProvider {
       name: 'Fake Codex',
       transport: 'managed-cli',
       capabilities: [{ id: 'mid-turn-steering', availability: 'native', detail: 'test' }],
-      models: [{ id: 'gpt-test', name: 'GPT Test' }],
-      defaultModel: 'gpt-test',
+      models: [{ id: 'gpt-5.6-luna', name: 'GPT Test' }],
+      defaultModel: 'gpt-5.6-luna',
     },
     runTurn,
   }
@@ -84,7 +97,7 @@ function deferred<T>(): Deferred<T> {
  * directly — without calling an Inbox method — still moves the message out of
  * the pending list, exactly as the real projection-driven inbox does.
  */
-function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(message: UserMessage): void } {
+function inboxAgent(ctx: Context, session: SessionType): { agent: Agent & { wake(): void }; steer(message: UserMessage): void } {
   const scope = ctx.plugin(() => {})
   const pending = (target: 'next-turn' | 'next-step'): UserMessage[] => {
     const inbox = { 'next-turn': [] as UserMessage[], 'next-step': [] as UserMessage[] }
@@ -99,45 +112,33 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(m
     get nextStep(): readonly UserMessage[] { return pending('next-step') },
     clear(): void {
       for (const target of ['next-step', 'next-turn'] as const) {
-        const list = pending(target)
-        if (list.length > 0) {
-          session.append('agent/inbox/spliced', {
-            target,
-            start: 0,
-            removedCount: list.length,
-            inserted: [],
-            outcome: 'canceled',
-          })
-        }
+        const length = pending(target).length
+        if (length > 0) inbox.splice(target, 0, length, [])
       }
     },
-    append(target, message): void {
-      session.append('agent/inbox/spliced', { target, start: pending(target).length, inserted: [message] })
-      scope.ctx.emit('agent/inbox/inserted', { agent, message })
-    },
-    prepend(target, message): void {
-      session.append('agent/inbox/spliced', { target, start: 0, inserted: [message] })
-      scope.ctx.emit('agent/inbox/inserted', { agent, message })
-    },
+    append(target, message): void { inbox.splice(target, pending(target).length, 0, [message]) },
+    prepend(target, message): void { inbox.splice(target, 0, 0, [message]) },
     replace: () => false,
-    remove: (messageId) => {
-      for (const target of ['next-step', 'next-turn'] as const) {
+    remove(messageId) {
+      for (const target of ['next-turn', 'next-step'] as const) {
         const index = pending(target).findIndex(candidate => candidate.id === messageId)
-        if (index < 0) continue
-        session.append('agent/inbox/spliced', {
-          target,
-          start: index,
-          removedCount: 1,
-          inserted: [],
-          outcome: 'canceled',
-        })
-        return true
+        if (index >= 0) return inbox.splice(target, index, 1, []).length === 1
       }
       return false
     },
-    splice: () => [],
+    splice(target, start, deleteCount, inserted) {
+      const list = pending(target)
+      const removed = list.splice(start, deleteCount, ...inserted)
+      session.append('agent/inbox/spliced', {
+        target, start, inserted,
+        ...(removed.length ? { removedCount: removed.length, outcome: 'canceled' as const } : {}),
+      })
+      for (const message of removed) scope.ctx.emit('agent/inbox/discarded', { agent, message })
+      for (const message of inserted) scope.ctx.emit('agent/inbox/inserted', { agent, message })
+      return removed
+    },
   }
-  const agent: Agent = {
+  const agent: Agent & { wake(): void } = {
     id: session.id,
     options: {},
     session,
@@ -148,6 +149,7 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(m
     whenIdle: () => Promise.resolve(),
     runMaintenance: task => task(new AbortController().signal),
     send() {},
+    wake: vi.fn(),
     followup() {},
     steer: (message) => { inbox.append('next-step', message) },
     inject() {},
@@ -156,14 +158,112 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent; steer(m
 }
 
 /** Run one accepted pre-step through the runtime's own listener chain. */
-async function runStep(ctx: Context, agent: Agent, message: UserMessage) {
+async function runStep(ctx: Context, agent: Agent, message: UserMessage, signal = new AbortController().signal) {
   return await testPreStep(ctx, ctx as never, 'agent/pre-step', {
     agent,
     messages: [message],
     turn: 1,
     step: 1,
-    signal: new AbortController().signal,
+    signal,
   }, async () => ({ kind: 'enter' as const, messages: [message] }))
+}
+
+/** Hold the external leg and the host's transition to idle independently. */
+async function queuedExternalTurn(signal = new AbortController().signal) {
+  const cwd = await workspace()
+  const ctx = await mount()
+  const registered = deferred<void>()
+  const finishTurn = deferred<void>()
+  const idle = deferred<void>()
+  const steered = vi.fn()
+  const closeSession = vi.fn(async () => {})
+  const external = provider(async (request) => {
+    request.steering(async message => { steered(message.text) })
+    registered.resolve()
+    await finishTurn.promise
+    request.emit({ type: 'assistant', id: 'answer', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+    return {
+      status: 'completed',
+      binding: { nativeSessionId: 'thread-notice', cursor: 1, updatedAt: '2026-12-29T00:00:00.000Z' },
+    }
+  })
+  ctx.federatedHarness.register({ ...external, hasContinuation: () => true, closeSession })
+  const session = await wakeTestSession(ctx, cwd, 'runtime-queued-wake')
+  const { agent } = inboxAgent(ctx, session)
+  const wake = agent.wake
+  const followup = vi.fn()
+  agent.followup = followup
+  agent.whenIdle = () => idle.promise
+  await ctx.federatedHarness.select(agent, 'codex', 'default')
+  session.append('turn/start', { turn: 1 })
+  const running = runStep(ctx, agent, input('run parallel work'), signal)
+  await registered.promise
+  return {
+    agent, session, steered, idle, wake, followup, closeSession,
+    async finish() {
+      finishTurn.resolve()
+      await expect(running).resolves.toEqual({ kind: 'reject' })
+      expect(wake).not.toHaveBeenCalled()
+      expect(followup).not.toHaveBeenCalled()
+    },
+  }
+}
+
+function notice(kind: string): UserMessage {
+  return createUserMessage({
+    content: [{ type: 'text', text: `${kind} notice` }],
+    source: { kind, form: 'notice', summary: `${kind} completed` },
+  })
+}
+
+/** Claim the entire next step and one queued turn, as the driver does before pre-step. */
+async function claimTurn(ctx: Context, agent: Agent, turn: number, admit = (batch: UserMessage[]) => batch) {
+  const { session, inbox } = agent
+  session.append('turn/start', { turn })
+  const messages = [...inbox.nextStep, ...inbox.nextTurn.slice(0, 1)]
+  for (const target of ['next-step', 'next-turn'] as const) {
+    const removedCount = target === 'next-step' ? inbox.nextStep.length : Math.min(1, inbox.nextTurn.length)
+    if (removedCount) session.append('agent/inbox/spliced', { target, start: 0, removedCount, inserted: [] })
+  }
+  const controller = new AbortController()
+  const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
+    agent, messages, turn, step: 1, signal: controller.signal,
+  }, async () => ({ kind: 'enter' as const, messages: admit(messages) }))
+  expect(decision).toEqual({ kind: 'reject' })
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  return controller
+}
+
+async function hiddenBatch(fail = false) {
+  const ctx = await mount()
+  const session = await wakeTestSession(ctx, await workspace(), 'runtime-hidden-batch')
+  const { agent } = inboxAgent(ctx, session)
+  const idle = deferred<void>()
+  agent.whenIdle = () => idle.promise
+  const requests: HarnessTurnRequest[] = []
+  ctx.federatedHarness.register(provider(async (request) => {
+    requests.push(request)
+    if (fail) throw new Error('Synthetic provider unavailable')
+    request.emit({ type: 'assistant', id: `answer-${requests.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+    return {
+      status: 'completed',
+      binding: { nativeSessionId: 'thread-batch', cursor: requests.length, updatedAt: '2026-12-29T00:00:00.000Z' },
+    }
+  }))
+  const followup = vi.fn((message: UserMessage) => agent.inbox.append('next-turn', message))
+  agent.followup = followup
+  await ctx.federatedHarness.select(agent, 'codex', 'default')
+  const report = createUserMessage({
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: sessions.SessionId('child') },
+    content: [{ type: 'text', text: 'Member report' }],
+  })
+  agent.inbox.append('next-step', report)
+  const result = ctx.federatedHarness.sendHiddenPrompt(agent, {
+    prompt: 'Run hidden work', presentation: { mode: 'visible' }, toolPolicy: { kind: 'none' },
+  })
+  await vi.waitFor(() => { expect(followup).toHaveBeenCalledOnce() })
+  followup.mockClear()
+  return { ctx, agent, idle, wake: agent.wake, followup, requests, result, report }
 }
 
 /** The nearest `agent/inbox/spliced` event at or before `rowIndex`, with its position. */
@@ -231,7 +331,7 @@ describe('mid-turn steering', () => {
       })
     })
 
-    const session = testSession(cwd, 'runtime-acp-interjection')
+    const session = await wakeTestSession(ctx, cwd, 'runtime-acp-interjection')
     const { agent, steer } = inboxAgent(ctx, session)
     await ctx.federatedHarness.select(agent, 'antigravity', 'default')
     session.append('turn/start', { turn: 1 })
@@ -283,7 +383,7 @@ describe('mid-turn steering', () => {
       }
     }))
 
-    const session = testSession(cwd, 'runtime-steer-forward')
+    const session = await wakeTestSession(ctx, cwd, 'runtime-steer-forward')
     const { agent, steer } = inboxAgent(ctx, session)
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
@@ -350,7 +450,7 @@ describe('mid-turn steering', () => {
       }
     }))
 
-    const session = testSession(cwd, 'runtime-steer-refused')
+    const session = await wakeTestSession(ctx, cwd, 'runtime-steer-refused')
     const { agent, steer } = inboxAgent(ctx, session)
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
@@ -381,7 +481,7 @@ describe('mid-turn steering', () => {
       }
     }))
 
-    const session = testSession(cwd, 'runtime-steer-unsupported')
+    const session = await wakeTestSession(ctx, cwd, 'runtime-steer-unsupported')
     const { agent, steer } = inboxAgent(ctx, session)
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
@@ -425,7 +525,7 @@ describe('mid-turn steering', () => {
       }
     }))
 
-    const session = testSession(cwd, 'runtime-steer-withheld-pair')
+    const session = await wakeTestSession(ctx, cwd, 'runtime-steer-withheld-pair')
     const { agent, steer } = inboxAgent(ctx, session)
     await ctx.federatedHarness.select(agent, 'codex', 'default')
     session.append('turn/start', { turn: 1 })
@@ -454,112 +554,287 @@ describe('mid-turn steering', () => {
     expect(events.slice(rowIndex('second mid-turn note')).some(event => event.type === 'assistant/message')).toBe(true)
   })
 
-  it('does not steer on mid-turn tool-jobs notices and wakes a follow-up turn once idle', async () => {
-    const cwd = await workspace()
-    const ctx = await mount()
-    const registered = deferred<void>()
-    const finishTurn = deferred<void>()
-    const steered: string[] = []
-    ctx.federatedHarness.register(provider(async (request) => {
-      request.steering(async (message) => { steered.push(message.text) })
-      registered.resolve()
-      await finishTurn.promise
-      request.emit({
-        type: 'assistant',
-        id: 'answer',
-        phase: 'final',
-        content: [{ type: 'text', text: 'Initial turn completed cleanly.' }],
-      })
-      return {
-        status: 'completed',
-        binding: { nativeSessionId: 'thread-jobs', cursor: 1, updatedAt: '2026-12-24T00:00:00.000Z' },
-      }
-    }))
+  it.each(['tool-jobs', 'subagent', 'schedule', 'agent-message', 'subagent-settled', 'team-message'])(
+    'keeps a sole %s notice out of steering and wakes once idle', async (kind) => {
+      const fixture = await queuedExternalTurn()
+      const message = notice(kind)
+      fixture.agent.inbox.append('next-step', message)
+      await Promise.resolve()
+      expect(fixture.steered).not.toHaveBeenCalled()
+      await fixture.finish()
+      fixture.idle.resolve()
+      await vi.waitFor(() => { expect(fixture.wake).toHaveBeenCalledOnce() })
+      expect(fixture.followup).not.toHaveBeenCalled()
+      expect(fixture.agent.inbox.nextStep).toEqual([message])
+      expect(fixture.steered).not.toHaveBeenCalled()
+      expect(fixture.session.snapshotEvents().some(event =>
+        event.type === 'agent/inbox/spliced' && event.data.outcome !== undefined)).toBe(false)
+    },
+  )
 
-    const session = testSession(cwd, 'runtime-tool-jobs-no-steer')
-    const base = inboxAgent(ctx, session)
-    const followups: UserMessage[] = []
-    const idle = deferred<void>()
-    const agent: Agent = {
-      ...base.agent,
-      whenIdle: () => idle.promise,
-      followup: (message) => { followups.push(message) },
-    }
-    await ctx.federatedHarness.select(agent, 'codex', 'default')
-    session.append('turn/start', { turn: 1 })
-    const running = runStep(ctx, agent, input('run parallel tools'))
-    await registered.promise
-
-    const jobNotice1 = createUserMessage({
-      content: [{ type: 'text', text: 'Background job 1 finished.' }],
-      source: { kind: 'tool-jobs', form: 'notice', summary: 'job 1 completed' },
-    })
-    const jobNotice2 = createUserMessage({
-      content: [{ type: 'text', text: 'Background job 2 finished.' }],
-      source: { kind: 'tool-jobs', form: 'notice', summary: 'job 2 completed' },
-    })
-    agent.inbox.append('next-step', jobNotice1)
-    agent.inbox.append('next-step', jobNotice2)
-    // Allow microtasks to run so any accidental watchSteer forwarding would fire.
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(steered).toEqual([])
-
-    finishTurn.resolve()
-    await expect(running).resolves.toEqual({ kind: 'reject' })
-    expect(steered).toEqual([])
-    expect(followups).toEqual([])
-
-    idle.resolve()
-    await vi.waitFor(() => { expect(followups).toEqual([jobNotice2]) })
-    // Earlier notice remains in nextStep so DSH's inbox.claim('next-turn') delivers [jobNotice1, jobNotice2] in order.
-    expect(agent.inbox.nextStep).toEqual([jobNotice1])
+  it('preserves passive context, distinct reports and settlements, and multiple nextTurn items in claim order', async () => {
+    const fixture = await queuedExternalTurn()
+    const passive = notice('federated-harness')
+    const report = notice('agent-message')
+    const settlement = notice('subagent-settled')
+    const first = input('first queued turn')
+    const second = input('second queued turn')
+    fixture.agent.inbox.append('next-step', passive)
+    fixture.agent.inbox.append('next-step', report)
+    fixture.agent.inbox.append('next-step', settlement)
+    fixture.agent.inbox.append('next-turn', first)
+    fixture.agent.inbox.append('next-turn', second)
+    await fixture.finish()
+    const beforeWake = fixture.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')
+    fixture.idle.resolve()
+    await vi.waitFor(() => { expect(fixture.wake).toHaveBeenCalledOnce() })
+    expect(fixture.followup).not.toHaveBeenCalled()
+    // Waking produces no queue splices, including canceled/discarded removals.
+    expect(fixture.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')).toEqual(beforeWake)
+    expect(fixture.agent.inbox.nextStep).toEqual([passive, report, settlement])
+    expect(fixture.agent.inbox.nextTurn).toEqual([first, second])
+    expect(fixture.steered).not.toHaveBeenCalled()
   })
 
-  it('ignores mid-turn federated-harness approval notices for both steering and follow-up wake', async () => {
+  it('wakes multiple nextTurn messages in their original order without an async notice', async () => {
+    const fixture = await queuedExternalTurn()
+    const messages = [input('first'), input('second')]
+    for (const message of messages) fixture.agent.inbox.append('next-turn', message)
+    await fixture.finish()
+    fixture.idle.resolve()
+    await vi.waitFor(() => { expect(fixture.wake).toHaveBeenCalledOnce() })
+    expect(fixture.followup).not.toHaveBeenCalled()
+    expect(fixture.agent.inbox.nextTurn).toEqual(messages)
+  })
+
+  it('rechecks for a team notice arriving after the external leg finishes but before idle', async () => {
+    const fixture = await queuedExternalTurn()
+    await fixture.finish()
+    expect(fixture.agent.inbox.nextStep).toEqual([])
+    const late = notice('agent-message')
+    fixture.agent.inbox.append('next-step', late)
+    fixture.idle.resolve()
+    await vi.waitFor(() => { expect(fixture.wake).toHaveBeenCalledOnce() })
+    expect(fixture.agent.inbox.nextStep).toEqual([late])
+  })
+
+  it.each(['federated-harness', 'unrecognized-context'])(
+    'does not steer or wake for a sole passive %s notice', async (kind) => {
+      const fixture = await queuedExternalTurn()
+      fixture.agent.inbox.append('next-step', notice(kind))
+      await fixture.finish()
+      fixture.idle.resolve()
+      await fixture.idle.promise
+      expect(fixture.steered).not.toHaveBeenCalled()
+      expect(fixture.wake).not.toHaveBeenCalled()
+      expect(fixture.followup).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not wake again if the input was already consumed before idle', async () => {
+    const fixture = await queuedExternalTurn()
+    fixture.agent.inbox.append('next-step', notice('agent-message'))
+    await fixture.finish()
+    fixture.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] })
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(fixture.wake).not.toHaveBeenCalled()
+    expect(fixture.followup).not.toHaveBeenCalled()
+  })
+
+  it('does not wake if the turn is aborted while waiting for idle', async () => {
+    const controller = new AbortController()
+    const fixture = await queuedExternalTurn(controller.signal)
+    const message = notice('subagent-settled')
+    fixture.agent.inbox.append('next-step', message)
+    await fixture.finish()
+    controller.abort()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(fixture.wake).not.toHaveBeenCalled()
+    expect(fixture.followup).not.toHaveBeenCalled()
+    expect(fixture.agent.inbox.nextStep).toEqual([message])
+  })
+
+  it.each(['next-step', 'next-turn'] as const)(
+    'retains the legacy remove/followup fallback for %s on DSH without wake', async (target) => {
+      const fixture = await queuedExternalTurn()
+      Reflect.deleteProperty(fixture.agent, 'wake')
+      const first = notice('tool-jobs')
+      const latest = notice('agent-message')
+      fixture.agent.inbox.append('next-step', first)
+      fixture.agent.inbox.append(target, latest)
+      await fixture.finish()
+      fixture.idle.resolve()
+      await vi.waitFor(() => { expect(fixture.followup).toHaveBeenCalledExactlyOnceWith(latest) })
+      expect(fixture.agent.inbox.nextStep).toEqual([first])
+      expect(fixture.agent.inbox.nextTurn).toEqual([])
+    },
+  )
+
+  it('keeps the first queued turn first when legacy followup appends to the tail', async () => {
+    const fixture = await queuedExternalTurn()
+    const { agent, followup } = fixture
+    Reflect.deleteProperty(agent, 'wake')
+    followup.mockImplementation((message: UserMessage) => agent.inbox.append('next-turn', message))
+    const report = notice('agent-message')
+    const turns = [input('A'), input('B'), input('C')]
+    agent.inbox.append('next-step', report)
+    for (const message of turns) agent.inbox.append('next-turn', message)
+    await fixture.finish()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(followup).toHaveBeenCalledOnce()
+    expect(agent.inbox.nextTurn).toEqual(turns)
+    expect(agent.inbox.nextStep).toEqual([report])
+  })
+
+  it('does not resubmit input that the legacy inbox could not remove', async () => {
+    const fixture = await queuedExternalTurn()
+    Reflect.deleteProperty(fixture.agent, 'wake')
+    fixture.agent.inbox.append('next-turn', input('already claimed'))
+    vi.spyOn(fixture.agent.inbox, 'remove').mockReturnValue(false)
+    await fixture.finish()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(fixture.followup).not.toHaveBeenCalled()
+  })
+
+  it('keeps a legacy background connection open for requeue but closes it on a real discard', async () => {
+    const fixture = await queuedExternalTurn()
+    const { agent, followup, closeSession } = fixture
+    Reflect.deleteProperty(agent, 'wake')
+    followup.mockImplementation((message: UserMessage) => agent.inbox.append('next-turn', message))
+    const background = createUserMessage({
+      source: { kind: 'federated-background', harness: 'codex', continuation: 'live', form: 'notice', summary: 'Ready' },
+      content: [{ type: 'text', text: 'Ready' }],
+    })
+    agent.inbox.append('next-turn', background)
+    await fixture.finish()
+    Object.defineProperty(agent, 'status', { value: 'idle' })
+    closeSession.mockClear()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(followup).toHaveBeenCalledExactlyOnceWith(background)
+    expect(closeSession).not.toHaveBeenCalled()
+    expect(agent.inbox.remove(background.id)).toBe(true)
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith(agent.session.id)
+  })
+
+  it.each(['wake', 'followup'])('delivers admitted reports once after an isolated hidden turn via %s', async (method) => {
+    const { ctx, agent, idle, wake, followup, requests, result, report } = await hiddenBatch()
+    if (method === 'followup') Reflect.deleteProperty(agent, 'wake')
+    const settlement = createUserMessage({
+      source: { kind: 'subagent-settled', form: 'notice', summary: 'Done', senderSessionId: sessions.SessionId('child') },
+      content: [{ type: 'text', text: 'Member finished' }],
+    })
+    const filtered = notice('agent-message')
+    const late = notice('team-message')
+    agent.inbox.append('next-step', settlement)
+    agent.inbox.append('next-step', filtered)
+    await claimTurn(ctx, agent, 1, batch => {
+      agent.inbox.append('next-step', late)
+      return [...batch.filter(message => message.id !== filtered.id), notice('schedule')]
+    })
+    await expect(result).resolves.toMatchObject({ text: 'Done.' })
+    expect(requests[0]?.prompt).toContain('Run hidden work')
+    expect(requests[0]?.prompt).not.toContain('Member report')
+    expect(requests[0]?.currentMessages).toEqual([])
+    const expected = [report, settlement, late]
+    expect(agent.inbox.nextStep).toEqual(expected)
+    expect(agent.inbox.nextTurn).toEqual([])
+    expect(wake).not.toHaveBeenCalled()
+    expect(followup).not.toHaveBeenCalled()
+    idle.resolve()
+    await idle.promise
+    expect(method === 'wake' ? wake : followup).toHaveBeenCalledOnce()
+    await claimTurn(ctx, agent, 2)
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.currentMessages.map(message => message.id)).toEqual(expected.map(message => message.id))
+    expect(requests[1]?.prompt).toContain('Member report')
+    const rows = agent.session.snapshotEvents().flatMap(event => event.type === 'user/message' ? [event.data.id] : [])
+    expect(rows).toEqual(expected.map(message => message.id))
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toEqual([])
+    expect(method === 'wake' ? wake : followup).toHaveBeenCalledOnce()
+  })
+
+  it.each(['next-step', 'next-turn'] as const)('does not duplicate a report already restored to %s', async (target) => {
+    const { ctx, agent, idle, result, report } = await hiddenBatch()
+    await claimTurn(ctx, agent, 1, batch => {
+      agent.inbox.append(target, report)
+      return batch
+    })
+    await result
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toEqual([report])
+    idle.resolve()
+    await idle.promise
+  })
+
+  it('reports a refused inbox return to the host and hidden caller before running the provider', async () => {
+    const { ctx, agent, requests, result } = await hiddenBatch()
+    const error = new Error('Could not persist inbox')
+    vi.spyOn(agent.inbox, 'splice').mockImplementationOnce(() => { throw error })
+    await Promise.all([expect(result).rejects.toBe(error), expect(claimTurn(ctx, agent, 1)).rejects.toBe(error)])
+    expect(requests).toEqual([])
+  })
+
+  it('retains a report and schedules a wake even when the hidden provider fails', async () => {
+    const { ctx, agent, idle, wake, result, report } = await hiddenBatch(true)
+    const rejected = expect(result).rejects.toThrow('Synthetic provider unavailable')
+    await claimTurn(ctx, agent, 1)
+    await rejected
+    expect(agent.inbox.nextStep).toEqual([report])
+    idle.resolve()
+    await idle.promise
+    expect(wake).toHaveBeenCalledOnce()
+  })
+
+  it('does not resurrect a returned report when the host clears the queue before idle', async () => {
+    const { ctx, agent, idle, wake, result, report } = await hiddenBatch()
+    const controller = await claimTurn(ctx, agent, 1)
+    await result
+    expect(agent.inbox.nextStep).toEqual([report])
+    agent.inbox.clear()
+    controller.abort()
+    idle.resolve()
+    await idle.promise
+    expect(wake).not.toHaveBeenCalled()
+    expect(agent.inbox.nextStep).toEqual([])
+  })
+
+  it('uses the idle recheck and queue-preserving wake for synthetic external legs too', async () => {
     const cwd = await workspace()
     const ctx = await mount()
-    const registered = deferred<void>()
-    const finishTurn = deferred<void>()
-    const steered: string[] = []
+    const idle = deferred<void>()
     ctx.federatedHarness.register(provider(async (request) => {
-      request.steering(async (message) => { steered.push(message.text) })
-      registered.resolve()
-      await finishTurn.promise
-      request.emit({
-        type: 'assistant',
-        id: 'answer',
-        phase: 'final',
-        content: [{ type: 'text', text: 'Handled rejection.' }],
-      })
+      request.emit({ type: 'assistant', id: 'synthetic-answer', phase: 'final', content: [{ type: 'text', text: 'Hidden work done.' }] })
       return {
         status: 'completed',
-        binding: { nativeSessionId: 'thread-notice', cursor: 1, updatedAt: '2026-12-24T00:00:00.000Z' },
+        binding: { nativeSessionId: 'thread-synthetic', cursor: 1, updatedAt: '2026-12-29T00:00:00.000Z' },
       }
     }))
-
-    const session = testSession(cwd, 'runtime-approval-notice-no-steer')
-    const base = inboxAgent(ctx, session)
-    const followups: UserMessage[] = []
-    const agent: Agent = {
-      ...base.agent,
-      followup: (message) => { followups.push(message) },
-    }
+    const session = await wakeTestSession(ctx, cwd, 'runtime-synthetic-wake')
+    const { agent } = inboxAgent(ctx, session)
+    agent.whenIdle = () => idle.promise
+    const followup = vi.fn()
+    agent.followup = followup
     await ctx.federatedHarness.select(agent, 'codex', 'default')
-    session.append('turn/start', { turn: 1 })
-    const running = runStep(ctx, agent, input('call guarded tool'))
-    await registered.promise
-
-    const approvalNotice = createUserMessage({
-      content: [{ type: 'text', text: 'Approval rejected for remote_devices: denied' }],
-      source: { kind: 'federated-harness', form: 'notice', summary: 'Approval rejected for remote_devices' },
+    const result = ctx.federatedHarness.sendHiddenPrompt(agent, {
+      prompt: 'Run hidden work', presentation: { mode: 'visible' }, toolPolicy: { kind: 'none' },
     })
-    agent.inbox.append('next-step', approvalNotice)
-    finishTurn.resolve()
-
-    await expect(running).resolves.toEqual({ kind: 'reject' })
-    await Promise.resolve()
-    expect(steered).toEqual([])
-    expect(followups).toEqual([])
+    await vi.waitFor(() => { expect(followup).toHaveBeenCalledOnce() })
+    const syntheticMessage = followup.mock.calls[0]![0] as UserMessage
+    session.append('turn/start', { turn: 1 })
+    await expect(runStep(ctx, agent, syntheticMessage)).resolves.toEqual({ kind: 'reject' })
+    await expect(result).resolves.toMatchObject({ text: 'Hidden work done.' })
+    expect(agent.wake).not.toHaveBeenCalled()
+    const late = notice('subagent-settled')
+    agent.inbox.append('next-step', late)
+    const beforeWake = session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')
+    idle.resolve()
+    await vi.waitFor(() => { expect(agent.wake).toHaveBeenCalledOnce() })
+    expect(followup).toHaveBeenCalledOnce()
+    expect(agent.inbox.nextStep).toEqual([late])
+    expect(session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')).toEqual(beforeWake)
   })
 })
