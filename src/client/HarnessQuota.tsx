@@ -151,6 +151,29 @@ export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs, embedded 
   const prepaid = quota.prepaidUsd === undefined ? undefined : t('quota.prepaid').replace('{balance}', usdFormat.format(quota.prepaidUsd))
   const details = [t('quota.title'), ...windows.map(window => window.detail), credits, prepaid,
     t('quota.observed').replace('{time}', resetFormat.format(quota.observedAt))].filter(Boolean).join('\n')
+  if (embedded) {
+    return <div className={css.embedded}>
+      <div className={css.embeddedList} data-together-quota-details data-embedded=""
+        data-count={windows.length} role="group" aria-label={t('quota.title')}>
+        <QuotaOpenEffect onOpen={onOpen} dwellMs={onOpenDwellMs} />
+        {windows.map(({ shortTitle, percent, value, shortReset, resetDetail, detail, unlimited }, index) => (
+          <div className={css.embeddedItem} key={index} role="group" aria-label={detail} title={detail}>
+            {percent !== undefined ? <QuotaGraphic style={style} percent={percent} />
+              : unlimited ? <span className={css.embeddedUnlimited} aria-hidden="true">∞</span> : null}
+            <span className={css.embeddedTitle}>{shortTitle}</span>
+            {value === undefined && shortReset === undefined ? null : <span className={css.embeddedMetrics}>
+              {value === undefined ? null : <span className={css.embeddedValue}>{value}</span>}
+              {shortReset === undefined ? null : <span className={css.embeddedReset} title={resetDetail ?? shortReset}>
+                {shortReset}
+              </span>}
+            </span>}
+          </div>
+        ))}
+        {credits === undefined ? null : <span className={css.embeddedBalance}>{credits}</span>}
+        {prepaid === undefined ? null : <span className={css.embeddedBalance}>{prepaid}</span>}
+      </div>
+    </div>
+  }
   const content = (
       <div className={css.details} data-together-quota-details role="group" aria-label={t('quota.title')}>
         <QuotaOpenEffect onOpen={onOpen} dwellMs={onOpenDwellMs} />
@@ -164,14 +187,13 @@ export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs, embedded 
                 {value === undefined ? shortReset : ` · ${shortReset}`}
               </span>}
             </div>}
-            {percent === undefined ? null : <QuotaGraphic style={embedded ? style : 'bar'} percent={percent} />}
+            {percent === undefined ? null : <QuotaGraphic style="bar" percent={percent} />}
           </div>
         ))}
         {credits === undefined ? null : <span className={css.balance}>{credits}</span>}
         {prepaid === undefined ? null : <span className={css.balance}>{prepaid}</span>}
       </div>
   )
-  if (embedded) return <div className={css.embedded}>{content}</div>
   return <div className={css.host}>
     <HoverCard inline openDelayMs={150} anchor={
       <span className={css.quota} data-quota-style={style} tabIndex={0} role="group" aria-label={details}

@@ -81,6 +81,7 @@ export function codexProviderInfo(models: readonly HarnessModelInfo[], defaultMo
   name: 'Codex',
   transport: 'managed-cli',
   capabilities: [
+    { id: 'plan', availability: 'native', detail: 'Codex uses app-server plan collaboration mode.' },
     { id: 'native-session-resume', availability: 'native', detail: 'Persistent Codex thread id is resumed on later DSH turns.' },
     { id: 'remote-exec', availability: 'bridged', detail: 'Remote-SSH mirror workspaces register the dsh-remote-ssh MCP server through -c config overrides.' },
     { id: 'shell-and-file-tools', availability: 'native', detail: 'Codex executes its own CLI tools in the DSH workspace.' },
@@ -314,6 +315,56 @@ interface LiveTurn {
 }
 
 /** Persistent-thread Codex provider over one managed app-server process per turn. */
+const OFFICIAL_OPENAI_HOSTS = new Set(['api.openai.com', 'chatgpt.com'])
+
+function isOfficialOpenAiUrl(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase()
+    return OFFICIAL_OPENAI_HOSTS.has(host) || host.endsWith('.openai.com') || host.endsWith('.chatgpt.com')
+  } catch {
+    return false
+  }
+}
+
+const codexAccountSchema = z.object({
+  account: z.object({ type: z.literal('chatgpt') }),
+  requiresOpenaiAuth: z.literal(true),
+})
+
+const codexConfigSchema = z.object({
+  config: z.object({
+    model_provider: z.string().nullish(),
+    model_providers: z.record(z.string(), z.object({
+      base_url: z.string().nullish(),
+    }).passthrough().nullish()).nullish(),
+  }).passthrough().optional(),
+}).passthrough()
+
+/**
+ * Official ChatGPT subscription limits only apply when Codex routes inference
+ * through the built-in OpenAI provider, not when a third-party `model_provider`
+ * or custom `base_url` handles turns alongside an official login.
+ */
+function isOfficialCodexProvider(configResult: unknown, env: Readonly<Record<string, string>>): boolean {
+  const envBaseUrl = process.platform === 'win32'
+    ? Object.entries(env).findLast(([key]) => key.toUpperCase() === 'OPENAI_BASE_URL')?.[1]
+    : env.OPENAI_BASE_URL
+  if (typeof envBaseUrl === 'string' && envBaseUrl.trim() !== '' && !isOfficialOpenAiUrl(envBaseUrl.trim())) {
+    return false
+  }
+  const parsed = codexConfigSchema.safeParse(configResult)
+  const cfg = parsed.success ? parsed.data.config : undefined
+  const provider = cfg?.model_provider?.trim()
+  if (provider !== undefined && provider !== '' && provider.toLowerCase() !== 'openai') {
+    return false
+  }
+  const baseUrl = cfg?.model_providers?.[provider || 'openai']?.base_url?.trim()
+  if (baseUrl !== undefined && baseUrl !== '' && !isOfficialOpenAiUrl(baseUrl)) {
+    return false
+  }
+  return true
+}
+
 export class CodexManagedProvider implements HarnessProvider {
   readonly info: HarnessProviderInfo
   /** Turns this provider drives, so DSH quitting stops every one of them. */
@@ -442,7 +493,12 @@ export class CodexManagedProvider implements HarnessProvider {
       transport.notify('initialized')
       await transport.flush()
       const auth = await transport.request('account/read', { refreshToken: false }, lifetime)
-      if (!z.object({ account: z.object({ type: z.literal('chatgpt') }), requiresOpenaiAuth: z.literal(true) }).safeParse(auth).success) return
+      if (!codexAccountSchema.safeParse(auth).success) return
+      const cfg = await transport.request('config/read', { includeLayers: false }, lifetime).catch(() => undefined)
+      if (!isOfficialCodexProvider(cfg, this.config.env)) {
+        await this.quota.forget()
+        return
+      }
       return codexQuota(await transport.request('account/rateLimits/read', {}, lifetime))
     }), deadline)
   }
@@ -498,7 +554,14 @@ export class CodexManagedProvider implements HarnessProvider {
       transport.notify('initialized')
       await transport.flush()
       const models = codexModelsFromList(await transport.request('model/list', {}))
-      void this.quota.collectForProbe(async () => codexQuota(await transport.request('account/rateLimits/read', {}, timeout)), timeout, close)
+      void this.quota.collectForProbe(async () => {
+        const cfg = await transport.request('config/read', { includeLayers: false }, timeout).catch(() => undefined)
+        if (!isOfficialCodexProvider(cfg, this.config.env)) {
+          await this.quota.clearStored()
+          return { windows: [] }
+        }
+        return codexQuota(await transport.request('account/rateLimits/read', {}, timeout))
+      }, timeout, close)
         .catch(error => this.ctx.logger.debug('Codex model probe cleanup failed: %s', error))
       return models
     } catch (error) {

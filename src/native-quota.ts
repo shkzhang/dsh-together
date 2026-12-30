@@ -325,6 +325,11 @@ export class NativeQuotaCache {
     await this.slot?.clear?.()
   }
 
+  /** Remove only the durable quota entry without detaching an in-flight probe. */
+  async clearStored(): Promise<void> {
+    await this.slot?.clear?.()
+  }
+
   /**
    * @returns The newest settled probe's quota or availability, without querying the product. While a
    * probe runs, the previous result (or the stored one after a restart) is returned at once; only

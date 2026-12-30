@@ -53,6 +53,32 @@ describe('quota hover auto-refresh setting and trigger', () => {
     expect(appearanceSchema.safeParse({ quotaPosition: 'sidebar' }).success).toBe(false)
   })
 
+  it('renders embedded card quota as compact single-row chips without a HoverCard wrapper', async () => {
+    const now = Date.now()
+    const quota = {
+      status: 'ready' as const,
+      observedAt: now,
+      windows: [
+        { label: 'Gemini Models', minutes: 300, usedPercent: 4, resetsAt: now + 3_600_000 },
+        { label: 'Gemini Models', minutes: 10_080, usedPercent: 22, resetsAt: now + 86_400_000 },
+        { label: 'Claude and GPT models', minutes: 300, usedPercent: 7, resetsAt: now + 3_600_000 },
+        { label: 'Claude and GPT models', minutes: 10_080, usedPercent: 3, resetsAt: now + 172_800_000 },
+      ],
+    }
+    await act(async () => {
+      root.render(createElement(HarnessQuota, { quota, style: 'sector', t: key => zh[key], embedded: true }))
+    })
+    expect(container.querySelector('[data-mock-hovercard]')).toBeNull()
+    const list = container.querySelector<HTMLElement>('[data-together-quota-details][data-embedded]')
+    expect(list).not.toBeNull()
+    expect(list?.dataset.count).toBe('4')
+    expect(list?.querySelectorAll('[data-quota-graphic="sector"]')).toHaveLength(4)
+    expect(list?.textContent).toContain('Gemini 5h')
+    expect(list?.textContent).toContain('96%')
+    expect(list?.textContent).toContain('Claude 7d')
+    expect(list?.textContent).toContain('97%')
+  })
+
   it('reveals the footer scrollbar on entry and scroll, then hides it even with the pointer still inside', async () => {
     vi.useFakeTimers()
     try {

@@ -52,6 +52,7 @@ function answeringChild(
   requests: WrittenRequest[] = [],
   onQuota?: (reply: (result: object) => void) => void,
   account?: object,
+  codexConfig?: object,
 ): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
@@ -73,6 +74,7 @@ function answeringChild(
             { name: 'invalid', path: 'relative/SKILL.md' }, { name: 'invalid name', path: '/workspace/d/SKILL.md' },
           ] }, { cwd: '/another', skills: [{ name: 'secret', path: '/another/secret/SKILL.md' }] }] })
           else if (message.method === 'account/read' && account) reply(account)
+          else if (message.method === 'config/read' && codexConfig) reply(codexConfig)
           else if (message.method === 'account/rateLimits/read' && onQuota !== undefined) onQuota(reply)
           else reply(message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' })
         }
@@ -244,10 +246,66 @@ describe('Codex model probe', () => {
     const provider = new CodexManagedProvider(host([child], []), config())
     try {
       await provider.refreshOAuthQuota(new AbortController().signal)
-      expect(requests.map(item => item.method)).toEqual(['initialize', 'account/read', ...(eligible ? ['account/rateLimits/read'] : [])])
+      expect(requests.map(item => item.method)).toEqual(['initialize', 'account/read', ...(eligible ? ['config/read', 'account/rateLimits/read'] : [])])
       expect(requests[1]?.params).toEqual({ refreshToken: false })
       expect(await provider.readQuota()).toMatchObject({ status: eligible ? 'ready' : 'not-loaded' })
     } finally { await provider.dispose() }
+  })
+
+  it.each([
+    ['custom model_provider alongside official ChatGPT login', { config: { model_provider: 'custom', model_providers: { custom: { base_url: 'https://api.example.com/v1', requires_openai_auth: true } } } }, {}],
+    ['openai provider overridden with third-party base_url', { config: { model_provider: 'openai', model_providers: { openai: { base_url: 'https://proxy.example.com/v1' } } } }, {}],
+    ['OPENAI_BASE_URL env pointing to third-party endpoint', { config: { model_provider: null } }, { OPENAI_BASE_URL: 'https://relay.example.com/v1' }],
+  ] as const)('skips official quota and clears stale stored quota when using %s', async (_label, codexConfig, env) => {
+    const requests: WrittenRequest[] = []
+    const exited = Promise.withResolvers<SubprocessOutcome>()
+    const child = {
+      ...answeringChild(
+        requests,
+        reply => reply({ rateLimits: { primary: { usedPercent: 0, windowDurationMins: 43_200 } } }),
+        { account: { type: 'chatgpt' }, requiresOpenaiAuth: true },
+        codexConfig,
+      ),
+      done: exited.promise,
+      terminate: () => exited.resolve({ exitCode: 0, signal: null }),
+    }
+    const clear = vi.fn(async () => {})
+    const provider = new CodexManagedProvider(host([child], []), config({ env }))
+    provider.persistQuota({
+      load: async () => ({ status: 'ready', observedAt: Date.now(), windows: [{ minutes: 43_200, usedPercent: 0 }] }),
+      save: () => {},
+      clear,
+    })
+    try {
+      await provider.refreshOAuthQuota(new AbortController().signal)
+      expect(requests.map(item => item.method)).toEqual(['initialize', 'account/read', 'config/read'])
+      expect(clear).toHaveBeenCalledTimes(1)
+    } finally { await provider.dispose() }
+  })
+
+  it('skips rateLimits and clears stored quota during model probe when a third-party model_provider is active', async () => {
+    const requests: WrittenRequest[] = []
+    const clear = vi.fn(async () => {})
+    const provider = new CodexManagedProvider(
+      host([answeringChild(
+        requests,
+        reply => reply({ rateLimits: { primary: { usedPercent: 0, windowDurationMins: 43_200 } } }),
+        undefined,
+        { config: { model_provider: 'custom', model_providers: { custom: { base_url: 'https://api.example.com/v1' } } } },
+      )], []),
+      config(),
+    )
+    provider.persistQuota({
+      load: async () => ({ status: 'ready', observedAt: Date.now(), windows: [{ minutes: 43_200, usedPercent: 0 }] }),
+      save: () => {},
+      clear,
+    })
+    await expect(provider.listModels()).resolves.toMatchObject([{ id: 'gpt-5.6-luna' }])
+    await vi.waitFor(async () => {
+      expect(await provider.readQuota()).toEqual({ status: 'unavailable' })
+    })
+    expect(requests.map(request => request.method)).toEqual(['initialize', 'model/list', 'config/read'])
+    expect(clear).toHaveBeenCalledTimes(1)
   })
 
   it('returns model rows while the same app-server is still reading quota', async () => {
@@ -258,7 +316,9 @@ describe('Codex model probe', () => {
     await expect(provider.readQuota()).resolves.toEqual({ status: 'not-loaded' })
     await expect(provider.listModels()).resolves.toMatchObject([{ id: 'gpt-5.6-luna' }])
     expect(specs).toHaveLength(1)
-    expect(requests.map(request => request.method)).toEqual(['initialize', 'model/list', 'account/rateLimits/read'])
+    await vi.waitFor(() => {
+      expect(requests.map(request => request.method)).toEqual(['initialize', 'model/list', 'config/read', 'account/rateLimits/read'])
+    })
     expect(reply).toBeTypeOf('function')
     reply?.({ rateLimits: { primary: { usedPercent: 75, windowDurationMins: 300 } } })
     await expect(provider.readQuota()).resolves.toMatchObject({ status: 'ready', windows: [{ minutes: 300, usedPercent: 75 }] })
