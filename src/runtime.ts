@@ -128,6 +128,19 @@ function pendingAsyncWakeNotice(agent: Agent): UserMessage | undefined {
   return undefined
 }
 
+/** A hidden request consumes only its own prompt. Return admitted inbox notices
+ * ahead of later arrivals, not context added by downstream pre-step listeners. */
+function returnSyntheticNotices(payload: PreStepPayload, admitted: readonly UserMessage[]): void {
+  const notices = payload.messages.filter(message => ASYNC_WAKE_NOTICE_KINDS.has(message.source.kind))
+  if (notices.length === 0) return
+  const { inbox } = payload.agent
+  const remaining = new Set(admitted.map(message => message.id))
+  for (const message of inbox.nextStep) remaining.delete(message.id)
+  for (const message of inbox.nextTurn) remaining.delete(message.id)
+  const deferred = notices.filter(message => remaining.delete(message.id))
+  if (deferred.length > 0) inbox.splice('next-step', 0, 0, deferred)
+}
+
 /**
  * Identify pending `next-turn` / `next-step` inbox message IDs that leaked
  * across a DSH fork boundary (`session/end-seed` with `inherited: true`).
@@ -2498,6 +2511,14 @@ export class FederatedHarnessRuntime extends Service {
         }
       }
       return decision
+    }
+    if (pendingSynthetic !== undefined) {
+      try {
+        returnSyntheticNotices(payload, decision.messages)
+      } catch (error) {
+        pendingSynthetic.reject(error)
+        throw error
+      }
     }
     for (const [id, other] of this.providers) {
       if (id !== harness) await other.closeSession?.(payload.agent.session.id)

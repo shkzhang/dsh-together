@@ -10,7 +10,7 @@ import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import * as sessions from '@deepseek-ai/dsh-session'
 import type { Session as SessionType } from '@deepseek-ai/dsh-session'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
-import type { HarnessId, HarnessProvider } from '../src/contracts.ts'
+import type { HarnessId, HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP } from '../src/providers/acp.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
@@ -112,45 +112,31 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent & { wake
     get nextStep(): readonly UserMessage[] { return pending('next-step') },
     clear(): void {
       for (const target of ['next-step', 'next-turn'] as const) {
-        const list = pending(target)
-        if (list.length > 0) {
-          session.append('agent/inbox/spliced', {
-            target,
-            start: 0,
-            removedCount: list.length,
-            inserted: [],
-            outcome: 'canceled',
-          })
-        }
+        const length = pending(target).length
+        if (length > 0) inbox.splice(target, 0, length, [])
       }
     },
-    append(target, message): void {
-      session.append('agent/inbox/spliced', { target, start: pending(target).length, inserted: [message] })
-      scope.ctx.emit('agent/inbox/inserted', { agent, message })
-    },
-    prepend(target, message): void {
-      session.append('agent/inbox/spliced', { target, start: 0, inserted: [message] })
-      scope.ctx.emit('agent/inbox/inserted', { agent, message })
-    },
+    append(target, message): void { inbox.splice(target, pending(target).length, 0, [message]) },
+    prepend(target, message): void { inbox.splice(target, 0, 0, [message]) },
     replace: () => false,
-    remove: (messageId) => {
-      for (const target of ['next-step', 'next-turn'] as const) {
-        const list = pending(target)
-        const index = list.findIndex(candidate => candidate.id === messageId)
-        if (index < 0) continue
-        session.append('agent/inbox/spliced', {
-          target,
-          start: index,
-          removedCount: 1,
-          inserted: [],
-          outcome: 'canceled',
-        })
-        scope.ctx.emit('agent/inbox/discarded', { agent, message: list[index]! })
-        return true
+    remove(messageId) {
+      for (const target of ['next-turn', 'next-step'] as const) {
+        const index = pending(target).findIndex(candidate => candidate.id === messageId)
+        if (index >= 0) return inbox.splice(target, index, 1, []).length === 1
       }
       return false
     },
-    splice: () => [],
+    splice(target, start, deleteCount, inserted) {
+      const list = pending(target)
+      const removed = list.splice(start, deleteCount, ...inserted)
+      session.append('agent/inbox/spliced', {
+        target, start, inserted,
+        ...(removed.length ? { removedCount: removed.length, outcome: 'canceled' as const } : {}),
+      })
+      for (const message of removed) scope.ctx.emit('agent/inbox/discarded', { agent, message })
+      for (const message of inserted) scope.ctx.emit('agent/inbox/inserted', { agent, message })
+      return removed
+    },
   }
   const agent: Agent & { wake(): void } = {
     id: session.id,
@@ -228,6 +214,56 @@ function notice(kind: string): UserMessage {
     content: [{ type: 'text', text: `${kind} notice` }],
     source: { kind, form: 'notice', summary: `${kind} completed` },
   })
+}
+
+/** Claim the entire next step and one queued turn, as the driver does before pre-step. */
+async function claimTurn(ctx: Context, agent: Agent, turn: number, admit = (batch: UserMessage[]) => batch) {
+  const { session, inbox } = agent
+  session.append('turn/start', { turn })
+  const messages = [...inbox.nextStep, ...inbox.nextTurn.slice(0, 1)]
+  for (const target of ['next-step', 'next-turn'] as const) {
+    const removedCount = target === 'next-step' ? inbox.nextStep.length : Math.min(1, inbox.nextTurn.length)
+    if (removedCount) session.append('agent/inbox/spliced', { target, start: 0, removedCount, inserted: [] })
+  }
+  const controller = new AbortController()
+  const decision = await testPreStep(ctx, ctx as never, 'agent/pre-step', {
+    agent, messages, turn, step: 1, signal: controller.signal,
+  }, async () => ({ kind: 'enter' as const, messages: admit(messages) }))
+  expect(decision).toEqual({ kind: 'reject' })
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  return controller
+}
+
+async function hiddenBatch(fail = false) {
+  const ctx = await mount()
+  const session = await wakeTestSession(ctx, await workspace(), 'runtime-hidden-batch')
+  const { agent } = inboxAgent(ctx, session)
+  const idle = deferred<void>()
+  agent.whenIdle = () => idle.promise
+  const requests: HarnessTurnRequest[] = []
+  ctx.federatedHarness.register(provider(async (request) => {
+    requests.push(request)
+    if (fail) throw new Error('Synthetic provider unavailable')
+    request.emit({ type: 'assistant', id: `answer-${requests.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+    return {
+      status: 'completed',
+      binding: { nativeSessionId: 'thread-batch', cursor: requests.length, updatedAt: '2026-12-29T00:00:00.000Z' },
+    }
+  }))
+  const followup = vi.fn((message: UserMessage) => agent.inbox.append('next-turn', message))
+  agent.followup = followup
+  await ctx.federatedHarness.select(agent, 'codex', 'default')
+  const report = createUserMessage({
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: sessions.SessionId('child') },
+    content: [{ type: 'text', text: 'Member report' }],
+  })
+  agent.inbox.append('next-step', report)
+  const result = ctx.federatedHarness.sendHiddenPrompt(agent, {
+    prompt: 'Run hidden work', presentation: { mode: 'visible' }, toolPolicy: { kind: 'none' },
+  })
+  await vi.waitFor(() => { expect(followup).toHaveBeenCalledOnce() })
+  followup.mockClear()
+  return { ctx, agent, idle, wake: agent.wake, followup, requests, result, report }
 }
 
 /** The nearest `agent/inbox/spliced` event at or before `rowIndex`, with its position. */
@@ -683,6 +719,87 @@ describe('mid-turn steering', () => {
     expect(closeSession).not.toHaveBeenCalled()
     expect(agent.inbox.remove(background.id)).toBe(true)
     expect(closeSession).toHaveBeenCalledExactlyOnceWith(agent.session.id)
+  })
+
+  it.each(['wake', 'followup'])('delivers admitted reports once after an isolated hidden turn via %s', async (method) => {
+    const { ctx, agent, idle, wake, followup, requests, result, report } = await hiddenBatch()
+    if (method === 'followup') Reflect.deleteProperty(agent, 'wake')
+    const settlement = createUserMessage({
+      source: { kind: 'subagent-settled', form: 'notice', summary: 'Done', senderSessionId: sessions.SessionId('child') },
+      content: [{ type: 'text', text: 'Member finished' }],
+    })
+    const filtered = notice('agent-message')
+    const late = notice('team-message')
+    agent.inbox.append('next-step', settlement)
+    agent.inbox.append('next-step', filtered)
+    await claimTurn(ctx, agent, 1, batch => {
+      agent.inbox.append('next-step', late)
+      return [...batch.filter(message => message.id !== filtered.id), notice('schedule')]
+    })
+    await expect(result).resolves.toMatchObject({ text: 'Done.' })
+    expect(requests[0]?.prompt).toContain('Run hidden work')
+    expect(requests[0]?.prompt).not.toContain('Member report')
+    expect(requests[0]?.currentMessages).toEqual([])
+    const expected = [report, settlement, late]
+    expect(agent.inbox.nextStep).toEqual(expected)
+    expect(agent.inbox.nextTurn).toEqual([])
+    expect(wake).not.toHaveBeenCalled()
+    expect(followup).not.toHaveBeenCalled()
+    idle.resolve()
+    await idle.promise
+    expect(method === 'wake' ? wake : followup).toHaveBeenCalledOnce()
+    await claimTurn(ctx, agent, 2)
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.currentMessages.map(message => message.id)).toEqual(expected.map(message => message.id))
+    expect(requests[1]?.prompt).toContain('Member report')
+    const rows = agent.session.snapshotEvents().flatMap(event => event.type === 'user/message' ? [event.data.id] : [])
+    expect(rows).toEqual(expected.map(message => message.id))
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toEqual([])
+    expect(method === 'wake' ? wake : followup).toHaveBeenCalledOnce()
+  })
+
+  it.each(['next-step', 'next-turn'] as const)('does not duplicate a report already restored to %s', async (target) => {
+    const { ctx, agent, idle, result, report } = await hiddenBatch()
+    await claimTurn(ctx, agent, 1, batch => {
+      agent.inbox.append(target, report)
+      return batch
+    })
+    await result
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toEqual([report])
+    idle.resolve()
+    await idle.promise
+  })
+
+  it('reports a refused inbox return to the host and hidden caller before running the provider', async () => {
+    const { ctx, agent, requests, result } = await hiddenBatch()
+    const error = new Error('Could not persist inbox')
+    vi.spyOn(agent.inbox, 'splice').mockImplementationOnce(() => { throw error })
+    await Promise.all([expect(result).rejects.toBe(error), expect(claimTurn(ctx, agent, 1)).rejects.toBe(error)])
+    expect(requests).toEqual([])
+  })
+
+  it('retains a report and schedules a wake even when the hidden provider fails', async () => {
+    const { ctx, agent, idle, wake, result, report } = await hiddenBatch(true)
+    const rejected = expect(result).rejects.toThrow('Synthetic provider unavailable')
+    await claimTurn(ctx, agent, 1)
+    await rejected
+    expect(agent.inbox.nextStep).toEqual([report])
+    idle.resolve()
+    await idle.promise
+    expect(wake).toHaveBeenCalledOnce()
+  })
+
+  it('does not resurrect a returned report when the host clears the queue before idle', async () => {
+    const { ctx, agent, idle, wake, result, report } = await hiddenBatch()
+    const controller = await claimTurn(ctx, agent, 1)
+    await result
+    expect(agent.inbox.nextStep).toEqual([report])
+    agent.inbox.clear()
+    controller.abort()
+    idle.resolve()
+    await idle.promise
+    expect(wake).not.toHaveBeenCalled()
+    expect(agent.inbox.nextStep).toEqual([])
   })
 
   it('uses the idle recheck and queue-preserving wake for synthetic external legs too', async () => {
