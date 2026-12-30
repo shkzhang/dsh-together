@@ -118,7 +118,6 @@ const ASYNC_WAKE_NOTICE_KINDS: ReadonlySet<string> = new Set([
   'tool-jobs', 'subagent', 'schedule',
   'agent-message', 'subagent-settled', 'team-message',
 ])
-/** Upper bound for one host-side shared tool request, matching federated-mcp.mjs (120s). */
 
 function pendingAsyncWakeNotice(agent: Agent): UserMessage | undefined {
   const step = agent.inbox.nextStep
@@ -729,6 +728,7 @@ export class FederatedHarnessRuntime extends Service {
   private readonly openFileResolvers = new Set<OpenFileResolver>()
   private readonly turnHooks = new Map<string, TurnPromptHook>()
   private readonly pendingSynthetic = new Map<string, PendingSyntheticRequest>()
+  private readonly legacyWakeRemovals = new WeakMap<Agent, UserMessage['id']>()
   private readonly dshAfterTurnRan = new WeakMap<Agent['session'], Map<number, Set<string>>>()
   private readonly dshSyntheticTurns = new WeakMap<Agent['session'], Map<number, PendingSyntheticRequest>>()
 
@@ -1576,6 +1576,7 @@ export class FederatedHarnessRuntime extends Service {
       }
     }, { global: true })
     ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+      if (this.legacyWakeRemovals.get(agent) === message.id) return
       const source = message.source
       if (agent.status !== 'idle' || source.kind !== 'federated-background' || source.continuation === undefined
         || source.harness === 'dsh') return
@@ -3224,14 +3225,20 @@ export class FederatedHarnessRuntime extends Service {
       await agent.whenIdle()
       // A notice can arrive during teardown, or another turn can drain it.
       if (signal.aborted) return
-      const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
+      const next = agent.inbox.nextTurn.at(-1) ?? pendingAsyncWakeNotice(agent)
       if (next === undefined) return
       if (typeof agent.wake === 'function') {
         // Let the host claim pending input in order without logging a cancellation.
         agent.wake()
       } else {
-        // Hosts without wake() still require a follow-up to start the driver.
-        agent.inbox.remove(next.id)
+        // followup appends, so only move the tail. The synchronous discard
+        // event from remove must not close a live background continuation.
+        this.legacyWakeRemovals.set(agent, next.id)
+        try {
+          if (!agent.inbox.remove(next.id)) return
+        } finally {
+          this.legacyWakeRemovals.delete(agent)
+        }
         agent.followup(next)
       }
     } catch (error: unknown) {

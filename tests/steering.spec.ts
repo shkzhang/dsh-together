@@ -73,8 +73,8 @@ function provider(runTurn: HarnessProvider['runTurn']): HarnessProvider {
       name: 'Fake Codex',
       transport: 'managed-cli',
       capabilities: [{ id: 'mid-turn-steering', availability: 'native', detail: 'test' }],
-      models: [{ id: 'gpt-test', name: 'GPT Test' }],
-      defaultModel: 'gpt-test',
+      models: [{ id: 'gpt-5.6-luna', name: 'GPT Test' }],
+      defaultModel: 'gpt-5.6-luna',
     },
     runTurn,
   }
@@ -135,7 +135,8 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent & { wake
     replace: () => false,
     remove: (messageId) => {
       for (const target of ['next-step', 'next-turn'] as const) {
-        const index = pending(target).findIndex(candidate => candidate.id === messageId)
+        const list = pending(target)
+        const index = list.findIndex(candidate => candidate.id === messageId)
         if (index < 0) continue
         session.append('agent/inbox/spliced', {
           target,
@@ -144,6 +145,7 @@ function inboxAgent(ctx: Context, session: SessionType): { agent: Agent & { wake
           inserted: [],
           outcome: 'canceled',
         })
+        scope.ctx.emit('agent/inbox/discarded', { agent, message: list[index]! })
         return true
       }
       return false
@@ -188,7 +190,8 @@ async function queuedExternalTurn(signal = new AbortController().signal) {
   const finishTurn = deferred<void>()
   const idle = deferred<void>()
   const steered = vi.fn()
-  ctx.federatedHarness.register(provider(async (request) => {
+  const closeSession = vi.fn(async () => {})
+  const external = provider(async (request) => {
     request.steering(async message => { steered(message.text) })
     registered.resolve()
     await finishTurn.promise
@@ -197,7 +200,8 @@ async function queuedExternalTurn(signal = new AbortController().signal) {
       status: 'completed',
       binding: { nativeSessionId: 'thread-notice', cursor: 1, updatedAt: '2026-12-29T00:00:00.000Z' },
     }
-  }))
+  })
+  ctx.federatedHarness.register({ ...external, hasContinuation: () => true, closeSession })
   const session = await wakeTestSession(ctx, cwd, 'runtime-queued-wake')
   const { agent } = inboxAgent(ctx, session)
   const wake = agent.wake
@@ -209,7 +213,7 @@ async function queuedExternalTurn(signal = new AbortController().signal) {
   const running = runStep(ctx, agent, input('run parallel work'), signal)
   await registered.promise
   return {
-    agent, session, steered, idle, wake, followup,
+    agent, session, steered, idle, wake, followup, closeSession,
     async finish() {
       finishTurn.resolve()
       await expect(running).resolves.toEqual({ kind: 'reject' })
@@ -631,6 +635,55 @@ describe('mid-turn steering', () => {
       expect(fixture.agent.inbox.nextTurn).toEqual([])
     },
   )
+
+  it('keeps the first queued turn first when legacy followup appends to the tail', async () => {
+    const fixture = await queuedExternalTurn()
+    const { agent, followup } = fixture
+    Reflect.deleteProperty(agent, 'wake')
+    followup.mockImplementation((message: UserMessage) => agent.inbox.append('next-turn', message))
+    const report = notice('agent-message')
+    const turns = [input('A'), input('B'), input('C')]
+    agent.inbox.append('next-step', report)
+    for (const message of turns) agent.inbox.append('next-turn', message)
+    await fixture.finish()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(followup).toHaveBeenCalledOnce()
+    expect(agent.inbox.nextTurn).toEqual(turns)
+    expect(agent.inbox.nextStep).toEqual([report])
+  })
+
+  it('does not resubmit input that the legacy inbox could not remove', async () => {
+    const fixture = await queuedExternalTurn()
+    Reflect.deleteProperty(fixture.agent, 'wake')
+    fixture.agent.inbox.append('next-turn', input('already claimed'))
+    vi.spyOn(fixture.agent.inbox, 'remove').mockReturnValue(false)
+    await fixture.finish()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(fixture.followup).not.toHaveBeenCalled()
+  })
+
+  it('keeps a legacy background connection open for requeue but closes it on a real discard', async () => {
+    const fixture = await queuedExternalTurn()
+    const { agent, followup, closeSession } = fixture
+    Reflect.deleteProperty(agent, 'wake')
+    followup.mockImplementation((message: UserMessage) => agent.inbox.append('next-turn', message))
+    const background = createUserMessage({
+      source: { kind: 'federated-background', harness: 'codex', continuation: 'live', form: 'notice', summary: 'Ready' },
+      content: [{ type: 'text', text: 'Ready' }],
+    })
+    agent.inbox.append('next-turn', background)
+    await fixture.finish()
+    Object.defineProperty(agent, 'status', { value: 'idle' })
+    closeSession.mockClear()
+    fixture.idle.resolve()
+    await fixture.idle.promise
+    expect(followup).toHaveBeenCalledExactlyOnceWith(background)
+    expect(closeSession).not.toHaveBeenCalled()
+    expect(agent.inbox.remove(background.id)).toBe(true)
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith(agent.session.id)
+  })
 
   it('uses the idle recheck and queue-preserving wake for synthetic external legs too', async () => {
     const cwd = await workspace()
