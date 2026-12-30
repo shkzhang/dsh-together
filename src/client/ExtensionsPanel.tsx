@@ -226,27 +226,27 @@ export function ExtensionsPanel({
         } catch (error) { /* An absent Orbit plugin has no status endpoint. */ }
         if (!signal.aborted) setReady(old => ({ ...old, 'dsh-orbit': connected }))
       })()
-      void (async () => {
-        let connected = false
-        try {
-          const response = await fetch('/api/cc-switch/profiles', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              type: 'client-request',
-              method: 'cc-switch/profiles',
-              rpcId: 'together-probe',
-              payload: { app: 'codex', op: 'storeStatus' },
-            }),
-            cache: 'no-store',
-            signal,
-          })
-          const data = response.ok ? await response.json() : undefined
-          connected = data?.result?.ok === true && typeof data?.result?.value?.store === 'object'
-        } catch (error) { /* An absent CC Switch plugin has no profiles endpoint. */ }
-        if (!signal.aborted) setReady(old => ({ ...old, 'dsh-cc-switch': connected }))
-      })()
     }
+    void (async () => {
+      let connected = false
+      try {
+        const response = await fetch('/api/cc-switch/profiles', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            type: 'client-request',
+            method: 'cc-switch/profiles',
+            rpcId: 'together-probe',
+            payload: { app: 'codex', op: 'storeStatus' },
+          }),
+          cache: 'no-store',
+          signal,
+        })
+        const data = response.ok ? await response.json() : undefined
+        connected = data?.result?.ok === true && typeof data?.result?.value?.store === 'object'
+      } catch (error) { /* An absent CC Switch plugin has no profiles endpoint. */ }
+      if (!signal.aborted) setReady(old => ({ ...old, 'dsh-cc-switch': connected }))
+    })()
     void (async () => {
       let connected = false
       try {

@@ -2482,7 +2482,8 @@ describe('Harness settings interactions', () => {
     const panel = find<HTMLElement>('[id$="-extensions-panel"]')
     expect(panel.textContent).toContain('已连接')
     expect(panel.textContent).toContain('智能标题')
-    expect(panel.textContent).not.toContain('CC Switch')
+    expect(panel.textContent).toContain('CC Switch')
+    expect(panel.textContent).not.toContain('Orbit 调度台')
     expect(panel.querySelectorAll('[role="alert"]')).toHaveLength(1)
     expect(panel.textContent).toContain('denied')
     expect(panel.textContent).not.toContain('未安装')
@@ -2524,7 +2525,8 @@ describe('Harness settings interactions', () => {
     expect(panel.textContent).toContain('侧边对话')
     expect(panel.textContent).toContain('智能标题')
     expect(panel.textContent).toContain('自定义扩展')
-    expect(panel.textContent).not.toContain('CC Switch')
+    expect(panel.textContent).toContain('CC Switch')
+    expect(panel.textContent).not.toContain('Orbit 调度台')
 
     // Click Side Chat's Settings button -> opens in-place subview
     const settingsButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '设置')
@@ -2557,7 +2559,7 @@ describe('Harness settings interactions', () => {
   })
 
   it('previews the exact local extension before explicit installation', async () => {
-    const inspect = vi.fn(async () => ({ ok: true as const, value: { status: 'accepted', kind: 'path', name: 'dsh-side-chat', version: '1.2.3', bundle: true } }))
+    const inspect = vi.fn(async () => ({ ok: true as const, value: { status: 'accepted', kind: 'path', name: 'dsh-cc-switch', version: '1.2.3', bundle: true } }))
     const installBundle = vi.fn(async () => ({ ok: true as const, value: { application: 'applied' } }))
     const manager = { listBundles: async () => ({ ok: true as const, value: [] }), inspect, installBundle }
     await render({ loadExtensions: async () => ({ manager, bundles: [] }) })
@@ -2612,12 +2614,13 @@ describe('Harness settings interactions', () => {
 
     // Open Goal Plus rich-text introduction
     const introButtons = [...panel.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === '介绍')
-    expect(introButtons).toHaveLength(7)
+    expect(introButtons).toHaveLength(8)
+    expect(panel.textContent).toContain('CC Switch')
     expect(panel.textContent).toContain('智能界面')
     expect(panel.textContent).toContain('外观风格')
     expect(panel.textContent).toContain('消息回溯')
     expect(panel.textContent).toContain('远程主机')
-    await click(introButtons[2]!)
+    await click(introButtons[3]!)
     const introView = panel.querySelector<HTMLElement>('[data-extension-intro="dsh-goal-plus"]')
     expect(introView).not.toBeNull()
     expect(introView?.textContent).toContain('常用命令速查')

@@ -833,8 +833,8 @@ it('syncs only installed registry-managed companion extensions and skips local l
   ])
 })
 
-it('gates dsh-cc-switch behind the Experimental features switch with matching compatibility metadata', () => {
-  expect(isExperimentalExtension('dsh-cc-switch')).toBe(true)
+it('exposes dsh-cc-switch as an official extension with matching compatibility metadata', () => {
+  expect(isExperimentalExtension('dsh-cc-switch')).toBe(false)
   expect(isExperimentalExtension('dsh-orbit')).toBe(true)
   expect(isExperimentalExtension('dsh-style-plus')).toBe(false)
   expect(publishedPackageName('dsh-cc-switch')).toBe('@harness-together/cc-switch')

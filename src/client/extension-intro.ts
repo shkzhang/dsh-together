@@ -81,7 +81,7 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
     'dsh-cc-switch': {
       tagline: '在 DSH 内原生管理全部 19 个 AI 编程工具的供应商、账号额度、MCP、Skills 与用量',
       summary: '内置 **CC Switch** 工作台与顶部快捷切换弹窗，直接共享 `~/.cc-switch/` 数据目录（严格锁定 Schema v31 兼容边界），支持多引擎一键切换供应商/官方账号、查看实时订阅额度、管理代理/路由模式以及与 **Harness Together** 联动刷新模型目录。',
-      badges: ['实验性扩展', '19 个工具统一管理', '实时额度与直连/路由切换', '基于 farion1231/cc-switch'],
+      badges: ['19 个工具统一管理', '实时额度与直连/路由切换', '基于 farion1231/cc-switch'],
       blocks: [
         { kind: 'heading', text: '核心特性' },
         {
@@ -459,7 +459,7 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
     'dsh-cc-switch': {
       tagline: 'Manage providers, account quotas, MCP, skills, and usage across 19 AI coding tools inside DSH',
       summary: 'Embeds a native **CC Switch** workspace and quick-switch popup sharing `~/.cc-switch/` (strict Schema v31 compatibility guard). Switch providers and official accounts, monitor live quotas, configure direct/proxy routing, and sync seamlessly with **Harness Together**.',
-      badges: ['Experimental', '19 Apps Supported', 'Live Quotas & Routing', 'Powered by farion1231/cc-switch'],
+      badges: ['19 Apps Supported', 'Live Quotas & Routing', 'Powered by farion1231/cc-switch'],
       blocks: [
         { kind: 'heading', text: 'Key capabilities' },
         {

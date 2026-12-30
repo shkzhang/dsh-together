@@ -64,7 +64,7 @@ export function publishedPackageName(name: Extension): string {
 
 /** Return whether a curated extension is gated behind the Experimental features switch. */
 export function isExperimentalExtension(name: Extension): boolean {
-  return name === 'dsh-orbit' || name === 'dsh-cc-switch'
+  return name === 'dsh-orbit'
 }
 
 export const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
