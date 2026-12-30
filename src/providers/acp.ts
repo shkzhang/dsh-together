@@ -2,6 +2,7 @@
 import type { NativeCommand } from '../session-commands.ts'
 import { AcpCommands } from './acp-commands.ts'
 import { nativeTodos } from '../native-tasks.ts'
+import { approvalToolError } from '../approval-origin.ts'
 import { createLlmError, type FederatedFailureCode } from '../harness-errors.ts'
 import { Buffer } from 'node:buffer'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -524,6 +525,39 @@ export class AcpManagedProvider implements HarnessProvider {
     this.quota.persist(slot)
   }
 
+  /** For ACP products without a native auth query, require a fresh, unique CC Switch OAuth selection. */
+  async refreshOAuthQuota(signal: AbortSignal): Promise<void> {
+    const id = this.product.id
+    if (this.quotaWork || (id !== 'copilot' && id !== 'antigravity' && id !== 'grok' && id !== 'opencode')) return
+    const app = id === 'antigravity' ? 'agy' : id === 'grok' ? 'grokbuild' : id
+    const services: { get(name: string): unknown } = this.ctx
+    const bridge = services.get('ccSwitchHost') as { activeOAuthKey?(app: string): Promise<string | undefined> } | undefined
+    if (!bridge?.activeOAuthKey) return
+    const lifetime = AbortSignal.any([signal, this.catalogLifetime.signal, AbortSignal.timeout(this.config.startupTimeoutMs)])
+    await this.quota.refresh(async () => {
+      const key = await bridge.activeOAuthKey?.(app)
+      if (!key || lifetime.aborted) return
+      const launch = await this.resolveLaunch(this.configuredPath())
+      lifetime.throwIfAborted()
+      const values = id === 'grok' ? await this.grokUsage(launch, lifetime)
+        : await readStandaloneCliQuota(this.ctx, id, launch.executable, this.config, lifetime)
+      if (await bridge.activeOAuthKey?.(app) === key) return values
+      return undefined
+    }, lifetime)
+  }
+
+  private async grokUsage(launch: CursorLaunch, signal: AbortSignal): Promise<QuotaValues> {
+    const { child, connection } = await this.openProbe(launch, process.cwd())
+    try {
+      await initializeAcp(connection, signal, false)
+      return grokQuota(await connection.request('_x.ai/billing', {}, signal))
+    } finally {
+      connection.close()
+      child.terminate()
+      await child.waitForExit()
+    }
+  }
+
   private startQuota(work: () => Promise<QuotaValues>, signal: AbortSignal, release?: () => Promise<void>): boolean {
     if (this.quotaWork !== undefined || signal.aborted) return false
     // The cache settles on timeout; keep the native operation owned until its teardown finishes.
@@ -886,6 +920,9 @@ export class AcpManagedProvider implements HarnessProvider {
       if (child.stdin === undefined || child.stdout === undefined) throw new Error('ACP subprocess did not expose stdio')
       // Calls are shown once their input is known; some agents send it in a later update.
       const tools = new Map<string, { state: AcpToolState; started: boolean; done: boolean }>()
+      // ACP reject_once carries an option id, not a reason. Keep diagnostics
+      // local to the prompt, never in the next human turn's inbox.
+      const approvalErrors = new Set<string>()
       const showTool = (id: string, update: Record<string, unknown>, force: boolean): void => {
         releasePendingAntigravityError()
         const known = tools.get(id) ?? { state: {}, started: false, done: false }
@@ -959,10 +996,20 @@ export class AcpManagedProvider implements HarnessProvider {
               : { outcome: { outcome: 'selected', optionId: reject.optionId } }
           }
           try {
+            let approvalError: string | undefined
             const approved = await request.interaction.approve({
+              onApprovalError: message => { approvalError = message },
               nativeCallId: callId, toolName: unwrappedProxy !== undefined ? display.name : (state.title ?? 'ACP tool'),
               arguments: unwrappedProxy !== undefined ? display.arguments : (state.rawInput ?? display.arguments), signal: interactionSignal,
             })
+            if (!approved && approvalError && !interactionSignal.aborted) {
+              const known = tools.get(callId)
+              if (known && !known.done) {
+                known.done = true
+                request.emit(approvalToolError(callId, approvalError))
+                approvalErrors.add(approvalError)
+              }
+            }
             const chosen = approved ? allow : reject
             return interactionSignal.aborted || chosen === undefined ? cancelled : { outcome: { outcome: 'selected', optionId: chosen.optionId } }
           } catch (error) {
@@ -1293,7 +1340,8 @@ export class AcpManagedProvider implements HarnessProvider {
       })
       await receipt?.acknowledge(stopReason)
       let redirect = 0
-      while (pendingSteers.length > 0) {
+      let deliveredApprovalError = false
+      while (pendingSteers.length > 0 || (stopReason === 'end_turn' && !deliveredApprovalError && approvalErrors.size > 0)) {
         request.signal.throwIfAborted()
         const redirectUsage = pendingTurnUsage
         pendingTurnUsage = undefined
@@ -1307,8 +1355,16 @@ export class AcpManagedProvider implements HarnessProvider {
         request.emit({ type: 'run-settled', phase: 'commentary' })
         prefix = `${turnPrefix}:redirect-${++redirect}`
         const batch = pendingSteers.slice()
+        const messages = batch.map(({ message }) => message.text).filter(text => text !== '')
+        // Never replay the command or restart a cancelled/refused prompt.
+        // A repeated failure still gets a tool error but cannot cause a loop.
+        if (stopReason === 'end_turn' && !deliveredApprovalError && approvalErrors.size > 0) {
+          messages.unshift(...approvalErrors)
+          deliveredApprovalError = true
+        }
+        approvalErrors.clear()
         stopReason = await runPrompt(
-          batch.map(({ message }) => message.text).filter(text => text !== ''),
+          messages,
           batch.flatMap(({ message }) => message.images),
           () => { for (const queued of pendingSteers.splice(0, batch.length)) queued.accept() },
         )

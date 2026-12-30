@@ -14,13 +14,29 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
-  scrollbar-width: none;
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
   line-height: 20px;
 }
-.quota::-webkit-scrollbar { display: none; }
+/* Override page-wide scrollbar themes only inside this strip. Blink ignores
+   pixel sizing when a non-auto standard scrollbar property wins the cascade. */
+.host .quota[data-quota-style] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--quota-thumb) transparent;
+  --quota-thumb: transparent;
+}
+.host .quota[data-quota-style]:is([data-scrolling], :focus-visible) {
+  --quota-thumb: color-mix(in srgb, currentColor 35%, transparent);
+}
+@supports selector(::-webkit-scrollbar) {
+  .host .quota[data-quota-style] { scrollbar-width: auto; scrollbar-color: auto; }
+  .host .quota[data-quota-style]::-webkit-scrollbar { height: 3px; }
+  .host .quota[data-quota-style]::-webkit-scrollbar-track { background: transparent; }
+  .host .quota[data-quota-style]::-webkit-scrollbar-thumb,
+  .host .quota[data-quota-style]::-webkit-scrollbar-thumb:hover { background: var(--quota-thumb); border-radius: 3px; }
+}
+.embedded { margin-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 8px; }
 .quota:is(:hover, :focus-visible) {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);

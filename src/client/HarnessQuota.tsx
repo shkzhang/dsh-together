@@ -9,7 +9,7 @@ import css from './HarnessQuota.module.css'
 
 type Translate = (key: FederatedHarnessKey) => string
 /** Read the latest quota from an external adapter. */
-export type HarnessQuotaLoader = (harness: ExternalHarnessId) => Promise<NativeQuota>
+export type HarnessQuotaLoader = (harness: ExternalHarnessId, refresh?: 'auto') => Promise<NativeQuota>
 export type QuotaStyle = NonNullable<AppearanceSettings['quotaStyle']>
 
 function duration(minutes: number, t: Translate): string {
@@ -101,13 +101,21 @@ function resetsOnTimestamp(resetsOn: { readonly month: number; readonly day: num
 }
 
 /** @param props - Quota snapshot, appearance, labels, and optional popover-open hook. @returns A quota display with portaled details. */
-export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs }: {
+export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs, embedded = false }: {
   readonly quota: NativeQuota
   readonly style: QuotaStyle
   readonly t: Translate
   readonly onOpen?: (() => void) | undefined
   readonly onOpenDwellMs?: number | undefined
+  readonly embedded?: boolean
 }) {
+  const hideTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(hideTimer.current), [])
+  const revealScroll = ({ currentTarget }: { currentTarget: HTMLElement }) => {
+    currentTarget.dataset.scrolling = ''
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = window.setTimeout(() => { delete currentTarget.dataset.scrolling }, 900)
+  }
   if (quota.status !== 'ready') return null
   const pools = quota.windows.map(window => compactPool(window, t))
   const hasClaudeGptPool = quota.windows.some(window => window.label !== undefined && claudeGptPool.test(window.label))
@@ -143,16 +151,7 @@ export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs }: {
   const prepaid = quota.prepaidUsd === undefined ? undefined : t('quota.prepaid').replace('{balance}', usdFormat.format(quota.prepaidUsd))
   const details = [t('quota.title'), ...windows.map(window => window.detail), credits, prepaid,
     t('quota.observed').replace('{time}', resetFormat.format(quota.observedAt))].filter(Boolean).join('\n')
-  return <div className={css.host}>
-    <HoverCard inline openDelayMs={150} anchor={
-      <span className={css.quota} data-quota-style={style} tabIndex={0} role="group" aria-label={details}>
-        {windows.map(({ label, percent, unlimited }, index) => <span className={css.window} key={index}>
-          <span className={css.title}>{label}</span>
-          {percent !== undefined ? <QuotaGraphic style={style} percent={percent} /> : unlimited ? <span aria-hidden="true">∞</span> : null}
-        </span>)}
-        {windows.length === 0 ? <span>{prepaid ?? credits ?? t('quota.shortBalance')}</span> : null}
-      </span>
-    } content={
+  const content = (
       <div className={css.details} data-together-quota-details role="group" aria-label={t('quota.title')}>
         <QuotaOpenEffect onOpen={onOpen} dwellMs={onOpenDwellMs} />
         {windows.map(({ shortTitle, percent, value, shortReset, resetDetail, detail }, index) => (
@@ -165,12 +164,24 @@ export function HarnessQuota({ quota, style, t, onOpen, onOpenDwellMs }: {
                 {value === undefined ? shortReset : ` · ${shortReset}`}
               </span>}
             </div>}
-            {percent === undefined ? null : <QuotaGraphic style="bar" percent={percent} />}
+            {percent === undefined ? null : <QuotaGraphic style={embedded ? style : 'bar'} percent={percent} />}
           </div>
         ))}
         {credits === undefined ? null : <span className={css.balance}>{credits}</span>}
         {prepaid === undefined ? null : <span className={css.balance}>{prepaid}</span>}
       </div>
-    } />
+  )
+  if (embedded) return <div className={css.embedded}>{content}</div>
+  return <div className={css.host}>
+    <HoverCard inline openDelayMs={150} anchor={
+      <span className={css.quota} data-quota-style={style} tabIndex={0} role="group" aria-label={details}
+        onPointerEnter={revealScroll} onScroll={revealScroll}>
+        {windows.map(({ label, percent, unlimited }, index) => <span className={css.window} key={index}>
+          <span className={css.title}>{label}</span>
+          {percent !== undefined ? <QuotaGraphic style={style} percent={percent} /> : unlimited ? <span aria-hidden="true">∞</span> : null}
+        </span>)}
+        {windows.length === 0 ? <span>{prepaid ?? credits ?? t('quota.shortBalance')}</span> : null}
+      </span>
+    } content={content} />
   </div>
 }

@@ -263,6 +263,8 @@ export interface HarnessToolCompletedEvent {
   readonly id: string
   readonly output: string
   readonly isError: boolean
+  /** A denied review can be the last visible result even when the CLI sends no more text. */
+  readonly approvalServiceError?: true
   readonly meta?: Record<string, unknown>
   /** Original registry blocks verified by a durable shared-tool receipt. */
   readonly content?: readonly ContentBlock[]
@@ -400,6 +402,8 @@ export interface HarnessAskOption {
 export interface HarnessInteractionBridge {
   approve(input: {
     readonly nativeCallId: string
+    /** Receives the diagnostic only for a failed automatic review that denied this call. */
+    readonly onApprovalError?: (message: string) => void
     readonly bridgeRead?: import('./readonly-approval.ts').ReadRule
     readonly toolName: string
     readonly reason?: string
@@ -645,6 +649,8 @@ export interface HarnessProvider {
   readonly info: HarnessProviderInfo
   /** Read quota from an existing native model probe without starting a connection. */
   readQuota?(): Promise<NativeQuota>
+  /** Verify the current OAuth identity before querying quota, without opening a user turn. */
+  refreshOAuthQuota?(signal: AbortSignal): Promise<void>
   /** Probe the product's native model catalog; absent leaves profile rows authoritative. */
   listModels?(): Promise<readonly HarnessModelInfo[]>
   /**

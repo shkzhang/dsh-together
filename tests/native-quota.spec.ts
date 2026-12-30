@@ -128,28 +128,30 @@ describe('persisted native quota', () => {
     const dir = await mkdtemp(join(tmpdir(), 'together-quota-'))
     try { await run(join(dir, 'nested', 'native-quota.json')) } finally { await rm(dir, { recursive: true, force: true }) }
   }
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
   it('answers from the last result while a probe runs, then from disk after a restart', async () => withDir(async file => {
     const signal = new AbortController().signal
     const cache = new NativeQuotaCache()
-    cache.persist(new NativeQuotaStore(file, error => { throw error }).slot('codex'))
+    const store = new NativeQuotaStore(file, error => { throw error })
+    cache.persist(store.slot('codex'))
     await cache.collect(async () => ({ windows: [{ usedPercent: 40 }] }), signal)
     let finish: (() => void) | undefined
-    void cache.collect(() => new Promise(resolve => { finish = () => resolve({ windows: [{ usedPercent: 50 }] }) }), signal)
+    const collecting = cache.collect(() => new Promise(resolve => { finish = () => resolve({ windows: [{ usedPercent: 50 }] }) }), signal)
     await expect(cache.read()).resolves.toMatchObject({ status: 'ready', refreshing: true, windows: [{ usedPercent: 40 }] })
     expect(parseNativeQuota(JSON.parse(JSON.stringify(await cache.read())))).toMatchObject({ refreshing: true })
     finish?.()
-    await settle()
+    await collecting
     await expect(cache.read()).resolves.not.toHaveProperty('refreshing')
     await expect(cache.read()).resolves.toMatchObject({ windows: [{ usedPercent: 50 }] })
-    await settle()
+    await store.flush()
 
     const restarted = new NativeQuotaCache()
     restarted.persist(new NativeQuotaStore(file, error => { throw error }).slot('codex'))
     await expect(restarted.read()).resolves.toMatchObject({ status: 'ready', windows: [{ usedPercent: 50 }] })
-    void restarted.collect(() => new Promise(() => {}), signal)
-    await expect(restarted.read()).resolves.toMatchObject({ windows: [{ usedPercent: 50 }] })
+    const controller = new AbortController()
+    const probe = restarted.collect(() => new Promise(() => {}), controller.signal)
+    try { await expect(restarted.read()).resolves.toMatchObject({ windows: [{ usedPercent: 50 }] }) }
+    finally { controller.abort(); await probe }
     expect(await new NativeQuotaStore(file, () => {}).slot('claude').load()).toBeUndefined()
   }))
 
@@ -161,10 +163,10 @@ describe('persisted native quota', () => {
     await cache.collect(async () => ({ windows: [{ usedPercent: 10 }] }), signal)
     await cache.collect(async () => { throw new Error('offline') }, signal)
     await expect(cache.read()).resolves.toEqual({ status: 'unavailable' })
-    await settle()
+    await store.flush()
     expect(await new NativeQuotaStore(file, () => {}).slot('opencode').load()).toMatchObject({ windows: [{ usedPercent: 10 }] })
     await cache.collect(async () => openCodeQuota({ data: null }), signal)
-    await settle()
+    await store.flush()
     expect(await new NativeQuotaStore(file, () => {}).slot('opencode').load()).toBeUndefined()
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, quotas: {} })
   }))
@@ -194,7 +196,7 @@ describe('persisted native quota', () => {
     try {
       await expect(store.slot('grok').load()).resolves.toBeUndefined()
       store.slot('codex').save({ status: 'ready', observedAt: 2, windows: [] })
-      await settle()
+      await store.flush()
     } finally {
       await fs.chmod(file, 0o600)
     }

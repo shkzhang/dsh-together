@@ -27,7 +27,7 @@ declare module '@deepseek-ai/dsh-llm' {
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import z from '@deepseek-ai/schemastery'
-import { isDshToolApproval, productReviewFields } from './approval-origin.ts'
+import { deliverProductApprovalError, isDshToolApproval, productReviewFields } from './approval-origin.ts'
 import { installHarnessModels, isHarnessModelsTool } from './harness-models.ts'
 import { HarnessCatalog } from './catalog.ts'
 import type { AcpHarnessId, RuntimePathHarnessId } from './harness-ids.ts'
@@ -988,9 +988,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     })
     if (verdict.decision === 'allow') return 'allowed-once'
     if (verdict.decision === 'deny') {
-      if (verdict.reason !== undefined) request.agent.inject(createUserMessage({
+      if (request.signal?.aborted) return 'cancelled'
+      if (verdict.serviceError && deliverProductApprovalError(request, verdict.serviceError)) return 'rejected'
+      const message = verdict.serviceError ?? verdict.reason
+      if (message !== undefined) request.agent.inject(createUserMessage({
         source: { kind: 'federated-harness', form: 'notice', summary: `Approval rejected for ${request.toolName}` },
-        content: [{ type: 'text', text: `Approval rejected for ${request.toolName}: ${verdict.reason}` }],
+        content: [{ type: 'text', text: `Approval rejected for ${request.toolName}: ${message}` }],
       }))
       return 'rejected'
     }
@@ -1152,7 +1155,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         signal: exec.signal,
       })
       if (verdict.decision === 'deny') {
-        return { kind: 'deny', reason: verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
+        return { kind: 'deny', reason: verdict.serviceError ?? verdict.reason ?? `${exec.name} was refused by the approval reviewer` }
       }
       if (verdict.decision === 'allow') return allowExecution()
       const approval = toolCtx.get('approval')

@@ -379,6 +379,8 @@ describe('Harness settings interactions', () => {
   })
 
   it('applies the system motion setting to both navigation and panels, including mid-slide changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
     const media = Object.assign(new EventTarget(), { matches: false })
     vi.stubGlobal('matchMedia', () => media)
     await render()
@@ -1486,6 +1488,72 @@ describe('Harness settings interactions', () => {
     expect(loadQuota).toHaveBeenLastCalledWith(harness)
     expect(refresh?.getAttribute('aria-description')).toBe(zh[`quota.${reason}`])
     expect(document.body.querySelector('[data-quota-style]')).toBeNull()
+  })
+
+  async function openQuotaPicker(events = createNativeCatalogEvents()) {
+    const state = { groups: [], status: 'ready', failures: [] }
+    const props = {
+      locked: false, sessionId: 'quota-picker',
+      useProjection: () => ({ selected: { harness: 'codex', mode: 'default', model: 'codex-native-model' },
+        providers: ['codex', 'claude'].map(id => ({ id, name: id, transport: 'managed-cli', models: [] })) }),
+      directory: { store: { getSnapshot: () => state, subscribe: () => () => {} }, load: async () => state },
+      subscribeNativeCatalog: events.subscribe, command: vi.fn(async () => true), loadModels, loadQuota: readQuota, modelEfforts: {},
+      t: (key: string) => zh[key as keyof typeof zh] ?? key,
+    } as HarnessSelectorProps
+    readQuota.mockImplementation(async id => ({ status: 'ready', observedAt: Date.now(), windows: [{ minutes: 300, usedPercent: id === 'codex' ? 10 : 95 }] }))
+    await act(async () => { root.render(createElement(HarnessSelector, props)) })
+    await click(find<HTMLButtonElement>(`[aria-label="${zh['trigger.aria']}"]`))
+    return (id: string) => document.querySelector<HTMLButtonElement>(`[data-model-id="${id}-native-model"]`)!
+  }
+
+  it('replays a pending CC Switch probe to a newly mounted picker and stops spinning on completion or reset', async () => {
+    const events = createNativeCatalogEvents()
+    const pending = { harness: 'codex', result: null, refreshing: true } as const
+    events.publish(pending)
+    await openQuotaPicker(events)
+    const refresh = document.querySelector<HTMLButtonElement>(`[aria-label="${zh['menu.refresh']}"]`)!
+    expect(refresh.getAttribute('aria-busy')).toBe('true')
+    expect(loadModels).not.toHaveBeenCalled()
+    expect(readQuota).not.toHaveBeenCalled()
+    await act(async () => events.publish({ harness: 'codex', result: { ok: true, source: 'native', models: [] } }))
+    expect(refresh.getAttribute('aria-busy')).toBe('false')
+    expect(readQuota).toHaveBeenCalledWith('codex')
+    await act(async () => events.publish(pending))
+    expect(document.querySelector('[data-quota-style]')).toBeNull()
+    await act(async () => events.reset())
+    expect(refresh.getAttribute('aria-busy')).toBe('false')
+  })
+
+  it('follows the hovered and keyboard-focused favorite even without model insights', async () => {
+    settings.appearance = { showModelInsights: false, quotaPosition: 'card' }
+    settings.favoriteModels = [{ harness: 'codex', id: 'codex-native-model' }, { harness: 'claude', id: 'claude-native-model' }]
+    settings.lastPickerTab = 'favorites'
+    const row = await openQuotaPicker()
+    const tone = () => document.querySelector<HTMLElement>('[data-quota-style] [data-quota-tone]')?.dataset.quotaTone
+    expect(tone()).toBe('normal')
+    await act(async () => Simulate.pointerEnter(row('claude').parentElement!, { pointerType: 'mouse', buttons: 0 }))
+    expect(tone()).toBe('critical')
+    vi.spyOn(row('codex'), 'matches').mockImplementation(selector => selector === ':focus-visible')
+    await act(async () => row('codex').focus())
+    expect(tone()).toBe('normal')
+  })
+
+  it('embeds quota in the preview without a second popover or a footer and requests only quota on dwell', async () => {
+    settings.appearance = { quotaPosition: 'card', refreshOnQuotaHover: true }
+    const row = await openQuotaPicker()
+    expect(readQuota).not.toHaveBeenCalled()
+    const menu = document.querySelector<HTMLElement>('[data-picker-layout]')!
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(184, 312, 310, 245))
+    const calls = loadModels.mock.calls.length
+    vi.useFakeTimers()
+    try {
+      await act(async () => Simulate.pointerEnter(row('codex').parentElement!, { pointerType: 'mouse', buttons: 0 }))
+      expect(document.querySelector('[data-model-insight] [data-together-quota-details]')).not.toBeNull()
+      expect(document.querySelector('[data-quota-style]')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(readQuota).toHaveBeenCalledWith('codex', 'auto')
+      expect(loadModels.mock.calls.length).toBe(calls)
+    } finally { vi.useRealTimers() }
   })
 
   it('shows the previous quota while a probe runs and re-reads until it settles', async () => {

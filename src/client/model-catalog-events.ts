@@ -3,7 +3,7 @@ import type { ExternalHarnessId, HarnessId } from '../contracts.ts'
 import { isExternalHarness } from '../harness-ids.ts'
 import type { FederatedModelsResult } from '../invocations.ts'
 
-type CatalogUpdate = { readonly harness: ExternalHarnessId; readonly result: FederatedModelsResult | null }
+type CatalogUpdate = { readonly harness: ExternalHarnessId; readonly result: FederatedModelsResult | null; readonly refreshing?: boolean }
 
 /** Sent after a confirmed CLI selection, before the settings panel verifies the new path. */
 export const RUNTIME_PATH_CHANGED = 'dsh-federated-harness:runtime-path-changed'
@@ -14,13 +14,23 @@ export type SubscribeNativeCatalog = (listener: (change: CatalogUpdate) => void)
 /** @returns The publisher and subscription bound to one client runtime. */
 export function createNativeCatalogEvents() {
   const listeners = new Set<(change: CatalogUpdate) => void>()
+  const refreshing = new Map<ExternalHarnessId, CatalogUpdate>()
   const subscribe: SubscribeNativeCatalog = listener => {
     listeners.add(listener)
+    for (const change of refreshing.values()) listener(change)
     return () => { listeners.delete(listener) }
   }
   return {
     subscribe,
-    publish: (change: CatalogUpdate) => { for (const listener of listeners) listener(change) },
+    publish: (change: CatalogUpdate) => {
+      if (change.refreshing) refreshing.set(change.harness, change)
+      else refreshing.delete(change.harness)
+      for (const listener of listeners) listener(change)
+    },
+    reset: () => {
+      for (const harness of refreshing.keys()) for (const listener of listeners) listener({ harness, result: null })
+      refreshing.clear()
+    },
   }
 }
 

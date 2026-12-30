@@ -47,6 +47,33 @@ afterEach(async () => {
 })
 
 describe('quota hover auto-refresh setting and trigger', () => {
+  it('defaults to the footer, accepts the card, and rejects unknown quota positions', () => {
+    expect(resolveAppearance().quotaPosition).toBe('footer')
+    expect(resolveAppearance({ quotaPosition: 'card' }).quotaPosition).toBe('card')
+    expect(appearanceSchema.safeParse({ quotaPosition: 'sidebar' }).success).toBe(false)
+  })
+
+  it('reveals the footer scrollbar on entry and scroll, then hides it even with the pointer still inside', async () => {
+    vi.useFakeTimers()
+    try {
+      const quota = { status: 'ready' as const, observedAt: Date.now(), windows: [{ minutes: 300, usedPercent: 25 }] }
+      await act(async () => { root.render(createElement(HarnessQuota, { quota, style: 'sector', t: key => zh[key] })) })
+      const strip = container.querySelector<HTMLElement>('[data-quota-style]')!
+      expect(strip.hasAttribute('data-scrolling')).toBe(false)
+      strip.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
+      expect(strip.hasAttribute('data-scrolling')).toBe(true)
+      vi.advanceTimersByTime(800)
+      strip.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(899)
+      expect(strip.hasAttribute('data-scrolling')).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(strip.hasAttribute('data-scrolling')).toBe(false)
+      strip.dispatchEvent(new Event('scroll'))
+      await act(async () => { root.render(null) })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
   it('defaults refreshOnQuotaHover to false and validates boolean values', () => {
     expect(DEFAULT_APPEARANCE.refreshOnQuotaHover).toBe(false)
     expect(resolveAppearance().refreshOnQuotaHover).toBe(false)

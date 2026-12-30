@@ -226,6 +226,23 @@ describe('FederatedHarnessRuntime', () => {
     expect(model.select).toHaveBeenCalledTimes(1)
   })
 
+  it('counts an external user turn when its provider finishes even though pre-step intercepts the DSH turn', async () => {
+    const ctx = await mount(undefined, true, true)
+    const session = testSession(await workspace(), 'quota-use')
+    const agent = testAgent(ctx, session)
+    const used = vi.spyOn(ctx.federatedHarness.autoQuota, 'used')
+    ctx.federatedHarness.register({ info: info(), async runTurn(request) {
+      request.emit({ type: 'assistant', id: 'answer', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+      return { status: 'completed', binding: { nativeSessionId: 'quota-native', updatedAt: 'fixture' } }
+    } })
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const messages = [input('Hello')]
+    session.append('turn/start', { turn: 1 })
+    await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages }))
+    expect(used.mock.calls).toEqual([['codex']])
+  })
+
   it('records outgoing instructions only while debugging, outside durable model messages and handoff data', async () => {
     const ctx = await mount(undefined, true, true)
     expect(ctx.get('tools')).toBeUndefined()

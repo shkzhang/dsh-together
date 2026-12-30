@@ -31,6 +31,9 @@ export class NativeQuotaStore {
     }
   }
 
+  /** Wait until the writes already queued by this store have settled. */
+  flush(): Promise<void> { return this.writing }
+
   private read(): Promise<Map<string, NativeQuota>> {
     this.entries ??= readFile(this.file, 'utf8').then(text => {
       let body: { version?: unknown; quotas?: Record<string, unknown> }

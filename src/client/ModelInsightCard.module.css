@@ -177,6 +177,8 @@
 .card[data-density='small'] { --chart-height: 48px; }
 .card[data-density='compact'] .section { gap: 0; }
 .card[data-density='identity'] { padding-block: 6px; }
+.card[data-density='scroll'] { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.card[data-density='scroll'] :is(.summary, .sections, .nativeInfo) { display: none; }
 .card[data-density='hidden'] { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .segmented button { transition: none; }

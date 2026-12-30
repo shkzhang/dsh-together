@@ -1,6 +1,7 @@
 import { NativeQuotaCache, type NativeQuota, type NativeQuotaSlot } from '../native-quota.ts'
 import { DEFAULT_ZCODE_QUOTA_TIMEOUT_MS, readZcodeActivePlanQuota, readZcodeCodingPlanQuota, readZcodePersonalQuota, type ZcodeQuotaConfig } from './zcode-quota.ts'
 import { bridgeReadRule } from '../readonly-approval.ts'
+import { approvalToolError } from '../approval-origin.ts'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -581,6 +582,12 @@ class ZcodeLiveTurn {
     })
   }
 
+  /** Resolve the same native id as the tool stream, even when a denied call has no later result. */
+  reviewFailed(toolCallId: string, diagnostic: string): void {
+    const id = this.scheduled.get(zcodeNativeCallKey(toolCallId))
+    if (id !== undefined && this.unsettled.delete(id)) this.emit(approvalToolError(id, diagnostic))
+  }
+
   /** One native call settled with the output the product itself displays. */
   toolResult(event: ZcodeToolResultEvent): void {
     this.sawFacts = true
@@ -1013,8 +1020,10 @@ class ZcodeCore {
       if (verdict.decision === 'allow') return { decision: 'allow' }
       if (verdict.decision === 'deny') return { decision: 'deny', reason: verdict.reason }
     }
+    let approvalError: string | undefined
     const allowed = await Promise.race([
       turn.request.interaction.approve({
+        onApprovalError: message => { approvalError = message },
         nativeCallId: request.toolCallId ?? request.requestId,
         ...(turn.request.federatedMcp && bridgeReadRule('dsh', request.toolName)),
         toolName: request.toolName,
@@ -1025,9 +1034,12 @@ class ZcodeCore {
       deniedOnAbort,
     ])
     if (allowed) return { decision: 'allow' }
+    if (approvalError && request.toolCallId !== undefined && !turn.request.signal.aborted) {
+      turn.live.reviewFailed(request.toolCallId, approvalError)
+    }
     return {
       decision: 'deny',
-      reason: 'Rejected by the DeepSeek Harness approval policy.',
+      reason: approvalError ?? 'Rejected by the DeepSeek Harness approval policy.',
     }
   }
 

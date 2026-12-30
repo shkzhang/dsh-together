@@ -1141,12 +1141,14 @@ describe('ZcodeManagedProvider.runTurn', () => {
     await provider.dispose()
   })
 
-  it('bridges a permission ask through the DSH approval chain and marks the call visible', async () => {
+  it.each([false, true])('returns the native permission decision and preserves the diagnostic (timeout=%s)', async timeout => {
     const events: HarnessEvent[] = []
     const server = scriptedAppServer({ permission: { allowed: false } })
     const provider = providerWith(server.handle)
-    const approve = async (input: { readonly nativeCallId: string; readonly toolName: string }) => {
+    const diagnostic = 'The automatic approval service timed out.'
+    const approve: HarnessTurnRequest['interaction']['approve'] = async input => {
       expect(input).toMatchObject({ nativeCallId: 'call_1', toolName: 'Write' })
+      if (timeout) input.onApprovalError?.(diagnostic)
       return false
     }
     await provider.runTurn(turnRequest({
@@ -1156,9 +1158,10 @@ describe('ZcodeManagedProvider.runTurn', () => {
     const answer = server.written().find(frame => frame.id === 'server-2')
     expect(answer).toMatchObject({
       id: 'server-2',
-      result: { decision: 'deny', reason: 'Rejected by the DeepSeek Harness approval policy.' },
+      result: { decision: 'deny', reason: timeout ? diagnostic : 'Rejected by the DeepSeek Harness approval policy.' },
     })
     expect(events.some(event => event.type === 'tool-started' && event.id === 'call_1')).toBe(true)
+    if (timeout) expect(events).toContainEqual({ type: 'tool-completed', id: 'call_1', isError: true, output: diagnostic, approvalServiceError: true })
     await provider.dispose()
   })
 

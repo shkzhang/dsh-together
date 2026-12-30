@@ -193,9 +193,12 @@ Hovering or keyboard-focusing any model row in the picker opens a **Model Inform
 
 ### 3.4 Live Plan Quotas & Hover Breakdown
 
-Both the picker footer and collapsed engine rows in **Settings → General → Engine configuration** display native subscription plan quotas (separate from DSH token metering):
+The picker and collapsed rows in **Settings → General → Engine configuration** show native subscription plan quotas separately from DSH token metering. If a CC Switch account change is still refreshing the catalog when you open the picker, the refresh icon keeps spinning.
 
 - **Ring / Bar styles & hover popover**: Choose **Sector Rings** or **Progress Bars**; hover the quota labels or charts to see remaining percentages and exact reset dates for each time window (`5h`, `7d`, monthly) and model pool (e.g., Gemini and Claude). Blank space to the right does not open the popover.
+- **Quota position**: In Appearance, choose **Picker footer** (default) or **Model info card**. Disabling the card moves the quota back to the footer. In Favorites, the quota follows the hovered or keyboard-focused model without switching the session. The horizontal scrollbar hides after about 0.9 seconds of inactivity and stays visible during keyboard focus.
+- **Auto-refresh quota**: Off by default, this reuses the previous hover preference. When enabled with quota display on, checks can run after you view quota details for 2 seconds, after 5 completed main-chat requests on one engine, or at random intervals of 15–30 minutes. Automatic checks are at least 5 minutes apart per engine. Manual checks remain available.
+- **Eligible accounts**: Automatic checks require existing quota data and verified OAuth. Codex and Claude Code use native account information. Copilot, Antigravity, Grok and OpenCode require CC Switch to confirm exactly one available direct OAuth profile. Other engines, API keys and unverified accounts are skipped. Use **Check & Refresh** in engine configuration to obtain an initial reading.
 - **Quota sources per engine**:
   - **Codex / Grok CLI**: Piggybacks on the model-probe connection.
   - **Claude Code**: Queries the Agent SDK `/usage` control method.
@@ -204,7 +207,7 @@ Both the picker footer and collapsed engine rows in **Settings → General → E
   - **Cursor**: Runs `/usage` inside an isolated empty temp directory once native command completion warms up (`cursor.quotaWarmupMs`, default `5000` ms), reporting Included, Auto, and API usage shares.
   - **OpenCode**: Reads 5-hour, weekly, and monthly Go quotas from a loopback-only OpenCode CLI server when linked to an OpenCode Console workspace with Go quota.
   - **ZCode**: Queries the read-only official personal GLM Coding Plan endpoint (`bigmodel` or `zai`); disable with `zcode.codingPlanQuota: false` or override via a dedicated `DSH_*_KEY` host environment variable.
-- **Instant cached startup**: Latest quota snapshots persist in `native-quota.json`, rendering immediately after DSH restarts while refreshing asynchronously in the background.
+- **Local cache**: `native-quota.json` in the plugin data directory stores the last successful reading. It remains available after restart or a failed automatic refresh.
 
 ---
 
@@ -286,7 +289,8 @@ The **Review model** selectors refresh when DSH applies a provider or model cata
 
 ### 5.3 Fault Tolerance, Audit Log & Custom Profile Wiring
 
-- **Retries & fallback policy**: Configure **Max review attempts** from `1–5` (default `2`, retrying only on transient timeouts or malformed model responses). If attempts are exhausted, DSH applies your chosen fallback (**Ask user**, **Reject**, or **Allow eligible native requests** — unclassified plugin tools never fail open).
+- **Retries & fallback policy**: Set **Max review attempts** to `1–5` (default `2`). Retries apply to the review, not the tool action. If the review service times out or fails, choose whether to ask a human, deny this call and return the error to the agent, or allow eligible native requests. Unclassified plugin tools never fail open.
+- **Deny this call and return the error to the agent**: The tool does not run. The agent can continue other work or ask for help if blocked. A service failure is not a user rejection. Claude Code and ZCode receive the denial reason directly. Codex attempts to deliver it in the active turn and still records a tool error if steering is unavailable. For ACP engines that can return only a rejection option, Together sends the diagnostic at most once in the same session and DSH turn if the native prompt ends with `end_turn`. It never replays the command. Cancellation and explicit denial do not trigger this follow-up.
 - **Local audit trail**: Together records actions, review routes, retries and outcomes by UTC start month. Reviews remain searchable after a restart. Recent verdicts from the same session can inform model review but grant no permissions. The Host caches up to 50 reviews per session for the 32 most recently accessed sessions by default (`reviewCacheSessions`). The first lookup waits for a worker to index the logs in chunks. Later reads index appended data.
 - **Custom Profile presets**: On startup, if the host defines a standard `sandbox: workspace-write` + `approval: ask` preset without an `auto-approve` entry, DSH Together injects **Auto Approve** into the composer permission menu automatically. For custom Profiles with different preset IDs, add those IDs to `config.autoApprovePresets`.
 

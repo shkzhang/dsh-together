@@ -149,6 +149,7 @@ interface RemoteModelsHandle {
   discoverCommands(sessionId: string, expected: string): Promise<RemoteAnswer<CommandDiscovery | null>>
   nativeSkills(sessionId: string): Promise<RemoteAnswer<readonly HarnessSkill[]>>
   nativeQuota(harness: string): Promise<RemoteAnswer<NativeQuota>>
+  refreshOAuthQuota(harness: string): Promise<RemoteAnswer<NativeQuota>>
   instructionTraces(sessionId: string, turn: number): Promise<RemoteAnswer<readonly InstructionTrace[]>>
   memberActivity(sessionId: string, turn: number, step: number, after: number): Promise<RemoteAnswer<MemberActivitySnapshot | null>>
   models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
@@ -211,12 +212,12 @@ export function apply(ctx: ClientContext): void {
       return result.value
     }, selectionStore)
   })
-  ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear(); selectionStore.clear() })
+  ctx.on('connection/reset', () => { modelCache.clear(); modelRequests.clear(); nativeCatalogEvents.reset(); selectionStore.clear() })
   const loadModels = async (harness: string, refresh: ModelCatalogRefresh): Promise<FederatedModelsResult> => {
     const cached = modelCache.get(harness)
     if (refresh === false && cached !== undefined) return cached
     const requestKey = `${harness}/${refresh}`
-    const running = modelRequests.get(requestKey)
+    const running = modelRequests.get(`${harness}/true`) ?? modelRequests.get(requestKey)
     if (running !== undefined) return running
     const pending: Promise<FederatedModelsResult> = mountModels().then(async handle => {
       const result = await handle.models(harness, refresh)
@@ -242,11 +243,19 @@ export function apply(ctx: ClientContext): void {
     if (!isExternalHarness(id)) return
     modelCache.delete(id)
     for (const key of modelRequests.keys()) if (key.startsWith(`${id}/`)) modelRequests.delete(key)
-    nativeCatalogEvents.publish({ harness: id, result: null })
-    if (refresh) void loadModels(id, true).catch(() => undefined)
+    nativeCatalogEvents.publish({ harness: id, result: null, refreshing: refresh })
+    if (refresh) {
+      const request = loadModels(id, true)
+      // An older switch cannot clear a newer switch's pending indication.
+      const failed = () => {
+        if (!modelRequests.has(`${id}/true`) && !modelCache.has(id)) nativeCatalogEvents.publish({ harness: id, result: null })
+      }
+      void request.then(result => { if (!result.ok) failed() }, failed)
+    }
   }), 'federated-harness: native catalog changes')
-  const loadQuota: HarnessQuotaLoader = async harness => {
-    const result = await (await mountModels()).nativeQuota(harness)
+  const loadQuota: HarnessQuotaLoader = async (harness, refresh) => {
+    const handle = await mountModels()
+    const result = await (refresh === 'auto' ? handle.refreshOAuthQuota(harness) : handle.nativeQuota(harness))
     if (!result.ok) throw new Error(result.error.message)
     return result.value
   }

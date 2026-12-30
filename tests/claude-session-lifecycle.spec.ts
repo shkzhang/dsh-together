@@ -458,10 +458,35 @@ describe('Claude native session lifecycle', () => {
     },
   )
 
-  it.each([true, false])('preserves the subagent approval decision (%s) without starting a parent tool', async allowed => {
+  it('settles a failed review on the main thread even when the SDK omits its result', async () => {
     const f = fixture()
     const events: HarnessEvent[] = []
-    const approve = vi.fn(async () => allowed)
+    const diagnostic = 'The automatic approval service timed out.'
+    const running = f.provider.runTurn(f.turn({
+      emit: event => events.push(event), interaction: {
+        approve: async input => { input.onApprovalError?.(diagnostic); return false }, ask: async () => ({ selected: [] }),
+      },
+    }))
+    const q = await value(f.calls)
+    const decision = await q.request.options.canUseTool!('Write', { file_path: '/var/outside/x', content: 'y' }, {
+      toolUseID: 'main-write', requestId: 'main-permission', title: 'Write a file', signal: new AbortController().signal,
+    })
+    q.output.push(result())
+    await running
+    expect(decision).toMatchObject({ behavior: 'deny', message: diagnostic })
+    expect(events.filter(event => event.type === 'tool-completed')).toEqual([
+      { type: 'tool-completed', id: 'main-write', isError: true, output: diagnostic, approvalServiceError: true },
+    ])
+  })
+
+  it.each(['allow', 'deny', 'timeout'])('preserves the subagent approval decision (%s) without starting a parent tool', async mode => {
+    const f = fixture()
+    const events: HarnessEvent[] = []
+    const diagnostic = 'The automatic approval service timed out.'
+    const approve = vi.fn<HarnessTurnRequest['interaction']['approve']>(async input => {
+      if (mode === 'timeout') input.onApprovalError?.(diagnostic)
+      return mode === 'allow'
+    })
     const running = f.provider.runTurn(f.turn({
       emit: event => events.push(event), interaction: { approve, ask: async () => ({ selected: [] }) },
     }))
@@ -472,10 +497,11 @@ describe('Claude native session lifecycle', () => {
     const permissionEvents = [...events]
     q.output.push(result())
     await running
-    expect(decision).toEqual(allowed
+    expect(decision).toEqual(mode === 'allow'
       ? { behavior: 'allow', updatedInput: { file_path: '/var/outside/x', content: 'y' }, toolUseID: 'child-write' }
-      : { behavior: 'deny', message: 'Rejected by the DeepSeek Harness approval policy.', toolUseID: 'child-write' })
+      : { behavior: 'deny', message: mode === 'timeout' ? diagnostic : 'Rejected by the DeepSeek Harness approval policy.', toolUseID: 'child-write' })
     expect(approve).toHaveBeenCalledWith({
+      onApprovalError: expect.any(Function),
       nativeCallId: 'child-write', toolName: 'Write', arguments: { file_path: '/var/outside/x', content: 'y' },
       reason: 'Write a file', signal: expect.any(AbortSignal),
     })

@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { ClaudeManagedProvider, type ClaudeProviderConfig } from '../src/providers/claude.ts'
 
-const { paths, queryEnvs, readUsage, close } = vi.hoisted(() => ({ paths: [] as (string | undefined)[], queryEnvs: [] as Array<Record<string, string> | undefined>, readUsage: vi.fn(), close: vi.fn() }))
+const { paths, queryEnvs, readUsage, accountInfo, close } = vi.hoisted(() => ({ paths: [] as (string | undefined)[], queryEnvs: [] as Array<Record<string, string> | undefined>, readUsage: vi.fn(), accountInfo: vi.fn(), close: vi.fn() }))
 
 // The provider loads the SDK through a dynamic import; the mock captures the
 // child environment each query composes without running a real CLI.
@@ -10,7 +10,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: (request: { options?: { env?: Record<string, string>; pathToClaudeCodeExecutable?: string } }) => {
     paths.push(request.options?.pathToClaudeCodeExecutable)
     queryEnvs.push(request.options?.env)
-    return { supportedModels: async () => [], usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: readUsage, close }
+    return { supportedModels: async () => [], accountInfo, usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: readUsage, close }
   },
 }))
 
@@ -54,6 +54,20 @@ describe('ClaudeManagedProvider child environment', () => {
 })
 
 describe('ClaudeManagedProvider plan quota', () => {
+  it.each([
+    [{ tokenSource: 'claude.ai', apiProvider: 'firstParty' }, true],
+    [{ tokenSource: 'oauth', apiKeySource: 'environment' }, false],
+    [{ tokenSource: 'oauth', apiProvider: 'bedrock' }, false],
+    [{}, false],
+  ] as const)('checks the active Claude account before automatic usage reads: %j', async (account, eligible) => {
+    const provider = new ClaudeManagedProvider(host(), config())
+    accountInfo.mockResolvedValueOnce(account)
+    readUsage.mockClear().mockResolvedValue({ rate_limits_available: true, rate_limits: { seven_day: { utilization: 12 } } })
+    await provider.refreshOAuthQuota(new AbortController().signal)
+    expect(readUsage).toHaveBeenCalledTimes(eligible ? 1 : 0)
+    expect(await provider.readQuota()).toMatchObject({ status: eligible ? 'ready' : 'not-loaded' })
+  })
+
   it('uses the SDK model probe connection and skips transcript scans', async () => {
     const count = queryEnvs.length
     let reply: ((value: object) => void) | undefined

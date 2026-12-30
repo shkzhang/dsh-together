@@ -51,6 +51,7 @@ interface WrittenRequest {
 function answeringChild(
   requests: WrittenRequest[] = [],
   onQuota?: (reply: (result: object) => void) => void,
+  account?: object,
 ): SubprocessHandle {
   const stdout = new Readable({ read() {} })
   const stderr = new Readable({ read() {} })
@@ -71,6 +72,7 @@ function answeringChild(
             { name: 'duplicate', path: '/workspace/b/SKILL.md' }, { name: 'duplicate', path: '/workspace/c/SKILL.md' },
             { name: 'invalid', path: 'relative/SKILL.md' }, { name: 'invalid name', path: '/workspace/d/SKILL.md' },
           ] }, { cwd: '/another', skills: [{ name: 'secret', path: '/another/secret/SKILL.md' }] }] })
+          else if (message.method === 'account/read' && account) reply(account)
           else if (message.method === 'account/rateLimits/read' && onQuota !== undefined) onQuota(reply)
           else reply(message.method === 'model/list' ? MODEL_LIST_PAYLOAD : { userAgent: 'fake-app-server' })
         }
@@ -224,6 +226,28 @@ describe('Codex model probe', () => {
         clientInfo: { name: 'codex-tui', version: bundledVersion },
       })
     })
+  })
+
+  it.each([
+    [{ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }, true],
+    [{ account: { type: 'chatgpt' }, requiresOpenaiAuth: false }, false],
+    [{ account: { type: 'apiKey' }, requiresOpenaiAuth: true }, false],
+    [{ account: null, requiresOpenaiAuth: true }, false],
+  ] as const)('only reads automatic quota for a current ChatGPT login: %j', async (account, eligible) => {
+    const requests: WrittenRequest[] = []
+    const exited = Promise.withResolvers<SubprocessOutcome>()
+    const child = {
+      ...answeringChild(requests, reply => reply({ rateLimits: { primary: { usedPercent: 55, windowDurationMins: 300 } } }), account),
+      done: exited.promise,
+      terminate: () => exited.resolve({ exitCode: 0, signal: null }),
+    }
+    const provider = new CodexManagedProvider(host([child], []), config())
+    try {
+      await provider.refreshOAuthQuota(new AbortController().signal)
+      expect(requests.map(item => item.method)).toEqual(['initialize', 'account/read', ...(eligible ? ['account/rateLimits/read'] : [])])
+      expect(requests[1]?.params).toEqual({ refreshToken: false })
+      expect(await provider.readQuota()).toMatchObject({ status: eligible ? 'ready' : 'not-loaded' })
+    } finally { await provider.dispose() }
   })
 
   it('returns model rows while the same app-server is still reading quota', async () => {

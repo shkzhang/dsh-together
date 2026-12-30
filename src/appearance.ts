@@ -12,6 +12,8 @@ export const PICKER_STYLES = ['standard', 'compact'] as const
 export const appearanceSchema = z.object({
   showQuota: z.boolean().optional(),
   quotaStyle: z.enum(['sector', 'bar']).optional(),
+  quotaPosition: z.enum(['footer', 'card']).optional(),
+  // Keep the original preference key so upgrades preserve the user's opt-in.
   refreshOnQuotaHover: z.boolean().optional(),
   pickerLayout: z.enum(['stacked', 'sidebar']).optional(),
   pickerStyle: z.enum(PICKER_STYLES).optional(),
@@ -28,7 +30,7 @@ export type AppearanceSettings = z.infer<typeof appearanceSchema>
 
 /** Default appearance applied when a field has not been set. */
 export const DEFAULT_APPEARANCE = {
-  showQuota: true, quotaStyle: 'sector', refreshOnQuotaHover: false, pickerLayout: 'sidebar',
+  showQuota: true, quotaStyle: 'sector', quotaPosition: 'footer', refreshOnQuotaHover: false, pickerLayout: 'sidebar',
   pickerStyle: 'standard', showPickerSearch: true, runAnimation: 'breathe',
   showModelInsights: true, modelInsightLayout: 'columns',
 } as const satisfies Required<Omit<AppearanceSettings, 'harnessOrder' | 'modelOrder'>>
@@ -38,6 +40,7 @@ export function resolveAppearance(settings?: AppearanceSettings) {
   return {
     showQuota: settings?.showQuota ?? DEFAULT_APPEARANCE.showQuota,
     quotaStyle: settings?.quotaStyle ?? DEFAULT_APPEARANCE.quotaStyle,
+    quotaPosition: settings?.quotaPosition ?? DEFAULT_APPEARANCE.quotaPosition,
     refreshOnQuotaHover: settings?.refreshOnQuotaHover ?? DEFAULT_APPEARANCE.refreshOnQuotaHover,
     pickerLayout: settings?.pickerLayout ?? DEFAULT_APPEARANCE.pickerLayout,
     pickerStyle: settings?.pickerStyle ?? DEFAULT_APPEARANCE.pickerStyle,

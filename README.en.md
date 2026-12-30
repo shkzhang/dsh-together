@@ -187,7 +187,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
 ## Visual Spotlight
 
 ### 1. Unified 10-Engine Picker, Side Model Cards & Hover Plan Quotas
-Open the picker above the composer (or run `/harness`) to switch across all 10 engines, models, and reasoning effort — hover any model for a **side-by-side Model Information Card** (**Overall / Coding / Agent / Text** capability rankings + relative cost within the active harness), or hover the footer quota rings for multi-window remaining percentages and reset dates.
+Open the picker (or run `/harness`) to switch between 10 engines, models and reasoning levels. Hover over a model to see its **Overall / Coding / Agent / Text** rankings and relative cost within its engine on the **model info card**. Show plan quotas in the picker footer or on the card. In Favorites, the quota follows the model you hover over or focus.
 
 <p align="center">
   <img src="assets/demo-picker-tour.gif" alt="Live tour across native harnesses and side-by-side model capability/cost cards" width="96%" />

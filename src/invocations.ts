@@ -274,6 +274,16 @@ export const MODEL_INVOCATIONS: readonly InvocationDescriptor[] = [{
   ],
   result: codec('NativeQuota', parseNativeQuota),
 }, {
+  id: 'dsh-harness-together#federatedHarnessModels/refreshOAuthQuota',
+  service: REMOTE_NAMESPACE,
+  namespace: REMOTE_NAMESPACE,
+  method: 'refreshOAuthQuota',
+  invocation: { kind: 'direct' },
+  parameters: [
+    { name: 'harness', wire: 'harness', source: 'json', codec: codec('HarnessId', parseString) },
+  ],
+  result: codec('NativeQuota', parseNativeQuota),
+}, {
   id: 'dsh-harness-together#federatedHarnessModels/runtimeStatus',
   service: REMOTE_NAMESPACE,
   namespace: REMOTE_NAMESPACE,

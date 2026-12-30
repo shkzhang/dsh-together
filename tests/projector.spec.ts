@@ -939,6 +939,24 @@ describe('DshTurnProjector', () => {
     expect(session.snapshotEvents().at(-1)?.type).toBe('step/end')
   })
 
+  it.each([true, false])('treats a recorded approval service failure, not every tool error, as a visible response (%s)', serviceFailure => {
+    const session = testSession('/tmp/federated-projector', `projector-denied-${serviceFailure}`)
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'antigravity', 'antigravity:native')
+    projector.begin([user('work')])
+    projector.accept({ type: 'tool-started', id: 'run', name: 'run_command', arguments: {} })
+    const output = 'The automatic approval service timed out.'
+    projector.accept({ type: 'tool-completed', id: 'run', output, isError: true, ...(serviceFailure && { approvalServiceError: true as const }) })
+    projector.accept({ type: 'tool-completed', id: 'run', output: 'user denied permission', isError: true })
+    if (!serviceFailure) {
+      expect(() => projector.finish()).toThrow('without an assistant response')
+      return
+    }
+    projector.finish()
+    const results = reopen(session).snapshotEvents().flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
+    expect(results).toMatchObject([{ isError: true, content: [{ type: 'text', text: output }] }])
+  })
+
   it('requires a visible assistant answer before successful settlement', () => {
     const session = testSession('/tmp/federated-projector', 'projector-empty')
     session.append('turn/start', { turn: 1 })

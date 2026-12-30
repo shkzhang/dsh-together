@@ -1,5 +1,6 @@
 import { codexSkillInput } from './codex-skills.ts'
 import { nativeTodos } from '../native-tasks.ts'
+import { approvalToolError } from '../approval-origin.ts'
 import { nativeHarnessError } from '../harness-errors.ts'
 import { bridgeReadRule, type ReadRule } from '../readonly-approval.ts'
 import { mcpResultText } from '../mcp-result.ts'
@@ -1478,14 +1479,26 @@ export class CodexAppServerProtocol {
     })
     if (this.closed || this.streamLost) return false
     const reason = optionalString(params.reason)
-    return await this.config.interaction.approve({
-      nativeCallId: string(params.itemId, 'approval item id'),
+    const nativeCallId = string(params.itemId, 'approval item id')
+    let approvalError: string | undefined
+    const allowed = await this.config.interaction.approve({
+      nativeCallId,
+      onApprovalError: message => { approvalError = message },
       toolName: name,
       ...readFields,
       ...(reason === undefined ? {} : { reason }),
       arguments: argumentsValue,
       signal: this.config.signal,
     })
+    if (!allowed && approvalError && !this.closed && !this.streamLost && !this.config.signal.aborted) {
+      this.publishItemEvent(approvalToolError(nativeCallId, approvalError))
+      // A decline has no message field. Do not hold the approval response
+      // hostage to a steer acknowledgement on the same transport.
+      void this.steer({ text: approvalError, images: [] }).catch(() => {
+        // A non-steerable or already closed turn still records the tool error.
+      })
+    }
+    return allowed
   }
 
   private async onRequest(method: string, params: JsonObject): Promise<unknown> {

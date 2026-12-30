@@ -704,12 +704,12 @@ export class AutoApproveReviewer {
    * the reviewer's own reason, so a denial can travel back to the model instead
    * of disappearing into an outcome with no explanation.
    * @param request - ask under review.
-   * @returns the decision and available rationale. A service failure that blocks
-   * the action advises one retry without requesting or granting approval itself.
+   * @returns The decision, audit rationale and a safe tool error only when the
+   * review service failed and the configured policy denied this call.
    */
   async authorize(
     request: AutoApproveRequest,
-  ): Promise<{ readonly decision: 'allow' | 'deny' | 'ask'; readonly reason?: string }> {
+  ): Promise<{ readonly decision: 'allow' | 'deny' | 'ask'; readonly reason?: string; readonly serviceError?: string }> {
     const settings = await this.store.read()
     request.signal?.throwIfAborted()
     const permission = this.permission(request.session)
@@ -796,7 +796,7 @@ export class AutoApproveReviewer {
         ? 'The automatic approval service timed out.'
         : `Auto-approval service error: ${error instanceof Error ? error.message : String(error)}`
       const guidance = fallback === 'deny'
-        ? 'Retry the same approval request once. If automatic approval fails again, stop and ask the user for explicit approval before proceeding.'
+        ? 'This action was not approved. This was not a user decision. Continue without retrying or bypassing the action; if blocked, ask the user for help.'
         : fallback === 'ask'
           ? 'The configured fallback requires user approval.'
           : 'The configured fallback policy allowed this request.'
@@ -810,6 +810,11 @@ export class AutoApproveReviewer {
         ...(attemptFailures.length === 0 ? {} : { attemptFailures }),
         rationale: reason,
       })
+      // Raw endpoint errors belong in the audit, not in a native prompt.
+      if (fallback === 'deny') {
+        const summary = error instanceof AutoApproveTimeoutError ? diagnostic : 'The automatic approval service failed.'
+        return { decision: fallback, reason, serviceError: `${summary}\n${guidance}` }
+      }
       return { decision: fallback, reason }
     }
     this.record({

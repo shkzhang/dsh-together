@@ -2,7 +2,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { MODEL_INSIGHT_LAYOUTS } from '../appearance.ts'
-import type { HarnessModelInfo } from '../contracts.ts'
+import type { HarnessId, HarnessModelInfo } from '../contracts.ts'
 import { effortLabel } from './effort-label.ts'
 import {
   compareModelCosts, indexModelInsights, matchModelInsight, MODEL_INSIGHT_METRICS, modelInsightMetrics,
@@ -36,6 +36,7 @@ interface ModelIdentity {
 
 /** Value already resolved by the picker's catalog. */
 interface PreviewRow extends ModelIdentity {
+  readonly harnessId: HarnessId
   readonly name: string
   readonly icon: string
   readonly kimi?: HarnessModelInfo
@@ -140,7 +141,8 @@ function Chart({ rows, measure, layout, baseline, format, t }: {
   </div>
 }
 
-function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMetric, layout, t, anchor, id, hold, leave }: {
+function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMetric, layout, t, anchor, id, hold, leave, footer }: {
+  readonly footer: ReactNode
   readonly row: PreviewRow; readonly insight: ModelInsight | undefined; readonly snapshot: ModelInsights | undefined
   readonly harness: readonly ModelInsight[]; readonly supported: readonly ModelInsight[]
   readonly metric: ModelInsightMetric | undefined; readonly onMetric: (metric: ModelInsightMetric) => void
@@ -205,8 +207,8 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
       card.dataset.density = density
       if (card.scrollHeight <= card.clientHeight + 1) return
     }
-    card.dataset.density = 'hidden'
-  }, [position, row, insight, score, cost, layout, t])
+    card.dataset.density = footer ? 'scroll' : 'hidden'
+  }, [position, row, insight, score, cost, layout, t, footer])
   if (position === undefined || position.room < 44 || position.width <= 0) return null
   const { room, placement, ...style } = position
   const tokens = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 })
@@ -271,6 +273,7 @@ function PreviewCard({ row, insight, snapshot, harness, supported, metric, onMet
           </section>
         </div>
       </>}
+    {footer}
   </aside>, document.body)
 }
 
@@ -397,7 +400,8 @@ export function useModelInsightPreview({ scope, enabled, loadCatalog, layout, an
       const at = Math.max(0, metrics.indexOf(metric !== undefined && metrics.includes(metric) ? metric : metrics[0]!))
       chooseMetric(metrics[(at + step + metrics.length) % metrics.length]!)
     },
-    card: shown === undefined ? null : <PreviewCard row={shown.row} insight={info} snapshot={snapshot}
+    shownHarness: shown?.row.harnessId,
+    renderCard: (footer: ReactNode) => shown === undefined ? null : <PreviewCard row={shown.row} footer={footer} insight={info} snapshot={snapshot}
       harness={harness} supported={everywhere} metric={metric} onMetric={chooseMetric}
       layout={layout} t={t} anchor={anchor} id={id} hold={stop} leave={leave} />,
   }

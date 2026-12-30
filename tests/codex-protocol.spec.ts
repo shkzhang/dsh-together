@@ -6,7 +6,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
-import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
+import type { HarnessEvent, HarnessInteractionBridge, HarnessSteerSink } from '../src/contracts.ts'
 import { DshTurnProjector } from '../src/projector.ts'
 import { transcriptContent } from '../src/harness-progress.ts'
 import { testSession } from './harness.ts'
@@ -543,7 +543,7 @@ describe('CodexAppServerProtocol recovery', () => {
    */
   function connect(
     respond: (method: string, params: Record<string, unknown>) => unknown | Promise<unknown>,
-    options: { readonly stallMs?: number; readonly streamAttempts?: number; readonly emit?: (event: HarnessEvent) => void } = {},
+    options: { readonly stallMs?: number; readonly streamAttempts?: number; readonly emit?: (event: HarnessEvent) => void; readonly approve?: HarnessInteractionBridge['approve'] } = {},
   ) {
     const clientInput = new PassThrough()
     const clientOutput = new PassThrough()
@@ -556,7 +556,7 @@ describe('CodexAppServerProtocol recovery', () => {
       permission: { sandbox: 'workspace-write', approval: 'ask', autoApprove: false },
       mode: 'default',
       binding: { nativeSessionId: 'thread-1', cursor: 0, updatedAt: '2026-09-14T00:00:00.000Z' },
-      interaction: { approve: async () => true, ask: async () => ({ selected: [] }) },
+      interaction: { approve: options.approve ?? (async () => true), ask: async () => ({ selected: [] }) },
       signal: new AbortController().signal,
       emit: event => { events.push(event); options.emit?.(event) },
       stallMs: options.stallMs ?? 60_000,
@@ -1105,6 +1105,47 @@ describe('CodexAppServerProtocol recovery', () => {
       connection.server.close()
       connection.clientInput.destroy()
       connection.clientOutput.destroy()
+    }
+  })
+
+  it.each(['accepted', 'unsupported', 'mcp-no-completion'])('declines a call and returns only its approval error to the active turn (%s)', async mode => {
+    const diagnostic = 'The automatic approval service timed out.'
+    const messages: Record<string, unknown>[] = []
+    const connection = connect((method, params) => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: 'turn-1' } }
+      if (method === 'turn/steer') {
+        messages.push(params)
+        if (mode === 'unsupported') throw Error('turn is not steerable')
+        return {}
+      }
+      throw Error(`unexpected ${method}`)
+    }, { approve: async input => { input.onApprovalError?.(diagnostic); return false } })
+    try {
+      await connection.protocol.initialize()
+      const active = Promise.withResolvers<void>()
+      const running = connection.protocol.run('initial request', [], () => active.resolve())
+      await active.promise
+      const ids = { threadId: 'thread-1', turnId: 'turn-1' }
+      if (mode === 'mcp-no-completion') {
+        connection.server.notify('item/started', { ...ids, item: { type: 'mcpToolCall', id: 'cmd', server: 'dsh', tool: 'write', arguments: {} } })
+        const result = await connection.server.request('mcpServer/elicitation/request', {
+          ...ids, mode: 'form', serverName: 'dsh', _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: {} },
+        })
+        expect(result).toMatchObject({ action: 'decline' })
+      } else {
+        const result = await connection.server.request('item/commandExecution/requestApproval', { ...ids, itemId: 'cmd', command: 'do-not-replay' })
+        expect(result).toEqual({ decision: 'decline' })
+        connection.server.notify('item/completed', { ...ids, item: { type: 'commandExecution', id: 'cmd', status: 'declined', aggregatedOutput: 'denied' } })
+      }
+      connection.server.notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } })
+      await connection.server.flush()
+      await expect(running).resolves.toMatchObject({ status: 'completed' })
+      expect(messages).toMatchObject([{ expectedTurnId: 'turn-1', input: [{ type: 'text', text: diagnostic }] }])
+      expect(connection.events.filter(event => event.type === 'tool-completed')).toMatchObject([{ id: 'cmd', output: diagnostic, isError: true }])
+    } finally {
+      connection.protocol.close(); connection.server.close(); connection.clientInput.destroy(); connection.clientOutput.destroy()
     }
   })
 

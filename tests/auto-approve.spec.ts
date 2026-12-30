@@ -653,7 +653,7 @@ describe('AutoApproveReviewer', () => {
 
 describe('approval service failure policy', () => {
   const cases = [
-    ['deny', 'denied', 'Retry the same approval request once. If automatic approval fails again, stop and ask the user for explicit approval before proceeding.'],
+    ['deny', 'denied', 'This action was not approved. This was not a user decision. Continue without retrying or bypassing the action; if blocked, ask the user for help.'],
     ['ask', 'escalated', 'The configured fallback requires user approval.'],
     ['allow', 'approved', 'The configured fallback policy allowed this request.'],
   ] as const
@@ -670,7 +670,7 @@ describe('approval service failure policy', () => {
       const reviewer = reviewerFor(settingsStore({ onError, timeoutMs: 50 }), { llm: { stream } })
       const verdict = reviewer.authorize({ session, toolName: 'bash' })
       await vi.advanceTimersByTimeAsync(100)
-      expect(await verdict).toEqual({ decision: onError, reason })
+      expect(await verdict).toEqual({ decision: onError, reason, ...(onError === 'deny' && { serviceError: reason }) })
       expect(await reviewer.list(String(session.id))).toMatchObject([{ status, rationale: reason }])
       expect(stream).toHaveBeenCalledTimes(2)
     } finally {
@@ -683,7 +683,8 @@ describe('approval service failure policy', () => {
     const stream = vi.fn(async function* () { throw new Error('review endpoint unavailable: 503') })
     const reviewer = reviewerFor(settingsStore({ onError }), { llm: { stream } })
     const reason = `Auto-approval service error: review endpoint unavailable: 503\n${guidance}`
-    expect(await reviewer.authorize({ session, toolName: 'bash' })).toEqual({ decision: onError, reason })
+    expect(await reviewer.authorize({ session, toolName: 'bash' })).toEqual({ decision: onError, reason,
+      ...(onError === 'deny' && { serviceError: `The automatic approval service failed.\n${guidance}` }) })
     expect(await reviewer.list(String(session.id))).toMatchObject([{ status, rationale: reason }])
     expect(stream).toHaveBeenCalledTimes(2)
   })
@@ -737,7 +738,8 @@ describe('approval service failure policy', () => {
     })
     const session = testSession('/tmp/federated-review', 'reasoning')
     expect(await reviewer.authorize({ session, toolName: 'codex.mcpToolCall' }))
-      .toEqual({ decision: 'deny', reason: `Auto-approval service error: the reviewer returned no usable decision\n${cases[0][2]}` })
+      .toEqual({ decision: 'deny', reason: `Auto-approval service error: the reviewer returned no usable decision\n${cases[0][2]}`,
+        serviceError: `The automatic approval service failed.\n${cases[0][2]}` })
     expect(await reviewer.list(String(session.id))).toMatchObject([{ attemptFailures: Array(2).fill({
       kind: 'verdict', finish: 'max-tokens', output: 'reasoning-only',
     }) }])

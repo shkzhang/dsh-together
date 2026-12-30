@@ -21,6 +21,7 @@ import SubprocessRuntime, {
   type SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
 import { AutoApproveReviewer } from '../src/auto-approve.ts'
+import { productApproval } from '../src/approval-origin.ts'
 import * as FederatedHarnessPlugin from '../src/index.ts'
 import * as zcodeProvider from '../src/providers/zcode.ts'
 import { FederatedHarnessCatalogService, REMOTE_NAMESPACE } from '../src/remote.ts'
@@ -392,13 +393,32 @@ describe('real Loader composition', () => {
     ])).rejects.toThrow(/maxHistoryMessages/u)
   })
 
-  it('returns an automatic denial and sends the retry guidance to the owning Harness input', async () => {
+  it('returns service errors only to the originating native request without queuing a notice', async () => {
+    const ctx = await boot([])
+    const agent = testAgent(ctx, testSession(root!, 'approval-diagnostic-native'))
+    const inject = vi.spyOn(agent, 'inject')
+    const receive = vi.fn()
+    const human = vi.fn(async () => 'allowed-once' as const)
+    const serviceError = 'The automatic approval service timed out.'
+    vi.spyOn(AutoApproveReviewer.prototype, 'authorize')
+      .mockResolvedValueOnce({ decision: 'deny', reason: 'private audit detail', serviceError })
+      .mockResolvedValueOnce({ decision: 'deny' })
+    for (const toolName of ['run_command', 'write']) {
+      const req = productApproval({ agent, toolName }, { onApprovalError: receive })
+      expect(await ctx.waterfall('approval/request', req, human)).toBe('rejected')
+    }
+    expect(receive.mock.calls).toEqual([[serviceError]])
+    expect(inject).not.toHaveBeenCalled()
+    expect(human).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'The automatic approval service failed.'])('keeps audit-only details out of the host denial notice (service error: %s)', async serviceError => {
     const ctx = await boot([])
     const agent = testAgent(ctx, testSession(root!, 'approval-diagnostic'))
     const inject = vi.spyOn(agent, 'inject')
-    const reason = 'Auto-approval service error: the reviewer returned no usable decision\nRetry the same approval request once. If automatic approval fails again, stop and ask the user for explicit approval before proceeding.'
+    const reason = 'The action was outside the approved workspace.'
     vi.spyOn(AutoApproveReviewer.prototype, 'authorize').mockResolvedValue({
-      decision: 'deny', reason,
+      decision: 'deny', reason: serviceError ? 'private audit detail' : reason, ...(serviceError && { serviceError }),
     })
     const human = vi.fn(async () => 'allowed-once' as const)
     const outcome = await ctx.waterfall('approval/request', { agent, toolName: 'codex.mcpToolCall' }, human)
@@ -410,7 +430,7 @@ describe('real Loader composition', () => {
         form: 'notice',
         summary: 'Approval rejected for codex.mcpToolCall',
       },
-      content: [{ type: 'text', text: `Approval rejected for codex.mcpToolCall: ${reason}` }],
+      content: [{ type: 'text', text: `Approval rejected for codex.mcpToolCall: ${serviceError ?? reason}` }],
     }))
   })
 

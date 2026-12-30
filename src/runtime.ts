@@ -57,6 +57,7 @@ import type {
   NewConversationDefaults,
 } from './contracts.ts'
 import type { HarnessCatalog } from './catalog.ts'
+import { AutoQuota } from './auto-quota.ts'
 import { AccountGate } from './account-gate.ts'
 import {
   createHandoffEnvelope, DEFAULT_HANDOFF_LIMITS, ENVELOPE_FILE, handoffV2ContextPrompt, handoffV2Prompt,
@@ -702,6 +703,7 @@ export class FederatedHarnessRuntime extends Service {
 
   private async forgetAccount(id: 'codex' | 'claude') {
     await this.providers.get(id)?.prepareAccountSwitch?.()
+    this.autoQuota.forget(id)
     this.invalidateCommandPreviews(id)
     await this.catalog?.forget(id)
   }
@@ -736,6 +738,11 @@ export class FederatedHarnessRuntime extends Service {
     return this.withAccount(provider.info.id, () => provider.runTurn(request))
   }
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
+  readonly autoQuota = new AutoQuota(this.providers, id => {
+    const settings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    return settings.appearance?.refreshOnQuotaHover === true && settings.appearance.showQuota !== false
+      && settings.disabled?.[id] !== true
+  }, (id, work) => this.withAccount(id, work))
   private readonly extensionPrompts = new Map<string, ExtensionPrompt>()
   private readonly alwaysSharedPrompts = new Map<string, number>()
   private readonly sharedBundles = new Map<string, SharedBundleRegistration>()
@@ -1479,6 +1486,7 @@ export class FederatedHarnessRuntime extends Service {
   constructor(ctx: Context, private readonly config: FederatedHarnessRuntimeConfig) {
     super(ctx, 'federatedHarness')
     this.catalog = config.catalog
+    ctx.effect(() => this.autoQuota.start(), 'federated-harness: automatic quota refresh')
     ctx.inject(['agents'], scope => {
       const agents = scope.agents
       this.liveAgents = agents
@@ -1761,6 +1769,7 @@ export class FederatedHarnessRuntime extends Service {
         if (this.providers.get(provider.info.id) === provider) {
           this.invalidateCommandPreviews(provider.info.id)
           this.providers.delete(provider.info.id)
+          this.autoQuota.forget(provider.info.id)
         }
         // Unloading a provider stops the product work it still drives: a turn
         // that outlives its Session keeps spending quota unseen.
@@ -2135,7 +2144,7 @@ export class FederatedHarnessRuntime extends Service {
           ...(callId === undefined ? {} : { callId }),
           reason,
           signal: input.signal,
-        }, { bridgeRead: input.bridgeRead, action: actionText(input.arguments, Infinity) }))
+        }, { bridgeRead: input.bridgeRead, action: actionText(input.arguments, Infinity), onApprovalError: input.onApprovalError }))
         return outcome === 'allowed-once'
       },
       ask: async (input) => {
@@ -3105,6 +3114,8 @@ export class FederatedHarnessRuntime extends Service {
         throw createLlmError(`federated-harness: ${provider.info.name} interrupted the turn`, 'FEDERATED_HARNESS_INTERRUPTED')
       }
       projector.finish()
+      // External turns finish via pre-step interception, not a native DSH 'completed' event.
+      if (hasHumanUserMessage && !command && continuation === undefined) this.autoQuota.used(harness)
       // The log position is what a later rewind is measured against: a log
       // that sits below it no longer holds the turns this thread produced.
       const settled = await commitBinding({
@@ -4759,7 +4770,7 @@ export class FederatedHarnessRuntime extends Service {
               callId: ToolCallId(`${input.source.harness}:${ask.nativeCallId}`),
               reason,
               signal: ask.signal,
-            }, { bridgeRead: ask.bridgeRead, action: actionText(ask.arguments, Infinity) }))
+            }, { bridgeRead: ask.bridgeRead, action: actionText(ask.arguments, Infinity), onApprovalError: ask.onApprovalError }))
             return outcome === 'allowed-once'
           },
           ask: async () => ({ selected: [] }),

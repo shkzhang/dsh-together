@@ -48,7 +48,8 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
     if (reportChild === undefined) throw new Error('No CLI report fixture')
     return reportChild
   })
-  const context = { subprocess: { spawnTerminal, spawn: (spec: Parameters<typeof spawn>[0]) => ['--server', '--settings', 'serve', 'provider'].includes(spec.argv[1] ?? '')
+  const get = vi.fn<(name: string) => unknown>()
+  const context = { get, subprocess: { spawnTerminal, spawn: (spec: Parameters<typeof spawn>[0]) => ['--server', '--settings', 'serve', 'provider'].includes(spec.argv[1] ?? '')
     ? spawnReport(spec) : spawn(spec) } }
   const provider = new AcpManagedProvider(context as never, product, {
     binaryPath, models: [], env, startupTimeoutMs: 5000, steerCancelTimeoutMs: 100, quotaWarmupMs: 0, disposeGraceMs: 50,
@@ -63,7 +64,7 @@ function fixture(reply: (frame: Frame, send: (frame: Frame) => void) => void, pr
     emit: event => events.push(event), steering: () => {}, persistBinding,
     interaction: { approve, ask: async () => ({ selected: [] }) },
   }
-  return { child, provider, sent, events, request, spawn, spawnReport, approve, persistBinding, send }
+  return { child, provider, sent, events, request, spawn, spawnReport, approve, persistBinding, send, get }
 }
 
 const newSession = { sessionId: 'native-1', configOptions: [{ id: 'm', category: 'model', type: 'select' }] }
@@ -438,6 +439,24 @@ describe('managed ACP provider', () => {
     expect(f.spawn).toHaveBeenCalledTimes(1)
     expect(f.spawnReport).not.toHaveBeenCalled()
     expect(f.child.waitForExit).toHaveBeenCalledOnce()
+  })
+
+  it.each(['missing', 'unverified', 'switched', 'same'])('requires the same verified OAuth account for automatic Grok quota: %s', async mode => {
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === '_x.ai/billing') send({ id: frame.id, result: { config: { creditUsagePercent: 12 } } })
+    }, GROK_ACP)
+    const activeOAuthKey = vi.fn().mockResolvedValueOnce(mode === 'unverified' ? undefined : 'a').mockResolvedValue(mode === 'switched' ? 'b' : 'a')
+    if (mode !== 'missing') f.get.mockReturnValue({ activeOAuthKey })
+    try {
+      await f.provider.refreshOAuthQuota(f.request.signal)
+      expect(f.get).toHaveBeenCalledWith('ccSwitchHost')
+      if (mode !== 'missing') expect(activeOAuthKey).toHaveBeenCalledWith('grokbuild')
+      if (mode === 'missing' || mode === 'unverified') expect(f.spawn).not.toHaveBeenCalled()
+      else expect(f.sent.map(frame => frame.method)).toEqual(['initialize', '_x.ai/billing'])
+      expect(await f.provider.readQuota()).toMatchObject(mode === 'same'
+        ? { status: 'ready', windows: [{ usedPercent: 12 }] } : { status: 'not-loaded' })
+    } finally { await f.provider.dispose() }
   })
 
   it('leaves Grok models usable when an older CLI does not provide the quota method', async () => {
@@ -1228,6 +1247,46 @@ describe('managed ACP provider', () => {
       prompt: ['Previous work', 'Verbatim request'].map(text => ({ type: 'text', text })),
     })
     expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ status: 'acknowledged', stopReason: 'end_turn' })
+  })
+
+  it.each(['timeout', 'twice', 'human', 'cancelled', 'refusal'] as const)('handles an Antigravity permission failure in the current turn: %s', async mode => {
+    const diagnostic = 'The automatic approval service timed out.'
+    let prompts = 0
+    let promptId: number | string = 0
+    const f = fixture((frame, send) => {
+      if (frame.method === 'initialize') send({ id: frame.id!, result: initialize })
+      if (frame.method === 'session/new') send({ id: frame.id!, result: newSession })
+      if (frame.method === 'session/prompt') {
+        promptId = frame.id!
+        prompts++
+        if (prompts === 1 || (prompts === 2 && mode === 'twice')) {
+          send({ id: `req-${prompts}`, method: 'session/request_permission', params: { sessionId: 'native-1',
+            toolCall: { toolCallId: 'shell', title: 'run_command', rawInput: { command: 'do-not-replay' } },
+            options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }],
+          } })
+        } else {
+          update(send, 'agent_message_chunk', { content: { type: 'text', text: 'Continuing without the command.' } })
+          send({ id: promptId, result: { stopReason: 'end_turn' } })
+        }
+      }
+      if (frame.id === `req-${prompts}`) {
+        update(send, 'tool_call_update', { toolCallId: 'shell', status: 'failed', rawOutput: 'user denied permission' })
+        send({ id: promptId, result: { stopReason: mode === 'cancelled' || mode === 'refusal' ? mode : 'end_turn' } })
+      }
+    }, ANTIGRAVITY_ACP)
+    const result = await f.provider.runTurn({ ...f.request, interaction: { ...f.request.interaction, approve: async input => {
+      if (mode !== 'human') input.onApprovalError?.(diagnostic)
+      return false
+    } } })
+    expect(result.status).toBe(mode === 'cancelled' ? 'interrupted' : 'completed')
+    expect(f.sent.filter(frame => frame.method === 'session/prompt').slice(1).map(frame => frame.params)).toEqual(
+      mode === 'timeout' || mode === 'twice' ? [{ sessionId: 'native-1', prompt: [{ type: 'text', text: diagnostic }] }] : [])
+    const calls = mode === 'twice' ? 2 : 1
+    expect(f.sent.filter(frame => String(frame.id).startsWith('req-')).map(frame => frame.result)).toEqual(
+      Array(calls).fill({ outcome: { outcome: 'selected', optionId: 'no' } }))
+    expect(f.events.filter(event => event.type === 'tool-completed')).toMatchObject(
+      Array(calls).fill({ isError: true, output: mode === 'human' ? 'user denied permission' : diagnostic }))
+    if (mode === 'timeout') expect(f.events.at(-1)).toMatchObject({ type: 'assistant', phase: 'final' })
   })
 
   it('cancels an always-only permission and preserves explicit one-time denial', async () => {

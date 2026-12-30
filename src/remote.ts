@@ -32,6 +32,7 @@ export const TYPERT_MANIFEST = {
         { kind: 'method' as const, name: 'discoverCommands', signature: 'discoverCommands(sessionId: string, expected: string): Promise<CommandDiscovery | null>' },
         { kind: 'method' as const, name: 'nativeSkills', signature: 'nativeSkills(sessionId: string): Promise<readonly HarnessSkill[]>' },
         { kind: 'method' as const, name: 'nativeQuota', signature: 'nativeQuota(harness: string): Promise<NativeQuota>' },
+        { kind: 'method' as const, name: 'refreshOAuthQuota', signature: 'refreshOAuthQuota(harness: string): Promise<NativeQuota>' },
         { kind: 'method' as const, name: 'runtimeStatus', signature: 'runtimeStatus(harness: string, probe: boolean): Promise<FederatedRuntimeStatus>' },
         { kind: 'method' as const, name: 'instructionTraces', signature: 'instructionTraces(sessionId: string, turn: number): Promise<readonly InstructionTrace[]>' },
         { kind: 'method' as const, name: 'memberActivity', signature: 'memberActivity(sessionId: string, turn: number, step: number, after: number): MemberActivitySnapshot | null' },
@@ -83,6 +84,12 @@ export class FederatedHarnessCatalogService extends TypertRemoteService {
     if (!isExternalHarness(harness)) return { status: 'unsupported' }
     const provider = this.runtime.provider(harness)
     return await provider?.readQuota?.() ?? { status: 'unsupported' }
+  }
+
+  /** Hover requests share the Host's opt-in, cooldown and account checks. */
+  async refreshOAuthQuota(harness: string): Promise<NativeQuota> {
+    if (isExternalHarness(harness)) await this.runtime.autoQuota.request(harness)
+    return this.nativeQuota(harness)
   }
 
   private readonly runtimeProbes = new Map<ExternalHarnessId, { path: string | undefined; pending: Promise<HarnessRuntimeDetails> }>()

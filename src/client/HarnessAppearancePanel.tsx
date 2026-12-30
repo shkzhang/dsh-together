@@ -104,6 +104,15 @@ export function HarnessAppearancePanel({ model, t }: { readonly model: HarnessSe
         <Switch checked={value.showQuota} disabled={disabled} label={t('appearance.showQuota')}
           onChange={showQuota => { model.save({ appearance: { showQuota } }) }} />
       </div>
+      <Options title={t('appearance.quotaPosition')} value={value.quotaPosition} disabled={disabled || !value.showQuota}
+        options={(['footer', 'card'] as const).map(id => ({ id, name: t(id === 'footer' ? 'appearance.quotaFooter' : 'appearance.quotaCard'),
+          preview: <svg viewBox="0 0 56 36" width="56" height="36" fill="none" stroke="currentColor">
+            <rect x="3" y="3" width="30" height="30" rx="4" opacity=".55" />
+            <path d="M8 10h18M8 16h14M4 22h28" opacity=".4" />
+            {id === 'card' && <rect x="36" y="4" width="18" height="20" rx="3" opacity=".65" />}
+            <path d={id === 'footer' ? 'M9 27h12' : 'M40 18h10'} strokeWidth="3" strokeLinecap="round" />
+          </svg> }))}
+        select={quotaPosition => { model.save({ appearance: { quotaPosition } }) }} />
       <Options title={t('appearance.quotaStyle')} value={value.quotaStyle} disabled={disabled}
         options={(['sector', 'bar'] as const).map(id => ({ id, name: t(`appearance.${id}`), preview: <QuotaPreview style={id} /> }))}
         select={quotaStyle => { model.save({ appearance: { quotaStyle } }) }} />

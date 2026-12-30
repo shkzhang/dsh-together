@@ -84,7 +84,7 @@ export interface DshTurnProjectorOptions {
    * Let {@link DshTurnProjector.finish} close a turn whose only visible
    * response is a settled tool call. The handoff summarization turn maps the
    * whole process into one synthetic tool card and no assistant text, so its
-   * projector opts in; an ordinary product turn keeps the text requirement.
+   * projector opts in. A recorded review service failure is visible on its own.
    */
   readonly toolOnlyFinish?: boolean
   /**
@@ -1056,6 +1056,9 @@ export class DshTurnProjector {
     }
     if (tool === undefined) throw new Error('federated-harness: failed to synthesize a native tool call')
     this.appendToolResult(tool, event)
+    // A CLI can end immediately after denial. The recorded diagnostic is
+    // already visible; do not replace it with a missing-assistant error.
+    if (event.approvalServiceError && event.isError && event.output.trim()) this.visibleResponse = true
     this.settleCall(event.id)
     if (this.tools.size === 0) {
       this.publishStep()

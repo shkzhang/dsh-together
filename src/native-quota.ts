@@ -347,6 +347,19 @@ export class NativeQuotaCache {
     return this.slot?.load()
   }
 
+  /** A failed or superseded background check cannot replace a known quota or a newer manual probe. */
+  async refresh(work: () => Promise<QuotaValues | undefined>, signal: AbortSignal): Promise<void> {
+    if (this.running || signal.aborted) return
+    const before = this.pending
+    const values = await work()
+    if (!values || before !== this.pending || signal.aborted) return
+    if (!values.windows.length && values.credits === undefined && values.prepaidUsd === undefined) return
+    const ready: NativeQuota = { status: 'ready', observedAt: Date.now(), ...values }
+    this.settled = ready
+    this.pending = Promise.resolve(ready)
+    this.slot?.save(ready)
+  }
+
   /** Run a quota read with the supplied deadline without owning the client connection. */
   collect(work: () => Promise<QuotaValues>, signal: AbortSignal): Promise<NativeQuota> {
     const pending = new Promise<QuotaValues>((resolve, reject) => {

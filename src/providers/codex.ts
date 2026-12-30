@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { codexSkills } from './codex-skills.ts'
 import { compactCodexThread } from './codex-compact.ts'
 import { forkCodexThread } from './codex-fork.ts'
@@ -430,6 +431,20 @@ export class CodexManagedProvider implements HarnessProvider {
   /** @param slot - Durable storage for this Harness's last quota result. */
   persistQuota(slot: NativeQuotaSlot): void {
     this.quota.persist(slot)
+  }
+
+  /** Check the active provider, not a potentially stale login file left by a previous account. */
+  async refreshOAuthQuota(signal: AbortSignal): Promise<void> {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS)])
+    await this.quota.refresh(() => this.utility(process.cwd(), deadline, async (transport, version, lifetime) => {
+      transport.start()
+      await transport.request('initialize', codexInitializeParams(version), lifetime)
+      transport.notify('initialized')
+      await transport.flush()
+      const auth = await transport.request('account/read', { refreshToken: false }, lifetime)
+      if (!z.object({ account: z.object({ type: z.literal('chatgpt') }), requiresOpenaiAuth: z.literal(true) }).safeParse(auth).success) return
+      return codexQuota(await transport.request('account/rateLimits/read', {}, lifetime))
+    }), deadline)
   }
 
   /** Read the signed-in account's Codex model catalog from the app server. */

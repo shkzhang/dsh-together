@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { bridgeReadRule } from '../readonly-approval.ts'
+import { approvalToolError } from '../approval-origin.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -526,6 +527,22 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
     finally { this.commandProbes.delete(probe) }
   }
 
+  /** Verify the SDK's current first-party OAuth login before reading usage. */
+  async refreshOAuthQuota(signal: AbortSignal): Promise<void> {
+    const lifetime = AbortSignal.any([signal, this.catalogLifetime.signal, AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS)])
+    const launch = await this.resolveLaunch()
+    lifetime.throwIfAborted()
+    await this.quota.refresh(() => inspectClaude(this.ctx, {
+      cwd: process.cwd(), env: this.childEnv(launch), ...claudeLaunchOptions(launch), ...this.modelSettings(),
+    }, this.config.disposeGraceMs, lifetime, async handle => {
+      const account = await handle.accountInfo()
+      if (account.apiProvider !== undefined && account.apiProvider !== 'firstParty') return
+      if (account.apiKeySource && account.apiKeySource !== 'none') return
+      if (!/^(?:claude\.ai|oauth|claudeAiOauth|CLAUDE_CODE_OAUTH_TOKEN)$/iu.test(account.tokenSource ?? '')) return
+      return claudeQuota(await handle.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }))
+    }), lifetime)
+  }
+
   /** Read the signed-in account's Claude Code model catalog from the Agent SDK. */
   async listModels(): Promise<readonly HarnessModelInfo[]> {
     const controller = new AbortController()
@@ -807,7 +824,9 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
           return { behavior: 'deny', message: verdict.reason, toolUseID: details.toolUseID }
         }
         const reason = details.title ?? details.decisionReason ?? details.description
+        let approvalError: string | undefined
         const allowed = await turn.interaction.approve({
+          onApprovalError: message => { approvalError = message },
           nativeCallId: details.toolUseID,
           ...(turn.federatedMcp && bridgeReadRule('dsh', toolName)),
           toolName,
@@ -815,9 +834,12 @@ export function connectionJobs(ctx: Pick<Context, 'get'>): ClaudeTaskJobRegistry
           ...(reason === undefined ? {} : { reason }),
           signal,
         })
+        if (!allowed && approvalError && !signal.aborted && details.agentID === undefined) {
+          turn.emit(approvalToolError(details.toolUseID, approvalError))
+        }
         return allowed
           ? { behavior: 'allow', updatedInput: input, toolUseID: details.toolUseID }
-          : { behavior: 'deny', message: 'Rejected by the DeepSeek Harness approval policy.', toolUseID: details.toolUseID }
+          : { behavior: 'deny', message: approvalError ?? 'Rejected by the DeepSeek Harness approval policy.', toolUseID: details.toolUseID }
       },
       onElicitation: async (elicitation, details) => {
         const turn = await session.current(details.signal)

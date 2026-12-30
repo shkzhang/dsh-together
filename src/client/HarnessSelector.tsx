@@ -229,7 +229,7 @@ function matchesPickerModel(model: PickerModel, id: string | undefined, provider
 }
 
 interface CatalogState {
-  readonly status: 'loading' | 'ready' | 'error' | 'invalidated'
+  readonly status: 'loading' | 'ready' | 'error' | 'invalidated' | 'switching'
   readonly models: readonly HarnessModelInfo[]
   readonly error?: string
 }
@@ -424,7 +424,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   const [localFavorites, setLocalFavorites] = useState<readonly FavoriteModel[] | undefined>(undefined)
   const [localPickerTab, setLocalPickerTab] = useState<'favorites' | 'harness' | undefined>(undefined)
   const {
-    pickerLayout, pickerStyle, quotaStyle, showQuota, refreshOnQuotaHover, showModelInsights, modelInsightLayout,
+    pickerLayout, pickerStyle, quotaStyle, quotaPosition, showQuota, refreshOnQuotaHover, showModelInsights, modelInsightLayout,
   } = resolveAppearance(availability.appearance)
   const agentTeamMode = availability.agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE
   const [preferencesReady, setPreferencesReady] = useState(false)
@@ -435,6 +435,9 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   const [catalogs, setCatalogs] = useState<Partial<Record<ExternalHarness, CatalogState>>>({})
   const [quota, setQuota] = useState<{ harness: HarnessId; value: NativeQuota }>()
   const [quotaRefreshNonce, setQuotaRefreshNonce] = useState(0)
+  const [favoriteHover, setFavoriteHover] = useState<HarnessId>()
+  // A replayed switch must block same-commit effects before React renders the new catalog state.
+  const catalogEpoch = useRef(new Map<HarnessId, { switching: boolean }>())
   const [spinHold, setSpinHold] = useState(false)
   const spinTimerRef = useRef<number | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -509,20 +512,29 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   }, [])
   useEffect(() => {
     if (typeof window === 'undefined' || refreshDshModels === undefined) return
+    let generation = 0
     const onSwitch = (event: Event) => {
       if (event instanceof CustomEvent && event.detail === 'dsh') {
+        const current = ++generation
+        setDshRefreshing(true)
         void refreshDshModels().then(groups => {
-          setDshRefresh({ base: directory?.store.getSnapshot().groups ?? directoryGroups, groups })
-        }).catch(() => undefined)
+          if (current === generation) setDshRefresh({ base: directory?.store.getSnapshot().groups ?? directoryGroups, groups })
+        }).catch(() => undefined).finally(() => { if (current === generation) setDshRefreshing(false) })
       }
     }
     window.addEventListener('dsh:cc-switch:changed', onSwitch)
     return () => { window.removeEventListener('dsh:cc-switch:changed', onSwitch) }
   }, [directory, refreshDshModels])
-  useEffect(() => subscribeNativeCatalog?.(({ harness, result }) => {
-    if (result === null) setQuota(current => current?.harness === harness ? undefined : current)
+  useEffect(() => subscribeNativeCatalog?.(({ harness, result, refreshing }) => {
+    if (result === null) {
+      catalogEpoch.current.set(harness, { switching: Boolean(refreshing) })
+      lastQuotaHoverRefreshAt.delete(harness)
+      setQuota(current => current?.harness === harness ? undefined : current)
+    } else if (catalogEpoch.current.get(harness)?.switching) {
+      catalogEpoch.current.set(harness, { switching: false })
+    }
     setCatalogs(current => ({ ...current, [harness]: result === null
-      ? { status: 'invalidated', models: [] } : { status: 'ready', models: result.models ?? [] } }))
+      ? { status: refreshing ? 'switching' : 'invalidated', models: [] } : { status: 'ready', models: result.models ?? [] } }))
   }), [subscribeNativeCatalog])
 
   const effectiveEfforts = useMemo<Readonly<Record<string, string>>>(() => ({
@@ -686,6 +698,11 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
     loadCatalog: open,
     layout: modelInsightLayout, anchor: menuRef, t, models: insightModels, supported: supportedModels,
   })
+  const quotaInCard = quotaPosition === 'card' && showModelInsights
+  const quotaHarness = quotaInCard ? insight.shownHarness
+    : searching ? undefined : viewingFavorites ? favoriteHover ?? activeHarness : activeHarness
+  const quotaCatalog = quotaHarness && quotaHarness !== 'dsh' ? catalogs[quotaHarness] : undefined
+  useEffect(() => { setFavoriteHover(undefined) }, [open, viewingFavorites, searching, sessionId])
   // Aliases that resolve to one wire model repeat a display name; those rows
   // carry their selectable id so the duplicated names stay distinguishable.
   // When grouped by provider, only duplicates within the same provider repeat.
@@ -733,6 +750,8 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
       }
       return
     }
+    const epoch = catalogEpoch.current.get(harness)
+    if (epoch?.switching) return
     const cached = peekModels?.(harness)
     const showCached = !refresh && cached?.ok === true
     if (refresh || catalogs[harness] === undefined && !showCached) {
@@ -746,10 +765,12 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
     let result: FederatedModelsResult
     try {
       result = showCached ? cached : await loadModels(harness, refresh)
+      if (epoch !== catalogEpoch.current.get(harness)) return
       if (!result.ok) throw new Error(result.error ?? t('catalog.error'))
       setCatalogs(previous => showCached && previous[harness]?.models === result.models
         ? previous : { ...previous, [harness]: { status: 'ready', models: result.models ?? [] } })
     } catch (reason: unknown) {
+      if (epoch !== catalogEpoch.current.get(harness)) return
       setCatalogs(previous => ({
         ...previous,
         [harness]: {
@@ -809,20 +830,21 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   }, [open, activeHarness, viewingFavorites, searching, preferencesReady])
 
   useEffect(() => {
-    if (catalog?.status === 'invalidated' || !open || !preferencesReady || !showQuota || viewingFavorites || searching || activeHarness === 'dsh' || loadQuota === undefined) return
+    if (!open || !preferencesReady || !showQuota || !quotaHarness || quotaHarness === 'dsh' || loadQuota === undefined) return
+    if (quotaCatalog?.status === 'invalidated' || quotaCatalog?.status === 'switching') return
     let current = true
     let timer: number | undefined
     let attempts = 0
     // The Host answers with the previous result while a probe runs; ask again until it settles.
     const read = (): void => {
-      void loadQuota(activeHarness).then(value => {
+      void loadQuota(quotaHarness).then(value => {
         if (!current) return
-        setQuota({ harness: activeHarness, value })
+        setQuota({ harness: quotaHarness, value })
         if ('refreshing' in value && value.refreshing === true && ++attempts < QUOTA_RETRY_LIMIT) {
           timer = window.setTimeout(read, QUOTA_RETRY_MS)
         }
       }, () => {
-        if (current) setQuota({ harness: activeHarness, value: { status: 'unavailable' } })
+        if (current) setQuota({ harness: quotaHarness, value: { status: 'unavailable' } })
       })
     }
     read()
@@ -830,7 +852,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
       current = false
       window.clearTimeout(timer)
     }
-  }, [open, preferencesReady, showQuota, viewingFavorites, activeHarness, catalog, loadQuota, quotaRefreshNonce])
+  }, [open, preferencesReady, showQuota, quotaHarness, quotaCatalog, loadQuota, quotaRefreshNonce])
 
   useEffect(() => {
     if (open) return
@@ -1194,11 +1216,12 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
     ? 'ready'
     : activeHarness === 'dsh' ? (dshRefreshing ? 'loading' : directoryState.status) : catalog?.status
 
-  const activeQuota = !viewingFavorites && !searching && showQuota && quota?.harness === activeHarness && loadQuota !== undefined ? quota.value : undefined
+  const activeQuota = showQuota && quota && quota.harness === quotaHarness && loadQuota !== undefined ? quota.value : undefined
   const quotaHint = activeQuota?.status === 'unavailable' && activeQuota.reason !== undefined
     ? t(`quota.${activeQuota.reason}`)
     : activeQuota === undefined || activeQuota.status === 'ready' ? undefined : t(`quota.${activeQuota.status}`)
-  const refreshing = status === 'loading' || spinHold
+  const refreshing = status === 'loading' || spinHold || catalog?.status === 'switching'
+    || ((viewingFavorites || searching) && (dshRefreshing || insightRows.some(row => row.harness !== 'dsh' && catalogs[row.harness]?.status === 'switching')))
   const refreshLabel = t('menu.refresh')
 
   const triggerRefresh = (harness: HarnessId): void => {
@@ -1225,11 +1248,18 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
   }
 
   const handleQuotaHoverOpen = (): void => {
-    if (!refreshOnQuotaHover || busy || refreshing || viewingFavorites || activeHarness === 'dsh') return
-    const last = lastQuotaHoverRefreshAt.get(activeHarness)
+    if (!refreshOnQuotaHover || busy || refreshing || !loadQuota || !quotaHarness || quotaHarness === 'dsh') return
+    const last = lastQuotaHoverRefreshAt.get(quotaHarness)
     if (last !== undefined && Date.now() - last < QUOTA_HOVER_COOLDOWN_MS) return
-    triggerRefresh(activeHarness)
+    lastQuotaHoverRefreshAt.set(quotaHarness, Date.now())
+    void loadQuota(quotaHarness, 'auto').then(() => setQuotaRefreshNonce(value => value + 1), () => {
+      // Keep the last snapshot visible when the background request fails.
+      lastQuotaHoverRefreshAt.delete(quotaHarness)
+    })
   }
+  const quotaView = activeQuota?.status === 'ready'
+    ? <HarnessQuota key={quotaHarness} quota={activeQuota} style={quotaStyle} t={t} embedded={quotaInCard}
+        onOpen={refreshOnQuotaHover ? handleQuotaHoverOpen : undefined} /> : null
 
   const toggleGroup = (groupKey: string): void => {
     insight.clear()
@@ -1446,10 +1476,13 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
       : undefined
     const showHarnessBadge = viewingFavorites || searching
     const hasFoot = levels.length >= 2 || fixedEffort !== undefined || showHarnessBadge
-    const preview = () => insight.preview(key, {
-      ...insightIdentity(model, rowHarness), name: model.name, icon,
-      ...(rowHarness === 'kimi' ? { kimi: model } : {}),
-    })
+    const preview = () => {
+      if (viewingFavorites && !quotaInCard) setFavoriteHover(rowHarness)
+      insight.preview(key, {
+        ...insightIdentity(model, rowHarness), name: model.name, icon, harnessId: rowHarness,
+        ...(rowHarness === 'kimi' ? { kimi: model } : {}),
+      })
+    }
     return (
       <div key={key} className={css.modelRow} data-active={active} data-favorited={favorited} data-in-favorites={viewingFavorites} data-in-search={searching}
         onPointerEnter={event => { if (event.pointerType === 'mouse' && event.buttons === 0 && !busy) preview() }}
@@ -1709,7 +1742,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
                     syncScrollbar(true)
                   }}
                 >
-                  {!preferencesReady || (!viewingFavorites && !searching && displayRows.length === 0 && status === 'loading')
+                  {!preferencesReady || (!viewingFavorites && !searching && displayRows.length === 0 && (status === 'loading' || status === 'switching'))
                     ? <div className={css.status} role="status">{t('catalog.loading')}</div>
                     : !searching && displayRows.length === 0 && (viewingFavorites || status !== 'error')
                     ? viewingFavorites
@@ -1792,9 +1825,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
             <div className={css.footer}>
               {orbit && <button type="button" className={css.automatic} aria-pressed={orbit.automatic}
                 title={t('picker.autoDesc')} disabled={busy || locked} onClick={() => void selectOrbit('')}>{t('picker.auto')}</button>}
-              {activeQuota?.status === 'ready'
-                ? <HarnessQuota key={activeHarness} quota={activeQuota} style={quotaStyle} t={t}
-                    onOpen={refreshOnQuotaHover ? handleQuotaHoverOpen : undefined} /> : null}
+              {!quotaInCard && quotaView}
               {!ccSwitchReady ? null : (
                 <Tooltip label={t('menu.ccSwitch')} side="top" portal>
                   <button
@@ -1847,7 +1878,7 @@ export function SharedModelPicker({ locked, sessionId, projection, conversation,
         </div>,
         document.body,
       )}
-      {insight.card}
+      {insight.renderCard(quotaInCard ? quotaView : null)}
     </div>
   )
 }
