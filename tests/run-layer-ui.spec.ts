@@ -41,6 +41,31 @@ async function mount(root: Element, harness: HarnessId): Promise<Root> {
 }
 
 describe('running layer ownership', () => {
+  it('checks inserted subtrees and replaced icon contents without rescanning the conversation', async () => {
+    const root = conversation()
+    await mount(root, 'codex')
+    const scan = vi.spyOn(root, 'querySelectorAll')
+    const row = document.createElement('div')
+    row.innerHTML = '<span class="runningIcon"><span class="runningWhale"></span></span>'
+    const box = row.firstElementChild!
+    const mark = '[data-run-harness="codex"]'
+    await act(async () => { root.append('new text', row) })
+    expect(box.querySelectorAll(mark)).toHaveLength(1)
+    const replacement = document.createElement('span')
+    await act(async () => { box.replaceChildren(replacement) })
+    expect(box.querySelectorAll(mark)).toHaveLength(1)
+    expect(replacement.style.visibility).toBe('hidden')
+    const extra = document.createElement('span')
+    await act(async () => { row.append(extra) })
+    await act(async () => { extra.className = 'runningIcon' })
+    expect(extra.querySelectorAll(mark)).toHaveLength(1)
+    const child = conversation()
+    await act(async () => { root.append(child) })
+    expect(child.querySelector(mark)).toBeNull()
+    expect(scan).not.toHaveBeenCalled()
+    scan.mockRestore()
+  })
+
   it('keeps nested and adjacent marks independent during polling and parent unmount', async () => {
     const parent = conversation()
     const child = conversation(parent)

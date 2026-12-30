@@ -46,6 +46,16 @@ function onlyGlyphs(records: readonly MutationRecord[]): boolean {
       && (node.hasAttribute(GLYPH_ATTRIBUTE) || node.querySelector(`[${GLYPH_ATTRIBUTE}]`) !== null)))
 }
 
+/** @returns whether any mutation happened outside chat transcript flows where preset chips/menus can live. */
+function mayAffectPresetLabels(records: readonly MutationRecord[]): boolean {
+  for (const record of records) {
+    const target = record.target instanceof Element ? record.target : record.target.parentElement
+    if (target !== null && target.closest('[data-chat-flow]') !== null) continue
+    return true
+  }
+  return false
+}
+
 /**
  * Decorate the preset rows with the glyph this plugin owns.
  * @param props - the Session share, the injected preset label, and the plugin dictionary.
@@ -53,9 +63,11 @@ function onlyGlyphs(records: readonly MutationRecord[]): boolean {
  */
 export function PresetGlyphLayer({ presetLabel }: PresetGlyphLayerProps) {
   useEffect(() => {
-    let scheduled = false
+    let rafId: number | undefined
+    let timerId: ReturnType<typeof setTimeout> | undefined
     const decorate = (): void => {
-      scheduled = false
+      rafId = undefined
+      timerId = undefined
       const name = presetLabel()
       for (const selector of LABEL_SELECTORS) {
         for (const target of document.querySelectorAll(selector)) {
@@ -75,15 +87,25 @@ export function PresetGlyphLayer({ presetLabel }: PresetGlyphLayerProps) {
         }
       }
     }
+    const schedule = (): void => {
+      if (rafId !== undefined || timerId !== undefined) return
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(decorate)
+      } else {
+        timerId = setTimeout(decorate, 0)
+      }
+    }
     const observer = new MutationObserver((records) => {
-      if (scheduled || onlyGlyphs(records)) return
-      scheduled = true
-      setTimeout(() => { decorate() }, 0)
+      if (rafId !== undefined || timerId !== undefined) return
+      if (!mayAffectPresetLabels(records) || onlyGlyphs(records)) return
+      schedule()
     })
     observer.observe(document.body, { childList: true, subtree: true })
-    decorate()
+    schedule()
     return () => {
       observer.disconnect()
+      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      if (timerId !== undefined) clearTimeout(timerId)
       for (const glyph of injectedGlyphs()) glyph.remove()
     }
   }, [presetLabel])

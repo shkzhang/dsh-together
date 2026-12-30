@@ -94,6 +94,15 @@ function directoryChild(text: string, lossy = false, exitCode = 0): SubprocessHa
   }
 }
 
+it('distinguishes unsupported planning from prior-turn editing before ACP launch', async () => {
+  const f = fixture(() => {}, ANTIGRAVITY_ACP)
+  await expect(f.provider.runTurn({ ...f.request, mode: 'plan' })).rejects.toThrowErrorMatchingInlineSnapshot(
+    `[Error: Antigravity ACP does not support DSH plan mode. Choose a plan-capable Harness; the request was not executed.]`,
+  )
+  await expect(f.provider.runTurn({ ...f.request, replacesTurnId: 'previous' })).rejects.toThrow(/does not support editing prior native turns/)
+  expect(f.spawn).not.toHaveBeenCalled()
+})
+
 describe('Kimi Code ACP', () => {
   it('matches native capabilities by exact ACP alias without switching models or retaining private settings', async () => {
     const directory = directoryChild(JSON.stringify({ providers: { fixture: { apiKey: 'private' } }, models: {

@@ -25,7 +25,10 @@ function providerInfo(id: 'claude' | 'codex'): HarnessProvider['info'] {
     id,
     name: `Fake ${id}`,
     transport: 'managed-cli',
-    capabilities: [{ id: 'native-session-resume', availability: 'native', detail: 'test' }],
+    capabilities: [
+      { id: 'native-session-resume', availability: 'native', detail: 'test' },
+      { id: 'plan', availability: 'native', detail: 'test' },
+    ],
   }
 }
 

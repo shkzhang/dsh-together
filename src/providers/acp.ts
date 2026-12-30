@@ -812,9 +812,12 @@ export class AcpManagedProvider implements HarnessProvider {
 
   /** Execute one prompt on a new ACP connection; load the existing native session when bound. */
   async runTurn(request: HarnessTurnRequest): Promise<HarnessTurnResult> {
-    if (request.mode !== 'default' || request.replacesRange !== undefined
+    if (request.mode !== 'default') {
+      throw new Error(`${this.product.name} ACP does not support DSH plan mode. Choose a plan-capable Harness; the request was not executed.`)
+    }
+    if (request.replacesRange !== undefined
       || request.replacesTurnId !== undefined || request.replacesPromptUuid !== undefined || request.rewindToUuid !== undefined) {
-      throw new Error(`${this.product.name} ACP does not support DSH plan mode or editing prior native turns.`)
+      throw new Error(`${this.product.name} ACP does not support editing prior native turns. Send a new message instead.`)
     }
     const antigravityBypass = this.product.id === 'antigravity'
       && request.permission.sandbox === 'danger-full-access'

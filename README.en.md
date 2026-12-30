@@ -242,7 +242,7 @@ Configure reusable specialist roles across Claude Code, DSH, and Codex — while
   <tr>
     <td width="34%" valign="top">
       <img src="assets/focus-appearance.png" alt="Spotlight: Quota styles, picker layouts, and working logo animations" width="100%" />
-      <p align="center"><strong>Look, Charts &amp; Motion</strong><br /><sub>Customize quota rings/bars, model card charts, and Bounce/Spin/Breathe animations.</sub></p>
+      <p align="center"><strong>Look, Charts &amp; Motion</strong><br /><sub>Customize quota rings/bars, model card charts, and Bounce/Spin/Breathe animations. While responses stream, working icons update with their own rows.</sub></p>
     </td>
     <td width="33%" valign="top">
       <img src="assets/focus-settings-engines.png" alt="Spotlight: Engine management and drag-to-reorder settings" width="100%" />

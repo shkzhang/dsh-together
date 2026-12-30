@@ -26,7 +26,7 @@ import { clientLocaleHeaders } from './client-locale-header.ts'
 import type { RunAnimation } from './RunMark.tsx'
 import { HARNESS_SETTINGS_CHANGED } from './settingsState.ts'
 import { useEffectiveSelection, type SessionSelectionStore } from './session-selection.ts'
-import { reconcileWhales } from './runMarkDom.ts'
+import { reconcileChangedWhales, reconcileWhales } from './runMarkDom.ts'
 
 /** Props of the running-mark layer: the Session projection hook and the dictionary. */
 export type HarnessRunLayerProps =
@@ -78,27 +78,15 @@ export function HarnessRunLayer({ sessionId, useProjection, selectionStore }: Ha
     if (!external) return
     const root = anchor.current?.closest('[data-conversation-content]')
     if (root === undefined || root === null) return
-    // This layer's own insertions reach the observer; the guard keeps one
-    // reconcile from queueing the next.
-    let running = false
-    const decorate = (sweep: 'cheap' | 'full'): void => {
-      if (running) return
-      running = true
-      try {
-        reconcileWhales(root, harness, sweep, animation)
-      } finally {
-        running = false
-      }
+    const decorate = (): void => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      reconcileWhales(root, harness, 'full', animation)
     }
-    decorate('full')
-    // A running row mounts, unmounts, and re-renders on its own clock, and
-    // streaming re-renders far more often than that, so a mutation may only
-    // mean a label changed. Those get the indexed class selectors alone; the
-    // geometry sweep waits for the slower tick, which is also what catches a
-    // whale that appeared without a mutation this layer observes.
-    const observer = new MutationObserver(() => { decorate('cheap') })
-    observer.observe(root, { childList: true, subtree: true })
-    const timer = setInterval(() => { decorate('full') }, RECONCILE_MS)
+    decorate()
+    // Bare SVGs without indicator classes are covered by the geometry sweep.
+    const observer = new MutationObserver(records => reconcileChangedWhales(root, records, harness, animation))
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ['class'] })
+    const timer = setInterval(decorate, RECONCILE_MS)
     return () => {
       observer.disconnect()
       clearInterval(timer)

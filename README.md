@@ -242,7 +242,7 @@ Codex 完成源码修改并跑通 `npm test`，紧接着切回 DSH 在原对话�
   <tr>
     <td width="34%" valign="top">
       <img src="assets/focus-appearance.png" alt="聚焦展示：额度样式、选择器布局与工作中 Logo 动效定制" width="100%" />
-      <p align="center"><strong>外观、图表与工作动效</strong><br /><sub>自定义额度环/进度条、模型卡样式与跳动/旋转/呼吸动效。</sub></p>
+      <p align="center"><strong>外观、图表与工作动效</strong><br /><sub>自定义额度环/进度条、模型卡样式与跳动/旋转/呼吸动效。流式输出时，工作图标随所在行局部更新。</sub></p>
     </td>
     <td width="33%" valign="top">
       <img src="assets/focus-settings-engines.png" alt="聚焦展示：引擎启停与拖拽排序设置" width="100%" />

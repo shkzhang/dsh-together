@@ -126,6 +126,7 @@ export function claudeProviderInfo(models: readonly HarnessModelInfo[], defaultM
   name: 'Claude Code',
   transport: 'managed-sdk',
   capabilities: [
+    { id: 'plan', availability: 'native', detail: 'Claude Code uses the SDK plan permission mode.' },
     { id: 'native-session-resume', availability: 'native', detail: 'Claude session ids are persisted and resumed by the official Agent SDK.' },
     { id: 'shell-and-file-tools', availability: 'native', detail: 'Claude Code keeps its built-in tools, hooks, skills, and project settings.' },
     { id: 'mcp', availability: 'native', detail: 'Claude Code loads its own MCP configuration from native settings.' },

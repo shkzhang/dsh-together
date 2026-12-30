@@ -29,6 +29,7 @@ const ICON_SELECTOR = '[class*="runningIcon"]'
  * outside the indicator box.
  */
 const WHALE_SELECTORS = ['[class*="runningWhale"]', ICON_SELECTOR] as const
+const INDICATOR_SELECTOR = WHALE_SELECTORS.join(', ')
 
 /**
  * The whale tail's own path data, as the shipped static fallback draws it. A
@@ -147,8 +148,40 @@ export function markOf(whale: Whale): Element | null {
  */
 function hideWhale(whale: Whale): void {
   for (const part of shippedParts(whale)) {
-    part.setAttribute(HIDDEN_ATTRIBUTE, '')
-    ;(part as HTMLElement).style.visibility = 'hidden'
+    if (part.getAttribute(HIDDEN_ATTRIBUTE) !== '') part.setAttribute(HIDDEN_ATTRIBUTE, '')
+    const style = (part as HTMLElement).style
+    if (style.visibility !== 'hidden') style.visibility = 'hidden'
+  }
+}
+
+/**
+ * An indicator may itself be inserted, or the host may replace its children.
+ * Resolve ownership after all moves in the batch, including nested conversations.
+ * @param root - owning conversation.
+ * @param records - mutations since the previous delivery.
+ * @param harness - selected product.
+ * @param animation - current motion preference.
+ */
+export function reconcileChangedWhales(root: Element, records: readonly MutationRecord[], harness: HarnessId, animation: RunAnimation): void {
+  const targets = new Set<Element>()
+  const collect = (node: Element): void => {
+    targets.add(node.closest(ICON_SELECTOR) ?? node)
+  }
+  for (const record of records) {
+    if (!(record.target instanceof Element)) continue
+    if (record.type === 'attributes' && !record.target.matches(INDICATOR_SELECTOR)) continue
+    const owner = record.target.closest(INDICATOR_SELECTOR)
+    if (owner !== null) collect(owner)
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue
+      if (node.matches(INDICATOR_SELECTOR)) collect(node)
+      if (node.childElementCount === 0 || node.hasAttribute(RUN_MARK_ATTRIBUTE)) continue
+      for (const child of node.querySelectorAll(INDICATOR_SELECTOR)) collect(child)
+    }
+  }
+  for (const element of targets) {
+    if (element.closest('[data-conversation-content]') !== root) continue
+    replaceWhale({ element, box: element.matches(ICON_SELECTOR) }, harness, animation)
   }
 }
 

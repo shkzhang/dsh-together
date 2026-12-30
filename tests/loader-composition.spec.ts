@@ -189,6 +189,14 @@ describe('real Loader composition', () => {
       expect(ctx.federatedHarness.list().map(provider => provider.id)).toEqual(['codex', 'claude', 'zcode', 'copilot', 'opencode', 'antigravity', 'cursor', 'grok', 'kimi'])
       const session = testSession(root!, 'loader-command')
       const agent = testAgent(ctx!, session)
+      const api = ctx.togetherHost
+      expect(api.capabilities).toContain('worker-plan')
+      expect(api.harnessIds.filter(id => api.supportsWorkerPlan(id))).toEqual(['dsh', 'codex', 'claude', 'zcode'])
+      const before = await api.getSessionSelection(agent)
+      await expect(api.selectWorkerSession(agent, { harness: 'antigravity', plan: true })).rejects.toThrow(/Antigravity.*DSH plan mode/)
+      await expect(api.getSessionSelection(agent)).resolves.toEqual(before)
+      await expect(api.selectWorkerSession(agent, { harness: 'dsh', provider: 'deepseek', model: 'deepseek-v4.1-flash', plan: true }))
+        .rejects.toThrow(/requires the plan-mode plugin/)
       const execution = await ctx!.commands.execute(
         agent,
         '/harness codex plan',

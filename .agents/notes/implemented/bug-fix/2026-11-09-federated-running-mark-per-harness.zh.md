@@ -43,7 +43,7 @@ DSH 的运行行只有一条指示器：`@deepseek-ai/dsh-client-ui-chat` 的 `R
 - `src/client/RunMark.tsx` — 标记的包装、`RUN_MARK_ATTRIBUTE`、`isRunMarkFor()`
 - `src/client/RunMark.module.css` — 尺寸、两处放置方式、三条 keyframes
 - `src/client/runMarkDom.ts` — 纯 DOM 的 `findWhales` / `replaceWhale` / `reconcileWhales`，不依赖 React，因此可直接测
-- `src/client/HarnessRunLayer.tsx` — 挂进 `FederatedLayers` 的 `conversation.input.left` 座位，MutationObserver + 1s 轮询；自带重入保护，因为本层自己的插入也会触发 observer
+- `src/client/HarnessRunLayer.tsx` — 挂进 `FederatedLayers` 的 `conversation.input.left` 座位。观察器检查所属会话内有变化的运行标记和新增子树，每秒再按路径形状查找裸 SVG。重复检查时复用已有标记。
 
 ## 失效条件
 

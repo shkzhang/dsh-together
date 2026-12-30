@@ -368,6 +368,7 @@ export function zcodeProviderInfo(models: readonly HarnessModelInfo[]): HarnessP
     name: 'ZCode',
     transport: 'managed-cli',
     capabilities: [
+      { id: 'plan', availability: 'native', detail: 'ZCode uses the app-server plan permission mode.' },
       { id: 'native-session-resume', availability: 'native', detail: 'ZCode session ids are resumed through the app-server protocol on later DSH turns.' },
       { id: 'remote-exec', availability: 'conditional', detail: 'A turn in a dsh-remote-ssh mirror workspace registers the remote MCP server in the workspace `.zcode/config.json` before the session starts, so ZCode auto-connects it (tools `mcp__dsh-remote-ssh__remote_*`). A session created before the registration picks it up on its next session in that workspace.' },
       { id: 'shell-and-file-tools', availability: 'native', detail: 'ZCode keeps its own tools, skills, plugins, and MCP configuration.' },

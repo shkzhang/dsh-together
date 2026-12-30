@@ -180,7 +180,7 @@ Run `/harness` to see the current binding, mode, model and available catalogs. S
 ```
 
 - **Supported `<id>` values**: `dsh`, `codex`, `claude`, `zcode`, `copilot`, `opencode`, `antigravity`, `cursor`, `grok`, `kimi`.
-- **Mode support**: `default` works across all 10 engines; `plan` mode is supported on `dsh`, `codex`, `claude`, and `zcode` (ACP engines currently support `default` mode only).
+- **Mode support**: `default` works across all 10 engines; `plan` mode is supported on `dsh`, `codex`, `claude`, and `zcode` (ACP engines currently support `default` mode only). Extensions can query adapter support with `togetherHost.supportsWorkerPlan(id)`. `selectWorkerSession` rejects unsupported Plan requests before switching and never substitutes normal execution. Native DSH also requires the session’s plan-mode service.
 
 ### 3.3 Side-by-Side Model Information Cards
 

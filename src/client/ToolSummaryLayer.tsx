@@ -132,7 +132,7 @@ export function ToolSummaryLayer({ sessionId }: ToolSummaryLayerProps) {
       attributes: true,
       attributeFilter: ['data-state'],
     })
-    if (hasTools || hasThinking) flush(hasTools || hadToolDecorationsRef.current, hasThinking || hadThinkingDecorationsRef.current)
+    if (hasTools || hasThinking) schedule(hasTools || hadToolDecorationsRef.current, hasThinking || hadThinkingDecorationsRef.current)
     return () => {
       observer.disconnect()
       if (rafId !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)

@@ -43,7 +43,7 @@ The fix is `data-federated-run-place="box" | "in-place"`, written by the layer w
 - `src/client/RunMark.tsx` — the mark wrapper, `RUN_MARK_ATTRIBUTE`, `isRunMarkFor()`
 - `src/client/RunMark.module.css` — sizing, both placements, the three keyframes
 - `src/client/runMarkDom.ts` — DOM-only `findWhales` / `replaceWhale` / `reconcileWhales`, free of React so it is directly testable
-- `src/client/HarnessRunLayer.tsx` — mounted in the existing `conversation.input.left` seat from `FederatedLayers`, with a MutationObserver plus a 1s poll and a re-entrancy guard, because this layer's own insertions also trigger the observer
+- `src/client/HarnessRunLayer.tsx` — mounted in the `conversation.input.left` seat from `FederatedLayers`. The observer checks changed indicators and newly inserted subtrees in its own conversation. A one-second sweep also finds bare SVGs by geometry. Repeated checks reuse the existing mark.
 
 ## Failure modes
 

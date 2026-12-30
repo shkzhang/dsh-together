@@ -96,6 +96,7 @@ export interface TogetherWorkerSelectionOptions {
   readonly provider?: string
   readonly model?: string
   readonly effort?: string
+  /** Require Plan support; never substitute an ordinary execution turn. */
   readonly plan?: boolean
 }
 
@@ -117,6 +118,7 @@ export const TOGETHER_HOST_CAPABILITIES = [
   'open-file-resolvers',
   'cost-control',
   'persistent-router',
+  'worker-plan',
   'responses-api',
 ] as const
 
@@ -145,6 +147,8 @@ export interface TogetherHostApi {
   isHarnessAvailable(harness: HarnessId, detected?: readonly HarnessId[]): boolean
   /** Check whether a model id is enabled for a Harness. */
   isModelAvailable(harness: HarnessId, modelId: string): boolean
+  /** @param harness Worker id. @returns Adapter Plan support, subject to the DSH agent's plan service. */
+  supportsWorkerPlan(harness: HarnessId): boolean
   /** Inspect cached or static models registered for an external Harness. */
   getExternalModels(harness: HarnessId): TogetherExternalModelCatalog | undefined
   /** Restore a persisted external Harness catalog snapshot from disk if available. */
@@ -257,6 +261,7 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     },
     isModelAvailable: (harness: HarnessId, modelId: string) =>
       modelAvailable(readRemoteBridgeSettings(), harness, modelId),
+    supportsWorkerPlan: (harness: HarnessId) => runtime.supportsWorkerPlan(harness),
     getExternalModels: (harness: HarnessId): TogetherExternalModelCatalog | undefined => {
       if (!isExternalHarness(harness)) return undefined
       const info = runtime.provider(harness)?.info
@@ -283,10 +288,10 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     },
     insights,
     selectWorkerSession: async (agent: Agent, options: TogetherWorkerSelectionOptions) => {
-      costControl?.markAutomatedSession(agent.session.id)
       const mode = options.plan ? 'plan' : 'default'
       if (options.harness === 'dsh') {
         if (!options.model || !options.provider) throw new Error('Missing native selection')
+        if (options.plan && !agent.ctx.get('planMode')) throw new Error('DSH plan mode requires the plan-mode plugin. Choose a plan-capable Harness.')
         // The public controller's selectModel also saves a global new-chat default.
         selectMemberModel(agent, {
           provider: options.provider,
@@ -310,6 +315,7 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
       if (options.plan && selected.selected.mode !== 'plan') {
         throw new Error('Planning mode unavailable')
       }
+      costControl?.markAutomatedSession(agent.session.id)
     },
     getSessionSelection: async (agent: Agent) => {
       const selected = await runtime.sessionSelection(agent)

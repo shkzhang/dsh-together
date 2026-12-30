@@ -1798,6 +1798,16 @@ export class FederatedHarnessRuntime extends Service {
     return this.providers.get(id)
   }
 
+  /**
+   * @param harness Worker adapter, independent of model availability.
+   * @returns Whether the adapter enforces Plan. Native DSH also needs the agent's plan service.
+   */
+  supportsWorkerPlan(harness: HarnessId): boolean {
+    if (harness === 'dsh') return true
+    const plan = this.provider(harness)?.info.capabilities.find(capability => capability.id === 'plan')
+    return plan?.availability === 'native' || plan?.availability === 'bridged'
+  }
+
   /** Read the live routing choice without changing plan mode or user settings. */
   async sessionSelection(agent: Agent): Promise<HarnessSelection> {
     return (await this.state.read(agent.session)).selected
@@ -1825,6 +1835,10 @@ export class FederatedHarnessRuntime extends Service {
   ): Promise<FederatedSessionState> {
     if (harness !== 'dsh' && !this.providers.has(harness)) {
       throw new Error(`federated-harness: ${harness} is not enabled in this profile`)
+    }
+    if (mode === 'plan' && !this.supportsWorkerPlan(harness)) {
+      const name = harness === 'dsh' ? 'DSH' : this.provider(harness)?.info.name ?? harness
+      throw new Error(`${name} does not support DSH plan mode. Choose a plan-capable Harness; the request was not executed.`)
     }
     // Plan mode is an Agent-scoped service. The Host context owns this
     // router, while the selected Agent context owns the session controller.

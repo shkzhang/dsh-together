@@ -76,7 +76,10 @@ function info(): HarnessProvider['info'] {
     id: 'codex',
     name: 'Fake Codex',
     transport: 'managed-cli',
-    capabilities: [{ id: 'native-session-resume', availability: 'native', detail: 'test' }],
+    capabilities: [
+      { id: 'native-session-resume', availability: 'native', detail: 'test' },
+      { id: 'plan', availability: 'native', detail: 'test' },
+    ],
   }
 }
 
@@ -85,7 +88,10 @@ function claudeInfo(): HarnessProvider['info'] {
     id: 'claude',
     name: 'Fake Claude',
     transport: 'managed-sdk',
-    capabilities: [{ id: 'native-session-resume', availability: 'native', detail: 'test' }],
+    capabilities: [
+      { id: 'native-session-resume', availability: 'native', detail: 'test' },
+      { id: 'plan', availability: 'native', detail: 'test' },
+    ],
     models: [{ id: 'claude-first', name: 'Claude First' }],
   }
 }
@@ -633,6 +639,20 @@ describe('FederatedHarnessRuntime', () => {
       selected: { harness: 'dsh', mode: 'plan' },
     })
     expect(selections).toEqual([true])
+  })
+
+  it('rejects unsupported Plan before changing the session selection or controller', async () => {
+    const ctx = await mount()
+    const runtime = ctx.federatedHarness
+    runtime.register({ info: { ...info(), id: 'antigravity', name: 'Antigravity',
+      capabilities: [{ id: 'plan', availability: 'unavailable', detail: 'No enforcement' }] }, runTurn: vi.fn() })
+    const agent = testAgent(ctx, testSession(await workspace(), 'runtime-acp-plan'))
+    const selections: boolean[] = []
+    await agent.ctx.plugin(agentCtx => { new TestPlanMode(agentCtx, selections) })
+    const before = await runtime.sessionSelection(agent)
+    await expect(runtime.select(agent, 'antigravity', 'plan')).rejects.toThrow(/Antigravity.*DSH plan mode/)
+    expect(await runtime.sessionSelection(agent)).toEqual(before)
+    expect(selections).toEqual([])
   })
 
   it('mirrors an external plan selection into the plan mode controller too', async () => {

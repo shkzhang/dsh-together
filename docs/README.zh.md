@@ -180,7 +180,7 @@ Codex、Claude Code、Copilot、OpenCode 和 Grok 优先从官方 npm 查询版�
 ```
 
 - **可用引擎 `<id>`**：`dsh`、`codex`、`claude`、`zcode`、`copilot`、`opencode`、`antigravity`、`cursor`、`grok`、`kimi`。
-- **模式支持范围**：`default` 适用于全部 10 个引擎；`plan`（只读规划模式）支持 `dsh`、`codex`、`claude` 与 `zcode`（ACP 引擎当前仅支持 `default` 模式）。
+- **模式支持范围**：`default` 适用于全部 10 个引擎；`plan`（只读规划模式）支持 `dsh`、`codex`、`claude` 与 `zcode`（ACP 引擎当前仅支持 `default` 模式）。扩展可用 `togetherHost.supportsWorkerPlan(id)` 查询适配器能力。`selectWorkerSession` 会在切换前拒绝不支持的 Plan 请求，不会转为普通执行。原生 DSH 还需要会话加载计划模式服务。
 
 ### 3.3 侧边模型信息卡（Model Information Cards）
 
