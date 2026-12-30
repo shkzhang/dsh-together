@@ -1,3 +1,4 @@
+import { completedCompactionItem } from './codex-context.ts'
 /** Codex manual compaction uses app-server maintenance, never a slash prompt or a shell command. */
 import type { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import { codexInitializeParams } from './codex-protocol.ts'
@@ -27,7 +28,7 @@ export async function compactCodexThread(transport: JsonRpcLineTransport, client
     const turn = record(params.turn)
     if (method === 'turn/started' && !turnId && typeof turn?.id === 'string') turnId = turn.id
     if (!turnId) return
-    if (method === 'item/completed' && params.turnId === turnId && record(params.item)?.type === 'contextCompaction') compacted = true
+    if (method === 'item/completed' && params.turnId === turnId && completedCompactionItem(params.item, false)) compacted = true
     if (method === 'turn/completed' && turn?.id === turnId) {
       if (turn.status === 'completed' && compacted) done.resolve()
       else done.reject(new Error(`Codex did not confirm compaction (${String(turn.status)})`))

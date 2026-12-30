@@ -1,3 +1,4 @@
+import { NativeContextStore, nativeContextStatus, type NativeContextView } from './native-context.ts'
 import { SIDE_TOOL, sideContext, sidePrompt, sideToolEnabled } from './side-chat.ts'
 import { resolveToolBundleHints, type SharedBundleRegistration, type ToolBundleHint } from './plugin-bundles.ts'
 import { harnessProgressOf } from './harness-progress.ts'
@@ -734,8 +735,28 @@ export class FederatedHarnessRuntime extends Service {
     return id === 'codex' || id === 'claude' ? this.accounts[id].use(work) : work()
   }
 
-  private runProfileTurn(provider: HarnessProvider, request: Parameters<HarnessProvider['runTurn']>[0]) {
-    return this.withAccount(provider.info.id, () => provider.runTurn(request))
+  private async runProfileTurn(provider: HarnessProvider, request: Parameters<HarnessProvider['runTurn']>[0], internalSummary = false) {
+    const session = request.agent?.session
+    if (provider.info.id !== 'codex' || !session) return this.withAccount(provider.info.id, () => provider.runTurn(request))
+    if (internalSummary || !request.binding || request.replacesTurnId || request.nativeCommand
+      || this.nativeContext.view(session, 'codex', request.binding.nativeSessionId).state === 'unknown') {
+      this.nativeContext.invalidate(session)
+    }
+    try {
+      const result = await this.withAccount(provider.info.id, () => provider.runTurn({ ...request, emit: event => {
+        if (event.type === 'native-context') {
+          if (!internalSummary) this.nativeContext.accept(session, event)
+        } else request.emit(event)
+      } }))
+      if (result.status === 'interrupted' || request.signal.aborted
+        || this.nativeContext.view(session, 'codex', result.binding.nativeSessionId).state === 'unknown') {
+        this.nativeContext.invalidate(session)
+      }
+      return result
+    } catch (error) {
+      this.nativeContext.invalidate(session)
+      throw error
+    }
   }
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   readonly autoQuota = new AutoQuota(this.providers, id => {
@@ -1276,6 +1297,7 @@ export class FederatedHarnessRuntime extends Service {
   }
   private readonly state: FederatedStateStore
   private readonly catalog: HarnessCatalog | undefined
+  private readonly nativeContext = new NativeContextStore()
   private nativeCompaction: NativeHandoffCompaction | undefined
   private manualCompaction: NativeHandoffCompaction | undefined
   private directory: NativeCommandDirectory | undefined
@@ -1384,6 +1406,17 @@ export class FederatedHarnessRuntime extends Service {
       this.recordLastSelection(state.selected, parsed.mode !== undefined && parsed.mode === state.selected.mode)
     }
     return state.selected
+  }
+
+  /** Read the live thread observation without activating a cold Agent. */
+  async readNativeContext(sessionId: string): Promise<NativeContextView> {
+    const agent = this.liveAgents?.get(SessionId(sessionId))
+    if (!agent || this.disposedAgents.has(agent) || isFederatedMember(agent.session)) return { state: 'unknown' }
+    const state = await this.state.read(agent.session)
+    if (state.selected.harness !== 'codex' || this.disposedAgents.has(agent)
+      || this.liveAgents?.get(agent.session.id) !== agent) return { state: 'unknown' }
+    const binding = currentThread(state, 'codex', Number(agent.session.seq))
+    return this.nativeContext.view(agent.session, 'codex', binding?.nativeSessionId)
   }
 
   /**
@@ -1696,8 +1729,13 @@ export class FederatedHarnessRuntime extends Service {
       const state = await this.state.read(agent.session)
       signal.throwIfAborted()
       const harness = state.selected.harness
-      if (mode === 'status') return { kind: 'success', text: state.pendingCompaction
-        ? `${harness} · ${state.pendingCompaction.mode}: 下一条用户消息将开启新线程。` : `${harness} · 没有待执行的压缩。` }
+      if (mode === 'status') {
+        const plan = state.pendingCompaction
+          ? `${harness} · ${state.pendingCompaction.mode}: 下一条用户消息将开启新线程。` : `${harness} · 没有待执行的压缩。`
+        const binding = harness === 'dsh' ? undefined : currentThread(state, harness, Number(agent.session.seq))
+        return { kind: 'success', text: plan + (harness === 'codex'
+          ? `\n${nativeContextStatus(this.nativeContext.view(agent.session, harness, binding?.nativeSessionId))}` : '') }
+      }
       if (agent.status !== 'idle') return error('请等待当前会话空闲后再压缩。')
       if (mode === 'cancel' && !state.pendingCompaction) return { kind: 'success', text: '没有待执行的压缩。' }
       if (mode !== 'cancel' && !agent.session.deriveMessages().length) return { kind: 'success', text: '还没有可压缩的对话。' }
@@ -1735,7 +1773,13 @@ export class FederatedHarnessRuntime extends Service {
           if (!binding || (nativeThread && binding.nativeSessionId !== nativeThread) || !provider.compactThread) {
             return error('当前没有可原地压缩的线程。可用 /hcompact auto 安排换新。')
           }
+          if (harness === 'codex') {
+            this.nativeContext.invalidate(agent.session)
+          }
           await this.withAccount(harness, () => provider.compactThread!(binding.nativeSessionId, cwd, operation))
+          if (harness === 'codex') {
+            this.nativeContext.accept(agent.session, { type: 'native-context', threadId: binding.nativeSessionId, state: 'compacted' })
+          }
           return { kind: 'success' as const, text: `${harness} · 已在原线程完成压缩。` }
         }
         const next = await this.state.update(agent.session, current => {
@@ -1903,6 +1947,9 @@ export class FederatedHarnessRuntime extends Service {
       && current.selected.effort === selectedEffort
       ? current
       : await this.state.select(agent.session, harness, selectedMode, selectedModel, selectedEffort)
+    if (!sameHarness && (current.selected.harness === 'codex' || harness === 'codex')) {
+      this.nativeContext.invalidate(agent.session)
+    }
     if (effort !== undefined && !this.usesEphemeralEffort(agent.session) && selected.selected.harness !== 'dsh' && selected.selected.model !== undefined && selected.selected.effort !== undefined) {
       this.recordModelEffort(selected.selected)
     }
@@ -2657,6 +2704,9 @@ export class FederatedHarnessRuntime extends Service {
     if (rotate) {
       if (provider.canRotate?.(payload.agent.session.id) === false) throw new Error('后台任务尚未结束。请等待，或用 /hcompact cancel 取消换新。')
       binding = undefined
+    }
+    if (harness === 'codex' && (!binding || rotate || coreEdit || command)) {
+      this.nativeContext.invalidate(payload.agent.session)
     }
     const projectedItems = binding !== undefined && harness === 'codex'
       ? codexProjectedItemIds(payload.agent.session) : undefined
@@ -4791,7 +4841,7 @@ export class FederatedHarnessRuntime extends Service {
         },
         emit: event => { card.accept(event) },
         steering: () => {},
-      })
+      }, true) // Internal handoff summaries do not describe the user's latest request context.
       controller.signal.throwIfAborted()
       card.finish()
       // The source harness's binding advanced with the summarization turn;

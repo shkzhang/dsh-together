@@ -1,3 +1,4 @@
+import type { NativeContextView } from '../native-context-view.ts'
 import { installCompactPicker } from './compact-command.ts'
 import { installSlashMenu } from './SlashMenu.ts'
 import type { HarnessSelection, HarnessSkill } from '../contracts.ts'
@@ -158,6 +159,7 @@ interface RemoteModelsHandle {
   models(harness: string, refresh: ModelCatalogRefresh): Promise<RemoteAnswer<FederatedModelsResult>>
   runtimeStatus(harness: string, probe: boolean): Promise<RemoteAnswer<FederatedRuntimeStatus>>
   selectHarness(sessionId: string, args: string): Promise<RemoteAnswer<HarnessSelection>>
+  readNativeContext(sessionId: string): Promise<RemoteAnswer<NativeContextView>>
   readSelection(sessionId: string): Promise<RemoteAnswer<HarnessSelection | null>>
 }
 
@@ -174,7 +176,11 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => watchSettingsNav(), 'federated-harness: settings nav mark')
   const sessions = ctx.sessions as unknown as ISessions
   const selectionStore = createSessionSelectionStore()
-  ctx.inject(['commandUi', 'locale'], scope => installCompactPicker(scope, sessions, scope.locale.bind(NS), selectionStore))
+  ctx.inject(['commandUi', 'locale'], scope => installCompactPicker(scope, sessions, scope.locale.bind(NS), selectionStore, async sessionId => {
+    const result = await (await mountModels()).readNativeContext(sessionId)
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }))
   // The notes panel resolves its project scope from this list, so one workspace
   // never reads another's notes when the host cannot see a live session.
   bindSessionCwd(sessions as unknown as SessionCwdSource)
