@@ -66,15 +66,19 @@ import { createModelInsightStore } from './model-insight-store.ts'
 import { COST_CONTROL_ROUTE, costControlPatchSchema, type CostControlPatch } from './cost-control.ts'
 import type { CostControlService } from './cost-service.ts'
 import {
+  PLUGIN_AUTO_UPDATE_CHECK_ROUTE,
   PLUGIN_RELEASE_AGE_EXEMPT_ROUTE,
   PLUGIN_RELEASE_AGE_DIAGNOSE_ROUTE,
   PLUGIN_RELEASES_ROUTE,
   PLUGIN_UPDATE_ROUTE,
   releaseAgeExemptRequestSchema,
+  suiteUpdateCheckRequestSchema,
   type PluginRelease,
   type PluginReleaseCatalog,
   type ReleaseAgeExemptRequest,
   type ReleaseAgeExemptEntry,
+  type SuiteUpdateCheckRequest,
+  type SuiteUpdateCheckResponse,
 } from './plugin-update-contract.ts'
 import type { ExemptReleaseAgeResult } from './profile-release-age.ts'
 
@@ -242,6 +246,7 @@ interface ControlRouteOptions {
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install' | 'pending' | 'progress'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
   readonly listPluginReleases?: (options?: { readonly includeBeta?: boolean }) => Promise<PluginReleaseCatalog>
+  readonly checkSuiteUpdates?: (request: SuiteUpdateCheckRequest) => Promise<SuiteUpdateCheckResponse>
   readonly diagnoseReleaseAge?: () => Promise<readonly ReleaseAgeExemptEntry[]>
   readonly exemptReleaseAge?: (request: ReleaseAgeExemptRequest) => Promise<ExemptReleaseAgeResult>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
@@ -530,6 +535,33 @@ export function registerControlRoutes(
       }
     },
   }))
+  const checkSuiteUpdates = options?.checkSuiteUpdates
+  if (checkSuiteUpdates !== undefined) disposers.push(webServer.register({
+    kind: 'exact', path: PLUGIN_AUTO_UPDATE_CHECK_ROUTE,
+    handler: async (request, response, peer) => {
+      if (request.method !== 'POST') { json(response, 405, { error: 'method not allowed' }); return }
+      if (!isAuthenticatedSameOriginJsonPost(ctx, request, peer)) {
+        json(response, 403, { error: 'Authenticated same-origin request required' })
+        return
+      }
+      let input: unknown
+      try { input = await readBody(request, 16 * 1024) }
+      catch (error: unknown) {
+        json(response, 400, { error: error instanceof Error ? error.message : 'Invalid request body' })
+        return
+      }
+      const parsed = suiteUpdateCheckRequestSchema.safeParse(input)
+      if (!parsed.success) {
+        json(response, 400, { error: 'Invalid suite update check request' })
+        return
+      }
+      try { json(response, 200, await checkSuiteUpdates(parsed.data)) }
+      catch (error) {
+        ctx.logger.debug('federated-harness: suite update check failed: %s', error)
+        json(response, 503, { error: 'SUITE_UPDATE_CHECK_FAILED' })
+      }
+    },
+  }))
   const diagnoseReleaseAge = options?.diagnoseReleaseAge
   let pendingDiagnosis: Promise<readonly ReleaseAgeExemptEntry[]> | undefined
   if (diagnoseReleaseAge) disposers.push(webServer.register({
@@ -792,6 +824,10 @@ export function registerControlRoutes(
           json(response, 400, { error: 'githubStarClicked must be a boolean' })
           return
         }
+        if (body.autoCheckUpdates !== undefined && typeof body.autoCheckUpdates !== 'boolean') {
+          json(response, 400, { error: 'autoCheckUpdates must be a boolean' })
+          return
+        }
         if (body.modelEfforts !== undefined && (typeof body.modelEfforts !== 'object' || body.modelEfforts === null || Array.isArray(body.modelEfforts))) {
           json(response, 400, { error: 'modelEfforts must be an object' })
           return
@@ -860,6 +896,9 @@ export function registerControlRoutes(
           ...(body.githubStarClicked === true || (body.githubStarClicked === undefined && current.githubStarClicked === true)
             ? { githubStarClicked: true }
             : {}),
+          ...(body.autoCheckUpdates === undefined && current.autoCheckUpdates === undefined
+            ? {}
+            : { autoCheckUpdates: body.autoCheckUpdates ?? current.autoCheckUpdates }),
           promptSettingsVersion: PROMPT_SETTINGS_VERSION,
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {

@@ -15,6 +15,14 @@ export const PLUGIN_FEEDBACK_URL = `${PLUGIN_REPOSITORY_URL}/issues`
 export const PLUGIN_UPDATE_ROUTE = '/api/federated-harness/plugin-update'
 /** Authenticated GET endpoint for multi-version release & changelog catalog lookup. */
 export const PLUGIN_RELEASES_ROUTE = '/api/federated-harness/plugin-releases'
+/** Authenticated POST endpoint for suite-wide (Together + installed extensions) update checks. */
+export const PLUGIN_AUTO_UPDATE_CHECK_ROUTE = '/api/federated-harness/plugin-auto-update-check'
+/** Background automatic update check interval (6 hours). */
+export const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
+/** Minimum release age (24 hours) required before automatic update notifications trigger. */
+export const AUTO_UPDATE_MIN_RELEASE_AGE_MS = 24 * 60 * 60 * 1000
+/** Delay after DSH client startup before running the initial automatic update check. */
+export const AUTO_UPDATE_STARTUP_DELAY_MS = 18_000
 /** Authenticated POST endpoint to add user-confirmed exact versions to `minimumReleaseAgeExclude`. */
 export const PLUGIN_RELEASE_AGE_EXEMPT_ROUTE = '/api/federated-harness/plugin-release-age-exempt'
 /** Read-only, authenticated diagnostic for unnamed pnpm removal conflicts. */
@@ -339,3 +347,51 @@ export function parseReleaseAgeFailure(rawText: string | undefined): ReleaseAgeF
     ...(cutoffMatch?.[1] ? { cutoff: cutoffMatch[1] } : {}),
   }
 }
+
+/** Package descriptor submitted by the client for suite-wide update checking. */
+export const suiteUpdateTargetSchema = z.object({
+  id: z.string().min(1).max(64),
+  packageName: z.string().regex(NPM_PACKAGE_NAME_RE, 'Invalid npm package name'),
+  installedVersion: pluginSemverSchema.transform(value => value.replace(/^v/u, '')),
+})
+
+export type SuiteUpdateTarget = z.infer<typeof suiteUpdateTargetSchema>
+
+/** Request payload for `PLUGIN_AUTO_UPDATE_CHECK_ROUTE`. */
+export const suiteUpdateCheckRequestSchema = z.object({
+  mode: z.enum(['auto', 'manual']),
+  includeBeta: z.boolean().optional(),
+  force: z.boolean().optional(),
+  packages: z.array(suiteUpdateTargetSchema).max(20),
+})
+
+export type SuiteUpdateCheckRequest = z.infer<typeof suiteUpdateCheckRequestSchema>
+
+/** Evaluated update status for one installed package in the suite. */
+export const suiteUpdateCheckItemSchema = z.object({
+  id: z.string().min(1),
+  packageName: z.string().regex(NPM_PACKAGE_NAME_RE),
+  installedVersion: z.string(),
+  targetVersion: z.string().optional(),
+  targetPublishedAt: z.string().optional(),
+  targetPrerelease: z.boolean().optional(),
+  withinReleaseAgeCooldown: z.boolean().optional(),
+  heldBackVersion: z.string().optional(),
+  heldBackPublishedAt: z.string().optional(),
+  blockedByTogetherVersion: z.string().optional(),
+  registry: z.string().optional(),
+  cacheStatus: z.enum(['fresh', 'not-modified', 'cached', 'error']),
+  error: z.string().optional(),
+})
+
+export type SuiteUpdateCheckItem = z.infer<typeof suiteUpdateCheckItemSchema>
+
+/** Response payload returned by `PLUGIN_AUTO_UPDATE_CHECK_ROUTE`. */
+export const suiteUpdateCheckResponseSchema = z.object({
+  checkedAt: z.string(),
+  mode: z.enum(['auto', 'manual']),
+  minReleaseAgeMs: z.number().nonnegative(),
+  items: z.array(suiteUpdateCheckItemSchema),
+})
+
+export type SuiteUpdateCheckResponse = z.infer<typeof suiteUpdateCheckResponseSchema>

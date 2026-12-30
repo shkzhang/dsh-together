@@ -3,7 +3,7 @@ import type { ExtensionActions } from './extension-manager.ts'
 import { TOGETHER_EXTENSION_SETTINGS_SLOT, type TogetherExtensionSettingsOwnerProps } from './extension-settings-contract.ts'
 /** Tabbed Harness settings on one row anatomy and the host's own controls. */
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ErrorInfo, type ReactNode } from 'react'
-import { IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { experiments } from '../experiments.ts'
@@ -25,8 +25,20 @@ import { Mark } from './Mark.tsx'
 import { SaveStatus } from './SaveStatus.tsx'
 import { PluginActions } from './PluginActions.tsx'
 import { useHarnessSettings } from './settingsState.ts'
+import type { SuiteUpdateState, SuiteUpdateStore } from './update-checker-store.ts'
 import css from './HarnessSettings.module.css'
 import rows from './SettingsRows.module.css'
+
+const EMPTY_UPDATE_STATE: SuiteUpdateState = {
+  autoCheckEnabled: true,
+  checking: false,
+  items: [],
+  availableUpdates: [],
+  heldBackUpdates: [],
+  toast: null,
+  centerOpen: false,
+}
+const NOOP_UPDATE_SUBSCRIBE = () => () => {}
 
 interface Props extends PropsLocale<'federatedHarness'>, ExtensionActions {
   readonly close?: () => void
@@ -41,6 +53,7 @@ interface Props extends PropsLocale<'federatedHarness'>, ExtensionActions {
   readonly loadDshModels: DshModelCatalogLoader
   readonly subscribeReviewCatalog?: AutoApprovePanelProps['subscribeCatalog']
   readonly subscribeNativeCatalog?: SubscribeNativeCatalog
+  readonly updateStore?: SuiteUpdateStore
 }
 
 const TABS = ['general', 'tools', 'team', 'approvals', 'cost', 'extensions'] as const
@@ -181,6 +194,7 @@ export function HarnessSettingsPage({
   loadDshModels,
   subscribeReviewCatalog,
   subscribeNativeCatalog,
+  updateStore,
 }: Props) {
   const openPluginsWithClose = openPlugins
     ? () => { close?.(); openPlugins() }
@@ -199,6 +213,12 @@ export function HarnessSettingsPage({
   const pendingDirection = useRef<PageDirection | null>(null)
   const reduced = useSyncExternalStore(subscribeMotion, motionReduced, () => true)
   const model = useHarnessSettings()
+  const updateState = useSyncExternalStore(
+    updateStore ? updateStore.subscribe : NOOP_UPDATE_SUBSCRIBE,
+    updateStore ? updateStore.getSnapshot : () => EMPTY_UPDATE_STATE,
+    () => EMPTY_UPDATE_STATE,
+  )
+  const extensionUpdateCount = updateState.availableUpdates.filter(item => item.id !== 'together').length
   const page = useStableScroller(active)
   const tabWrapRef = useRef<HTMLDivElement | null>(null)
   const indicatorRef = useRef<HTMLSpanElement | null>(null)
@@ -324,6 +344,9 @@ export function HarnessSettingsPage({
       <span className={css.tabLabel}>
         <span className={css.tabIcon} aria-hidden>{marks[value]}</span>
         <span className={css.tabText}>{tabLabel(value)}</span>
+        {value === 'extensions' && extensionUpdateCount > 0 && (
+          <span className={css.tabBadge} aria-hidden="true">{extensionUpdateCount}</span>
+        )}
       </span>
     ),
     id: `${id}-${value}-tab`,
@@ -348,6 +371,7 @@ export function HarnessSettingsPage({
         githubStarClicked={model.settings.githubStarClicked}
         settingsLoaded={!model.loading}
         onGithubStarClick={dismissGithubStar}
+        onTogetherUpdated={version => { updateStore?.markItemUpdated('dsh-harness-together', version) }}
         saveStatus={<SaveStatus t={t} onRetry={model.retry}
           state={model.error === 'save' ? 'failed' : model.saving ? 'saving' : model.saved ? 'saved' : 'idle'} />}
       />
@@ -395,6 +419,37 @@ export function HarnessSettingsPage({
                   </div>
                 </div>
                 <div className={rows.sectionCard}>
+                  <div className={rows.row}>
+                    <div className={rows.rowText}>
+                      <span className={rows.rowTitle}>{t('settings.autoUpdate.title')}</span>
+                      <span className={rows.rowDesc}>{t('settings.autoUpdate.detail')}</span>
+                    </div>
+                    <div className={css.autoUpdateControls}>
+                      {updateStore && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={updateState.checking}
+                          onClick={() => {
+                            updateStore.openCenter()
+                            void updateStore.checkNow('manual', { force: true })
+                          }}
+                        >
+                          {updateState.checking ? t('settings.plugin.checking') : t('settings.autoUpdate.checkNow')}
+                        </Button>
+                      )}
+                      <Switch
+                        checked={model.settings.autoCheckUpdates !== false}
+                        disabled={model.error === 'load'}
+                        label={t('settings.autoUpdate.title')}
+                        onChange={autoCheckUpdates => {
+                          updateStore?.setAutoCheckEnabled(autoCheckUpdates)
+                          model.save({ autoCheckUpdates })
+                        }}
+                      />
+                    </div>
+                  </div>
                   <ExperimentalSettings t={t} model={model} />
                   <div className={rows.row}>
                     <div className={rows.rowText}>

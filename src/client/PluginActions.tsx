@@ -76,6 +76,8 @@ interface PluginActionsProps extends PropsLocale<'federatedHarness'> {
   readonly settingsLoaded?: boolean | undefined
   /** Notify host persistence when the user clicks the GitHub button for the first time. */
   readonly onGithubStarClick?: (() => void) | undefined
+  /** Notify the suite update store when Together itself finishes updating. */
+  readonly onTogetherUpdated?: ((version: string) => void) | undefined
 }
 
 /**
@@ -91,6 +93,7 @@ export function PluginActions({
   githubStarClicked,
   settingsLoaded = true,
   onGithubStarClick,
+  onTogetherUpdated,
 }: PluginActionsProps) {
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>({ kind: 'idle' })
   const [starDismissed, setStarDismissed] = useState<boolean>(() => githubStarClicked === true || readGithubStarClicked())
@@ -123,6 +126,7 @@ export function PluginActions({
     if (!mounted.current) return
     if (outcome.status === 'applied' || outcome.status === 'restart-required') {
       setUpdatePhase({ kind: outcome.status, version: outcome.version })
+      onTogetherUpdated?.(outcome.version)
     } else if (outcome.status === 'cancelled') {
       setUpdatePhase({
         kind: 'cancelled',

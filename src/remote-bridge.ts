@@ -122,6 +122,8 @@ export interface RemoteBridgeSettings extends SystemPromptSettings, SelectionAva
   readonly lastPickerTab?: 'favorites' | 'harness'
   /** Per-device flag set once the user clicks the GitHub repository button to dismiss its star animation. */
   readonly githubStarClicked?: boolean
+  /** Whether Together automatically checks for suite updates on DSH startup and every 6 hours. Defaults to true when omitted. */
+  readonly autoCheckUpdates?: boolean
 }
 
 export const DEFAULT_REMOTE_BRIDGE_SETTINGS: RemoteBridgeSettings = {
@@ -234,6 +236,9 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     ...(parsedFavoriteModels === undefined ? {} : { favoriteModels: parsedFavoriteModels }),
     ...(parsedLastPickerTab === undefined ? {} : { lastPickerTab: parsedLastPickerTab }),
     ...((parsed as { githubStarClicked?: unknown }).githubStarClicked === true ? { githubStarClicked: true } : {}),
+    ...(typeof (parsed as { autoCheckUpdates?: unknown }).autoCheckUpdates === 'boolean'
+      ? { autoCheckUpdates: (parsed as { autoCheckUpdates: boolean }).autoCheckUpdates }
+      : {}),
   }
 }
 

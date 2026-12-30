@@ -65,6 +65,9 @@ import { bindSessionCwd, type SessionCwdSource } from './sessionCwd.ts'
 import { AUTO_APPROVE_PRESET } from './AutoApproveGlyph.tsx'
 import { FederatedLayers } from './FederatedLayers.tsx'
 import { CacheCountdownPill } from './CacheCountdownPill.tsx'
+import { createSuiteUpdateStore } from './update-checker-store.ts'
+import { UpdateSidebarPill } from './UpdateSidebarPill.tsx'
+import { UpdateOverlayHost } from './UpdateOverlayHost.tsx'
 import { watchSettingsNav } from './settingsNavMark.ts'
 import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
@@ -586,6 +589,26 @@ export function apply(ctx: ClientContext): void {
       scope.slots as Parameters<typeof createExtensionSettingsSource>[0],
       scope.locale as Parameters<typeof createExtensionSettingsSource>[1],
     )
+    const updateStore = createSuiteUpdateStore({ loadExtensions })
+    scope.effect(() => updateStore.start(), 'federated-harness: suite auto-update checker')
+    scope.slots.inject('sidebar.footer.action' as never, () => scope.slots.register({
+      name: 'sidebar.footer.action',
+      id: 'federated-harness:updates',
+      order: 20,
+      locale: NS,
+      inject: () => ({ store: updateStore }),
+    } as never, UpdateSidebarPill as never))
+    scope.slots.inject('shell.overlay' as never, () => scope.slots.register({
+      name: 'shell.overlay',
+      id: 'federated-harness:update-overlay',
+      order: 90,
+      locale: NS,
+      inject: () => ({
+        store: updateStore,
+        loadExtensions,
+        subscribePluginEvents,
+      }),
+    } as never, UpdateOverlayHost as never))
     scope.slots.inject('settings.section' as never, () => scope.slots.register({
       name: 'settings.section',
       id: 'federated-harness',
@@ -602,6 +625,7 @@ export function apply(ctx: ClientContext): void {
         openPlugins,
         openPluginBundle,
         extensionSettings,
+        updateStore,
         loadModels,
         loadQuota,
         loadRuntime,

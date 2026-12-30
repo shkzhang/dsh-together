@@ -1,6 +1,7 @@
 import { createDownloadNetwork } from './public-download.ts'
 import { CliInstaller } from './cli-install.ts'
 import { checkPluginUpdate, fetchPluginReleaseCatalog } from './plugin-update.ts'
+import { createSuiteUpdateChecker } from './auto-update-checker.ts'
 import { diagnoseProfileRemoval, exemptProfileReleaseAgeBlockers, resolveActiveProfileDir } from './profile-release-age.ts'
 import { installedCliVersion, verifyCli } from './cli-verify.ts'
 import type { CliHarnessId } from './cli-install-contract.ts'
@@ -1245,6 +1246,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   // plugin, so registering at apply time would find no registrar and leave the
   // settings panel without a backend.
   ctx.inject(['webServer'], (routeCtx) => {
+    const suiteUpdateChecker = createSuiteUpdateChecker({
+      cachePath: join(notesRoot, 'update-check-cache.json'),
+      timeoutMs: resolved.pluginUpdateTimeoutMs,
+      fetcher: network.fetcher,
+    })
     const disposers = registerControlRoutes(routeCtx, autoApprove, {
       federatedRoot: notesRoot, localHarnesses, canSetRuntimePath,
       onCatalogSettingsChanged: notifyCatalogSettingsChanged,
@@ -1259,6 +1265,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
         includeBeta: opts?.includeBeta === true,
       }),
+      checkSuiteUpdates: request => suiteUpdateChecker.check(request),
       diagnoseReleaseAge: () => diagnoseProfileRemoval({ ctx: routeCtx }),
       exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
         ctx: routeCtx,
