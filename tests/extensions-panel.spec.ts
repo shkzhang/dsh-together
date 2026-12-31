@@ -356,7 +356,7 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
           status: 'listed' as const,
           registry: 'https://registry.npmjs.org/',
           installed: styleVersion,
-          versions: [{ version: '0.20.5', bundle: true, prerelease: false }],
+          versions: [{ version: '0.20.9', bundle: true, prerelease: false }],
         },
       }),
       updateBundle,
@@ -392,7 +392,7 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
       await Promise.resolve()
     })
 
-    expect(updateBundle).toHaveBeenCalledWith('@harness-together/style-plus', '0.20.5', expect.objectContaining({ requestId: expect.any(String) }))
+    expect(updateBundle).toHaveBeenCalledWith('@harness-together/style-plus', '0.20.9', expect.objectContaining({ requestId: expect.any(String) }))
     expect(container.textContent).toContain('已更新 1 个扩展')
   })
 

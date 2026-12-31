@@ -705,21 +705,21 @@ it('includes dsh-rewind and dsh-remote-ssh in curated extensions and pins compat
   expect(publishedPackageName('dsh-remote-ssh')).toBe('@harness-together/remote-ssh')
   expect(EXTENSION_COMPAT_MANIFEST['dsh-remote-ssh']).toMatchObject({
     packageName: '@harness-together/remote-ssh',
-    minVersion: '0.4.0',
+    minVersion: '0.4.7',
     coupling: 'loose',
   })
 
   // Tightly coupled dsh-intelligent-ui is bounded to <0.17.0 in this Together release.
   const versions = [
     { version: '0.17.0', bundle: true, prerelease: false },
-    { version: '0.16.2', bundle: true, prerelease: false },
+    { version: '0.16.4', bundle: true, prerelease: false },
     { version: '0.16.0', bundle: true, prerelease: false },
   ]
   const bounded = selectCompatibleExtensionCandidate('dsh-intelligent-ui', versions, {
     installed: '0.16.0',
     enforceUpperBound: true,
   })
-  expect(bounded.best?.version).toBe('0.16.2')
+  expect(bounded.best?.version).toBe('0.16.4')
   expect(bounded.blockedNewer?.version).toBe('0.17.0')
 
   const unbounded = selectCompatibleExtensionCandidate('dsh-intelligent-ui', versions, {
@@ -739,17 +739,17 @@ it('includes dsh-rewind and dsh-remote-ssh in curated extensions and pins compat
   const inspect = vi.fn(async (spec: string) => ok({
     status: 'accepted' as const,
     name: '@harness-together/intelligent-ui',
-    version: spec.split('@')[2] ?? '0.16.2',
+    version: spec.split('@')[2] ?? '0.16.4',
     kind: 'registry' as const,
     registry: OFFICIAL_NPM_REGISTRY,
     bundle: true,
   }))
   const plan = await inspectPublished({ listBundles, listVersions, inspect }, 'dsh-intelligent-ui', new AbortController().signal)
-  expect(inspect).toHaveBeenCalledWith('@harness-together/intelligent-ui@0.16.2', { registry: OFFICIAL_NPM_REGISTRY }, expect.any(AbortSignal))
+  expect(inspect).toHaveBeenCalledWith('@harness-together/intelligent-ui@0.16.4', { registry: OFFICIAL_NPM_REGISTRY }, expect.any(AbortSignal))
   expect(plan).toMatchObject({
     kind: 'install',
-    version: '0.16.2',
-    spec: '@harness-together/intelligent-ui@0.16.2',
+    version: '0.16.4',
+    spec: '@harness-together/intelligent-ui@0.16.4',
     newerRequiresTogetherUpdate: '0.17.0',
   })
 
@@ -757,14 +757,14 @@ it('includes dsh-rewind and dsh-remote-ssh in curated extensions and pins compat
   const installedUi = {
     name: '@harness-together/intelligent-ui',
     enabled: true,
-    version: '0.16.2',
-    source: '0.16.2',
+    version: '0.16.4',
+    source: '0.16.4',
     update: 'registry' as const,
   }
   const checkRes = await checkUpdateDetailed(
     {
       listBundles,
-      listVersions: async () => ok({ status: 'listed' as const, registry: OFFICIAL_NPM_REGISTRY, installed: '0.16.2', versions }),
+      listVersions: async () => ok({ status: 'listed' as const, registry: OFFICIAL_NPM_REGISTRY, installed: '0.16.4', versions }),
     },
     'dsh-intelligent-ui',
     installedUi,
@@ -792,7 +792,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
         status: 'listed' as const,
         registry: OFFICIAL_NPM_REGISTRY,
         installed: '0.20.2',
-        versions: [{ version: '0.20.5', bundle: true, prerelease: false }],
+        versions: [{ version: '0.20.9', bundle: true, prerelease: false }],
       })
     }
     return ok({
@@ -814,7 +814,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
   expect(bounded.restartRequired).toBe(true)
   expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
     ['@harness-together/intelligent-ui', '0.16.0'],
-    ['@harness-together/style-plus', '0.20.5'],
+    ['@harness-together/style-plus', '0.20.9'],
   ])
 
   const blocked = await syncInstalledExtensions(async () => ({ bundles, manager: {
@@ -829,7 +829,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
   expect(unbounded.updatedCount).toBe(2)
   expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
     ['@harness-together/intelligent-ui', '0.17.0'],
-    ['@harness-together/style-plus', '0.20.5'],
+    ['@harness-together/style-plus', '0.20.9'],
   ])
 })
 
@@ -840,7 +840,7 @@ it('exposes dsh-cc-switch as an official extension with matching compatibility m
   expect(publishedPackageName('dsh-cc-switch')).toBe('@harness-together/cc-switch')
   expect(EXTENSION_COMPAT_MANIFEST['dsh-cc-switch']).toEqual({
     packageName: '@harness-together/cc-switch',
-    minVersion: '0.4.3',
+    minVersion: '0.4.7',
     coupling: 'loose',
   })
 })

@@ -46,24 +46,24 @@ export interface ExtensionCompatRule {
 export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, ExtensionCompatRule>> = Object.freeze({
   'dsh-orbit': Object.freeze({
     packageName: '@harness-together/orbit',
-    minVersion: '0.2.1',
+    minVersion: '0.2.2',
     maxExclusiveVersion: '0.3.0',
     coupling: 'tight',
   }),
   'dsh-cc-switch': Object.freeze({
     packageName: '@harness-together/cc-switch',
-    minVersion: '0.4.3',
+    minVersion: '0.4.7',
     coupling: 'loose',
   }),
   'dsh-intelligent-ui': Object.freeze({
     packageName: '@harness-together/intelligent-ui',
-    minVersion: '0.16.2',
+    minVersion: '0.16.4',
     maxExclusiveVersion: '0.17.0',
     coupling: 'tight',
   }),
   'dsh-style-plus': Object.freeze({
     packageName: '@harness-together/style-plus',
-    minVersion: '0.20.5',
+    minVersion: '0.20.9',
     coupling: 'loose',
   }),
   'dsh-side-chat': Object.freeze({
@@ -88,7 +88,7 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   }),
   'dsh-remote-ssh': Object.freeze({
     packageName: '@harness-together/remote-ssh',
-    minVersion: '0.4.0',
+    minVersion: '0.4.7',
     coupling: 'loose',
   }),
 })
