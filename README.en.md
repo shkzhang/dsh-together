@@ -46,6 +46,16 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-31 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.29"><code>v0.1.29</code></a> · Automatic Suite Update Alerts, Cross-Workspace Sessions, Thinking Summaries &amp; Official Remote SSH / CC Switch Extensions</strong></summary>
+        <ul>
+          <li><strong>Automatic Suite Updates &amp; Refreshed Extensions Hub</strong>: Automatically checks for stable updates across Together and installed companion extensions, surfacing a unified top-level update dialog, per-extension update badges, and compact icon action buttons.</li>
+          <li><strong>Launch Independent Sessions Across Workspaces</strong>: External agents can now spin up new standalone sessions in the current or another workspace upon user confirmation, making cross-repo parallel workflows effortless.</li>
+          <li><strong>Thinking Summaries &amp; On-Demand Capability Discovery</strong>: Automatically summarizes long reasoning chains into clear progress checkpoints, paired with deferred tool discovery and companion skill resource reading so external agents scale cleanly to large plugin catalogs.</li>
+          <li><strong>Remote SSH &amp; CC Switch Join Curated Extensions</strong>: Introduces <strong>Remote SSH (<code>v0.4.7</code>)</strong> for SSH remote development, full-auto directory sync, resource monitoring, and remote terminal/file tabs; <strong>CC Switch (<code>v0.4.7</code>)</strong>, powered by the open-source <a href="https://github.com/farion1231/cc-switch">farion1231/cc-switch</a> core (MIT), graduates to an official extension to manage providers, quotas, and MCP across 19 AI coding tools.</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-28 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.28"><code>v0.1.28</code></a> · Full DSH 0.4.0 Support, Plugin-Level Capability Sharing, Auto Tool Summaries &amp; Cost Insights</strong></summary>
         <ul>
           <li><strong>Share Prompts &amp; Tools by DSH Plugin</strong>: Unified prompt and tool management lets you share an entire DSH plugin's prompt and tool bundle across external agents in one click; the Extensions hub now displays icons and descriptions with one-click coordinated updates.</li>
@@ -55,7 +65,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.26"><code>v0.1.26</code></a> · Fix Windows <code>dsh_job_run</code> Background Job Routing</strong></summary>
         <ul>
           <li><strong>Dynamic Shell Tool Resolution on Windows</strong>: <code>dsh_job_run</code> now detects the active shell tool from the DSH tool registry (preferring <code>pwsh</code> on Windows and <code>bash</code> on Unix with cross-fallback), fixing <code>unknown tool "bash"</code> errors when external harnesses launch background jobs on Windows.</li>
@@ -119,17 +129,20 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
       </details>
     </td>
     <td width="36%" valign="top" align="center">
+      <img src="assets/news-v0.1.29-en.png" alt="DSH Together v0.1.29 highlights: automatic suite update overlay, cross-workspace sessions, thinking summaries, and compact icon actions" width="100%" />
+      <p align="center"><sub><strong>v0.1.29 Key Highlights</strong><br />Auto suite updates + Cross-workspace sessions + Thinking summaries</sub></p>
+      <br />
+      <img src="assets/ext-remote-ssh-en.png" alt="Remote SSH extension preview: SSH host management, full-auto directory sync, resource monitor, and remote terminal/file tabs" width="100%" />
+      <p align="center"><sub><strong>New Extension: Remote SSH</strong><br />SSH remote dev + Auto directory sync + Remote terminal &amp; files</sub></p>
+      <br />
+      <img src="assets/ext-cc-switch-en.png" alt="CC Switch extension preview: manage providers, live quotas, MCP, and routing across 19 AI coding tools" width="100%" />
+      <p align="center"><sub><strong>CC Switch Graduates to Official Extension</strong><br />19 tools providers + Live quotas + MCP &amp; failover routing</sub></p>
+      <br />
       <img src="assets/news-v0.1.28-en.png" alt="DSH Together v0.1.28 highlights: plugin-level prompt and tool sharing, automatic tool summaries, cost insights, and native fork" width="100%" />
       <p align="center"><sub><strong>v0.1.28 Key Highlights</strong><br />Plugin-level sharing + Auto summaries + Cost &amp; Fork</sub></p>
       <br />
       <img src="assets/news-style-plus.png" alt="Style Plus live interface: Layered layout, Liquid glass material, Together orbital constellation canvas, and Bento start-page dashboard" width="100%" />
       <p align="center"><sub><strong>Style Plus Live Interface</strong><br />Layered frame + Liquid glass + Together constellations &amp; Bento home</sub></p>
-      <br />
-      <img src="assets/news-intelligent-ui-en.png" alt="Intelligent UI budget example: ¥10,000 per month, 40% fixed costs, 35% savings and ¥2,500 left to spend" width="100%" />
-      <p align="center"><sub><strong>Intelligent UI · Budget</strong><br />Move the slider in the extension preview to see how savings affect spending.</sub></p>
-      <br />
-      <img src="assets/news-goal-plus.png" alt="Goal Plus rich-text overview preview inside DSH Together Extensions tab" width="100%" />
-      <p align="center"><sub><strong>Goal Plus &amp; Rich Extension Overview</strong><br />Job-aware yielding + cross-Harness independent verifier</sub></p>
     </td>
   </tr>
 </table>
@@ -396,6 +409,63 @@ A full visual-architecture and desktop-ergonomics suite built for DeepSeek Harne
     <td width="54%" valign="top" align="center">
       <img src="assets/ext-smart-titles.png" alt="Smart Titles single-call title, searchable summary, and monochrome SVG sidebar icon overview" width="92%" />
       <p align="center"><sub><strong>Title + Summary + Monochrome Icon in One Call</strong> · Seamless across external Harnesses</sub></p>
+    </td>
+  </tr>
+</table>
+
+### 6. Remote SSH · [`@harness-together/remote-ssh`](https://www.npmjs.com/package/@harness-together/remote-ssh)
+
+<table>
+  <tr>
+    <td width="46%" valign="top">
+      <p>Bring SSH remote servers directly into your DeepSeek Harness workflow so local and remote agents collaborate inside one workspace:</p>
+      <ul>
+        <li><strong>Unified Host Management</strong>: Automatically reads <code>~/.ssh/config</code> and supports direct IP, key, and password hosts with dedicated host accents and live CPU / Memory / GPU monitoring.</li>
+        <li><strong>Full-Auto Directory Sync &amp; Pure-Remote Mode</strong>: Bind local projects for automatic two-way sync or work purely on remote hosts, backed by path-jailed <code>remote_*</code> agent tools for safe remote execution.</li>
+        <li><strong>Built-In Remote Terminal &amp; File Tabs</strong>: Open interactive remote shells and browse remote files directly inside DSH without juggling external terminal windows.</li>
+      </ul>
+    </td>
+    <td width="54%" valign="top" align="center">
+      <img src="assets/ext-remote-ssh-en.png" alt="Remote SSH extension preview: SSH host management, full-auto directory sync, resource monitor, and remote terminal/file tabs" width="96%" />
+      <p align="center"><sub><strong>All-in-One SSH Remote Dev</strong> · Auto sync + Path-jailed tools + Built-in terminal &amp; files</sub></p>
+    </td>
+  </tr>
+</table>
+
+### 7. CC Switch · [`@harness-together/cc-switch`](https://www.npmjs.com/package/@harness-together/cc-switch)
+
+<table>
+  <tr>
+    <td width="46%" valign="top">
+      <p>Powered by the open-source <a href="https://github.com/farion1231/cc-switch"><strong>farion1231/cc-switch</strong></a> core (MIT License), natively integrated into the DeepSeek Harness desktop experience:</p>
+      <ul>
+        <li><strong>19 AI Coding Tools in One Place</strong>: Manage API providers, model mappings, and local configs across Claude Code, Codex, Gemini CLI, OpenCode, Cursor, and more.</li>
+        <li><strong>Live Official Quotas &amp; Failover Routing</strong>: Track real-time account balances and subscription quotas, configure local proxy and failover routing, and sync seamlessly with the Together model catalog.</li>
+        <li><strong>Centralized MCP, Skills &amp; Prompts</strong>: Sync MCP servers, reusable skills, and prompt presets across tools in one click instead of editing scattered config files by hand.</li>
+      </ul>
+    </td>
+    <td width="54%" valign="top" align="center">
+      <img src="assets/ext-cc-switch-en.png" alt="CC Switch extension preview: manage providers, live quotas, MCP, and routing across 19 AI coding tools" width="96%" />
+      <p align="center"><sub><strong>Multi-Tool Provider &amp; Quota Hub</strong> · Powered by <a href="https://github.com/farion1231/cc-switch">farion1231/cc-switch</a></sub></p>
+    </td>
+  </tr>
+</table>
+
+### 8. Message Rewind · [`@harness-together/rewind`](https://www.npmjs.com/package/@harness-together/rewind)
+
+<table>
+  <tr>
+    <td width="46%" valign="top">
+      <p><strong>Rewind and re-edit</strong> any previous user message or pending steer in one click — refine requirements or explore alternative paths without starting a brand-new thread:</p>
+      <ul>
+        <li><strong>Edit Any Turn or Queued Steer</strong>: Jump back to any sent message to revise and resend, or tweak queued follow-up messages before they run.</li>
+        <li><strong>Native Fork &amp; Handoff Aware</strong>: Automatically coordinates with native engine forks or cut-aware handoffs so downstream context stays clean and consistent.</li>
+        <li><strong>Works Across Every Engine</strong>: Unified rewind and branch editing across DeepSeek Harness and all external coding agents.</li>
+      </ul>
+    </td>
+    <td width="54%" valign="top" align="center">
+      <img src="assets/ext-rewind-en.png" alt="Message Rewind extension preview: rewind and re-edit any sent message or queued steer in one click" width="96%" />
+      <p align="center"><sub><strong>One-Click Rewind &amp; Re-Edit</strong> · Rewrite prompts at any turn across every engine</sub></p>
     </td>
   </tr>
 </table>
