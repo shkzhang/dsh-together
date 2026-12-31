@@ -129,17 +129,14 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
       </details>
     </td>
     <td width="36%" valign="top" align="center">
-      <img src="assets/news-v0.1.29-en.png" alt="DSH Together v0.1.29 highlights: automatic suite update overlay, cross-workspace sessions, thinking summaries, and compact icon actions" width="100%" />
-      <p align="center"><sub><strong>v0.1.29 Key Highlights</strong><br />Auto suite updates + Cross-workspace sessions + Thinking summaries</sub></p>
+      <img src="assets/ext-remote-ssh-hosts.png" alt="Remote SSH live interface: multi-host management, hardware specs, jump-host tunnel reuse, and project bindings" width="100%" />
+      <p align="center"><sub><strong>Remote SSH Live Interface</strong><br />Multi-host SSH + Jump-host tunnels + Project sync</sub></p>
       <br />
-      <img src="assets/ext-remote-ssh-en.png" alt="Remote SSH extension preview: SSH host management, full-auto directory sync, resource monitor, and remote terminal/file tabs" width="100%" />
-      <p align="center"><sub><strong>New Extension: Remote SSH</strong><br />SSH remote dev + Auto directory sync + Remote terminal &amp; files</sub></p>
+      <img src="assets/ext-cc-switch-workbench.png" alt="CC Switch live workbench: manage 19 AI coding tools with direct, routing, and aggregation modes plus live quotas" width="100%" />
+      <p align="center"><sub><strong>CC Switch Live Workbench</strong><br />19 tools + Direct / Route / Aggregate + Live quotas</sub></p>
       <br />
-      <img src="assets/ext-cc-switch-en.png" alt="CC Switch extension preview: manage providers, live quotas, MCP, and routing across 19 AI coding tools" width="100%" />
-      <p align="center"><sub><strong>CC Switch Graduates to Official Extension</strong><br />19 tools providers + Live quotas + MCP &amp; failover routing</sub></p>
-      <br />
-      <img src="assets/news-v0.1.28-en.png" alt="DSH Together v0.1.28 highlights: plugin-level prompt and tool sharing, automatic tool summaries, cost insights, and native fork" width="100%" />
-      <p align="center"><sub><strong>v0.1.28 Key Highlights</strong><br />Plugin-level sharing + Auto summaries + Cost &amp; Fork</sub></p>
+      <img src="assets/ext-cc-switch-popover.png" alt="CC Switch quick popover: switch providers and inspect 5h/7d official account quotas in one click" width="88%" />
+      <p align="center"><sub><strong>CC Switch Quick Switcher &amp; Quotas</strong><br />Switch providers and refresh 5h / 7d quotas inline</sub></p>
       <br />
       <img src="assets/news-style-plus.png" alt="Style Plus live interface: Layered layout, Liquid glass material, Together orbital constellation canvas, and Bento start-page dashboard" width="100%" />
       <p align="center"><sub><strong>Style Plus Live Interface</strong><br />Layered frame + Liquid glass + Together constellations &amp; Bento home</sub></p>
@@ -415,60 +412,47 @@ A full visual-architecture and desktop-ergonomics suite built for DeepSeek Harne
 
 ### 6. Remote SSH · [`@harness-together/remote-ssh`](https://www.npmjs.com/package/@harness-together/remote-ssh)
 
+Bring SSH remote servers directly into your DeepSeek Harness workflow: reads `~/.ssh/config` alongside direct IP/key/password hosts with jump-host tunnel reuse, supports full-auto directory sync and pure-remote mode with path-jailed `remote_*` agent tools, plus live composer resource bars and built-in remote file &amp; SSH terminal tabs.
+
 <table>
   <tr>
-    <td width="46%" valign="top">
-      <p>Bring SSH remote servers directly into your DeepSeek Harness workflow so local and remote agents collaborate inside one workspace:</p>
-      <ul>
-        <li><strong>Unified Host Management</strong>: Automatically reads <code>~/.ssh/config</code> and supports direct IP, key, and password hosts with dedicated host accents and live CPU / Memory / GPU monitoring.</li>
-        <li><strong>Full-Auto Directory Sync &amp; Pure-Remote Mode</strong>: Bind local projects for automatic two-way sync or work purely on remote hosts, backed by path-jailed <code>remote_*</code> agent tools for safe remote execution.</li>
-        <li><strong>Built-In Remote Terminal &amp; File Tabs</strong>: Open interactive remote shells and browse remote files directly inside DSH without juggling external terminal windows.</li>
-      </ul>
+    <td width="60%" valign="top" align="center">
+      <img src="assets/ext-remote-ssh-hosts.png" alt="Remote SSH host management view: hardware specs, jump-host tunnel reuse, connectivity checks, and bound project counts" width="100%" />
+      <p align="center"><strong>Multi-Host Management &amp; Jump Tunnels</strong><br /><sub>Inspect CPU / RAM / GPU specs, tunnel reuse, health checks, and bindings.</sub></p>
     </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-remote-ssh-en.png" alt="Remote SSH extension preview: SSH host management, full-auto directory sync, resource monitor, and remote terminal/file tabs" width="96%" />
-      <p align="center"><sub><strong>All-in-One SSH Remote Dev</strong> · Auto sync + Path-jailed tools + Built-in terminal &amp; files</sub></p>
+    <td width="40%" valign="top" align="center">
+      <img src="assets/ext-remote-ssh-composer.png" alt="Remote host status badge and live resource bars inside the conversation composer" width="100%" />
+      <p align="center"><strong>Live Composer Host &amp; Resource Bars</strong><br /><sub>Monitor active remote host CPU / RAM / GPU load right beside the model picker.</sub></p>
+      <br />
+      <img src="assets/ext-remote-ssh-tabs.png" alt="Built-in Remote Files browser and Remote SSH Terminal tab entries in DSH" width="100%" />
+      <p align="center"><strong>Built-In Remote Files &amp; SSH Terminal</strong><br /><sub>Browse remote directories in DSH’s editor or open an SSH shell directly.</sub></p>
     </td>
   </tr>
 </table>
 
 ### 7. CC Switch · [`@harness-together/cc-switch`](https://www.npmjs.com/package/@harness-together/cc-switch)
 
+Powered by the open-source **[farion1231/cc-switch](https://github.com/farion1231/cc-switch)** core (MIT License), natively integrated into DeepSeek Harness: manage **19 AI coding tools** across **Direct, Route, and Aggregate** modes with live 5h/7d official account quotas, plus centralized MCP servers, skills, prompts, and usage analytics synced with the Together model catalog.
+
 <table>
   <tr>
-    <td width="46%" valign="top">
-      <p>Powered by the open-source <a href="https://github.com/farion1231/cc-switch"><strong>farion1231/cc-switch</strong></a> core (MIT License), natively integrated into the DeepSeek Harness desktop experience:</p>
-      <ul>
-        <li><strong>19 AI Coding Tools in One Place</strong>: Manage API providers, model mappings, and local configs across Claude Code, Codex, Gemini CLI, OpenCode, Cursor, and more.</li>
-        <li><strong>Live Official Quotas &amp; Failover Routing</strong>: Track real-time account balances and subscription quotas, configure local proxy and failover routing, and sync seamlessly with the Together model catalog.</li>
-        <li><strong>Centralized MCP, Skills &amp; Prompts</strong>: Sync MCP servers, reusable skills, and prompt presets across tools in one click instead of editing scattered config files by hand.</li>
-      </ul>
+    <td width="66%" valign="top" align="center">
+      <img src="assets/ext-cc-switch-workbench.png" alt="CC Switch full workbench: Together integration, 19 coding tools, direct/routing/aggregation modes, and multi-account quotas" width="100%" />
+      <p align="center"><strong>CC Switch Full Workbench</strong><br /><sub>Manage 19 AI coding tools, routing modes, MCP servers, skills, and prompts.</sub></p>
     </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-cc-switch-en.png" alt="CC Switch extension preview: manage providers, live quotas, MCP, and routing across 19 AI coding tools" width="96%" />
-      <p align="center"><sub><strong>Multi-Tool Provider &amp; Quota Hub</strong> · Powered by <a href="https://github.com/farion1231/cc-switch">farion1231/cc-switch</a></sub></p>
+    <td width="34%" valign="top" align="center">
+      <img src="assets/ext-cc-switch-popover.png" alt="CC Switch quick popover: one-click provider switching and live 5h/7d official account quota bars" width="100%" />
+      <p align="center"><strong>Quick Popover · Switch &amp; Quotas</strong><br /><sub>Switch providers and refresh 5h / 7d quotas without leaving your thread.</sub></p>
     </td>
   </tr>
 </table>
 
 ### 8. Message Rewind · [`@harness-together/rewind`](https://www.npmjs.com/package/@harness-together/rewind)
 
-<table>
-  <tr>
-    <td width="46%" valign="top">
-      <p><strong>Rewind and re-edit</strong> any previous user message or pending steer in one click — refine requirements or explore alternative paths without starting a brand-new thread:</p>
-      <ul>
-        <li><strong>Edit Any Turn or Queued Steer</strong>: Jump back to any sent message to revise and resend, or tweak queued follow-up messages before they run.</li>
-        <li><strong>Native Fork &amp; Handoff Aware</strong>: Automatically coordinates with native engine forks or cut-aware handoffs so downstream context stays clean and consistent.</li>
-        <li><strong>Works Across Every Engine</strong>: Unified rewind and branch editing across DeepSeek Harness and all external coding agents.</li>
-      </ul>
-    </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-rewind-en.png" alt="Message Rewind extension preview: rewind and re-edit any sent message or queued steer in one click" width="96%" />
-      <p align="center"><sub><strong>One-Click Rewind &amp; Re-Edit</strong> · Rewrite prompts at any turn across every engine</sub></p>
-    </td>
-  </tr>
-</table>
+**Rewind and re-edit** any sent user message or queued steer in one click — refine prompts or explore alternative branches without starting a new conversation:
+
+- **Rewind Any Turn or Queued Steer**: Jump back to any previous message to revise and resend, or tweak queued follow-up steers before they run.
+- **Native Fork &amp; Handoff Aware**: Works consistently across DeepSeek Harness and every external agent, automatically coordinating native session forks or cut-aware handoffs.
 
 ---
 

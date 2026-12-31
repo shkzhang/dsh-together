@@ -129,17 +129,14 @@
       </details>
     </td>
     <td width="36%" valign="top" align="center">
-      <img src="assets/news-v0.1.29-zh.png" alt="DSH Together v0.1.29 核心新特性示意图：套件自动更新弹窗、跨工作区独立会话、思考自动摘要与扩展中心图标操作区" width="100%" />
-      <p align="center"><sub><strong>v0.1.29 核心升级一览</strong><br />套件自动更新 + 跨工作区会话 + 思考摘要</sub></p>
+      <img src="assets/ext-remote-ssh-hosts.png" alt="远程主机（Remote SSH）实机界面：SSH 多主机管理、硬件配置、隧道复用与项目绑定" width="100%" />
+      <p align="center"><sub><strong>「远程主机」实机界面</strong><br />SSH 多主机管理 + 跳板机隧道复用 + 项目绑定</sub></p>
       <br />
-      <img src="assets/ext-remote-ssh-zh.png" alt="远程主机（Remote SSH）扩展预览：SSH 主机管理、全自动目录同步、资源监控与远程终端/文件浏览" width="100%" />
-      <p align="center"><sub><strong>「远程主机」扩展正式上线</strong><br />SSH 远程开发 + 全自动目录同步 + 远程终端与文件</sub></p>
+      <img src="assets/ext-cc-switch-workbench.png" alt="CC Switch 实机工作台：管理 19 个 AI 编程工具的供应商、直连/路由/聚合模式与官方账号实时额度" width="100%" />
+      <p align="center"><sub><strong>「CC Switch」工作台实机预览</strong><br />19 个工具配置 + 直连/路由/聚合 + 实时额度</sub></p>
       <br />
-      <img src="assets/ext-cc-switch-zh.png" alt="CC Switch 扩展预览：管理 19 个 AI 编程工具的供应商、实时额度、MCP 与路由配置" width="100%" />
-      <p align="center"><sub><strong>「CC Switch」正式毕业为官方扩展</strong><br />19 个工具供应商 + 实时额度 + MCP 与路由管理</sub></p>
-      <br />
-      <img src="assets/news-v0.1.28-zh.png" alt="DSH Together v0.1.28 核心新特性示意图：按插件共享提示词与工具、工具执行自动摘要、费用与缓存洞察" width="100%" />
-      <p align="center"><sub><strong>v0.1.28 核心升级一览</strong><br />按插件共享能力 + 工具自动摘要 + 费用与分叉</sub></p>
+      <img src="assets/ext-cc-switch-popover.png" alt="CC Switch 快捷弹窗实拍：一键切换供应商与查看 5h/7d 官方账号剩余额度" width="88%" />
+      <p align="center"><sub><strong>CC Switch 一键快切与额度监控</strong><br />对话旁随时切换供应商并刷新多窗口额度</sub></p>
       <br />
       <img src="assets/news-style-plus.png" alt="外观风格（Style Plus）实机界面：悬浮层级架构、液态玻璃材质、Together 星轨动态画布与 Bento 起始页看板" width="100%" />
       <p align="center"><sub><strong>「外观风格」实机界面预览</strong><br />悬浮层级 + 液态玻璃 + Together 星轨画布与 Bento 看板</sub></p>
@@ -415,60 +412,47 @@ dsh plugin --profile web add dsh-harness-together
 
 ### 6. 远程主机（Remote SSH） · [`@harness-together/remote-ssh`](https://www.npmjs.com/package/@harness-together/remote-ssh)
 
+把 SSH 远程服务器直接接入 DeepSeek Harness 工作流：自动读取 `~/.ssh/config` 并支持直连 IP/密钥/密码主机与跳板机隧道复用，提供本地项目全自动目录同步与纯远程模式、受远程路径边界保护的 `remote_*` 智能体工具，以及对话输入框实时资源条与内嵌远程文件/终端标签页。
+
 <table>
   <tr>
-    <td width="46%" valign="top">
-      <p>把 SSH 远程服务器直接接入 DeepSeek Harness 工作流，让本地与远程智能体在同一界面无缝协同开发：</p>
-      <ul>
-        <li><strong>多主机统一接入</strong>：自动识别 <code>~/.ssh/config</code>，也支持直连 IP、密钥与密码主机，每台主机配有专属状态标识与实时 CPU / 内存 / GPU 资源监控。</li>
-        <li><strong>全自动目录同步与纯远程模式</strong>：支持本地项目与远程目录自动双向同步，也支持不落盘的纯远程开发模式，配合受远程路径边界保护的 <code>remote_*</code> 智能体工具安全操作远端代码。</li>
-        <li><strong>内嵌远程终端与远程文件</strong>：在 DSH 内直接打开远程交互式终端与远端文件浏览标签页，调试、看日志与改配置无需反复切窗。</li>
-      </ul>
+    <td width="60%" valign="top" align="center">
+      <img src="assets/ext-remote-ssh-hosts.png" alt="远程主机（Remote SSH）主机管理面板实拍：硬件规格、跳板机隧道复用、连接检测与项目绑定数量" width="100%" />
+      <p align="center"><strong>多主机管理与跳板机隧道复用</strong><br /><sub>集中查看 CPU / 内存 / GPU 规格、连接状态与已绑定项目。</sub></p>
     </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-remote-ssh-zh.png" alt="远程主机（Remote SSH）扩展预览：SSH 主机管理、全自动目录同步、资源监控与远程终端/文件标签页" width="96%" />
-      <p align="center"><sub><strong>一站式 SSH 远程开发</strong> · 目录自动同步 + 路径边界保护 + 内嵌终端与文件</sub></p>
+    <td width="40%" valign="top" align="center">
+      <img src="assets/ext-remote-ssh-composer.png" alt="对话输入框中的远程主机状态图标与实时资源监控条实拍" width="100%" />
+      <p align="center"><strong>输入框实时主机状态与资源条</strong><br /><sub>对话时一眼查看当前绑定主机与 CPU / 内存 / GPU 负载。</sub></p>
+      <br />
+      <img src="assets/ext-remote-ssh-tabs.png" alt="DSH 内嵌远程文件浏览与远程 SSH 终端入口实拍" width="100%" />
+      <p align="center"><strong>内嵌远程文件与 SSH 终端</strong><br /><sub>在 DSH 标签页内直接浏览编辑远端文件、打开远程目录终端。</sub></p>
     </td>
   </tr>
 </table>
 
 ### 7. CC Switch · [`@harness-together/cc-switch`](https://www.npmjs.com/package/@harness-together/cc-switch)
 
+内核基于开源项目 **[farion1231/cc-switch](https://github.com/farion1231/cc-switch)**（MIT License），将多工具供应商与额度管理原生融入 DeepSeek Harness：覆盖 **19 个 AI 编程工具**，支持**直连 / 路由 / 聚合**三种模式、多官方账号 5h/7d 实时额度监控，以及 MCP、Skills、提示词与用量统计统一治理，并与 Together 模型目录实时联动。
+
 <table>
   <tr>
-    <td width="46%" valign="top">
-      <p>内核基于开源项目 <a href="https://github.com/farion1231/cc-switch"><strong>farion1231/cc-switch</strong></a>（MIT License），将成熟的多工具配置中心原生融入 DSH 桌面端：</p>
-      <ul>
-        <li><strong>覆盖 19 个 AI 编程工具</strong>：统一管理 Claude Code、Codex、Gemini CLI、OpenCode、Cursor 等主流工具的 API 供应商、模型映射与本地配置。</li>
-        <li><strong>官方账号额度与代理路由</strong>：实时查看多账号与套餐剩余额度，内置本地代理与自动故障转移路由，并与 Together 模型目录实时联动。</li>
-        <li><strong>MCP、Skills 与提示词集中治理</strong>：跨工具一键同步 MCP 服务、技能与常用提示词，免去逐个配置文件手动维护的繁琐。</li>
-      </ul>
+    <td width="66%" valign="top" align="center">
+      <img src="assets/ext-cc-switch-workbench.png" alt="CC Switch 工作台实拍：支持 Together 联动、19 个工具切换、直连/路由/聚合模式与多账号额度监控" width="100%" />
+      <p align="center"><strong>CC Switch 完整工作台</strong><br /><sub>统一管理 19 个 AI 编程工具、代理路由、MCP、Skills 与提示词。</sub></p>
     </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-cc-switch-zh.png" alt="CC Switch 扩展预览：管理 19 个 AI 编程工具的供应商、实时额度、MCP 与路由配置" width="96%" />
-      <p align="center"><sub><strong>多工具配置与额度中枢</strong> · 开源内核 <a href="https://github.com/farion1231/cc-switch">farion1231/cc-switch</a> 驱动</sub></p>
+    <td width="34%" valign="top" align="center">
+      <img src="assets/ext-cc-switch-popover.png" alt="CC Switch 快捷弹窗实拍：快速切换供应商与查看官方账号实时剩余额度" width="100%" />
+      <p align="center"><strong>快捷浮层 · 一键切号看额度</strong><br /><sub>不离对话界面随时切换供应商并刷新 5h / 7d 额度。</sub></p>
     </td>
   </tr>
 </table>
 
 ### 8. 消息回溯（Message Rewind） · [`@harness-together/rewind`](https://www.npmjs.com/package/@harness-together/rewind)
 
-<table>
-  <tr>
-    <td width="46%" valign="top">
-      <p>为任意历史消息与待处理插话提供<strong>一键回溯与重编辑</strong>能力，改需求、调提示词不再需要从头重开会话：</p>
-      <ul>
-        <li><strong>任意节点回溯重发</strong>：点击历史消息即可撤回到该节点并重新编辑发送，或编辑仍在排队中的插话内容。</li>
-        <li><strong>无缝衔接原生分叉与交接</strong>：回溯或从中间节点分叉时自动适配各引擎的原生分叉或切点交接机制，保持上下文干净连贯。</li>
-        <li><strong>全引擎通用</strong>：同时覆盖 DeepSeek Harness 与全部外置智能体引擎，保持统一流畅的撤销与探索体验。</li>
-      </ul>
-    </td>
-    <td width="54%" valign="top" align="center">
-      <img src="assets/ext-rewind-zh.png" alt="消息回溯（Message Rewind）扩展预览：一键回溯并重编辑任意已发消息或待处理插话" width="96%" />
-      <p align="center"><sub><strong>一键回溯重编辑</strong> · 任意节点改写提示词，自动同步多引擎上下文</sub></p>
-    </td>
-  </tr>
-</table>
+为任意已发消息与待处理插话提供**一键回溯与重编辑**能力，改需求、调提示词无需重开新对话：
+
+- **任意节点回溯重发**：点击历史消息即可回溯到该节点重新编辑并发送，也支持直接修改排队中的插话内容。
+- **自动衔接原生分叉与交接**：跨 DeepSeek Harness 与全部外置引擎保持一致的回溯体验，自动适配各引擎的原生分叉或切点交接机制。
 
 ---
 
