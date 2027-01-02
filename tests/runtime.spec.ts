@@ -300,6 +300,90 @@ describe('FederatedHarnessRuntime', () => {
     expect(JSON.stringify(session.snapshotEvents())).not.toContain('exact submitted message')
   })
 
+  it('forwards only human-authored user messages when userMessageOnly is on', async () => {
+    const ctx = await mount(undefined, true, true)
+    const session = testSession(await workspace(), 'runtime-user-message-only')
+    const agent = testAgent(ctx, session)
+    const prompts: string[] = []
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        prompts.push(request.prompt)
+        request.emit({ type: 'assistant', id: `plain-answer-${prompts.length}`, phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+        return { status: 'completed', binding: { nativeSessionId: 'plain-native', updatedAt: 'fixture' } }
+      },
+    })
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const settingsPath = join(lastMountRoot, 'settings.json')
+    const injected = (kind: string, text: string) => createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind } as never,
+    })
+    const first = [
+      injected('plugin:openviking-memory', 'profile memory'),
+      input('Original question'),
+      injected('skill-catalog', 'skill catalog'),
+      injected('runtime-context', 'runtime context'),
+      injected('time-context', 'time context'),
+    ]
+    session.append('turn/start', { turn: 1 })
+    await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages: first, turn: 1, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: first }))
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    expect(prompts[0]).toContain('profile memory')
+    expect(prompts[0]).toContain('skill catalog')
+    expect(prompts[0]).toContain('runtime context')
+    expect(prompts[0]).toContain('time context')
+
+    await atomicWriteJson(settingsPath, { dshRemoteMode: 'native', userMessageOnly: true })
+    const second = [
+      injected('plugin:openviking-memory', 'late memory'),
+      input('Only my words'),
+      injected('skill-catalog', 'late catalog'),
+    ]
+    session.append('turn/start', { turn: 2 })
+    await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages: second, turn: 2, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: second }))
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    expect(prompts[1]).toContain('Only my words')
+    expect(prompts[1]).not.toContain('late memory')
+    expect(prompts[1]).not.toContain('late catalog')
+  })
+
+  it('skips the handoff envelope when userMessageOnly is on and the target has not seen the session', async () => {
+    const ctx = await mount(undefined, true, true)
+    const session = testSession(await workspace(), 'runtime-user-message-only-switch')
+    session.append('user/message', input('Earlier DSH message'), { surfaceOp: 'append' })
+    const agent = testAgent(ctx, session)
+    const requests: HarnessTurnRequest[] = []
+    ctx.federatedHarness.register({
+      info: info(),
+      async runTurn(request) {
+        requests.push(request)
+        request.emit({ type: 'assistant', id: 'switch-answer', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
+        return { status: 'completed', binding: { nativeSessionId: 'switch-native', updatedAt: 'fixture' } }
+      },
+    })
+    await atomicWriteJson(join(lastMountRoot, 'settings.json'), { dshRemoteMode: 'native', userMessageOnly: true })
+    await ctx.federatedHarness.select(agent, 'codex', 'default')
+    const messages = [
+      createUserMessage({ content: [{ type: 'text', text: '<openviking-context>memory block</openviking-context>' }], source: { kind: 'plugin:openviking-memory' } as never }),
+      input('Fresh question'),
+      createUserMessage({ content: [{ type: 'text', text: 'skill catalog block' }], source: { kind: 'skill-catalog' } as never }),
+    ]
+    session.append('turn/start', { turn: 1 })
+    await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages }))
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.prompt).toContain('Fresh question')
+    expect(requests[0]?.prompt).not.toContain('memory block')
+    expect(requests[0]?.prompt).not.toContain('skill catalog block')
+    expect(requests[0]?.prompt).not.toContain('dsh.handoff.v2')
+    expect(requests[0]?.prompt).not.toContain('Earlier DSH message')
+    expect(requests[0]?.handoffPath).toBeUndefined()
+    expect(requests[0]?.structuredHandoff).toBeUndefined()
+  })
+
   it('publishes session query only for the admitted external agent with a query service', async () => {
     const ctx = await mount()
     const cwd = await workspace()

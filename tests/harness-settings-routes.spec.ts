@@ -529,6 +529,17 @@ describe('Harness settings routes', () => {
     expect(readRemoteBridgeSettings().debugOutgoingInstructions).toBeUndefined()
   })
 
+  it('defaults user-message-only forwarding to off and accepts only an explicit boolean toggle', async () => {
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'GET')).body).not.toHaveProperty('userMessageOnly')
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { userMessageOnly: true })).status).toBe(200)
+    expect(readRemoteBridgeSettings().userMessageOnly).toBe(true)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { userMessageOnly: 'yes' })).status).toBe(400)
+    await call(BRIDGE_SETTINGS_ROUTE, 'POST', { rememberSelection: false })
+    expect(readRemoteBridgeSettings().userMessageOnly).toBe(true)
+    expect((await call(BRIDGE_SETTINGS_ROUTE, 'POST', { userMessageOnly: false })).status).toBe(200)
+    expect(readRemoteBridgeSettings().userMessageOnly).toBeUndefined()
+  })
+
   it('merges individual prompt fields and preserves other Harnesses and unrelated stored data', async () => {
     writeRemoteBridgeSettings({
       dshRemoteMode: 'native',

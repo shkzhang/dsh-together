@@ -382,6 +382,13 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
     expect(container.textContent).toContain(zh['prompts.collab.title'])
     expect(container.querySelector('textarea')).not.toBeNull()
 
+    // The user-message-only switch is off by default and saves its own boolean.
+    expect(container.textContent).toContain(zh['prompts.userOnly.title'])
+    const userOnly = container.querySelector<HTMLInputElement>(`input[aria-label="${zh['prompts.userOnly.title']}"]`)!
+    expect(userOnly.checked).toBe(false)
+    await act(async () => { Simulate.change(userOnly, { target: { checked: true } } as unknown as EventTarget & HTMLInputElement) })
+    expect(harness.patches).toContainEqual({ userMessageOnly: true })
+
     // Switch to Prompt matrix sub-view
     const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('button')]
       .find(btn => btn.textContent === zh['capabilities.view.matrix'])!

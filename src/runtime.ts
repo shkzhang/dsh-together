@@ -2676,14 +2676,25 @@ export class FederatedHarnessRuntime extends Service {
     const forkFallback = payload.agent.session.header.isSeeded && binding === undefined && priorHistory > 0
     const freshOnEmptySession = binding === undefined && priorHistory === 0
     const pendingHandoff = !freshOnEmptySession && (state.handoffRequired === true || binding === undefined)
+    const turnSettings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    // User-message-only turns carry the human's own words and nothing DSH
+    // injected into the user role. A target that has not seen this conversation
+    // starts a fresh native thread without a handoff summary.
+    const userMessageOnly = turnSettings.userMessageOnly === true
     // A native slash command must not consume a pending handoff or run a source summary.
     // Keep the command's own result and deliver context on the next ordinary prompt.
-    const needsHandoff = pendingHandoff && !command
+    const needsHandoff = pendingHandoff && !command && !userMessageOnly
     const commitBinding = (value: HarnessBinding) => pendingHandoff && command
       ? this.state.bindAllocated(payload.agent.session, harness, value, true)
       : this.state.bind(payload.agent.session, harness, value, !!rotate)
     const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
-    const images = await this.collectImages(decision.messages, payload.signal)
+    const humanMessages = userMessageOnly
+      ? decision.messages.filter(message => message.source.kind === 'user')
+      : decision.messages
+    const promptMessages = userMessageOnly
+      ? modelMessages.filter(message => message.source.kind === 'user')
+      : modelMessages
+    const images = await this.collectImages(humanMessages, payload.signal)
     // Vision alone cannot place an image in a document: the bytes also land as
     // files beside the handoff state, and the prompt names the paths so the
     // harness can copy them into its work. Same content maps to one file, so
@@ -2712,7 +2723,6 @@ export class FederatedHarnessRuntime extends Service {
     const requestedMode = rotate?.mode ?? this.resolveHandoffMode()
     // Shared instructions precede this Harness's addition; native instructions
     // remain owned by its provider. DSH uses the registered prompt section.
-    const turnSettings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
     const side = sidePrompt(this.ctx, turnSettings, String(payload.agent.session.id), harness)
     const selectedDshSections = await this.externalSections(payload.agent, side.selections, harness)
     const configuredPrompt = systemPromptFor(turnSettings, harness, { dshSections: selectedDshSections })
@@ -2959,7 +2969,7 @@ export class FederatedHarnessRuntime extends Service {
           session: payload.agent.session,
           harness,
           turn: payload.turn,
-          userText: userMessageText(modelMessages),
+          userText: userMessageText(promptMessages),
           signal: payload.signal,
         })
         : []
@@ -2969,7 +2979,7 @@ export class FederatedHarnessRuntime extends Service {
       }
       const hookSuffixText = hookSuffixes.length > 0 ? `\n\n${hookSuffixes.join('\n\n')}` : ''
       const turnInstructions = command ? '' : imageNote + planExitNote + hookSuffixText
-      const prompt = command && incoming ? userMessageText([incoming]) : (handoff?.prompt ?? userMessageText(modelMessages)) + turnInstructions
+      const prompt = command && incoming ? userMessageText([incoming]) : (handoff?.prompt ?? userMessageText(promptMessages)) + turnInstructions
       // Only the instruction portions of the payload belong in diagnostics.
       const promptInstructions = [handoffInstructions, turnInstructions].filter(Boolean)
       const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
@@ -3019,7 +3029,7 @@ export class FederatedHarnessRuntime extends Service {
         currentMessages: modelMessages,
         ...(handoff === undefined ? {} : { handoffPath: join(handoffDirectory, ENVELOPE_FILE), structuredHandoff: {
           context: handoffInstructions + turnInstructions,
-          userText: userMessageText(modelMessages),
+          userText: userMessageText(promptMessages),
           recordAttempt: nativeSessionId => beginHandoffDelivery({
             directory: handoffDirectory, harness, turn: payload.turn, sequence: Number(payload.agent.session.header.isSeeded ? payload.agent.session.inheritedEventCount : 0),
             nativeSessionId, transcriptDigest: handoff.envelope.transcript.sha256,
