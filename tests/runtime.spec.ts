@@ -16,6 +16,7 @@ import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { HarnessCatalog } from '../src/catalog.ts'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { HARNESS_MODELS_TOOL } from '../src/harness-models.ts'
 import { installLightweightSessionReferences } from '../src/session-mentions.ts'
 import { readRemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { atomicWriteJson, parseFederatedState, resolveHandoffDirectory } from '../src/state.ts'
@@ -336,6 +337,9 @@ describe('FederatedHarnessRuntime', () => {
     expect(prompts[0]).toContain('time context')
 
     await atomicWriteJson(settingsPath, { dshRemoteMode: 'native', userMessageOnly: true })
+    // Sharing the model-list tool normally appends a turn-selection reminder;
+    // the user-message-only prompt must stay exactly the human text.
+    ctx.federatedHarness.registerAlwaysSharedTools([HARNESS_MODELS_TOOL])
     const second = [
       injected('plugin:openviking-memory', 'late memory'),
       input('Only my words'),
@@ -345,9 +349,10 @@ describe('FederatedHarnessRuntime', () => {
     await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages: second, turn: 2, step: 1, signal: new AbortController().signal },
       async () => ({ kind: 'enter', messages: second }))
     session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
-    expect(prompts[1]).toContain('Only my words')
+    expect(prompts[1]).toBe('Only my words')
     expect(prompts[1]).not.toContain('late memory')
     expect(prompts[1]).not.toContain('late catalog')
+    expect(prompts[1]).not.toContain('Together selection for this turn')
   })
 
   it('skips the handoff envelope when userMessageOnly is on and the target has not seen the session', async () => {
@@ -375,7 +380,7 @@ describe('FederatedHarnessRuntime', () => {
     await testPreStep(ctx, ctx, 'agent/pre-step', { agent, messages, turn: 1, step: 1, signal: new AbortController().signal },
       async () => ({ kind: 'enter', messages }))
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.prompt).toContain('Fresh question')
+    expect(requests[0]?.prompt).toBe('Fresh question')
     expect(requests[0]?.prompt).not.toContain('memory block')
     expect(requests[0]?.prompt).not.toContain('skill catalog block')
     expect(requests[0]?.prompt).not.toContain('dsh.handoff.v2')

@@ -2963,7 +2963,7 @@ export class FederatedHarnessRuntime extends Service {
       const handoffInstructions = handoff === undefined ? ''
         : handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true)
       const hasHumanUserMessage = decision.messages.some(message => message.source.kind === 'user')
-      const hookSuffixes = !command && continuation === undefined && hasHumanUserMessage && this.turnHooks.size > 0
+      const hookSuffixes = !userMessageOnly && !command && continuation === undefined && hasHumanUserMessage && this.turnHooks.size > 0
         ? await this.collectUserSuffixes({
           agent: payload.agent,
           session: payload.agent.session,
@@ -2973,13 +2973,17 @@ export class FederatedHarnessRuntime extends Service {
           signal: payload.signal,
         })
         : []
-      if (!command && !syntheticMessage && continuation === undefined && this.isAlwaysSharedTool(HARNESS_MODELS_TOOL, payload.agent)) {
+      if (!userMessageOnly && !command && !syntheticMessage && continuation === undefined && this.isAlwaysSharedTool(HARNESS_MODELS_TOOL, payload.agent)) {
         const admitted = toolTurn.lease.publishedTools.has(HARNESS_MODELS_TOOL)
         hookSuffixes.push(executionReminder(execution, admitted ? sharedToolWireName(HARNESS_MODELS_TOOL) : undefined))
       }
       const hookSuffixText = hookSuffixes.length > 0 ? `\n\n${hookSuffixes.join('\n\n')}` : ''
       const turnInstructions = command ? '' : imageNote + planExitNote + hookSuffixText
-      const prompt = command && incoming ? userMessageText([incoming]) : (handoff?.prompt ?? userMessageText(promptMessages)) + turnInstructions
+      // userMessageOnly forwards only the human-authored text: no reminder,
+      // hook suffix, image path note, or plan-exit note rides the user prompt.
+      const prompt = command && incoming
+        ? userMessageText([incoming])
+        : (handoff?.prompt ?? userMessageText(promptMessages)) + (userMessageOnly ? '' : turnInstructions)
       // Only the instruction portions of the payload belong in diagnostics.
       const promptInstructions = [handoffInstructions, turnInstructions].filter(Boolean)
       const importHistory = harness === 'zcode' && binding === undefined && handoff !== undefined
