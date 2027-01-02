@@ -933,6 +933,23 @@ export function ToolsAndPromptsPanel({ t, model: stored, active = true, loadExte
             {showCollab && <pre className={promptCss.readonlyPre}>{catalog.collaborationPrompt}</pre>}
           </section>
 
+          <section className={promptCss.card} aria-label={t('prompts.userOnly.title')}>
+            <div className={promptCss.cardHeader}>
+              <div className={promptCss.cardHeading}>
+                <span className={promptCss.cardTitle}>{t('prompts.userOnly.title')}</span>
+                <p className={promptCss.cardDesc}>{t('prompts.userOnly.desc')}</p>
+              </div>
+              <div className={promptCss.cardHeaderActions}>
+                <Switch
+                  checked={model.settings.userMessageOnly === true}
+                  disabled={model.error === 'load'}
+                  label={t('prompts.userOnly.title')}
+                  onChange={userMessageOnly => { model.save({ userMessageOnly }) }}
+                />
+              </div>
+            </div>
+          </section>
+
           {SCOPES.map(value => (
             <div
               key={value}

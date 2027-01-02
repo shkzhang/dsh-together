@@ -132,6 +132,13 @@ export interface ResolvedDshSectionState {
 export interface SystemPromptSettings {
   /** Record outgoing external-Harness instructions in the local session. Off by default. */
   readonly debugOutgoingInstructions?: boolean
+  /**
+   * Send only human-authored messages to external Harnesses. DSH context
+   * injected as user-role messages (memory, skill catalog, runtime reminders)
+   * stays in the DSH session and is not forwarded; switching engines starts the
+   * target without a handoff summary. Off by default.
+   */
+  readonly userMessageOnly?: boolean
   /** Schema revision (`2` separates built-in collaboration prompt from custom text). */
   readonly promptSettingsVersion?: typeof PROMPT_SETTINGS_VERSION
   readonly systemPromptAppend?: PromptAppend

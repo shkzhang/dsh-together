@@ -804,6 +804,10 @@ export function registerControlRoutes(
           json(response, 400, { error: 'debugOutgoingInstructions must be a boolean' })
           return
         }
+        if (body.userMessageOnly !== undefined && typeof body.userMessageOnly !== 'boolean') {
+          json(response, 400, { error: 'userMessageOnly must be a boolean' })
+          return
+        }
         if (body.dshRemoteMode !== undefined && body.dshRemoteMode !== 'native' && body.dshRemoteMode !== 'mcp') {
           json(response, 400, { error: 'dshRemoteMode must be "native" or "mcp"' })
           return
@@ -903,6 +907,9 @@ export function registerControlRoutes(
           ...(systemPromptAppend === undefined ? {} : { systemPromptAppend }),
           ...(body.debugOutgoingInstructions === undefined && current.debugOutgoingInstructions === undefined ? {} : {
             debugOutgoingInstructions: body.debugOutgoingInstructions ?? current.debugOutgoingInstructions,
+          }),
+          ...(body.userMessageOnly === undefined && current.userMessageOnly === undefined ? {} : {
+            userMessageOnly: body.userMessageOnly ?? current.userMessageOnly,
           }),
           ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
           ...(dshPromptSections === undefined ? {} : { dshPromptSections }),

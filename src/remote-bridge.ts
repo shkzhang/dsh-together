@@ -224,6 +224,7 @@ export function readRemoteBridgeSettings(path: string = remoteBridgeSettingsPath
     promptSettingsVersion: PROMPT_SETTINGS_VERSION,
     systemPromptAppend,
     ...((parsed as { debugOutgoingInstructions?: unknown }).debugOutgoingInstructions === true ? { debugOutgoingInstructions: true } : {}),
+    ...((parsed as { userMessageOnly?: unknown }).userMessageOnly === true ? { userMessageOnly: true } : {}),
     ...(harnessSystemPrompts === undefined ? {} : { harnessSystemPrompts }),
     ...(dshPromptSections === undefined || (dshPromptSections.shared === undefined && dshPromptSections.harnesses === undefined)
       ? {}
